@@ -1,8 +1,8 @@
-//! Run admission, command handling, recovery, Memory tools, prompts, and history.
+//! Run admission, command handling, Memory tools, prompts, and history.
 //!
-//! This module owns recovery planning, Memory tool execution, prompt assembly,
-//! history projection, and the Model execution loop for new and resumed Runs.
-//! Queue-side lifecycle writes live in [`crate::runs`].
+//! This module owns Memory tool execution, prompt assembly, history projection,
+//! and the Model execution loop for new and resumed Runs. Pure recovery planning
+//! lives in [`crate::runs`], and queue-side lifecycle writes live there too.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -38,7 +38,7 @@ use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{MemoryCall, PlanCall};
 use neha_loop::{
     Decision, LoopError, QuestionAnswer, RecordedCall as LoopCall, Resume, RunOutcome, RunRequest,
-    SpaceCall, VaultAnswer, Yield, call_id,
+    SpaceCall, VaultAnswer, Yield,
 };
 use serde_json::{Value, json};
 
@@ -55,8 +55,9 @@ use crate::memory::{memory_applies, plan_remember};
 use crate::model::{ModelClient, SpaceModel};
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
 use crate::runs::{
-    ContinuePlan, PendingRun, RecoveryPlan, RunQueue, fail_resume, fail_run, known_usage,
-    resume_pending, run_is_active,
+    ContinuePlan, PendingRun, RecordedToolNames, RecoveryInput, RecoveryPlan, RunQueue,
+    allows_silent, fail_resume, fail_run, known_usage, plan_recovery, plan_resume, resume_pending,
+    run_is_active,
 };
 use crate::secrets::Secrets;
 use crate::server::ApiError;
@@ -81,10 +82,8 @@ use super::pause_after_screen_check;
 use super::pause_wait_before_record;
 use super::{
     CommandContext, MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL, Outcome, VAULT_WITHHELD_FAILURE,
-    VAULT_WITHHELD_SUCCESS, append, apply, existing, existing_outcome, is_memory_call,
-    is_plan_call, is_question_call, is_vault_call, json_error, provider_protocol, read,
-    replayed_memory_answer, replayed_plan_answer, replayed_question_answer, replayed_vault_answer,
-    store_error,
+    VAULT_WITHHELD_SUCCESS, append, apply, existing, existing_outcome, json_error,
+    provider_protocol, read, store_error,
 };
 pub(super) use crate::approvals::{
     ScriptCall, action_path, ambiguous_rule_at, cautions, decisive_rule, grant_folder,
@@ -575,10 +574,6 @@ async fn compact_history(
     )
 }
 
-pub(super) fn allows_silent(state: &State, run: &crate::state::RunView) -> bool {
-    run.allow_silent || state.run_may_finish_silently(run.id)
-}
-
 /// Finishes a recovered run whose final answer is already in the record.
 ///
 /// It needs no Computer and no Provider: the Message and the run's end are
@@ -927,204 +922,6 @@ pub async fn resume_run(
     }
 }
 
-/// Appends one completed step's assistant Message and tool results to a replay.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn append_replay(
-    state: &State,
-    run: Id,
-    history: &mut Vec<neha_loop::Message>,
-    step: u32,
-    reply: &neha::record::RunReply,
-    actions: &[&crate::state::ActionView],
-    skipped: &[neha::record::SkippedCall],
-    mcp: &McpCatalog,
-    pictures: &HashMap<String, Picture>,
-) -> Result<(), String> {
-    history.push(neha_loop::Message::assistant_with_calls(
-        reply.content.clone(),
-        reply
-            .calls
-            .iter()
-            .map(|call| neha_loop::ToolCall {
-                id: call.call.clone(),
-                name: recorded_model_name(mcp, call),
-                arguments: call.arguments.to_string(),
-            })
-            .collect(),
-    ));
-    append_results(
-        state,
-        run,
-        history,
-        step,
-        &reply.calls,
-        actions,
-        skipped,
-        mcp,
-        pictures,
-    )
-}
-
-/// Appends the results of a step's calls the resumed step replays.
-///
-/// The calls are the prefix the resumed step does not run again: a Computer
-/// action's result is the one the record gives back, and a memory, plan, or
-/// Vault call's answer is the one it recorded.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn append_results(
-    state: &State,
-    run: Id,
-    history: &mut Vec<neha_loop::Message>,
-    step: u32,
-    calls: &[neha::record::RecordedCall],
-    actions: &[&crate::state::ActionView],
-    skipped: &[neha::record::SkippedCall],
-    mcp: &McpCatalog,
-    pictures: &HashMap<String, Picture>,
-) -> Result<(), String> {
-    let mut actions = actions.iter();
-    let mut skipped: Vec<&neha::record::SkippedCall> = skipped.iter().collect();
-    for (index, call) in calls.iter().enumerate() {
-        let position = u32::try_from(index).unwrap_or(u32::MAX);
-        // A call the resumed step recorded as skipped never ran: the Model
-        // read the skip text, and the step's action list does not name it.
-        // The skip answers the call at its position, so duplicate call
-        // identifiers cannot pair one skip with another call.
-        if let Some(at) = skipped
-            .iter()
-            .position(|skip| skip.answers(position, &call.call))
-        {
-            let skip = skipped.remove(at);
-            history.push(neha_loop::Message::tool_result(
-                call_id(&call.call, step, index),
-                skip.text.clone(),
-            ));
-            continue;
-        }
-        if is_memory_call(call) {
-            history.push(neha_loop::Message::tool_result(
-                call_id(&call.call, step, index),
-                replayed_memory_answer(state, run, step, call),
-            ));
-            continue;
-        }
-        if is_plan_call(call) {
-            // A plan call from before the tool existed ran as an unknown
-            // Computer action: the record keeps its refusal and the failed
-            // action the loop started. Consume that action so the results the
-            // step recorded still line up; the answer stays the failure.
-            let historical = call.refused.is_some()
-                && actions.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
-                        && action.finished
-                        && action.status == RecordedActionStatus::Failed
-                });
-            if historical {
-                let action = actions.next().expect("the matching action is next");
-                history.push(neha_loop::Message::tool_result(
-                    call_id(&call.call, step, index),
-                    action_result_text(action),
-                ));
-                continue;
-            }
-            history.push(neha_loop::Message::tool_result(
-                call_id(&call.call, step, index),
-                replayed_plan_answer(state, run, step, call)?,
-            ));
-            continue;
-        }
-        // A Vault call that finished has its recorded answer; a call without
-        // one is the call the resumed step continues at.
-        if is_vault_call(call) {
-            // A refusal recorded before the Vault tool existed ran as an
-            // unknown Computer action: the record keeps the refusal and the
-            // failed Action the loop started. Consume that action so the
-            // results the step recorded still line up; the answer is its
-            // failure.
-            let historical = call.refused.is_some()
-                && actions.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
-                        && action.finished
-                        && action.status == RecordedActionStatus::Failed
-                });
-            if historical {
-                let action = actions.next().expect("the matching action is next");
-                history.push(neha_loop::Message::tool_result(
-                    call_id(&call.call, step, index),
-                    action_result_text(action),
-                ));
-                continue;
-            }
-            history.push(neha_loop::Message::tool_result(
-                call_id(&call.call, step, index),
-                replayed_vault_answer(state, run, step, call),
-            ));
-            continue;
-        }
-        if is_question_call(call) {
-            history.push(neha_loop::Message::tool_result(
-                call_id(&call.call, step, index),
-                replayed_question_answer(state, run, step, call),
-            ));
-            continue;
-        }
-        let Some(action) = actions.next() else {
-            return Err(format!("step {step} lost the result of a call"));
-        };
-        if !call_matches_action(action, call, mcp) {
-            return Err(format!("step {step}'s calls do not match its results"));
-        }
-        // A picture the action made travels with its result, as it did when
-        // the Model first read the live result. The map holds only pictures
-        // verified against the digest the record names, and it is empty when
-        // the run's Model cannot read images, so the text travels alone then.
-        let picture = action
-            .image
-            .as_deref()
-            .and_then(|digest| pictures.get(digest))
-            .cloned();
-        history.push(neha_loop::Message::tool_result_with_picture(
-            call_id(&call.call, step, index),
-            action_result_text(action),
-            picture,
-        ));
-    }
-    if actions.next().is_some() {
-        return Err(format!("step {step} has more results than calls"));
-    }
-    if let Some(skip) = skipped.first() {
-        return Err(format!(
-            "step {step} skipped a call it did not request: {}",
-            skip.call
-        ));
-    }
-    Ok(())
-}
-
-/// The text the Model reads for one finished action.
-///
-/// The same rule the loop uses when it records a result: a successful action
-/// yields its output, and a failed one yields its reason with any extra output
-/// after it.
-fn action_result_text(action: &crate::state::ActionView) -> String {
-    match action.status {
-        RecordedActionStatus::Succeeded => action.output.clone(),
-        RecordedActionStatus::Failed
-        | RecordedActionStatus::TimedOut
-        | RecordedActionStatus::Unknown => {
-            let reason = action
-                .error
-                .clone()
-                .unwrap_or_else(|| "the action failed".to_owned());
-            if action.output.trim() == reason.trim() {
-                reason
-            } else {
-                format!("{reason}\n{}", action.output)
-            }
-        }
-    }
-}
-
 /// Writes the wait one standing-aside run records.
 ///
 /// The event is the record's bookmark for the resume: it names the run and
@@ -1452,14 +1249,6 @@ pub(super) async fn record_recovered_step(
     Ok(())
 }
 
-/// Whether one never-returned action can be checked from a file.
-///
-/// Only a Computer write has an effect the Space can check from outside; a
-/// server's tool or a skill's script has no file the Space may trust.
-pub(super) fn a_write_can_be_verified(action: &crate::state::ActionView) -> bool {
-    action.tool == neha_loop::tools::WRITE_FILE && action.server.is_none() && action.skill.is_none()
-}
-
 /// Verifies one action that started before the Space stopped.
 ///
 /// Only a write has an effect the Space can check from outside: the file must
@@ -1629,13 +1418,29 @@ pub(super) async fn replay_pictures(
     recorded_pictures(blobs, run).await
 }
 
-/// Rebuilds the Messages and the [`Resume`] one waiting run continues from.
+/// Builds the read-only inputs one recovery planner reads.
 ///
-/// Walks the record's replies in step order: every completed step becomes the
-/// assistant Message with its calls and one tool result per recorded action,
-/// and the waiting step becomes a `Resume` whose calls before `from` already
-/// have their results. A step whose actions do not line up with its calls, or
-/// an action that started and never finished, cannot be resumed.
+/// The caller holds the State lock while projecting history and planning, so
+/// the history, replies, and actions all describe the same snapshot.
+fn recovery_input<'a>(
+    state: &State,
+    run: &crate::state::RunView,
+    mcp: &'a dyn RecordedToolNames,
+) -> RecoveryInput<'a> {
+    RecoveryInput {
+        history: history_messages_for_run(
+            state,
+            run.chat,
+            run.bot,
+            run.acting,
+            run.started.unwrap_or(run.seq),
+            Some(run.message),
+        ),
+        mcp,
+    }
+}
+
+/// Rebuilds the Messages and the [`Resume`] one waiting run continues from.
 pub(super) fn prepare_resume(
     state: &Mutex<State>,
     run: &crate::state::RunView,
@@ -1643,298 +1448,11 @@ pub(super) fn prepare_resume(
     pictures: &HashMap<String, Picture>,
 ) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
     let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-    if run
-        .actions
-        .iter()
-        .any(|action| action.status == RecordedActionStatus::Unknown)
-    {
-        return Err(ApiError::internal(
-            "an action started and never returned; it cannot run again",
-        ));
-    }
-    let replies = state.run_replies(run.id);
-    let mut messages = history_messages_for_run(
-        &state,
-        run.chat,
-        run.bot,
-        run.acting,
-        run.started.unwrap_or(run.seq),
-        Some(run.message),
-    );
-    let mut base_usage = neha::usage::Usage::default();
-    let mut current = None;
-    for recorded in replies {
-        let actions: Vec<&crate::state::ActionView> = run
-            .actions
-            .iter()
-            .filter(|action| action.step == recorded.step)
-            .collect();
-        if let Some(completed) = run.steps.iter().find(|step| step.index == recorded.step) {
-            if completed.tool_calls as usize != recorded.calls.len() {
-                return Err(ApiError::internal("a step's calls do not match its result"));
-            }
-            append_replay(
-                &state,
-                run.id,
-                &mut messages,
-                recorded.step,
-                recorded,
-                &actions,
-                &completed.skipped,
-                mcp,
-                pictures,
-            )
-            .map_err(ApiError::internal)?;
-            base_usage += recorded.usage.unwrap_or_default();
-            continue;
-        }
-        if current.is_some() {
-            return Err(ApiError::internal(
-                "a run has more than one unfinished step",
-            ));
-        }
-        let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
-        let mut remaining_actions = actions.iter();
-        let mut consumed_skips = vec![false; skipped.len()];
-        let mut from = recorded.calls.len();
-        let mut approved_action = None;
-        let mut handoff = false;
-        let mut after_wait = false;
-        for (index, call) in recorded.calls.iter().enumerate() {
-            let position = u32::try_from(index).unwrap_or(u32::MAX);
-            let approval = state.approvals.iter().find(|approval| {
-                approval.run == run.id
-                    && approval.step == recorded.step
-                    && approval.index == position
-            });
-            if approval.is_some_and(|approval| approval.expired) {
-                handoff |= approval.is_some_and(|approval| approval.handoff);
-            }
-            if state.questions.values().any(|question| {
-                question.run == run.id
-                    && question.step == recorded.step
-                    && question.index == position
-                    && (question.call != call.call
-                        || call.tool != neha_loop::tools::ASK_USER
-                        || call.server.is_some())
-            }) {
-                return Err(ApiError::internal(
-                    "the Question does not name its position's call",
-                ));
-            }
-            if state.vault_requests.values().any(|request| {
-                request.run == run.id
-                    && request.step == recorded.step
-                    && request.index == position
-                    && (request.call != call.call
-                        || call.tool != neha_loop::tools::REQUEST_CREDENTIAL
-                        || call.server.is_some())
-            }) {
-                return Err(ApiError::internal(
-                    "the credential request does not name its position's call",
-                ));
-            }
-            if let Some(skip) = consumed_skips.iter().enumerate().find_map(|(index, used)| {
-                (!used && skipped[index].answers(position, &call.call)).then_some(index)
-            }) {
-                consumed_skips[skip] = true;
-                after_wait = true;
-                continue;
-            }
-            if is_memory_call(call) {
-                if state
-                    .memory_answer(run.id, recorded.step, &call.call)
-                    .is_some()
-                    || call.refused.is_some()
-                {
-                    after_wait = true;
-                    continue;
-                }
-                if after_wait {
-                    from = index;
-                    break;
-                }
-                // A record written before memory answers keeps a stand-in.
-                continue;
-            } else if is_plan_call(call) {
-                if state
-                    .plan_write(run.id, recorded.step, &call.call)
-                    .is_some()
-                    || call.refused.is_some()
-                {
-                    after_wait = true;
-                    continue;
-                }
-                if after_wait {
-                    from = index;
-                    break;
-                }
-                return Err(ApiError::internal("a plan call has no recorded result"));
-            } else if is_vault_call(call) {
-                if state
-                    .vault_answer(run.id, recorded.step, &call.call)
-                    .is_some()
-                    || call.refused.is_some()
-                {
-                    after_wait = true;
-                    continue;
-                }
-                if after_wait {
-                    from = index;
-                    break;
-                }
-                if call.tool != neha_loop::tools::REQUEST_CREDENTIAL {
-                    // A record written before Vault answers keeps a stand-in.
-                    continue;
-                }
-            } else if is_question_call(call) {
-                if state
-                    .question_answer(run.id, recorded.step, &call.call)
-                    .is_some()
-                    || call.refused.is_some()
-                {
-                    after_wait = true;
-                    continue;
-                }
-            } else if let Some(action) = remaining_actions.next() {
-                if !call_matches_action(action, call, mcp) {
-                    return Err(ApiError::internal(
-                        "a step's calls do not match its results",
-                    ));
-                }
-                continue;
-            }
-
-            if let Some(approval) = approval {
-                if approval.decided == Some(true) {
-                    if approval.tool != call.tool
-                        || approval.server != call.server
-                        || approval.arguments != call.arguments
-                    {
-                        return Err(ApiError::internal(
-                            "the approval does not name its position's call",
-                        ));
-                    }
-                    from = index;
-                    approved_action = Some(approval.action);
-                    handoff = approval.handoff;
-                    break;
-                }
-                if approval.expired {
-                    return Err(ApiError::internal(
-                        "an expired approval has no recorded skip",
-                    ));
-                }
-                return Err(ApiError::internal("a pending approval cannot resume a run"));
-            }
-            let question = state.questions.values().find(|question| {
-                question.run == run.id
-                    && question.step == recorded.step
-                    && question.index == position
-            });
-            if let Some(question) = question {
-                if question.call != call.call
-                    || call.tool != neha_loop::tools::ASK_USER
-                    || call.server.is_some()
-                {
-                    return Err(ApiError::internal(
-                        "the Question does not name its position's call",
-                    ));
-                }
-                if !question.pending() {
-                    from = index;
-                    break;
-                }
-                return Err(ApiError::internal("a pending Question cannot resume a run"));
-            }
-            let request = state.vault_requests.values().find(|request| {
-                request.run == run.id && request.step == recorded.step && request.index == position
-            });
-            if let Some(request) = request {
-                if request.call != call.call
-                    || call.tool != neha_loop::tools::REQUEST_CREDENTIAL
-                    || call.server.is_some()
-                {
-                    return Err(ApiError::internal(
-                        "the credential request does not name its position's call",
-                    ));
-                }
-                if !request.pending() && !request.answered {
-                    from = index;
-                    break;
-                }
-                if request.answered {
-                    continue;
-                }
-                return Err(ApiError::internal(
-                    "a pending credential request cannot resume a run",
-                ));
-            }
-            if after_wait {
-                from = index;
-                break;
-            }
-            return Err(ApiError::internal(
-                "a run step has a call with no recorded result",
-            ));
-        }
-        current = Some((recorded, from, approved_action, handoff, skipped));
-        break;
-    }
-    let (reply, from, approved_action, handoff, skipped) =
-        current.ok_or_else(|| ApiError::internal("the run has no unfinished step to resume"))?;
-    let actions: Vec<&crate::state::ActionView> = run
-        .actions
-        .iter()
-        .filter(|action| action.step == reply.step)
-        .collect();
-    append_results(
-        &state,
-        run.id,
-        &mut messages,
-        reply.step,
-        &reply.calls[..from],
-        &actions,
-        &skipped,
-        mcp,
-        pictures,
-    )
-    .map_err(ApiError::internal)?;
-    let resume = Resume {
-        step: reply.step,
-        content: reply.content.clone(),
-        calls: reply
-            .calls
-            .iter()
-            .map(|call| LoopCall {
-                call: call.call.clone(),
-                tool: recorded_model_name(mcp, call),
-                server: call.server,
-                tool_name: call.server.map(|_| call.tool.clone()),
-                arguments: call.arguments.clone(),
-                refused: call.refused.clone(),
-            })
-            .collect(),
-        from,
-        approved_action,
-        usage: reply.usage.unwrap_or_default(),
-        recovered: false,
-        handoff,
-        skipped,
-        observation_recorded: state.observed_after_handoff(run.id),
-        continuation: None,
-    };
-
-    Ok((messages, resume, base_usage))
+    let input = recovery_input(&state, run, mcp);
+    plan_resume(&state, run, input, pictures)
 }
 
 /// Plans how one run this Space start found interrupted continues.
-///
-/// The record is replayed rather than guessed: a completed step becomes the
-/// assistant Message with its calls and one tool result per action; the step in
-/// flight becomes a `Resume` whose finished calls already have their results.
-/// An action that started and never returned is *not* run again: a write can
-/// be verified from its file, and anything else is refused as unresumable.
 pub(crate) fn prepare_recovery(
     state: &Mutex<State>,
     run: &crate::state::RunView,
@@ -1942,346 +1460,8 @@ pub(crate) fn prepare_recovery(
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
     let state = state.lock().map_err(|_| "the state is locked".to_owned())?;
-    // A step is recorded only when it completed, one at a time from one.
-    for (position, step) in run.steps.iter().enumerate() {
-        if step.index != position as u32 + 1 {
-            return Err("its step numbers are not in order".to_owned());
-        }
-    }
-    let next_step = run.steps.last().map_or(1, |step| step.index + 1);
-    if run
-        .actions
-        .iter()
-        .any(|action| action.step == 0 || action.step > next_step)
-    {
-        return Err("its actions name a step the record does not hold".to_owned());
-    }
-    // The calls the step in flight skipped before its wait resume at their
-    // positions, recorded with the wait.
-    let skipped = state.wait_skips.get(&run.id).cloned().unwrap_or_default();
-
-    let mut history = history_messages_for_run(
-        &state,
-        run.chat,
-        run.bot,
-        run.acting,
-        run.started.unwrap_or(run.seq),
-        Some(run.message),
-    );
-    let replies = state.run_replies(run.id);
-    let mut base_usage = neha::usage::Usage::default();
-    for step in run.steps.iter().filter(|step| step.index < next_step) {
-        let reply = replies
-            .iter()
-            .find(|reply| reply.step == step.index)
-            .ok_or_else(|| format!("step {} has no recorded reply", step.index))?;
-        if reply.calls.len() as u32 != step.tool_calls {
-            return Err(format!(
-                "step {} does not hold every call it requested",
-                step.index
-            ));
-        }
-        let actions: Vec<&crate::state::ActionView> = run
-            .actions
-            .iter()
-            .filter(|action| action.step == step.index)
-            .collect();
-        append_replay(
-            &state,
-            run.id,
-            &mut history,
-            step.index,
-            reply,
-            &actions,
-            &step.skipped,
-            mcp,
-            pictures,
-        )?;
-        base_usage += reply.usage.unwrap_or_default();
-    }
-
-    // A recorded final step is the answer: the Space stopped before recording
-    // the run's end, not before the Model called again.
-    if let Some(last) = run.steps.last()
-        && last.tool_calls == 0
-    {
-        let reply = replies
-            .iter()
-            .find(|reply| reply.step == last.index)
-            .ok_or_else(|| format!("step {} has no recorded reply", last.index))?;
-        if reply.calls.is_empty() && !run.actions.iter().any(|action| action.step == last.index) {
-            let content = reply.content.clone().unwrap_or_default();
-            let silent = content.trim().is_empty() && allows_silent(&state, run);
-            return Ok(if content.trim().is_empty() && !silent {
-                RecoveryPlan::Final {
-                    text: "The Model returned an empty reply.".to_owned(),
-                    succeeded: false,
-                    usage: base_usage,
-                    record_step: None,
-                    reply_usage: neha::usage::Usage::default(),
-                }
-            } else {
-                RecoveryPlan::Final {
-                    text: content,
-                    succeeded: true,
-                    usage: base_usage,
-                    record_step: None,
-                    reply_usage: neha::usage::Usage::default(),
-                }
-            });
-        }
-    }
-    let Some(reply) = replies.iter().find(|reply| reply.step == next_step) else {
-        if run.actions.iter().any(|action| action.step == next_step) {
-            return Err(format!(
-                "step {} has actions but no recorded reply",
-                next_step
-            ));
-        }
-        return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
-            next_step,
-            history,
-            resume: None,
-            base_usage,
-            unknown: None,
-        })));
-    };
-
-    if reply.calls.is_empty() {
-        // The Model's final answer was recorded; the Space stopped before the
-        // run's own end.
-        let actions: Vec<&crate::state::ActionView> = run
-            .actions
-            .iter()
-            .filter(|action| action.step == next_step)
-            .collect();
-        if !actions.is_empty() {
-            return Err(format!(
-                "step {} has a final answer but also actions",
-                next_step
-            ));
-        }
-        let usage = base_usage + reply.usage.unwrap_or_default();
-        let content = reply.content.clone().unwrap_or_default();
-        let silent = content.trim().is_empty() && allows_silent(&state, run);
-        return Ok(if content.trim().is_empty() && !silent {
-            RecoveryPlan::Final {
-                text: "The Model returned an empty reply.".to_owned(),
-                succeeded: false,
-                usage,
-                record_step: Some(next_step),
-                reply_usage: reply.usage.unwrap_or_default(),
-            }
-        } else {
-            RecoveryPlan::Final {
-                text: content,
-                succeeded: true,
-                usage,
-                record_step: Some(next_step),
-                reply_usage: reply.usage.unwrap_or_default(),
-            }
-        });
-    }
-
-    let actions: Vec<&crate::state::ActionView> = run
-        .actions
-        .iter()
-        .filter(|action| action.step == next_step)
-        .collect();
-    // The step continues at the first call without evidence that it finished.
-    // A Computer call has its action's result; a record call has its recorded
-    // answer or plan. Calls before that point replay from the record, and the
-    // call at it runs for real, so a write that never happened happens once
-    // and a write that happened is not repeated.
-    let mut action_iter = actions.iter();
-    let mut from = 0;
-    for (index, call) in reply.calls.iter().enumerate() {
-        let position = u32::try_from(index).unwrap_or(u32::MAX);
-        // A call the step recorded as skipped never ran and has no action: it
-        // is a replayed result. The position is the reply's own ordinal, so
-        // two Model-supplied calls that share an identifier stay
-        // distinguishable.
-        if skipped
-            .iter()
-            .any(|skip| skip.answers(position, &call.call))
-        {
-            from = index + 1;
-            continue;
-        }
-        if is_memory_call(call) {
-            if state.memory_answer(run.id, next_step, &call.call).is_none() {
-                from = index;
-                break;
-            }
-            from = index + 1;
-            continue;
-        }
-        // A refused plan call never wrote a plan, and its refusal is the
-        // result the reply keeps; a successful one has the list it wrote.
-        if is_plan_call(call) {
-            if call.refused.is_some() {
-                // A refusal recorded before the tool existed kept the failed
-                // Action it ran as. Consume that action when the record holds
-                // it, so the step's calls still line up with its results.
-                let historical = action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
-                        && action.finished
-                        && action.status == RecordedActionStatus::Failed
-                });
-                if historical {
-                    action_iter.next();
-                }
-                from = index + 1;
-                continue;
-            }
-            if state.plan_write(run.id, next_step, &call.call).is_some() {
-                from = index + 1;
-                continue;
-            }
-            from = index;
-            break;
-        }
-        // A Vault call has its recorded answer when it finished; a request the
-        // User has not saved yet leaves the step at it. A save resumes the run
-        // through the request's own path, so only an answered call is evidence
-        // here.
-        if is_vault_call(call) {
-            if call.refused.is_some() {
-                // A refusal recorded before the Vault tool existed kept the
-                // failed Action it ran as. Consume that action when the record
-                // holds it, so the step's calls still line up with its results.
-                let historical = action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
-                        && action.finished
-                        && action.status == RecordedActionStatus::Failed
-                });
-                if historical {
-                    action_iter.next();
-                }
-                from = index + 1;
-                continue;
-            }
-            if state.vault_answer(run.id, next_step, &call.call).is_some() {
-                from = index + 1;
-                continue;
-            }
-            from = index;
-            break;
-        }
-        let Some(action) = action_iter.next() else {
-            from = index;
-            break;
-        };
-        if !call_matches_action(action, call, mcp) {
-            return Err(format!(
-                "step {next_step}'s actions do not line up with its calls"
-            ));
-        }
-        if call.refused.is_some()
-            && !(action.finished && action.status == RecordedActionStatus::Failed)
-        {
-            // A refused call never runs, but the loop records its refusal as a
-            // failed result so the Model can read it; a replay keeps that
-            // result. A bare started refused action is not a safe replay.
-            return Err(format!(
-                "step {next_step}'s refused call has no recorded failure"
-            ));
-        }
-        from = index + 1;
-    }
-    if action_iter.next().is_some() {
-        return Err(format!(
-            "step {next_step} has actions after a call without a recorded result"
-        ));
-    }
-    if let Some(position) = actions
-        .iter()
-        .position(|action| action.status == RecordedActionStatus::Unknown)
-    {
-        // Actions run in order, so nothing after an unfinished action may have
-        // started. Only a write can be checked from its effect.
-        if position + 1 != actions.len() {
-            return Err(format!(
-                "step {next_step} has actions after one that never returned"
-            ));
-        }
-        if actions[position].finished {
-            // The Computer answered and its result was unknown (for example a
-            // lost channel). That is a terminal answer, not something to
-            // verify from the machine now.
-            return Err(format!(
-                "step {next_step}'s {} action returned an unknown result",
-                actions[position].tool
-            ));
-        }
-        // Only a Computer write is checked from a file. A server's tool is
-        // recorded under the name `write_file` too when the server gives such
-        // a tool; it must never be verified against the Computer's disk.
-        if !a_write_can_be_verified(actions[position]) {
-            return Err(format!(
-                "step {next_step}'s {} action never returned and cannot be verified",
-                actions[position].tool
-            ));
-        }
-        return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
-            next_step,
-            history,
-            resume: None,
-            base_usage,
-            unknown: Some(actions[position].clone()),
-        })));
-    }
-    // The loop inserts the assistant Message itself when it rebuilds a
-    // resumed step; the history ends with the results the calls before `from`
-    // gave back: a Computer result or a recorded memory answer.
-    append_results(
-        &state,
-        run.id,
-        &mut history,
-        next_step,
-        &reply.calls[..from],
-        &actions,
-        &skipped,
-        mcp,
-        pictures,
-    )?;
-    let calls: Vec<LoopCall> = reply
-        .calls
-        .iter()
-        .map(|call| LoopCall {
-            call: call.call.clone(),
-            tool: recorded_model_name(mcp, call),
-            server: call.server,
-            tool_name: call.server.map(|_| call.tool.clone()),
-            arguments: call.arguments.clone(),
-            refused: call.refused.clone(),
-        })
-        .collect();
-    // A run that resumes after a User held its screen does not run the calls
-    // the reply made before the handoff: the screen changed under them. A
-    // reply recorded after the handoff is the Model's post-handoff decision,
-    // and the observation guard decides what it may run.
-    let handoff = state.is_pre_handoff_reply(run.id, next_step);
-    let resume = Resume {
-        step: next_step,
-        content: reply.content.clone(),
-        calls,
-        from,
-        approved_action: None,
-        usage: reply.usage.unwrap_or_default(),
-        recovered: from == reply.calls.len(),
-        handoff,
-        skipped,
-        observation_recorded: state.observed_after_handoff(run.id),
-        continuation: None,
-    };
-    Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
-        next_step,
-        history,
-        resume: Some(resume),
-        base_usage,
-        unknown: None,
-    })))
+    let input = recovery_input(&state, run, mcp);
+    plan_recovery(&state, run, input, pictures)
 }
 
 /// The memory sections of one request's system prompt.
@@ -2714,7 +1894,7 @@ pub(super) fn history_messages(
     history_messages_for_run(state, chat, bot, acting, cutoff, None)
 }
 
-pub(super) fn history_messages_for_run(
+pub(crate) fn history_messages_for_run(
     state: &State,
     chat: Id,
     bot: Id,
@@ -3137,13 +2317,6 @@ impl McpCatalog {
         self.by_name.get(model_name)
     }
 
-    /// Returns the name the Model sees for one server's tool.
-    fn model_name(&self, server: Id, tool: &str) -> Option<&str> {
-        self.by_identity
-            .get(&(server, tool.to_owned()))
-            .map(String::as_str)
-    }
-
     /// The tool specifications this catalog adds, by name.
     pub(super) fn specs(&self) -> Vec<neha_loop::ToolSpec> {
         let mut tools: Vec<&ExposedMcpTool> = self.by_name.values().collect();
@@ -3159,43 +2332,12 @@ impl McpCatalog {
     }
 }
 
-/// The name the Model used for one recorded call.
-///
-/// A server's tool is in the record by its server and its original name; the
-/// Model used the name the Space formed when it offered it, which the record
-/// keeps next to the identity. A tool the server no longer offers keeps that
-/// name, so the conversation still reads the same; an older record that kept
-/// no name gets a syntactic name no run offers, and the run refuses it.
-pub(super) fn recorded_model_name(mcp: &McpCatalog, call: &neha::record::RecordedCall) -> String {
-    if let Some(server) = call.server {
-        if let Some(name) = &call.model_name {
-            return name.clone();
-        }
-        if let Some(name) = mcp.model_name(server, &call.tool) {
-            return name.to_owned();
-        }
-        let digest = crate::blobs::digest(format!("{server}/{}", call.tool).as_bytes());
-        return format!("mcp__unavailable__{}", &digest[..16]);
+impl RecordedToolNames for McpCatalog {
+    fn model_name(&self, server: Id, tool: &str) -> Option<&str> {
+        self.by_identity
+            .get(&(server, tool.to_owned()))
+            .map(String::as_str)
     }
-    call.tool.clone()
-}
-
-/// Whether one recorded action is the result of one recorded call.
-///
-/// A call that ran names the server and the tool's original name; a call that
-/// never ran names the tool the Model used.
-fn call_matches_action(
-    action: &crate::state::ActionView,
-    call: &neha::record::RecordedCall,
-    mcp: &McpCatalog,
-) -> bool {
-    if action.arguments != call.arguments {
-        return false;
-    }
-    if action.server.is_some() {
-        return action.server == call.server && action.tool == call.tool;
-    }
-    action.tool == call.tool || action.tool == recorded_model_name(mcp, call)
 }
 
 /// The extension a File of one image media type takes.

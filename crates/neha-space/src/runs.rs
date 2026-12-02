@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
 mod lifecycle;
+mod recovery;
 
 pub use lifecycle::{
     ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
@@ -35,6 +36,15 @@ pub use lifecycle::{
 pub(crate) use lifecycle::{fail_resume, fail_run, known_usage, run_is_active};
 #[cfg(test)]
 pub(crate) use lifecycle::{pinned_access, resumed_access};
+#[cfg(test)]
+pub(crate) use recovery::{
+    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
+    recorded_model_name,
+};
+pub(crate) use recovery::{
+    RecordedToolNames, RecoveryInput, allows_silent, prepare_recovery as plan_recovery,
+    prepare_resume as plan_resume,
+};
 
 use crate::blobs::Blobs;
 use crate::commands;

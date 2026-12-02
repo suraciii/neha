@@ -81,10 +81,17 @@ mod skill;
 mod vault;
 #[cfg(test)]
 use crate::plugins::PackageView;
+#[cfg(test)]
+pub(crate) use crate::runs::allows_silent;
 pub(crate) use crate::runs::known_usage;
 pub use crate::runs::{
     ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
     start_run,
+};
+#[cfg(test)]
+use crate::runs::{
+    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
+    recorded_model_name,
 };
 #[cfg(test)]
 use crate::runs::{pinned_access, resumed_access};
@@ -177,7 +184,7 @@ pub use runs::{Finished, finish_run, resume_run};
 #[cfg(test)]
 use runs::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, MAX_TOOL_NAME_BYTES, declaration_carries,
-    mcp_declaration_fits, recorded_model_name, screens_offered_in,
+    mcp_declaration_fits, screens_offered_in,
 };
 #[cfg(test)]
 use runs::{McpCallClient, VaultSelection};
@@ -195,8 +202,7 @@ use runs::{Scrubbed, redacted_result};
 use runs::{UnreadableSecret, VaultValueRef, secret_environment};
 #[cfg(test)]
 use runs::{
-    VaultRead, a_write_can_be_verified, allows_silent, append_replay, read_selected_vault_value,
-    read_selected_vault_value_bounded, recorded_pictures,
+    VaultRead, read_selected_vault_value, read_selected_vault_value_bounded, recorded_pictures,
 };
 #[cfg(test)]
 use runs::{carries_credential, content_carries_vault, scrubbed_app_card, serialized_redacted};
@@ -2108,125 +2114,6 @@ pub async fn bot_message(
         queued: Vec::new(),
         events: appended.events,
     })
-}
-
-/// Returns whether a recorded call runs a memory tool.
-///
-/// A memory call is a record operation, not an action: the record keeps the
-/// entry it wrote and none of the started or finished action events. A
-/// server's tool may share a built-in name, and the record keeps its server,
-/// so only a call with no server is the loop's own.
-fn is_memory_call(call: &neha::record::RecordedCall) -> bool {
-    call.server.is_none() && neha_loop::tools::is_memory(&call.tool)
-}
-
-/// Returns whether a recorded call writes the run's plan.
-///
-/// A plan write is a record operation, not an action: the record keeps the
-/// list it wrote and none of the started or finished action events. A
-/// server's tool may share a built-in name, and the record keeps its server,
-/// so only a call with no server is the loop's own.
-fn is_plan_call(call: &neha::record::RecordedCall) -> bool {
-    call.server.is_none() && neha_loop::tools::is_plan(&call.tool)
-}
-
-/// Returns whether a recorded call runs a Vault tool.
-///
-/// A Vault call is a record operation by the Space, not an action: the record
-/// keeps its answer and none of the started or finished action events. A
-/// server's tool may share a built-in name, and the record keeps its server,
-/// so only a call with no server is the loop's own.
-fn is_vault_call(call: &neha::record::RecordedCall) -> bool {
-    call.server.is_none() && neha_loop::tools::is_vault(&call.tool)
-}
-
-/// Returns whether a recorded call asks the User a Question.
-fn is_question_call(call: &neha::record::RecordedCall) -> bool {
-    call.server.is_none() && neha_loop::tools::is_question(&call.tool)
-}
-
-/// Returns the answer the Model reads for one replayed plan call.
-///
-/// A successful plan call's answer is derived from the list the record keeps.
-/// A refused call recorded no plan, and the record's reply keeps the refusal
-/// the Model read.
-fn replayed_plan_answer(
-    state: &State,
-    run: Id,
-    step: u32,
-    call: &neha::record::RecordedCall,
-) -> Result<String, String> {
-    if let Some(entries) = state.plan_write(run, step, &call.call) {
-        return Ok(neha_loop::tools::plan_output(entries));
-    }
-
-    call.refused
-        .clone()
-        .ok_or_else(|| format!("step {step} lost the plan of a call"))
-}
-
-/// The text the Model reads for a memory call whose answer a record written
-/// before `neha.memory.answered` does not keep.
-///
-/// The record now keeps every memory tool answer; this stand-in only covers an
-/// old record, so a replay stays possible without inventing a result.
-const REPLAYED_MEMORY_RESULT: &str = "the memory tool ran; its result is not kept in the record";
-
-/// Returns the answer the Model reads for one replayed memory call.
-///
-/// The record keeps the exact answer; a record written before the answer event
-/// existed falls back to the refusal it kept in the reply, and only then to
-/// [`REPLAYED_MEMORY_RESULT`].
-fn replayed_memory_answer(
-    state: &State,
-    run: Id,
-    step: u32,
-    call: &neha::record::RecordedCall,
-) -> String {
-    state
-        .memory_answer(run, step, &call.call)
-        .map(str::to_owned)
-        .or_else(|| call.refused.clone())
-        .unwrap_or_else(|| REPLAYED_MEMORY_RESULT.to_owned())
-}
-
-/// The text the Model reads for a Vault call whose answer the record does not
-/// keep.
-///
-/// The record now keeps every Vault tool answer; this stand-in only covers a
-/// record written before `neha.vault.answered` existed, so a replay stays
-/// possible without inventing a result.
-const REPLAYED_VAULT_RESULT: &str = "the Vault tool ran; its result is not kept in the record";
-
-/// Returns the answer the Model reads for one replayed Vault call.
-///
-/// The record keeps the exact answer; a record written before the answer event
-/// existed falls back to the refusal it kept in the reply, and only then to
-/// [`REPLAYED_VAULT_RESULT`].
-fn replayed_vault_answer(
-    state: &State,
-    run: Id,
-    step: u32,
-    call: &neha::record::RecordedCall,
-) -> String {
-    state
-        .vault_answer(run, step, &call.call)
-        .map(str::to_owned)
-        .or_else(|| call.refused.clone())
-        .unwrap_or_else(|| REPLAYED_VAULT_RESULT.to_owned())
-}
-
-/// Returns the answer the Model reads for one replayed Question call.
-fn replayed_question_answer(
-    state: &State,
-    run: Id,
-    step: u32,
-    call: &neha::record::RecordedCall,
-) -> String {
-    state
-        .question_answer(run, step, &call.call)
-        .or_else(|| call.refused.clone())
-        .unwrap_or_else(|| "the Question has no recorded answer".to_owned())
 }
 
 #[cfg(any(test, feature = "test-support"))]
