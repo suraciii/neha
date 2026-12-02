@@ -40,7 +40,10 @@ use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
+use crate::conversation::access::require_group_bot_access;
+use crate::conversation::drafts::MessageDraft;
 use crate::diagnostics::scrub_error;
+use crate::dispatch::send::message_send;
 use crate::home::Home;
 use crate::identity::{Account, Identity};
 #[cfg(test)]
@@ -94,7 +97,7 @@ pub use chats::file_upload;
 use chats::{
     chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list, group_create,
     group_delete, group_leave, group_list, group_member_add, group_member_remove, group_show,
-    message_send, record_file, require_group_bot_access,
+    record_file,
 };
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
@@ -157,6 +160,7 @@ use runs::finish_completion;
 #[cfg(test)]
 use runs::may_stop_run;
 use runs::offered_tools;
+pub(crate) use runs::stop_end_events;
 #[cfg(test)]
 use runs::{Compactor, PromptParts};
 pub use runs::{
@@ -201,7 +205,7 @@ use runs::{load_resume_continuation, verify_recovered_action};
 use runs::{prepare_resume, resumed_access};
 #[cfg(test)]
 use runs::{record_recovered_action, run_access, unrecoverable_action_reply};
-use runs::{run_show, run_stop, stop_end_events};
+use runs::{run_show, run_stop};
 use search::search;
 use skill::{bot_skill, skill_add, skill_remove, skills_list};
 #[cfg(test)]
@@ -212,7 +216,7 @@ use vault::{
 };
 
 const RESULT_RUNNING: &str = "running";
-const RESULT_QUEUED: &str = "queued";
+pub(crate) const RESULT_QUEUED: &str = "queued";
 const RUN_POLL: Duration = Duration::from_millis(100);
 /// The answer one MCP call gives when its content hides the credential.
 ///
@@ -345,6 +349,17 @@ pub struct CommandContext<'a> {
     pub oauth: &'a crate::oauth::OAuthClient,
     /// The origin the browser client uses to reach this Space.
     pub browser_origin: String,
+}
+
+impl From<crate::conversation::Error> for ApiError {
+    fn from(error: crate::conversation::Error) -> Self {
+        match error {
+            crate::conversation::Error::NotFound(message) => ApiError::not_found(message),
+            crate::conversation::Error::InvalidArgument(message) => {
+                ApiError::invalid_argument(message)
+            }
+        }
+    }
 }
 
 /// Per-Group locks held across a membership decision and its record append.
@@ -1998,17 +2013,18 @@ pub async fn bot_page_save(
             csp: None,
             question: None,
         };
-        drafts.push(EventDraft::new(
-            EventKind::MessageAdded,
-            Author::Bot(token.bot),
-            json!({
-                "message": message,
-                "chat": token.chat,
-                "text": "",
-                "run": token.run,
-                "card": serde_json::to_value(card).map_err(json_error)?,
-            }),
-        ));
+        drafts.push(
+            MessageDraft::bot_card(
+                token.bot,
+                token.acting,
+                token.chat,
+                message,
+                String::new(),
+                Some(token.run),
+                card,
+            )
+            .into_draft(),
+        );
     }
     let drafts: Vec<EventDraft> = drafts
         .into_iter()
@@ -2099,21 +2115,22 @@ pub async fn bot_message(
             .ok_or_else(|| ApiError::not_found("no such File"))?;
     }
     let message = Id::new();
-    let data = json!({
-        "message": message,
-        "chat": chat,
-        "text": text,
-        "file": file,
-        "run": token.run,
-    });
     let appended = append(
         store,
         state,
         Id::new(),
         format!("bot.message:{message}"),
         vec![
-            EventDraft::new(EventKind::MessageAdded, Author::Bot(token.bot), data)
-                .acting(token.acting),
+            MessageDraft::bot_message(
+                token.bot,
+                token.acting,
+                chat,
+                message,
+                text,
+                Some(file),
+                Some(token.run),
+            )
+            .into_draft(),
         ],
         None,
         None,
@@ -2264,22 +2281,21 @@ pub async fn bot_handoff_message(
         };
         (message, target_run, handoff, position)
     };
-    let mut added = json!({
-        "message": message,
-        "chat": chat,
-        "text": text,
-        "run": token.run,
-        "runs": [target_run],
-        "mentions": [to],
-        "all_bots": false,
-        "handoff": handoff,
-    });
+    let mut message_draft = MessageDraft::handoff(
+        token.bot,
+        token.acting,
+        chat,
+        message,
+        text,
+        token.run,
+        handoff.clone(),
+    )
+    .target(target_run, to);
     if let Some(file) = file {
-        added["file"] = json!(file);
+        message_draft = message_draft.file(file);
     }
     let drafts = vec![
-        EventDraft::new(EventKind::MessageAdded, Author::Bot(token.bot), added)
-            .acting(token.acting),
+        message_draft.into_draft(),
         EventDraft::new(
             EventKind::RunQueued,
             Author::Bot(to),
@@ -2544,7 +2560,7 @@ fn selected_default_thinking(
     Some(closest_thinking(model, wanted).unwrap_or(wanted))
 }
 
-fn message_bot(
+pub(crate) fn message_bot(
     state: &Mutex<State>,
     chat: Id,
     owner: Id,
@@ -2677,7 +2693,7 @@ async fn append_with_vault(
 }
 
 /// Appends a command's events and settles other commands' results with them.
-async fn append_confirming(
+pub(crate) async fn append_confirming(
     store: &Store,
     state: &Mutex<State>,
     command: Id,
@@ -2733,7 +2749,7 @@ fn read(
     })
 }
 
-async fn existing(
+pub(crate) async fn existing(
     store: &Store,
     command_id: Id,
     fingerprint: &str,
@@ -2750,7 +2766,7 @@ async fn existing(
     Ok(Some(record))
 }
 
-async fn existing_outcome(
+pub(crate) async fn existing_outcome(
     store: &Store,
     command_id: Id,
     record: CommandRecord,
@@ -2800,7 +2816,7 @@ async fn replay_owned(
     Ok(Some(existing_outcome(store, command_id, record).await?))
 }
 
-async fn recorded_outcome(store: &Store, command_id: Id) -> Result<Outcome, ApiError> {
+pub(crate) async fn recorded_outcome(store: &Store, command_id: Id) -> Result<Outcome, ApiError> {
     let record = store
         .command(command_id)
         .await
@@ -2868,11 +2884,11 @@ fn fingerprint(command: &CommandCall) -> Result<String, ApiError> {
     Ok(format!("v1:{}", BASE64_URL_SAFE_NO_PAD.encode(digest)))
 }
 
-fn json_error(error: serde_json::Error) -> ApiError {
+pub(crate) fn json_error(error: serde_json::Error) -> ApiError {
     ApiError::internal(error.to_string())
 }
 
-fn store_error(error: crate::store::StoreError) -> ApiError {
+pub(crate) fn store_error(error: crate::store::StoreError) -> ApiError {
     match error {
         crate::store::StoreError::IdempotencyConflict(id) => ApiError::idempotency_conflict(
             format!("command {id} was reused with different parameters"),
@@ -19493,7 +19509,7 @@ mod tests {
 }
 
 #[cfg(feature = "test-support")]
-mod question_pause {
+pub(crate) mod question_pause {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -19531,7 +19547,7 @@ mod question_pause {
 /// Bot's gate and before its one transaction, so the Run's own writer can be
 /// interleaved deterministically.
 #[cfg(feature = "test-support")]
-mod redirect_pause {
+pub(crate) mod redirect_pause {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 

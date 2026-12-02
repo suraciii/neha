@@ -4,6 +4,7 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, QuestionDecision};
 use serde_json::json;
 
+use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::RunStatus;
@@ -150,17 +151,15 @@ pub(super) async fn question_decide(
     if let QuestionDecision::Answered { text, .. } = &decision {
         drafts.insert(
             0,
-            EventDraft::new(
-                EventKind::MessageAdded,
-                Author::User(account.id),
-                json!({
-                    "message": answer,
-                    "chat": run.chat,
-                    "text": text,
-                    "run": run.id,
-                    "reply_to": view.message,
-                }),
-            ),
+            MessageDraft::user_answer(
+                account.id,
+                run.chat,
+                answer,
+                text.to_owned(),
+                run.id,
+                view.message,
+            )
+            .into_draft(),
         );
     }
     let result = json!({
