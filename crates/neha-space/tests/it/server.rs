@@ -1722,6 +1722,7 @@ async fn try_command(
     id: Id,
     command: CommandCall,
 ) -> Result<(Option<Seq>, Value), (ErrorCode, String)> {
+    let is_send = matches!(command, CommandCall::MessageSend(_));
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Command { id, command })
@@ -1735,7 +1736,9 @@ async fn try_command(
         match next_frame(socket).await {
             ServerFrame::Accepted { .. } => {}
             ServerFrame::Committed { seq, .. } => committed = Some(seq),
-            ServerFrame::Confirmed { result, .. } => return Ok((committed, result)),
+            ServerFrame::Confirmed { result, .. } => {
+                return Ok((committed, if is_send { send_view(&result) } else { result }));
+            }
             ServerFrame::Error { code, message, .. } => return Err((code, message)),
             ServerFrame::Heartbeat { .. }
             | ServerFrame::Event { .. }
@@ -1757,11 +1760,39 @@ async fn command(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
 /// consumed while waiting for `Confirmed`. This variant returns them instead,
 /// so a test can assert on the events whichever side of the answer they were
 /// delivered.
+/// Sends a command and returns the raw wire result, before the test helpers
+/// project it into the pre-receipt shape.
+async fn command_wire(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command { id, command })
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    loop {
+        match next_frame(socket).await {
+            ServerFrame::Accepted { .. }
+            | ServerFrame::Committed { .. }
+            | ServerFrame::Heartbeat { .. }
+            | ServerFrame::Event { .. }
+            | ServerFrame::Snapshot { .. } => {}
+            ServerFrame::Confirmed { result, .. } => return result,
+            ServerFrame::Error { code, message, .. } => {
+                panic!("command failed: {code:?}: {message}")
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+}
+
 async fn command_with_events(
     socket: &mut Socket,
     id: Id,
     command: CommandCall,
 ) -> (Value, Vec<neha::record::Event>) {
+    let is_send = matches!(command, CommandCall::MessageSend(_));
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Command { id, command })
@@ -1775,7 +1806,9 @@ async fn command_with_events(
         match next_frame(socket).await {
             ServerFrame::Accepted { .. } => {}
             ServerFrame::Committed { .. } => {}
-            ServerFrame::Confirmed { result, .. } => return (result, events),
+            ServerFrame::Confirmed { result, .. } => {
+                return (if is_send { send_view(&result) } else { result }, events);
+            }
             ServerFrame::Error { code, message, .. } => {
                 panic!("command failed: {code:?}: {message}")
             }
@@ -4049,6 +4082,104 @@ async fn a_recorded_bot_create_answers_only_its_creator() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_chat_send_returns_the_target_receipt() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (base, provider_task) = fake_provider().await;
+    command(&mut socket, Id::new(), provider_base(base)).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let receipt = command_wire(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "hello".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+        }),
+    )
+    .await;
+
+    // The receipt names the Message, its sender, and the Run; it has exactly
+    // those keys and deserializes into the wire type.
+    let mut keys = receipt
+        .as_object()
+        .expect("a receipt object")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(keys, ["message", "sender", "targets"], "{receipt}");
+    let parsed: neha::surface::MessageSendResult =
+        serde_json::from_value(receipt.clone()).expect("a valid Message result");
+    let neha::surface::DispatchTarget::Queued {
+        bot: target_bot,
+        run,
+        position,
+        cwd,
+    } = parsed.targets.first().expect("one target")
+    else {
+        panic!("a queued target: {receipt}");
+    };
+    assert_eq!(*target_bot, bot);
+    assert_eq!(*position, 1);
+    assert!(cwd.is_none());
+    assert_eq!(wait_run(&mut socket, *run).await["status"], "succeeded");
+
+    // A Group Message that addresses no Bot still has a receipt.
+    let group = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Empty".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(group["group"].clone()).unwrap();
+    let receipt = command_wire(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "hello".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+        }),
+    )
+    .await;
+    let parsed: neha::surface::MessageSendResult =
+        serde_json::from_value(receipt.clone()).expect("a valid Message result");
+    assert!(parsed.targets.is_empty(), "{receipt}");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_send_replay_changes_nothing() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
@@ -4198,7 +4329,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
             other => panic!("unexpected frame {other:?}"),
         }
     };
-    assert_eq!(result["status"], "queued");
+    assert_eq!(result["targets"][0]["kind"], "queued");
     gates[0].open();
     assert_eq!(
         wait_status(&mut first_socket, run, "succeeded").await["status"],
@@ -5022,6 +5153,48 @@ async fn submit(socket: &mut Socket, chat: Id, text: &str, file: Option<Id>) -> 
     .await
 }
 
+/// The pre-receipt view of a Message result, for tests that predate it.
+///
+/// The wire result is the `targets` receipt; these tests read the old single
+/// Run and Group fields, so keep both projections in one place until they are
+/// rewritten.
+fn send_view(result: &Value) -> Value {
+    let Some(targets) = result["targets"].as_array() else {
+        return result.clone();
+    };
+    let first = targets.first();
+    let runs = targets
+        .iter()
+        .map(|target| {
+            json!({
+                "bot": target["bot"],
+                "run": target["run"],
+                "position": target["position"].as_u64().unwrap_or(1),
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut view = json!({
+        "message": result["message"],
+        "sender": result["sender"],
+        "status": first.and_then(|target| target["kind"].as_str()).unwrap_or("sent"),
+        "runs": runs,
+        "settled": true,
+    });
+    if let Some(first) = first {
+        view["run"] = first["run"].clone();
+        if let Some(position) = first["position"].as_u64() {
+            view["position"] = json!(position);
+        }
+        if let Some(cwd) = first["cwd"].as_str() {
+            view["cwd"] = json!(cwd);
+        }
+        if matches!(first["kind"].as_str(), Some("answered" | "expired")) {
+            view["question"] = first["question"].clone();
+        }
+    }
+    view
+}
+
 /// Sends a Message that names the directory the run works in.
 async fn submit_in(socket: &mut Socket, chat: Id, text: &str, cwd: &str) -> Value {
     command(
@@ -5043,7 +5216,10 @@ async fn submit_in(socket: &mut Socket, chat: Id, text: &str, cwd: &str) -> Valu
 }
 
 fn run_of(result: &Value) -> Id {
-    serde_json::from_value(result["run"].clone()).expect("a run identifier")
+    if let Some(run) = result["run"].as_str() {
+        return run.parse().expect("a run identifier");
+    }
+    serde_json::from_value(result["targets"][0]["run"].clone()).expect("a run identifier")
 }
 
 /// Waits until a run is in a status and returns its view.
@@ -11361,8 +11537,8 @@ async fn a_replayed_command_does_not_hold_the_queue() {
     // The replay answered from the settled enqueue snapshot and did not hold
     // the Bot's queue through the redirect.
     let replayed = replay.await.unwrap();
-    assert_eq!(replayed["status"], "queued");
-    assert_eq!(replayed["run"], first["run"]);
+    assert_eq!(replayed["targets"][0]["kind"], "queued");
+    assert_eq!(replayed["targets"][0]["run"], first["run"]);
     assert_eq!(
         wait_status(&mut admin, first_run, "cancelled").await["status"],
         "cancelled"
@@ -41392,7 +41568,7 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
         .unwrap()
         .expect("the redirected run's start command");
     assert_eq!(
-        settled.result.expect("the start command settles")["status"],
+        settled.result.expect("the start command settles")["targets"][0]["kind"],
         "queued"
     );
 
@@ -41555,7 +41731,7 @@ async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
             .unwrap()
             .expect("the redirected run's start command");
         assert_eq!(
-            settled.result.expect("the start command settles")["status"],
+            settled.result.expect("the start command settles")["targets"][0]["kind"],
             "queued"
         );
 

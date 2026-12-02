@@ -462,8 +462,8 @@ async fn a_worker_is_created_and_started_on_demand() {
         }),
     )
     .await;
-    assert_eq!(sent["status"], "queued");
-    let run: Id = serde_json::from_value(sent["run"].clone()).unwrap();
+    assert_eq!(sent["targets"][0]["kind"], "queued");
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
     tokio::time::sleep(Duration::from_millis(250)).await;
     let shown = command(&mut socket, CommandCall::RunShow { run }).await;
     assert_eq!(shown["status"], "queued");

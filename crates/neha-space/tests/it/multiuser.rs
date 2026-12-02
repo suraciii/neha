@@ -126,6 +126,7 @@ async fn try_command_with_id(
     id: Id,
     command: CommandCall,
 ) -> Result<Value, (ErrorCode, String)> {
+    let is_send = matches!(command, CommandCall::MessageSend(_));
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Command { id, command })
@@ -137,7 +138,13 @@ async fn try_command_with_id(
     loop {
         match next_frame(socket).await {
             ServerFrame::Accepted { .. } | ServerFrame::Committed { .. } => {}
-            ServerFrame::Confirmed { result, .. } => return Ok(result),
+            ServerFrame::Confirmed { result, .. } => {
+                return Ok(if is_send {
+                    group_send_view(&result)
+                } else {
+                    result
+                });
+            }
             ServerFrame::Error { code, message, .. } => return Err((code, message)),
             ServerFrame::Heartbeat { .. }
             | ServerFrame::Event { .. }
@@ -149,6 +156,45 @@ async fn try_command_with_id(
 
 async fn command(socket: &mut Socket, command: CommandCall) -> Value {
     try_command(socket, command).await.unwrap()
+}
+
+/// The pre-receipt view of a Group Message result, for tests that predate it.
+fn group_send_view(result: &Value) -> Value {
+    let runs = result["targets"]
+        .as_array()
+        .map(|targets| {
+            targets
+                .iter()
+                .map(|target| {
+                    json!({
+                        "bot": target["bot"],
+                        "run": target["run"],
+                        "position": target["position"].as_u64().unwrap_or(1),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let first = result["targets"]
+        .as_array()
+        .and_then(|targets| targets.first());
+    let mut view = json!({
+        "message": result["message"],
+        "sender": result["sender"],
+        "status": first.and_then(|target| target["kind"].as_str()).unwrap_or("sent"),
+        "runs": runs,
+        "settled": true,
+    });
+    if let Some(first) = first {
+        view["run"] = first["run"].clone();
+        if let Some(position) = first["position"].as_u64() {
+            view["position"] = json!(position);
+        }
+        if matches!(first["kind"].as_str(), Some("answered" | "expired")) {
+            view["question"] = first["question"].clone();
+        }
+    }
+    view
 }
 
 /// Joins the first User of a fresh Space and returns the Owner's socket.
@@ -3257,7 +3303,10 @@ async fn a_group_send_snapshot_survives_interruption_and_restart() {
         .await
         .unwrap()
         .expect("the send command is recorded");
-    assert_eq!(recorded.result, Some(first));
+    let held = recorded.result.expect("the send result is stored");
+    assert_eq!(held["message"], first["message"]);
+    assert_eq!(held["sender"], first["sender"]);
+    assert_eq!(held["targets"][0]["run"], first["run"]);
     restarted.shutdown().await;
     fixture.provider.task.abort();
 }
@@ -3831,6 +3880,113 @@ async fn a_handoff_after_the_provider_is_removed_is_recorded_and_the_run_fails()
         "the Bot explains the failed handoff: {reply}"
     );
 
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Good", "Bad"],
+        vec![GroupReply::Text("Good done".to_owned())],
+    )
+    .await;
+    let good = fixture.bots[0];
+    let bad = fixture.bots[1];
+
+    // Good names the fixture's Model explicitly; removing Bad's Provider then
+    // clears only the default, not Good's choice. Bad points at its own
+    // Provider, which goes before the send.
+    let good_model = {
+        let state = fixture.running.test_fields().state.lock().unwrap();
+        let provider = *state
+            .providers
+            .keys()
+            .next()
+            .expect("the fixture's Provider");
+        state
+            .models
+            .values()
+            .find(|model| model.provider == provider)
+            .expect("the fixture's Model")
+            .id
+    };
+    command(
+        &mut fixture.owner,
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            bot: good,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: Some(good_model),
+            thinking: None,
+            response_mode: None,
+        }),
+    )
+    .await;
+    let (base, provider) = group_provider(vec![GroupReply::Text("unused".to_owned())]).await;
+    let added = command(&mut fixture.owner, group_provider_add(base)).await;
+    let bad_provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+    let bad_model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            bot: bad,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: Some(bad_model),
+            thinking: None,
+            response_mode: None,
+        }),
+    )
+    .await;
+    command(
+        &mut fixture.owner,
+        CommandCall::ProviderRemove {
+            provider: bad_provider,
+        },
+    )
+    .await;
+
+    let mut message = group_message(fixture.group, "@all do the work");
+    message.all_bots = true;
+    let sent = group_send(&mut fixture.owner, message).await;
+    let runs = sent["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "{sent}");
+    let run_of_bot = |bot: Id| {
+        runs.iter()
+            .find(|run| run["bot"] == json!(bot))
+            .and_then(|run| serde_json::from_value(run["run"].clone()).ok())
+            .expect("the addressed Bot got a Run")
+    };
+    group_run(&mut fixture.owner, run_of_bot(good), "succeeded").await;
+    let failed = group_run(&mut fixture.owner, run_of_bot(bad), "failed").await;
+    assert_eq!(failed["status"], "failed");
+    let history = group_history(&mut fixture).await;
+    let texts = history
+        .iter()
+        .filter_map(|message| message["text"].as_str())
+        .collect::<Vec<_>>();
+    assert!(texts.contains(&"Good done"), "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("I could not start my run")),
+        "{texts:?}"
+    );
+
+    provider.task.abort();
     outsider.close(None).await.unwrap();
     fixture.close().await;
 }

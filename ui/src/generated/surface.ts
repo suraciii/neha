@@ -736,6 +736,59 @@ computer: string,
 sharing: ComputerSharing, };
 
 /**
+ * One Run a Message queued or resumed.
+ */
+export type DispatchTarget = { "kind": "queued", 
+/**
+ * The Bot that works the Run.
+ */
+bot: string, 
+/**
+ * The Run.
+ */
+run: string, 
+/**
+ * The Run's place in the Bot's queue.
+ */
+position: number, 
+/**
+ * The normalized working directory, when the Run named one.
+ */
+cwd?: string | null, } | { "kind": "steered", 
+/**
+ * The Bot that works the Run.
+ */
+bot: string, 
+/**
+ * The steered Run.
+ */
+run: string, } | { "kind": "answered", 
+/**
+ * The Bot that asked.
+ */
+bot: string, 
+/**
+ * The resumed Run.
+ */
+run: string, 
+/**
+ * The answered Question.
+ */
+question: string, } | { "kind": "expired", 
+/**
+ * The Bot that asked.
+ */
+bot: string, 
+/**
+ * The resumed Run.
+ */
+run: string, 
+/**
+ * The expired Question.
+ */
+question: string, };
+
+/**
  * One File as a client reads it.
  */
 export type FileSummary = { 
@@ -932,7 +985,7 @@ all_bots?: boolean,
 reply_to?: string | null, };
 
 /**
- * The immutable result of a protocol v5 or later Group send.
+ * The immutable result of a Message send.
  */
 export type MessageSendResult = { 
 /**
@@ -944,22 +997,9 @@ message: string,
  */
 sender: string, 
 /**
- * Whether the Message started work.
+ * Every Run the Message queued or resumed.
  */
-status: MessageSendStatus, 
-/**
- * Every Run the Message queued.
- */
-runs: Array<QueuedRun>, 
-/**
- * A protocol v5 send result is complete when it is confirmed.
- */
-settled: boolean, };
-
-/**
- * Whether a send started work.
- */
-export type MessageSendStatus = "queued" | "sent";
+targets: Array<DispatchTarget>, };
 
 /**
  * A Model as the Admin declares it.
@@ -1357,27 +1397,6 @@ provider: string,
 api_key: string, };
 
 /**
- * One Run a send queued.
- */
-export type QueuedRun = { 
-/**
- * The Bot that works the Run.
- */
-bot: string, 
-/**
- * The Run.
- */
-run: string, 
-/**
- * The Run's place in the Bot's queue.
- */
-position: number, 
-/**
- * The normalized working directory, when the Run named one.
- */
-cwd?: string | null, };
-
-/**
  * The parameters of `search`.
  *
  * A search reads only what the caller can read: the caller's own Chats, the
@@ -1692,4 +1711,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;

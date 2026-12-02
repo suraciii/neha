@@ -1278,8 +1278,23 @@ async fn an_unaddressed_group_message_answers_the_only_pending_question() {
     let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
     let requested = next_event(&mut fixture.events, EventKind::QuestionRequested, Some(run)).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
-    let answered = send_group(&mut fixture.local.socket, group, "Continue", Vec::new()).await;
-    assert_eq!(answered["status"], "sent");
+    let answered = command_wire(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "Continue".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+        }),
+    )
+    .await;
+    assert_eq!(answered["targets"][0]["kind"], "answered");
+    assert_eq!(answered["targets"][0]["question"], json!(question));
     next_event(&mut fixture.events, EventKind::QuestionDecided, Some(run)).await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     {

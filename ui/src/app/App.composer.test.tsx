@@ -168,6 +168,29 @@ describe("App live composer", () => {
     expect(element(view, ".composer__queue").textContent).toBe("Waiting in the queue");
   });
 
+  it("drops a receipt for a Run that already finished", async () => {
+    const view = await openChat();
+    space.holdSendAck();
+    type(view, "late acknowledgement");
+    submit(view);
+    await waitFor(() => expect(space.sends).toBe(1));
+    record("neha.run.finished", {
+      run: `r${space.sends}`,
+      status: "succeeded",
+      reply: null,
+      usage: null,
+      error: null,
+    });
+    await drain();
+    space.releaseSendAck();
+    await waitFor(() => expect(space.sendsDone).toBe(1));
+    await drain();
+    // The Run ended before its receipt landed, so the receipt must not put it
+    // back in the queue or the active projection.
+    expect(view.container.querySelector(".composer__queue")).toBeNull();
+    expect(view.container.querySelector(".roster__state--working")).toBeNull();
+  });
+
   it("shows no Stop for a Run that only waits in the queue, and names the queue", async () => {
     space.messages.push(request("m1", "r9"));
     space.runs.r9 = { status: "queued", position: 3 };

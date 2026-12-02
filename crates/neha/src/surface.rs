@@ -18,7 +18,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 10;
+pub const PROTOCOL_VERSION: u16 = 11;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -1548,34 +1548,75 @@ pub struct GroupCreate {
     pub bots: Vec<Id>,
 }
 
-/// One Run a send queued.
+/// One Run a Message queued or resumed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-#[serde(deny_unknown_fields)]
-pub struct QueuedRun {
-    /// The Bot that works the Run.
-    pub bot: Id,
-    /// The Run.
-    pub run: Id,
-    /// The Run's place in the Bot's queue.
-    pub position: u32,
-    /// The normalized working directory, when the Run named one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DispatchTarget {
+    /// A new Run queued behind the Bot's active Run.
+    Queued {
+        /// The Bot that works the Run.
+        bot: Id,
+        /// The Run.
+        run: Id,
+        /// The Run's place in the Bot's queue.
+        position: u32,
+        /// The normalized working directory, when the Run named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+    },
+    /// A Message steered a Run that was already active.
+    Steered {
+        /// The Bot that works the Run.
+        bot: Id,
+        /// The steered Run.
+        run: Id,
+    },
+    /// A Message answered the Bot's open Question and resumed its Run.
+    Answered {
+        /// The Bot that asked.
+        bot: Id,
+        /// The resumed Run.
+        run: Id,
+        /// The answered Question.
+        question: Id,
+    },
+    /// A Message arrived after the Bot's Question expired and resumed its Run.
+    Expired {
+        /// The Bot that asked.
+        bot: Id,
+        /// The resumed Run.
+        run: Id,
+        /// The expired Question.
+        question: Id,
+    },
 }
 
-/// Whether a send started work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum MessageSendStatus {
-    /// The Message started at least one Run.
-    Queued,
-    /// The Message started no Run.
-    Sent,
+impl DispatchTarget {
+    /// The Bot that works the target Run.
+    #[must_use]
+    pub fn bot(&self) -> Id {
+        match self {
+            Self::Queued { bot, .. }
+            | Self::Steered { bot, .. }
+            | Self::Answered { bot, .. }
+            | Self::Expired { bot, .. } => *bot,
+        }
+    }
+
+    /// The target Run.
+    #[must_use]
+    pub fn run(&self) -> Id {
+        match self {
+            Self::Queued { run, .. }
+            | Self::Steered { run, .. }
+            | Self::Answered { run, .. }
+            | Self::Expired { run, .. } => *run,
+        }
+    }
 }
 
-/// The immutable result of a protocol v5 or later Group send.
+/// The immutable result of a Message send.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 #[serde(deny_unknown_fields)]
@@ -1584,12 +1625,8 @@ pub struct MessageSendResult {
     pub message: Id,
     /// The Account that sent the Message.
     pub sender: Id,
-    /// Whether the Message started work.
-    pub status: MessageSendStatus,
-    /// Every Run the Message queued.
-    pub runs: Vec<QueuedRun>,
-    /// A protocol v5 send result is complete when it is confirmed.
-    pub settled: bool,
+    /// Every Run the Message queued or resumed.
+    pub targets: Vec<DispatchTarget>,
 }
 
 /// The parameters of `search`.

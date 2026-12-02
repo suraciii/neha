@@ -20,13 +20,12 @@ use std::sync::Mutex;
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, GroupMemberRef};
-use neha::surface::{MessageSend, MessageSendResult, MessageSendStatus, QueuedRun};
+use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    CommandContext, GroupLocks, Outcome, RESULT_QUEUED, append, append_confirming,
-    ensure_bot_token_live, existing, existing_outcome, json_error, message_bot, recorded_outcome,
-    stop_end_events,
+    CommandContext, GroupLocks, Outcome, append, append_confirming, ensure_bot_token_live,
+    existing, existing_outcome, json_error, message_bot, recorded_outcome, stop_end_events,
 };
 use crate::conversation::access::{
     require_group_bot_access, require_group_file, require_readable_conversation, require_reply,
@@ -342,12 +341,12 @@ pub(crate) async fn message_send(
 
     let message_at = drafts.len();
     let message = Id::new();
-    let mut runs = Vec::new();
+    let mut queued_targets = Vec::new();
     let mut run_ids = Vec::new();
     for bot in &queue_bots {
         let run = Id::new();
         run_ids.push(run);
-        runs.push(QueuedRun {
+        queued_targets.push(DispatchTarget::Queued {
             bot: *bot,
             run,
             position: positions[bot],
@@ -422,51 +421,30 @@ pub(crate) async fn message_send(
             .acting(account.id),
         );
     }
-    let result = if is_group {
-        serde_json::to_value(MessageSendResult {
-            message,
-            sender: account.id,
-            status: if runs.is_empty() {
-                MessageSendStatus::Sent
-            } else {
-                MessageSendStatus::Queued
-            },
-            runs,
-            settled: true,
-        })
-        .map_err(json_error)?
-    } else {
-        if let Some(run) = runs.first() {
-            let mut result = json!({
-                "run": run.run,
-                "status": RESULT_QUEUED,
-                "position": run.position,
-                "settled": true,
-            });
-            if let Some(cwd) = &run.cwd {
-                result["cwd"] = json!(cwd);
-            }
-            result
-        } else {
-            if let Some((question, run, _)) = question_answers.first() {
-                json!({
-                    "message": message,
-                    "run": run.id,
-                    "question": question.question,
-                    "status": "answered",
-                })
-            } else if let Some(due) = question_expiries.first() {
-                json!({
-                    "message": message,
-                    "run": due.run(),
-                    "question": due.id(),
-                    "status": "expired",
-                })
-            } else {
-                return Err(ApiError::internal("a Chat send has no run"));
-            }
-        }
-    };
+    let mut targets = queued_targets;
+    targets.extend(
+        question_answers
+            .iter()
+            .map(|(question, run, _)| DispatchTarget::Answered {
+                bot: run.bot,
+                run: run.id,
+                question: question.question,
+            }),
+    );
+    targets.extend(question_expiries.iter().map(|due| DispatchTarget::Expired {
+        bot: due.bot(),
+        run: due.run(),
+        question: due.id(),
+    }));
+    if !is_group && targets.is_empty() {
+        return Err(ApiError::internal("a Chat send has no target"));
+    }
+    let result = serde_json::to_value(MessageSendResult {
+        message,
+        sender: account.id,
+        targets,
+    })
+    .map_err(json_error)?;
     let appended = append_confirming(
         context.store,
         context.state,

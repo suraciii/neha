@@ -594,17 +594,8 @@ export interface CatalogVendor {
   model_count: number;
 }
 
-// A Chat send keeps its original single-Run answer. A Group send names every
-// Run its Message started; both shapes travel through the same command.
-export type ChatSendResult = {
-  run: string;
-  status: "queued";
-  position: number;
-  // The directory the run works in, when the request named one.
-  cwd?: string;
-};
-
-export type SendResult = ChatSendResult | GroupSendResult;
+// A Message send names every Run its Message queued or resumed.
+export type SendResult = GroupSendResult;
 
 // The resolved route a Group composer sends. Handwritten @names stay text; the
 // picker's choices are member ids, and all-Bots remains a structured address
