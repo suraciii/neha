@@ -9278,7 +9278,9 @@ mod tests {
             "needs_update": true,
             "user_verified": true,
             "backup_state": backup_state,
-            "backup_eligible": false,
+            // A credential cannot be backed up without being eligible; a
+            // synced passkey reports both.
+            "backup_eligible": backup_state,
             "counter": counter,
             "extensions": {},
         }))
