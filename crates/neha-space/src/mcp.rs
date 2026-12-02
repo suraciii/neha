@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 mod http;
 pub(super) mod oauth;
+pub(super) mod stdio;
 pub use http::McpClient;
 
 /// The MCP protocol revision this client speaks.
