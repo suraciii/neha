@@ -43,7 +43,7 @@ A command is accepted when the Space holds it, committed when the record holds i
 
 ### Versions
 
-Within one major version, a newer Space accepts an older caller.
+A caller MUST speak the Space's protocol version. The Space refuses another version and names both in its refusal, before it accepts a command.
 
 A caller and a Space tell each other what they can do. A missing capability that is optional fails only the command that needs it. A missing capability that protects data or authority ends the connection and names the upgrade.
 
@@ -316,3 +316,7 @@ Provider keys, MCP credentials, and the VAPID key remain private files under `se
 ## Who can read the record
 
 A Space reads its record in clear. The Operator of a Space can read the record and what passes through it from a Local Computer.
+
+## Gaps
+
+- Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.

@@ -416,7 +416,7 @@ The Chat header names the Bot, and choosing the name or the picture opens its de
 
 The panel is a surface of the main area, so the roster and the Chat stay behind it.
 
-The panel's head is one compact line with Back, the Bot's picture, its name, and its Computer. The panel has five quiet tab pills, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end.
+The panel's head is one compact line with Back, the Bot's picture, its name, and its Computer. The panel has six quiet tab pills, and one shows at a time. The arrow keys move along the tabs, and Home and End go to either end.
 
 A row states its label and its value, or the control that changes it; some rows add a sentence that says what the value means. The rows are hairline-separated lines on the body step, and no tab puts a card inside the panel.
 
@@ -427,6 +427,9 @@ A row states its label and its value, or the control that changes it; some rows 
 | Info | Who the Bot is: its name and picture, its owner, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
 | Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
 | Library | What the Bot made for the reader: its Pages and the Files it delivered, with filters, pins, and time groups |
+| Standing work | The Bot's Standing Work the reader can read: name, `When to run`, next run time, state, recent 20 Firings with `started`, `skipped`, or `checked` outcomes, and the controls the reader MAY use |
+
+For the creator and the Bot's owner, the Standing work tab directly offers Pause or Resume, Run now, and Delete. For a Watcher, Run now performs one check: no change records `checked`, and a change records `started`. Edit opens the User's Chat with that Bot, where the User asks for the change; the tab provides no create or edit form.
 
 The owner changes the Bot's name in Info. The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 

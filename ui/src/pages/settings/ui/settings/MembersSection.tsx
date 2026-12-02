@@ -12,10 +12,13 @@ export default function MembersSection(
     account: Account;
     users: User[];
     welcomeBot: boolean;
+    standingWorkPaused: boolean;
+    canManage: boolean;
     busy: boolean;
     onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
     onTransfer: (user: string) => Promise<boolean>;
     onWelcomeBot: (value: boolean) => Promise<boolean>;
+    onToggleStandingWorkPaused: (value: boolean) => Promise<boolean>;
     onAuthenticatorReset: (user: string) => Promise<boolean>;
   },
 ) {
@@ -81,7 +84,7 @@ export default function MembersSection(
     <Show when={props.shown}>
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.members")}</h2>
-        <Show when={administers()}>
+        <Show when={props.canManage}>
           <div class="field">
             <label class="check">
               <input
@@ -94,6 +97,21 @@ export default function MembersSection(
               <span>{t("settings.people.firstBot")}</span>
             </label>
             <p class="panel__note">{t("settings.people.firstBot.hint")}</p>
+          </div>
+          <div class="field">
+            <label class="check">
+              <input
+                type="checkbox"
+                name="standing_work_paused"
+                checked={props.standingWorkPaused}
+                disabled={props.busy}
+                onChange={(event) =>
+                  void props.onToggleStandingWorkPaused(event.currentTarget.checked)
+                }
+              />
+              <span>{t("settings.people.standingWorkPaused")}</span>
+            </label>
+            <p class="panel__note">{t("settings.people.standingWorkPaused.hint")}</p>
           </div>
         </Show>
         <Show

@@ -31,6 +31,7 @@ pub use neha::record::RunStatus;
 pub use neha::surface::FileSummary as FileView;
 /// A Page, as the projection holds it and a client reads it.
 pub use neha::surface::{PageSummary as PageSummaryView, PageView};
+pub use standing::{StandingWorkFireView, StandingWorkView};
 
 use crate::model::Usage;
 use crate::store::Projection;
@@ -50,6 +51,7 @@ mod providers;
 mod questions;
 mod runs;
 mod skills;
+mod standing;
 mod users;
 mod vault;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
@@ -769,6 +771,9 @@ pub struct ActionView {
     pub status: ActionStatus,
     /// The text the Model reads.
     pub output: String,
+    /// Structured shell output, used by Standing Work fingerprints.
+    #[serde(skip)]
+    pub shell: Option<Box<neha_computer::ShellOutput>>,
     /// Whether the output dropped bytes.
     pub truncated: bool,
     /// How many bytes the output dropped.
@@ -849,6 +854,39 @@ pub struct RunView {
     /// Whether an empty final reply is a silent success.
     #[serde(skip)]
     pub allow_silent: bool,
+    /// Where the run came from.
+    #[serde(default)]
+    pub origin: neha::record::RunOrigin,
+    /// The Standing Work that owns this run, when it has one.
+    #[serde(skip)]
+    pub standing_work: Option<Id>,
+    /// Whether this is a quiet Watcher check, absent from Chat state and roster.
+    #[serde(default)]
+    pub quiet: bool,
+    /// The exact Watcher command captured when this quiet check was queued.
+    #[serde(skip)]
+    pub standing_command: Option<String>,
+    /// The Watcher interval captured with that command.
+    #[serde(skip)]
+    pub standing_interval: Option<u64>,
+    /// The configuration generation that dispatched this check.
+    #[serde(skip)]
+    pub standing_generation: Option<u64>,
+    /// The original Standing Work occurrence this run serves.
+    #[serde(skip)]
+    pub standing_scheduled_at: Option<Timestamp>,
+    /// Whether Run now requested this run.
+    #[serde(skip)]
+    pub standing_manual: bool,
+    /// The Space-assembled Standing Work context, kept for replay.
+    #[serde(skip)]
+    pub standing_instruction: Option<String>,
+    /// The creating session's IANA time zone.
+    #[serde(skip)]
+    pub session_time_zone: Option<String>,
+    /// The Standing Work wall-clock deadline, when it has one.
+    #[serde(skip)]
+    pub budget_deadline: Option<Timestamp>,
     /// The Message that started it.
     pub message: Id,
     /// The cursor of the event that queued it.
@@ -1357,6 +1395,8 @@ pub struct State {
     /// Whether a User who joins without a Bot receives one. `None` is the
     /// record before the setting existed, which reads as on.
     pub(crate) welcome_bot_setting: Option<bool>,
+    /// Whether an Admin paused all Standing Work.
+    pub standing_work_paused: bool,
     /// The Space's Desktop quotas, when an Admin set them. `None` reads the
     /// deployment defaults.
     pub(crate) desktop_quotas: Option<(u32, u32)>,
@@ -1411,6 +1451,12 @@ pub struct State {
     /// The Questions, by identifier. Decided and expired Questions stay so a
     /// client can read what became of their Cards.
     pub questions: HashMap<Id, QuestionView>,
+    /// Standing Work, by identifier. A finished one-time item stays until removal.
+    pub standing_work: HashMap<Id, StandingWorkView>,
+    /// Standing Work firings, by work, in record order.
+    pub standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
+    /// Every Standing Work run admission, for the persistent hourly quota.
+    pub standing_admissions: Vec<(Id, Timestamp)>,
     /// The answers Vault tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of asking for the credential again.
     pub vault_answers: HashMap<(Id, u32, String), String>,
@@ -1727,6 +1773,9 @@ impl State {
     /// the one authority for request expiry.
     #[must_use]
     pub fn attended(&self, run: &RunView) -> bool {
+        if run.origin == neha::record::RunOrigin::StandingWork {
+            return false;
+        }
         self.messages
             .iter()
             .find(|message| message.id == run.message)
@@ -2895,6 +2944,16 @@ impl Projection for State {
                 if let Some(group) = self.groups.get_mut(&data.group) {
                     group.members.retain(|member| member.member != data.member);
                 }
+                for work in self.standing_work.values_mut().filter(|work| {
+                    work.conversation == data.group
+                        && match data.member {
+                            neha::record::GroupMemberRef::User { id } => work.creator == id,
+                            neha::record::GroupMemberRef::Bot { id } => work.bot == id,
+                        }
+                }) {
+                    work.paused = true;
+                    work.next_due = None;
+                }
             }
             EventData::GroupDeleted(data) => {
                 let Author::User(deleter) = event.author else {
@@ -2921,6 +2980,14 @@ impl Projection for State {
                 }
                 self.groups.remove(&data.group);
                 self.group_order.retain(|known| *known != data.group);
+                for work in self
+                    .standing_work
+                    .values_mut()
+                    .filter(|work| work.conversation == data.group)
+                {
+                    work.paused = true;
+                    work.next_due = None;
+                }
             }
             EventData::GroupStateChanged(_) => {}
             EventData::NotificationMuted(data) => {
@@ -2990,6 +3057,16 @@ impl Projection for State {
             EventData::QuestionRequested(data) => questions::apply_requested(self, event, data)?,
             EventData::QuestionDecided(data) => questions::apply_decided(self, event, data)?,
             EventData::QuestionExpired(data) => questions::apply_expired(self, event, data)?,
+            EventData::StandingWorkAdded(data) => standing::apply_added(self, event, data)?,
+            EventData::StandingWorkUpdated(data) => standing::apply_updated(self, event, data)?,
+            EventData::StandingWorkRemoved(data) => standing::apply_removed(self, event, data)?,
+            EventData::StandingWorkFired(data) => standing::apply_fired(self, event, data)?,
+            EventData::StandingWorkFingerprint(data) => {
+                standing::apply_fingerprint(self, event, data)?
+            }
+            EventData::StandingWorkAutoPaused(data) => {
+                standing::apply_auto_paused(self, event, data)?
+            }
         }
 
         Ok(())
@@ -3097,6 +3174,156 @@ mod tests {
             ))
             .unwrap();
         bot
+    }
+
+    #[test]
+    fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
+        let mut state = State::default();
+        let owner = Id::new();
+        a_user(&mut state, owner, 1);
+        let bot = a_bot(&mut state, owner, 2);
+        let chat = Id::new();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                chat_created(chat, owner, bot),
+                3,
+            ))
+            .unwrap();
+        let work = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::StandingWorkAdded,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "work": work,
+                    "bot": bot,
+                    "conversation": chat,
+                    "creator": owner,
+                    "name": "watch",
+                    "trigger": {"kind": "watch", "command": "true", "every_seconds": 300},
+                    "prompt": "explain a change",
+                    "time_zone": "UTC"
+                }),
+                4,
+            ))
+            .unwrap();
+        let run = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                    "settles_command": false,
+                    "origin": "standing_work",
+                    "standing_work": work,
+                    "quiet": true,
+                    "standing_scheduled_at": "1970-01-01T00:05:00Z"
+                }),
+                5,
+            ))
+            .unwrap();
+        let duplicate = acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+                "settles_command": false,
+                "origin": "standing_work",
+                "standing_work": work,
+                "quiet": true,
+                "standing_scheduled_at": "1970-01-01T00:05:00Z"
+            }),
+            6,
+        );
+        assert!(state.apply(&duplicate).is_err());
+        assert_eq!(state.chats[&chat].status, ChatStatus::Idle);
+        assert_eq!(state.chats[&chat].active_run, None);
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new()
+                }),
+                6,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "status": "failed", "error": "check failed"}),
+                7,
+            ))
+            .unwrap();
+        assert_eq!(state.chats[&chat].status, ChatStatus::Idle);
+        assert_eq!(state.standing_work[&work].failures, 0);
+        assert!(!state.standing_firings.contains_key(&work));
+    }
+
+    #[test]
+    fn deleting_a_bot_removes_its_standing_work() {
+        let mut state = State::default();
+        let owner = Id::new();
+        a_user(&mut state, owner, 1);
+        let bot = a_bot(&mut state, owner, 2);
+        let chat = Id::new();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                chat_created(chat, owner, bot),
+                3,
+            ))
+            .unwrap();
+        let work = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::StandingWorkAdded,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "work": work,
+                    "bot": bot,
+                    "conversation": chat,
+                    "creator": owner,
+                    "name": "daily",
+                    "trigger": {"kind": "schedule", "every_seconds": 300},
+                    "prompt": "do it",
+                    "time_zone": "UTC"
+                }),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+                5,
+            ))
+            .unwrap();
+        assert!(!state.standing_work.contains_key(&work));
     }
 
     #[test]

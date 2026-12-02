@@ -26,6 +26,7 @@ pub fn truncate(text: String) -> ToolOutput {
         text: output,
         truncated: true,
         omitted_bytes: omitted as u64,
+        shell: None,
     }
 }
 

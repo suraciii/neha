@@ -131,7 +131,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
-| Bot details panel | Compact head with Back, Bot picture and name; five quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Settings dialog | Small semibold title, quiet section list with icons, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |

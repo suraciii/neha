@@ -86,7 +86,19 @@ pub(super) fn apply_space_updated(
     {
         return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
     }
+    let was_paused = state.standing_work_paused;
     state.welcome_bot_setting = Some(data.welcome_bot);
+    state.standing_work_paused = data.standing_work_paused;
+    if was_paused && !data.standing_work_paused {
+        let now = event.at;
+        for work in state
+            .standing_work
+            .values_mut()
+            .filter(|work| !work.paused && !work.done)
+        {
+            work.next_due = crate::standing::next_due(&work.trigger, now, &work.time_zone);
+        }
+    }
     Ok(())
 }
 

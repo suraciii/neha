@@ -29,6 +29,7 @@ pub struct Running {
     task: Option<JoinHandle<()>>,
     push_task: Option<JoinHandle<()>>,
     expiry_task: Option<JoinHandle<()>>,
+    standing_task: Option<JoinHandle<()>>,
     worker_task: Option<JoinHandle<()>>,
 }
 
@@ -50,6 +51,9 @@ impl Running {
         let expiry_task = crate::expiry::spawn(Arc::clone(&server))
             .await
             .map_err(ServerError::Expiry)?;
+        let standing_task = crate::standing::spawn(Arc::clone(&server))
+            .await
+            .map_err(ServerError::Standing)?;
         let worker_task = server
             .worker_runtime
             .clone()
@@ -81,6 +85,7 @@ impl Running {
             task: Some(task),
             push_task: Some(push_task),
             expiry_task: Some(expiry_task),
+            standing_task: Some(standing_task),
             worker_task,
         })
     }
@@ -154,6 +159,10 @@ impl Running {
             expiry.abort();
             let _ = expiry.await;
         }
+        if let Some(standing) = self.standing_task.take() {
+            standing.abort();
+            let _ = standing.await;
+        }
         if let Some(worker) = self.worker_task.take() {
             worker.abort();
             let _ = worker.await;
@@ -187,6 +196,9 @@ impl Drop for Running {
         }
         if let Some(expiry) = &self.expiry_task {
             expiry.abort();
+        }
+        if let Some(standing) = &self.standing_task {
+            standing.abort();
         }
         if let Some(worker) = &self.worker_task {
             worker.abort();

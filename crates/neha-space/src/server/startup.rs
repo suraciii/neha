@@ -322,6 +322,7 @@ impl SpaceServer {
             worker_runtime,
             runs: Arc::new(RunQueue::new()),
             expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),
+            standing: std::sync::Arc::new(crate::standing::StandingControl::new(config.limits)),
             uploads: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
@@ -396,6 +397,7 @@ impl SpaceServer {
             provider_commit: Arc::clone(&self.provider_commit),
             runs: Arc::clone(&self.runs),
             expiry: self.expiry.clone(),
+            standing: Arc::clone(&self.standing),
             closed: Arc::clone(&self.closed),
         }
     }
@@ -1384,6 +1386,15 @@ async fn recover_interrupted(store: &Store, state: &Mutex<SpaceState>) -> Result
             .collect()
     };
     for run in interrupted {
+        if run.quiet {
+            // Quiet checks recover through their recorded Action in the run
+            // pump. The generic Model-reply recovery would invent a Message.
+            state
+                .lock()
+                .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?
+                .mark_recovered(run.id);
+            continue;
+        }
         // A run that stood aside resumes once no User can hold the screen it
         // waited for: control is live state and the previous Space process is
         // gone. Its first request reads the sentence the wait implies, and the

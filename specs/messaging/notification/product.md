@@ -16,7 +16,7 @@ Owned by [messaging](../product.md). A Notification depends on [Chat](../chat/pr
 | --- | --- |
 | A Bot completes or fails work in a Chat | The User it acts for |
 | A User explicitly addresses a Bot in a Group with `@Bot` or a reply, and the Bot completes or fails that request | That User |
-| A Standing Work produces a result | The User who created the Standing Work |
+| A [Standing Work](../../bot/product.md#standing-work) produces a result | The User who created the Standing Work |
 | A Bot waits for a User: a Question, an Approval, or a Credential request | The User it acts for |
 | A User is addressed with `@` in a Group | That User |
 | `@all` in a Group | Every User member, including the sender when the sender is a User |
@@ -88,6 +88,5 @@ The Space decides whether to suppress push delivery from the User's Active lease
 
 ## Gaps
 
-- Standing Work is not implemented; its results follow the recipient rule above.
 - A native Android push service is outside this delivery path.
 - The Electron desktop shell does not use Web Push; use the installed browser client.

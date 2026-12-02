@@ -265,6 +265,14 @@ pub(crate) fn prompt_for(
         prompt.push_str("\n\n");
         prompt.push_str(&plan);
     }
+    if let Some(instruction) = state
+        .lock()
+        .ok()
+        .and_then(|state| state.standing_instruction(run).map(str::to_owned))
+    {
+        prompt.push_str("\n\n");
+        prompt.push_str(&instruction);
+    }
 
     prompt
 }

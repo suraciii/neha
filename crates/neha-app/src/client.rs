@@ -10,7 +10,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
-use neha::surface::{ClientFrame, CommandCall, FileSummary, PROTOCOL_VERSION, ServerFrame};
+use neha::surface::{
+    ClientFrame, CommandCall, FileSummary, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -1053,7 +1055,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
-                capabilities: Vec::new(),
+                capabilities: vec![STANDING_WORK_CAPABILITY.to_owned()],
                 time_zone: None,
             })?
             .into(),

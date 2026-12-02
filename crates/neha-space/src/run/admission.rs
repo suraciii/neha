@@ -71,6 +71,8 @@ pub(crate) struct NewRun {
     pub(crate) acting: Id,
     /// Whether the command settles when the Run ends.
     pub(crate) settles_command: bool,
+    /// The creating session's IANA time zone, when the run came from a User.
+    pub(crate) session_time_zone: Option<String>,
 }
 
 /// Records a Run at the back of its Bot's queue.
@@ -90,6 +92,7 @@ pub(crate) fn queued_draft(new: &NewRun, allow_silent: bool) -> EventDraft {
             "command": new.command,
             "settles_command": new.settles_command,
             "allow_silent": allow_silent,
+            "session_time_zone": new.session_time_zone,
         }),
     )
     .acting(new.acting)
@@ -156,6 +159,17 @@ mod tests {
                 command: Id::new(),
                 settles_command: false,
                 allow_silent: false,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
                 message: Id::new(),
                 seq: Seq::from_i64(seq).unwrap(),
                 started: None,

@@ -34,7 +34,7 @@ A User cannot replace the picture after creation. [Client](../client/design-syst
 
 ## The Bot's details panel
 
-A Bot has a details panel that the Chat header opens. The panel has five tabs: Activity, Computer, Info, Rules & memory, and Library. The panel shows the Bot's name, picture, Computer, Grant (shown as Access), Model, skills, MCP servers, rules, memory, current work, and Library, and [Client](../client/product.md#bots) owns how the panel shows them.
+A Bot has a details panel that the Chat header opens. The panel has six tabs: Activity, Computer, Info, Rules & memory, Library, and Standing work. The panel shows the Bot's name, picture, Computer, Grant (shown as Access), Model, skills, MCP servers, rules, memory, current work, Standing Work, and Library, and [Client](../client/product.md#bots) owns how the panel shows them.
 
 The owner edits the Bot's name, Computer, Grant, and Model; its picture stays as chosen at creation, and other Users read it. The owner views the Memory entries and deletes any of them there; [Client](../client/product.md#memory) owns the panel.
 
@@ -316,19 +316,76 @@ Its Messages in Groups stay, showing the Bot's name as deleted.
 
 Deletion stops the Bot's queued, running, and waiting Runs and ends their Approval requests. Pages authored by the Bot are deleted and their shares revoked. Files in its private Chats become invisible; Files in Groups stay with the Group.
 
-## Schedules and Watchers
+## Standing Work
 
-A User sets a Schedule or a Watcher by telling the Bot in a Chat or a Group. The Bot creates it.
+A Standing Work is work a User gives a Bot once, to run when a Schedule comes due or a Watcher's command output or exit code changes. The Bot creates it with its tools when the User asks in a Chat or Group.
 
-The Bot's details panel lists its Schedules and Watchers. The owner edits, pauses, or deletes each one there; telling the Bot in the Chat does the same.
+### Triggers
 
-A Schedule or a Watcher starts the Bot's work. The Bot posts the result as a Message in the Chat or Group where the instruction was given, as it does for any request.
+| Trigger | What it holds | What a Firing does |
+| --- | --- | --- |
+| Schedule | One time or a repeat: daily, weekly, monthly, or a custom interval. It saves the time zone at creation. | Starts one Unattended Run unless the Firing is skipped. |
+| Watcher | One command and an interval. | Runs the command on the Bot's Computer and compares its standard output and exit code with the Watcher fingerprint. |
 
-A Schedule or a Watcher uses the Bot's Model. A Watcher's check is not shown as work, and the Bot posts only when the condition is met.
+Every repeating interval, including a Schedule's custom interval and a Watcher's interval, is at least 5 minutes. The default Watcher interval is 15 minutes. A shorter interval is refused with the minimum in the reason.
 
-A Schedule keeps the time zone of the User who set it.
+The first executed Watcher check establishes the baseline and is `checked`. A later check with the same fingerprint is also `checked`: it starts no Bot work, writes no Message, changes no Working or unread state, sends no Notification, uses no Model, and counts as no failure.
 
-When a Space was off at the time a Schedule or a Watcher was due, it runs once when the Space is back.
+When the fingerprint changes, the Firing starts one normal Unattended Run unless it is skipped. The Run receives the command output and exit code from before and after the change.
+
+### Creation and management
+
+A User MAY create Standing Work for a Bot they can use. In a Group, the User MUST be able to address that Bot.
+
+The Standing work tab in the Bot's details panel lists each Standing Work the reader can read. Each row shows its name, `When to run`, next run time, state, and recent 20 Firings.
+
+Only the creator and the Bot's owner MAY change, pause, resume, run, or delete a Standing Work.
+
+A User who can read the source Conversation reads the list, each name, `When to run`, next run time, state, and each Firing's time and outcome. A Firing's Run status, its error, and its output reach only the creator and the Bot's owner.
+
+For those Users, the panel directly offers Pause or Resume, Run now, and Delete. Edit opens the User's Chat with that Bot, where the User asks the Bot to make the change; no interface provides a manual create or edit form.
+
+### Firings
+
+A Firing is one due occurrence of a Standing Work, identified by `(Standing Work, original due time)`.
+
+`Run now` records a Firing with the request time as its original due time. The same no-overlap, concurrency, and hourly limits apply.
+
+For a Watcher, `Run now` performs one check. No change records `checked`; a change records `started` and begins the Bot's work.
+
+| Outcome | What the Record holds |
+| --- | --- |
+| `started` | One Unattended Run and its Run id; a Watcher change says that the check found the change |
+| `skipped` | No Run, and one reason: the previous Run is active, the Standing Work is paused, the miss exceeds 24 hours, or the Space concurrency or hourly Firing limit is reached |
+| `checked` | A Watcher baseline or matching fingerprint, with no Bot work, Message, Working or unread state, Notification, Model use, or failure |
+
+A `started` Firing keeps its Run's later result, including `failed`, in the history.
+
+Every started Firing runs as the creator in the source Conversation. The result returns to that Conversation, and [Notification](../messaging/notification/product.md#what-starts-a-notification) sends it to the creator.
+
+### Protection
+
+Numeric limits use the defaults below unless the Space's configuration changes them.
+
+An active Standing Work is neither `done` nor deleted.
+
+| Protection | Default | Behavior |
+| --- | --- | --- |
+| No overlap | Always | A later Firing is `skipped` while the Standing Work's earlier Run is active, and the skip stays in history |
+| Failure pause | 5 consecutive failed Runs | The Standing Work pauses, and the source Conversation states why |
+| Active Standing Work per Bot | 50 | A create that would exceed the limit changes nothing |
+
+The Space-wide concurrency, frequency, per-Run bounds, and Admin-wide pause in [Runaway controls](../space/product.md#runaway-controls) also apply.
+
+### Missed and one-time Standing Work
+
+When the Space was off or the Computer was offline, each Standing Work runs only its latest missed Firing. The Bot receives both the original due time and the current time.
+
+The default catch-up window is 24 hours. An older miss is `skipped`, counts as no failure, and stays in history.
+
+A one-time Standing Work becomes `done` after its Run ends and stays until deletion.
+
+A Standing Work Run is an [Unattended Run](../../CONTEXT.md). Its [Approval](#asking-before-an-action), [Question](#questions), and [Credential request](#credentials) follow the [unattended request expiry](#asking-before-an-action), which defaults to 30 minutes.
 
 ## Templates
 
@@ -339,7 +396,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 | Name and picture | Its `note`, `user`, and `group` entries |
 | The Bot's job and its `owner` rules that still apply | Its Chats |
 | The skills the Bot itself wrote | Its Computer and credentials |
-| | Its Schedules and Watchers |
+| | Its Standing Work |
 
 ## Gaps
 
@@ -353,3 +410,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - Vault entries of kinds other than `secret`, and the browser fill or HTTP injection they enable, are not available.
 - A saved entry is used without asking each time; an entry that asks before each use is not available.
 - A Bot cannot generate a password, import one from a password manager, or keep an entry for one run only.
+- A Watcher that asks the Bot's Model to judge command output is not available.
+- Standing Work has no event triggers from webhooks, email, or Slack.
+- Standing Work accepts no cron or RRULE expression.
+- Standing Work has no visual workflow editor.

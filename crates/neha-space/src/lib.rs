@@ -39,6 +39,7 @@ pub mod secrets;
 pub mod server;
 pub mod skills;
 mod space;
+pub mod standing;
 pub mod state;
 pub mod stdio;
 pub mod store;
@@ -79,6 +80,7 @@ pub mod test_support {
     pub use super::commands::test_support as commands;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
+    pub use super::standing::pause_check_handoff_for_test;
 
     /// The clock seam used by expiry integration tests.
     pub mod expiry {

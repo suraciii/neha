@@ -79,13 +79,16 @@ pub const NOTIFICATION_MUTE_CAPABILITY: &str = "notification_mute";
 /// The capability a caller names to report its active desktop lease.
 pub const PRESENCE_CAPABILITY: &str = "presence";
 
+/// The capability a caller names to read Standing Work events.
+pub const STANDING_WORK_CAPABILITY: &str = "standing_work";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
 /// A kind this function does not name is one every caller of the current
 /// protocol version reads; the memory, compaction, plan, package-report, vault,
-/// vault-update, screen, page, Question, and expiry kinds are the later
-/// Presentation kinds a capability admits.
+/// vault-update, screen, page, Question, expiry, and Standing Work kinds are the
+/// later Presentation kinds a capability admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
     match kind {
@@ -117,6 +120,12 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
             Some(EXPIRY_CAPABILITY)
         }
+        crate::record::EventKind::StandingWorkAdded
+        | crate::record::EventKind::StandingWorkUpdated
+        | crate::record::EventKind::StandingWorkRemoved
+        | crate::record::EventKind::StandingWorkFired
+        | crate::record::EventKind::StandingWorkFingerprint
+        | crate::record::EventKind::StandingWorkAutoPaused => Some(STANDING_WORK_CAPABILITY),
         _ => None,
     }
 }
@@ -177,6 +186,31 @@ pub enum CommandCall {
         active: bool,
         /// The Conversation currently in view, when active.
         conversation: Option<Id>,
+    },
+    /// Lists the Standing Work the caller may manage for one Bot.
+    StandingWorkList {
+        /// The Bot whose Standing Work to list.
+        bot: Id,
+    },
+    /// Changes a Standing Work. Only its creator or the Bot owner may.
+    StandingWorkUpdate(crate::record::StandingWorkUpdate),
+    /// Removes a Standing Work. Only its creator or the Bot owner may.
+    StandingWorkRemove {
+        /// The Standing Work to remove.
+        work: Id,
+    },
+    /// Runs a Standing Work once now, under the usual firing limits.
+    StandingWorkRun {
+        /// The Standing Work to run.
+        work: Id,
+    },
+    /// Lists a Standing Work's recent firings, newest first.
+    StandingWorkHistory {
+        /// The Standing Work whose history to read.
+        work: Id,
+        /// The maximum number of firings; absent means 20 and the cap is 20.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
     },
     /// Connects a Provider to the Space.
     ProviderAdd(ProviderAdd),
@@ -750,6 +784,9 @@ pub enum CommandCall {
     SpaceUpdate {
         /// Whether a User who joins receives their first Bot.
         welcome_bot: bool,
+        /// Whether all Standing Work is paused; absent preserves false for old clients.
+        #[serde(default)]
+        standing_work_paused: bool,
     },
     /// Changes the Space's Desktop quotas. Only the Space Owner or an Admin
     /// may.
@@ -1798,9 +1835,10 @@ mod tests {
         BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
         COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpSignInStart,
         MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION,
-        ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY, ServerFrame, Thinking,
-        ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
-        VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate, event_capability,
+        ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY,
+        STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
+        ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret,
+        VaultSet, VaultUpdate, event_capability,
     };
     use crate::error::ErrorCode;
     use crate::id::Id;
@@ -2583,6 +2621,35 @@ mod tests {
             let text = serde_json::to_string(&command).unwrap();
             assert!(text.contains("\"name\":\"question_decide\""), "{text}");
             assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+        }
+    }
+
+    #[test]
+    fn standing_work_commands_and_capability_round_trip() {
+        let work = Id::new();
+        let command = CommandCall::StandingWorkUpdate(crate::record::StandingWorkUpdate {
+            work,
+            name: Some("daily".to_owned()),
+            trigger: None,
+            prompt: None,
+            paused: Some(true),
+        });
+        let value = serde_json::to_value(&command).unwrap();
+        assert_eq!(value["name"], "standing_work_update");
+        assert_eq!(value["args"]["work"], work.to_string());
+        assert_eq!(
+            serde_json::from_value::<CommandCall>(value).unwrap(),
+            command
+        );
+        for kind in [
+            crate::record::EventKind::StandingWorkAdded,
+            crate::record::EventKind::StandingWorkUpdated,
+            crate::record::EventKind::StandingWorkRemoved,
+            crate::record::EventKind::StandingWorkFired,
+            crate::record::EventKind::StandingWorkFingerprint,
+            crate::record::EventKind::StandingWorkAutoPaused,
+        ] {
+            assert_eq!(event_capability(kind), Some(STANDING_WORK_CAPABILITY));
         }
     }
 

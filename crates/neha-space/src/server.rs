@@ -219,6 +219,8 @@ pub struct SpaceServer {
     pub(crate) runs: Arc<RunQueue>,
     /// The clock and limit for unattended waiting requests.
     pub(crate) expiry: crate::expiry::Expiry,
+    /// Standing Work limits and the serialized firing decision.
+    pub(crate) standing: std::sync::Arc<crate::standing::StandingControl>,
     uploads: Mutex<std::collections::HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
     session_cookie: String,
@@ -340,6 +342,7 @@ impl SpaceServer {
             roles: &self.roles,
             runs: &self.runs,
             expiry: self.expiry.clone(),
+            standing: &self.standing,
             events: &self.events,
             revocations: &self.revocations,
             catalog: &self.catalog,
@@ -489,6 +492,9 @@ pub enum ServerError {
     /// The startup expiry scan cannot complete.
     #[error("expiry error: {0}")]
     Expiry(String),
+    /// The startup Standing Work scan cannot complete.
+    #[error("Standing Work error: {0}")]
+    Standing(String),
     /// A listener beyond this machine has no TLS proxy in front.
     #[error("listener error: {0}")]
     UnencryptedListener(String),

@@ -16,6 +16,9 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 6. A Question or an Approval of one run does not affect a pending card of another run. Each card keeps its own decision.
 7. The Space alone expires an unattended Run's Approval, Question, or Credential request. The expiry is an Event in the Record, and replay gives the same result.
 8. The Space derives an unattended Run from the author of its initiating Message or other start Event, never from who is present.
+9. The Record alone holds Standing Work scheduling state. Each Firing is keyed by `(Standing Work, original due time)`, and replay returns its recorded outcome.
+10. A Watcher check runs one command on the Bot's Computer and compares its recorded fingerprint. An unchanged fingerprint starts no Bot work, Model request, Message, or Working state.
+11. A Standing Work starts no second Run while its earlier Run is active. The later Firing is recorded as skipped.
 
 ## Where work runs
 
