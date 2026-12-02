@@ -1588,18 +1588,19 @@ async fn fail_interrupted(
         .acting(run.acting),
     ];
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
-    if run.settles_command {
-        request = request.with_confirmation(
-            run.command,
-            serde_json::json!({
-                "run": run.id,
-                "message": run.message,
-                "status": "failed",
-                "reply": message,
-                "text": text,
-                "error": error,
-            }),
-        );
+    if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
+        run.settles_command,
+        run.command,
+        serde_json::json!({
+            "run": run.id,
+            "message": run.message,
+            "status": "failed",
+            "reply": message,
+            "text": text,
+            "error": error,
+        }),
+    ) {
+        request = request.with_confirmation(command, confirmation);
     }
     let appended = store.append(request).await?;
     let mut state = state

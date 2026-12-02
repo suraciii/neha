@@ -4087,11 +4087,11 @@ async fn a_message_send_replay_changes_nothing() {
     let shown = wait_run(&mut socket, run).await;
     assert_eq!(shown["status"], "succeeded");
 
-    // A replay after the run ended answers with the run's final result and
-    // never queues a second run.
+    // A replay answers with the settled enqueue snapshot and never queues a
+    // second run, even after the run has ended.
     let second = command(&mut socket, send, message).await;
     assert_eq!(second["run"], first["run"]);
-    assert_eq!(second["status"], "succeeded");
+    assert_eq!(second["status"], "queued");
     let messages = command(
         &mut socket,
         Id::new(),
@@ -4107,7 +4107,7 @@ async fn a_message_send_replay_changes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_while_the_run_works_waits_for_the_first_result() {
+async fn a_retry_while_the_run_works_returns_the_snapshot() {
     let (_dir, running, invite) = running().await;
     let (mut first_socket, token) = admin(&running, &invite).await;
     let (base, provider_task, gates, _recorded) =
@@ -4148,7 +4148,8 @@ async fn a_retry_while_the_run_works_waits_for_the_first_result() {
     let run = run_of(&queued);
     wait_status(&mut first_socket, run, "running").await;
 
-    // The run still works; a replay of its command waits for the result.
+    // The run still works; a replay of its command returns the settled
+    // enqueue snapshot without waiting for the run.
     let mut second_socket = open_socket(&running, &token).await;
     second_socket
         .send(Message::Text(
@@ -4183,7 +4184,6 @@ async fn a_retry_while_the_run_works_waits_for_the_first_result() {
             other => panic!("unexpected frame {other:?}"),
         }
     }
-    gates[0].open();
     let result = loop {
         match next_frame(&mut second_socket).await {
             ServerFrame::Confirmed { id, result } => {
@@ -4198,7 +4198,12 @@ async fn a_retry_while_the_run_works_waits_for_the_first_result() {
             other => panic!("unexpected frame {other:?}"),
         }
     };
-    assert_eq!(result["status"], "succeeded");
+    assert_eq!(result["status"], "queued");
+    gates[0].open();
+    assert_eq!(
+        wait_status(&mut first_socket, run, "succeeded").await["status"],
+        "succeeded"
+    );
 
     let messages = command(
         &mut first_socket,
@@ -11272,7 +11277,8 @@ async fn a_replayed_command_does_not_hold_the_queue() {
     let first_run = run_of(&first);
     wait_status(&mut admin, first_run, "running").await;
 
-    // A replay of the queued command waits for the run's result.
+    // A replay of the queued command returns its settled snapshot; the Run
+    // keeps working.
     let mut replay_socket = open_socket(&running, &token).await;
     replay_socket
         .send(Message::Text(
@@ -11352,9 +11358,10 @@ async fn a_replayed_command_does_not_hold_the_queue() {
     assert_eq!(next["position"], 1);
 
     gates[0].open();
-    // The replayed command settles with the stopped end the redirect recorded.
+    // The replay answered from the settled enqueue snapshot and did not hold
+    // the Bot's queue through the redirect.
     let replayed = replay.await.unwrap();
-    assert_eq!(replayed["status"], "cancelled");
+    assert_eq!(replayed["status"], "queued");
     assert_eq!(replayed["run"], first["run"]);
     assert_eq!(
         wait_status(&mut admin, first_run, "cancelled").await["status"],
@@ -11371,7 +11378,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_replay_that_misses_the_early_lookup_releases_the_lock_plan() {
+async fn a_replay_that_misses_the_early_lookup_returns_the_settled_snapshot() {
     let (_dir, running, invite) = running().await;
     let (mut admin, token) = admin(&running, &invite).await;
     let (base, provider_task, gates, _recorded) = gated_provider(vec![hold("first answer")]).await;
@@ -11433,16 +11440,21 @@ async fn a_replay_that_misses_the_early_lookup_releases_the_lock_plan() {
         .expect("the original send finishes")
         .unwrap();
     let first_run = run_of(&first);
-    // The Run needs the Bot's admit and gate. If the duplicate still held its
-    // plan while waiting for the unsettled command, neither could start.
-    wait_status(&mut admin, first_run, "running").await;
-
-    gates[0].open();
+    // The duplicate missed the early lookup, waited on the Bot's admit lock,
+    // and then found the settled enqueue snapshot; it returns without waiting
+    // for the Run and holds no lock the Run needs.
     let replayed = tokio::time::timeout(std::time::Duration::from_secs(5), replay)
         .await
-        .expect("the replay releases the plan before waiting")
+        .expect("the replay returns from the settled snapshot")
         .unwrap();
-    assert_eq!(replayed["status"], "succeeded", "{replayed}");
+    assert_eq!(replayed["status"], "queued", "{replayed}");
+    assert_eq!(replayed["settled"], true);
+
+    gates[0].open();
+    assert_eq!(
+        wait_status(&mut admin, first_run, "succeeded").await["status"],
+        "succeeded"
+    );
 
     admin.close(None).await.unwrap();
     provider_task.abort();
@@ -11507,8 +11519,8 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     let failed = wait_run(&mut socket, second_run).await;
     assert_eq!(failed["status"], "failed");
 
-    // A retry of the command answers with the same failure at once and
-    // records nothing new.
+    // A retry of the command answers with the same settled enqueue snapshot
+    // at once and records nothing new.
     let before = restarted.test_fields().store.last_seq().await.unwrap();
     let retried = command(
         &mut socket,
@@ -11527,7 +11539,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     )
     .await;
     assert_eq!(retried["run"], second["run"]);
-    assert_eq!(retried["status"], "failed");
+    assert_eq!(retried["status"], "queued");
     assert_eq!(
         restarted.test_fields().store.last_seq().await.unwrap(),
         before,
@@ -11722,6 +11734,137 @@ async fn a_failed_start_leaves_the_queue_untouched() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     store.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_chat_command_settles_when_its_run_ends() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let provider = Id::new();
+    let model = Id::new();
+    let user = Id::new();
+    let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+    let (message, run, command_id) = (Id::new(), Id::new(), Id::new());
+    let (base, provider_task) = fake_provider().await;
+    neha_space::secrets::Secrets::load(&home)
+        .unwrap()
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
+    seed_account(&home, user, "Ada").await;
+    std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
+
+    // A record written before Chat sends settled at append: the command is
+    // left unsettled and only the Run's end may settle it.
+    let call = CommandCall::MessageSend(MessageSend {
+        chat,
+        text: "hello".to_owned(),
+        file: None,
+        cwd: None,
+        cwd_writable: None,
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+    });
+    let fingerprint = command_fingerprint(&call);
+    let store = Store::open(&home).await.unwrap();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": base,
+                "models": [{
+                    "id": model,
+                    "name": "test-model",
+                    "context_limit": 128_000,
+                    "max_output": 8_192,
+                    "reads_images": false,
+                }],
+                "default_model": model,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": home.workspace_dir(computer).to_string_lossy()}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "hello", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command_id,
+                "settles_command": true,
+            }),
+        )
+        .acting(user),
+    ];
+    store
+        .append(
+            AppendRequest::new(command_id, fingerprint, drafts)
+                .with_result(json!({"run": run, "status": "queued", "position": 1})),
+        )
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let running = crate::start(home, 0).await.unwrap();
+    let token = sign_in(&running, "Ada").await;
+    let mut socket = open_socket(&running, &token).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    // The legacy Run settled the recorded command; a retry returns the
+    // settled result instead of waiting out the poll limit.
+    let settled = running
+        .test_fields()
+        .store
+        .command(command_id)
+        .await
+        .unwrap()
+        .expect("the seeded command");
+    assert_eq!(
+        settled.result.expect("the legacy command settles")["status"],
+        "succeeded"
+    );
+    let replayed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        command(&mut socket, command_id, call),
+    )
+    .await
+    .expect("the old command is settled");
+    assert_eq!(replayed["status"], "succeeded");
+    assert_eq!(replayed["run"], json!(run));
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -15459,6 +15602,57 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
     )
     .await;
     assert_eq!(messages[1]["text"], "Hello from fake");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_after_the_provider_is_removed_starts_a_failing_run() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (base, provider_task) = fake_provider().await;
+    let added = command(&mut socket, Id::new(), provider_add(base)).await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+    let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: Some(model),
+            picture: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRemove { provider },
+    )
+    .await;
+
+    // The send records the Message and Run without checking the removed
+    // Provider; the Run fails with the Bot's explanation.
+    let sent = submit(&mut socket, chat, "hello", None).await;
+    assert_eq!(sent["status"], "queued");
+    assert_eq!(sent["settled"], true);
+    let shown = wait_run(&mut socket, run_of(&sent)).await;
+    assert_eq!(shown["status"], "failed");
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    let reply = messages.as_array().unwrap().last().unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(reply.contains("no longer available"), "{reply}");
 
     socket.close(None).await.unwrap();
     provider_task.abort();
@@ -41180,7 +41374,7 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
         "the stop is recorded before the Message and its place"
     );
     // The redirect writes no separate stop command: the redirected Run ends
-    // once, and the command that started it settles in the same transaction.
+    // once, and the start command keeps its settled enqueue snapshot.
     assert_eq!(
         events_of_run(&events, EventKind::RunFinished, first).len(),
         1
@@ -41199,7 +41393,7 @@ async fn a_redirect_records_one_command_for_the_stop_and_the_new_message() {
         .expect("the redirected run's start command");
     assert_eq!(
         settled.result.expect("the start command settles")["status"],
-        "cancelled"
+        "queued"
     );
 
     // The interrupted reply lands and is discarded; the new Run answers.
@@ -41345,8 +41539,8 @@ async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
             "attempt {attempt}: the stop is recorded before the Message"
         );
 
-        // The command that started the redirected Run settles with the
-        // stopped outcome, not with a second end.
+        // The start command keeps the settled enqueue snapshot; the redirect
+        // does not overwrite it.
         let first_queued = events
             .iter()
             .find(|event| event.kind == EventKind::RunQueued && event.data["run"] == json!(first))
@@ -41362,7 +41556,7 @@ async fn a_redirect_holds_the_bot_gate_until_its_transaction_commits() {
             .expect("the redirected run's start command");
         assert_eq!(
             settled.result.expect("the start command settles")["status"],
-            "cancelled"
+            "queued"
         );
 
         // The queued Run gets its turn and answers before the next attempt.

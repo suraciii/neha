@@ -3786,6 +3786,56 @@ async fn a_handoff_takes_the_source_gate_after_admitting_the_target() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_after_the_provider_is_removed_is_recorded_and_the_run_fails() {
+    let (mut fixture, mut outsider) =
+        group_fixture(&["Source", "Target"], vec![GroupReply::Hold(String::new())]).await;
+    let source = fixture.bots[0];
+    let target = fixture.bots[1];
+    let mut request = group_message(fixture.group, "start the work");
+    request.mentions.push(source);
+    let sent = group_send(&mut fixture.owner, request).await;
+    let source_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, source_run, "running").await;
+    group_wait_requests(&fixture, 1).await;
+    let source_token = group_bot_token(&fixture, source, source_run);
+    let provider = *fixture
+        .running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .providers
+        .keys()
+        .next()
+        .expect("the fixture's Provider");
+    command(&mut fixture.owner, CommandCall::ProviderRemove { provider }).await;
+
+    // The handoff no longer preflights the target's Model; it is recorded and
+    // the target's Run fails with the Bot's explanation.
+    let (status, handed_off) = group_handoff(
+        &fixture,
+        &source_token,
+        target,
+        "continue the work",
+        Id::new(),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{handed_off}");
+    let target_run: Id = serde_json::from_value(handed_off["run"].clone()).unwrap();
+    let failed = group_run(&mut fixture.owner, target_run, "failed").await;
+    assert_eq!(failed["status"], "failed");
+    let history = group_history(&mut fixture).await;
+    let reply = history.last().unwrap()["text"].as_str().unwrap();
+    assert!(
+        reply.contains("I could not start my run"),
+        "the Bot explains the failed handoff: {reply}"
+    );
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_handoff_chain_replays_once_and_each_source_finishes_silently() {
     let (mut fixture, mut outsider) = group_fixture(
         &["Source", "Target", "Last"],

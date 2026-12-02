@@ -2340,7 +2340,7 @@ pub(crate) fn message_bot(
         .ok_or_else(|| ApiError::internal("the Chat has no Bot"))
 }
 
-pub(crate) fn preflight_bot(
+fn preflight_bot(
     state: &State,
     secrets: &Secrets,
     bot: BotView,
@@ -2438,6 +2438,20 @@ pub(crate) async fn existing(
     }
 
     Ok(Some(record))
+}
+
+/// Returns the confirmation a historical Run still writes for its command.
+///
+/// A record written before the Chat sends stopped settling their commands has
+/// `settles_command: true`; a new send writes `false` and settles at append.
+/// Keeping the old path here lets an in-flight old command drain without
+/// blocking a retry.
+pub(crate) fn maybe_settle_legacy_command(
+    settles_command: bool,
+    command: Id,
+    confirmation: Value,
+) -> Option<(Id, Value)> {
+    settles_command.then_some((command, confirmation))
 }
 
 pub(crate) async fn existing_outcome(

@@ -39,7 +39,7 @@ Revoking Bot Access writes the access change, the affected `neha.group.member_re
 | `neha.group.deleted` | Authority | Group, deleting owner, former member ids |
 | `neha.bot.deleted` | Authority | Bot, deleting owner, affected Group ids |
 
-`neha.message.added` keeps its legacy `run` field for old records and adds `runs`, `mentions`, `all_bots`, and `reply_to` for new records. `neha.run.queued` adds `settles_command`, which defaults true for old records.
+`neha.message.added` keeps its legacy `run` field for old records and adds `runs`, `mentions`, `all_bots`, and `reply_to` for new records. `neha.run.queued` adds `settles_command`, which defaults true for old records; new Chat sends write false and settle at the Message's append.
 
 ## Address and route
 

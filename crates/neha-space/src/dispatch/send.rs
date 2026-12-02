@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{
     CommandContext, GroupLocks, Outcome, RESULT_QUEUED, append, append_confirming,
-    ensure_bot_token_live, existing, existing_outcome, json_error, message_bot, preflight_bot,
-    recorded_outcome, stop_end_events,
+    ensure_bot_token_live, existing, existing_outcome, json_error, message_bot, recorded_outcome,
+    stop_end_events,
 };
 use crate::conversation::access::{
     require_group_bot_access, require_group_file, require_readable_conversation, require_reply,
@@ -37,7 +37,6 @@ use crate::dispatch::locks::LockPlan;
 use crate::identity::Account;
 use crate::run::admission::{self, NewRun};
 use crate::runs::RunQueue;
-use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::state::{QuestionView, RunStatus, RunView, State};
 use crate::store::Store;
@@ -294,9 +293,11 @@ pub(crate) async fn message_send(
         queue_bots.push(*bot);
         if let Some(run) = &redirect {
             let (mut ended, confirmation) = stop_end_events(context, run)?;
-            if run.settles_command {
-                confirmations.push((run.command, confirmation));
-            }
+            confirmations.extend(crate::commands::maybe_settle_legacy_command(
+                run.settles_command,
+                run.command,
+                confirmation,
+            ));
             drafts.append(&mut ended);
             #[cfg(feature = "test-support")]
             crate::commands::redirect_pause::before_append(run.bot).await;
@@ -368,7 +369,7 @@ pub(crate) async fn message_send(
                 message,
                 command: command_id,
                 acting: account.id,
-                settles_command: !is_group,
+                settles_command: false,
             },
             allow_silent,
         ));
@@ -440,6 +441,7 @@ pub(crate) async fn message_send(
                 "run": run.run,
                 "status": RESULT_QUEUED,
                 "position": run.position,
+                "settled": true,
             });
             if let Some(cwd) = &run.cwd {
                 result["cwd"] = json!(cwd);
@@ -525,7 +527,6 @@ pub(crate) async fn bot_handoff_message(
     state: &Mutex<State>,
     groups: &GroupLocks,
     runs: &RunQueue,
-    secrets: &Secrets,
     token: &crate::state::BotToken,
     chat: Id,
     to: Id,
@@ -603,15 +604,6 @@ pub(crate) async fn bot_handoff_message(
             return Err(ApiError::not_found("no such Group Bot"));
         }
         require_group_bot_access(&state, to, token.acting)?;
-        preflight_bot(
-            &state,
-            secrets,
-            state
-                .bots
-                .get(&to)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Bot"))?,
-        )?;
         if file.is_some_and(|file| state.file_of(chat, file).is_none()) {
             return Err(ApiError::invalid_argument(
                 "a handoff File must belong to the same Group",

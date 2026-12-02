@@ -438,20 +438,19 @@ pub(super) async fn approval_decide(
         result["reply"] = json!(reply);
         result["usage"] = json!(usage);
         result["error"] = json!(error);
-        if run.settles_command {
-            confirmation = Some((
-                run.command,
-                json!({
-                    "run": run.id,
-                    "message": run.message,
-                    "status": RunStatus::Failed,
-                    "reply": reply,
-                    "text": text,
-                    "usage": usage,
-                    "error": error,
-                }),
-            ));
-        }
+        confirmation = crate::commands::maybe_settle_legacy_command(
+            run.settles_command,
+            run.command,
+            json!({
+                "run": run.id,
+                "message": run.message,
+                "status": RunStatus::Failed,
+                "reply": reply,
+                "text": text,
+                "usage": usage,
+                "error": error,
+            }),
+        );
     }
     let appended = append(
         context.store,
