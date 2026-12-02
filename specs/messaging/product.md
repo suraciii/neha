@@ -14,7 +14,7 @@ Owned by messaging. Messaging depends on [Space](../space/product.md) for the re
 
 ## State
 
-[Space](../space/design.md#chat-state) projects one state for each Chat from its run and Approval events, `working`, `waiting`, `failed`, or `idle`, with the active run beside it. The projection is a projection of the record, not a second stream of Messages.
+[Space](../space/design.md#chat-state) projects one state for each Chat from its run and Approval Events, `working`, `waiting`, `failed`, or `idle`, with the active run beside it. The projection is a projection of the record, not a second stream of Messages.
 
 | Surface | States | Where they come from | Stated by |
 | --- | --- | --- | --- |

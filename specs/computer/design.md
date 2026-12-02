@@ -71,7 +71,7 @@ A Hosted Computer's Workspace root is derived from the Space home and the Comput
 
 ## Moving a Bot
 
-A move is recorded as an Authority event. A run fixes the Bot's Computer when it starts, so a run already under way ends on the old Computer, and a run that starts after the move uses the new one.
+A move is recorded as an Authority Event. A run fixes the Bot's Computer when it starts, so a run already under way ends on the old Computer, and a run that starts after the move uses the new one.
 
 A move reaches any Computer the Bot's owner owns; a Hosted Computer is not special. An exclusive Computer refuses a second Bot until its owner makes it shared.
 
@@ -127,7 +127,7 @@ A Local Computer's owner grants what a Bot on it can reach. [product.md](product
 
 A User's Space Computer is created when the User first needs it, and additional Hosted Computers are created by their owner. Only the owner resets a Hosted Computer. A Local Computer is paired; no command resets it.
 
-Resetting clears every entry inside the Computer's Workspace and keeps the Workspace root. It restores no file and writes no event. Repeating the same command returns its recorded result instead of clearing again.
+Resetting clears every entry inside the Computer's Workspace and keeps the Workspace root. It restores no file and writes no Event. Repeating the same command returns its recorded result instead of clearing again.
 
 A reset runs only when no Bot on the Computer has a queued, running, or waiting run. No run starts while a reset is in progress.
 

@@ -28,7 +28,7 @@ A Space has one Space Owner, any number of Admins, and every other User is a Mem
 
 Every signed-in User MAY read the Space's Users and their roles. Only the Space Owner changes a role, and only the Space Owner transfers the Space. The Space Owner cannot be demoted.
 
-The record holds at most one Space Owner. A transfer makes its receiver the Space Owner and its caller an Admin in one event, so no moment leaves two Owners or none.
+The record holds at most one Space Owner. A transfer makes its receiver the Space Owner and its caller an Admin in one Event, so no moment leaves two Owners or none.
 
 ## Signing in
 
@@ -61,7 +61,7 @@ Changing the password ends the account's other sessions and keeps the one that c
 
 The Space Owner or an Admin makes an invitation link, which admits exactly one new User to the Space as a Member. The link also shows as a QR code, which admits the same one User.
 
-An invitation expires after 7 days, and a used or revoked invitation admits no one. The Space shows the link once, in the answer that makes it, and stores only a hash of its secret; no stored answer, event, or account holds the secret in plain text.
+An invitation expires after 7 days, and a used or revoked invitation admits no one. The Space shows the link once, in the answer that makes it, and stores only a hash of its secret; no stored answer, Event, or account holds the secret in plain text.
 
 The Space lists the pending invitations with the time each expires, and an Admin revokes one there. A new link leaves every pending link in place: each admits one User on its own.
 

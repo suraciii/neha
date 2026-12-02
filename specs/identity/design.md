@@ -83,11 +83,11 @@ A Local Space's first User joins through the invitation page, in a browser or th
 
 ## Roles
 
-The record gives an account its role: a role change is a `neha.user.updated` event and a transfer is a `neha.user.transferred` event. [Space](../space/design.md#user-events) states their data.
+The record gives an account its role: a role change is a `neha.user.updated` Event and a transfer is a `neha.user.transferred` Event. [Space](../space/design.md#user-events) states their data.
 
 The Space records a role before it writes the account's role, and a startup sync reads every role again. A crash between the two therefore leaves no account out of step.
 
-The record enforces one Space Owner on replay. A role change and the transfer serialize on one lock, so the Owner each checks and the event it writes cannot interleave with another such command.
+The record enforces one Space Owner on replay. A role change and the transfer serialize on one lock, so the Owner each checks and the Event it writes cannot interleave with another such command.
 
 ## Invitations
 
@@ -101,9 +101,9 @@ A retry therefore cannot make a second invitation or report a revoke it did not 
 
 Each invitation expires 7 days after it is made, and a used or revoked invitation admits no one. An Admin revokes a pending one alone; the others stay.
 
-Every create and revoke also appends `neha.invitation.changed`, so an Admin's open clients read the pending invitation again. The event names no invitation and carries no secret.
+Every create and revoke also appends `neha.invitation.changed`, so an Admin's open clients read the pending invitation again. The Event names no invitation and carries no secret.
 
-The transaction also records the event command that notification takes. A crash before the append leaves that notice behind, and the next start appends the same event and forgets the notice.
+The transaction also records the Event command that notification takes. A crash before the append leaves that notice behind, and the next start appends the same Event and forgets the notice.
 
 Joining claims the invitation before the Space writes the account and finishes after the record holds the join. A startup repair resolves claims first, then drops accounts the record never held, then refuses to serve when the record names a User no account signs in.
 

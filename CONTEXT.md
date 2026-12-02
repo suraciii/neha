@@ -39,11 +39,15 @@ The internal control process that creates, starts, and stops the Workers of a co
 _Avoid_: agent, orchestrator, daemon, manager (as the Supervisor)
 
 **Record**:
-The event history the Space keeps and replays into what it shows. A File's bytes and a Vault's values live outside it.
+The history of Events the Space keeps. A File's bytes, a Vault's values, and a Computer's Workspace live outside it.
 _Avoid_: database, state, storage
 
+**Event**:
+An occurrence the Space keeps in the Record: a kind, which names what happened and belongs to the Kernel, the kind's version, an author, and data. Once in the Record, an Event does not change, and a caller receives only the Events its Account may read.
+_Avoid_: log line, record (as the unit)
+
 **Command surface**:
-The set of commands a Space accepts and the events it sends. Every client, the CLI, and a Bot's loop talk to the Space through it.
+The set of commands a Space accepts and the Events it sends. Every client, the CLI, and a Bot's loop talk to the Space through it.
 _Avoid_: API, protocol (as the term), endpoint (as the term)
 
 **Space Owner**:
