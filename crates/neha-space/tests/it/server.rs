@@ -41595,7 +41595,7 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
         script.push(text("the next answer"));
     }
     let (base, provider_task, gates, recorded) = gated_provider(script).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
 
     for (attempt, gate) in gates.iter().enumerate().take(attempts) {
         let first = run_of(&submit(&mut socket, chat, "first", None).await);
@@ -41626,15 +41626,28 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
         });
         reached.notified().await;
 
-        // The held Model reply arrives; the loop's writer parks on the send's
-        // gate until its transaction commits.
+        // The held Model reply arrives, and its writer parks on the Bot's gate,
+        // which the paused send holds until its transaction commits. Wait until
+        // it is there before asserting anything: the request count above was
+        // already reached before the send paused, so only the gate says the
+        // writer is now blocked.
         gate.open();
-        wait_for_requests(&recorded, 2 * attempt + 1).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while neha_space::test_support::server::gate_waiters(bot) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the Run's writer waits on the paused send's gate");
         let events = live_record(&running).await;
         assert_eq!(
             events_of_run(&events, EventKind::RunFinished, first).len(),
             0,
             "attempt {attempt}: the send holds the gate before its transaction"
+        );
+        assert!(
+            events.iter().all(|event| event.command != Some(send)),
+            "attempt {attempt}: the paused send writes nothing before its transaction"
         );
 
         release.notify_one();
@@ -41650,13 +41663,13 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
             stopped_run_finished(&events, first).as_deref(),
             Some("succeeded")
         );
-        let send_command = events
+        let queued = events
             .iter()
             .find(|event| {
                 event.kind == EventKind::RunQueued && event.data["run"] == json!(second_run)
             })
-            .and_then(|event| event.command)
-            .expect("the send command");
+            .expect("the new run's place");
+        let send_command = queued.command.expect("the send command");
         for (what, event) in [
             (
                 "Message",
@@ -41668,15 +41681,7 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
                     })
                     .expect("the new Message"),
             ),
-            (
-                "place",
-                events
-                    .iter()
-                    .find(|event| {
-                        event.kind == EventKind::RunQueued && event.data["run"] == json!(second_run)
-                    })
-                    .expect("the new run's place"),
-            ),
+            ("place", queued),
         ] {
             assert_eq!(
                 event.command,
@@ -41684,6 +41689,17 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
                 "attempt {attempt}: the {what} belongs to the send command"
             );
         }
+        // The send committed under the gate it held, so its events stream
+        // before the end its Run blocked. An end that slipped in earlier would
+        // have been written while the send still held the gate.
+        let ended = events_of_run(&events, EventKind::RunFinished, first)
+            .first()
+            .copied()
+            .expect("the old Run's end");
+        assert!(
+            queued.seq < ended.seq,
+            "attempt {attempt}: the send commits before the old Run ends"
+        );
 
         // The start command keeps its settled enqueue snapshot; the send
         // does not overwrite it.

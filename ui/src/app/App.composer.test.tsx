@@ -1,10 +1,10 @@
 // The composer during a Run: it stays live, a sent Message queues behind it,
-// Stop ends the Run the page follows, and a queue shows its count.
+// Stop ends the Run that works, and a queue shows its count.
 import { fireEvent, type render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, Message } from "@/shared/api";
-import { space } from "@/test/fakeSpace";
+import { fileOf, space } from "@/test/fakeSpace";
 import { drain, element, openChat, record, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -52,7 +52,7 @@ function request(id: string, run: string, text = "please work"): Message {
 }
 
 // The record starts a Run of the Chat.
-function _startRun(run: string) {
+function startRun(run: string) {
   space.runs[run] = { status: "running" };
   record("neha.run.started", {
     chat: "h1",
@@ -106,6 +106,125 @@ describe("App live composer", () => {
     await waitFor(() => expect(stoppedRow(view)).toContain("Stopped"));
     expect(space.runs.r1?.status).toBe("queued");
     await waitFor(() => expect(stopControl(view)).toBeNull());
+  });
+
+  it("keeps the working predecessor through a queue rollover", async () => {
+    space.messages.push(request("m1", "r7"));
+    space.runs.r7 = { status: "running" };
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r7";
+    const view = await openChat();
+    record("neha.action.started", { run: "r7", step: 1, action: "a0", tool: "read_file" });
+    await waitFor(() =>
+      expect(element(view, ".activity__tools").textContent).toContain("read_file"),
+    );
+
+    // Two Messages queue behind the working Run; the page follows the newest.
+    type(view, "first new ask");
+    submit(view);
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    type(view, "second new ask");
+    submit(view);
+    await waitFor(() => expect(space.sent).toHaveLength(2));
+    expect(space.runs.r1?.status).toBe("queued");
+    expect(space.runs.r2?.status).toBe("queued");
+    // The working Run's card stays beside the queue.
+    expect(element(view, ".activity__tools").textContent).toContain("read_file");
+
+    // The working Run ends and the next one starts; the newest stays queued.
+    const queued = space.runs.r2;
+    if (!queued) throw new Error("the second Message is not queued");
+    queued.position = 2;
+    record("neha.run.finished", {
+      run: "r7",
+      status: "succeeded",
+      reply: null,
+      usage: null,
+      error: null,
+    });
+    startRun("r1");
+    // The Run that now works owns the card and Stop, though the page still
+    // follows the queued target.
+    await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
+    expect(element(view, ".activity__tools").textContent).not.toContain("read_file");
+    expect(stopControl(view)).toBeTruthy();
+    await waitFor(() =>
+      expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request"),
+    );
+    expect(space.runs.r1?.status).toBe("running");
+    expect(space.runs.r2?.status).toBe("queued");
+
+    // Stop ends the Run that works, not the queued one that took the focus.
+    flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
+    await waitFor(() => expect(space.stoppedRuns).toEqual(["r1"]));
+    expect(space.runs.r2?.status).toBe("queued");
+  });
+
+  it("keeps the predecessor's card current while a newer Run queues", async () => {
+    space.messages.push(request("m1", "r7"));
+    space.runs.r7 = { status: "running" };
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r7";
+    const view = await openChat();
+    await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
+
+    // A new Message queues behind the working Run; the page follows the queue
+    // while the Run it waits behind keeps working.
+    type(view, "use the other file instead");
+    submit(view);
+    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Waiting"));
+
+    // The predecessor's actions belong to the card the stream keeps, though
+    // the page follows the queued Run.
+    record("neha.action.started", { run: "r7", step: 1, action: "a1", tool: "shell" });
+    await waitFor(() => expect(element(view, ".activity__tools").textContent).toContain("shell"));
+    record("neha.action.finished", {
+      run: "r7",
+      step: 1,
+      action: "a1",
+      status: "succeeded",
+      error: null,
+      image: null,
+    });
+    flush(() => fireEvent.click(element(view, ".activity__head")));
+    await waitFor(() => expect(element(view, ".activity__status").textContent).toBe("Succeeded"));
+
+    // A File the same Run produced joins its card too.
+    space.files.push(fileOf({ id: "f9", name: "report.txt" }));
+    record("neha.message.added", {
+      chat: "h1",
+      message: "m9",
+      text: "here it is",
+      file: "f9",
+      run: "r7",
+    });
+    await waitFor(() => expect(view.container.querySelector(".activity .file-card")).toBeTruthy());
+  });
+
+  it("keeps Stop on a waiting predecessor while a newer Run queues", async () => {
+    space.messages.push(request("m1", "r7", "write it"));
+    space.runs.r7 = { status: "waiting", approval: "a1" };
+    space.statuses.h1 = "waiting";
+    space.activeRuns.h1 = "r7";
+    space.approvals.push({ ...firstUse, run: "r7" });
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
+
+    // A new Message queues behind the Run waiting for an approval; the page
+    // follows the queue while the waiting Run still owns Stop.
+    type(view, "queue this instead");
+    submit(view);
+    await waitFor(() =>
+      expect(element(view, ".composer__queue").textContent).toBe("Waiting in the queue"),
+    );
+    expect(view.container.querySelector(".approval")).toBeTruthy();
+    expect(stopControl(view)).toBeTruthy();
+
+    flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
+    await waitFor(() => expect(space.stoppedRuns).toEqual(["r7"]));
+    // The queued Run is not the one stopped, and a stop answers no approval.
+    expect(space.runs.r1?.status).toBe("queued");
+    expect(space.decisions).toEqual([]);
   });
 
   it("stops the followed Run and shows the stopped end", async () => {

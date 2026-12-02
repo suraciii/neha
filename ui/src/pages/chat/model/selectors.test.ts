@@ -184,9 +184,9 @@ function setup(overrides: Partial<ChatState> = {}, runsByChat: Record<string, st
     chatState,
     followed: () => followed,
     groupActivities,
-    queuedPredecessor: () => null,
     plans,
     runChatOf: (run) => runChats.get(run),
+    workingPredecessor: () => null,
   });
   return {
     selectors,
