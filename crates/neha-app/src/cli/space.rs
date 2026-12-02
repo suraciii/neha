@@ -1,0 +1,227 @@
+//! The `neha serve` command and the Space lifecycle it runs.
+
+use std::time::Instant;
+
+use anyhow::{Context as _, Result, bail};
+use clap::Args;
+use neha_space::Home;
+
+use super::pairing_hint;
+use crate::{diag, signals};
+
+#[derive(Args)]
+pub(super) struct Serve {
+    /// The loopback port; 0 picks a free one.
+    #[arg(long, default_value_t = 7337)]
+    port: u16,
+    /// The browser client directory; defaults to NEHA_UI_DIR or ui/dist.
+    #[arg(long)]
+    ui: Option<std::path::PathBuf>,
+    /// The public domain users reach through a TLS proxy, such as
+    /// neha.example.com; defaults to NEHA_DOMAIN. Use NEHA_PUBLIC_URL for
+    /// a full https origin.
+    #[arg(long)]
+    domain: Option<String>,
+}
+
+pub(super) async fn run(command: Serve) -> Result<()> {
+    let Serve { port, ui, domain } = command;
+    // Register before the home opens or the listener binds: a service manager
+    // that reads readiness and stops at once must still reach this handler.
+    let mut stop = signals::Stop::install().context("cannot listen for a stop signal")?;
+    let ui = ui
+        .or_else(|| std::env::var_os("NEHA_UI_DIR").map(std::path::PathBuf::from))
+        .or_else(|| Some(std::path::PathBuf::from("ui/dist")).filter(|path| path.is_dir()));
+    if let Some(path) = &ui
+        && !path.join("index.html").is_file()
+    {
+        report_before_home("ui", "ui", "the browser client has no index.html");
+        bail!("the browser client at {} has no index.html", path.display());
+    }
+    let domain = match domain.or_else(|| std::env::var("NEHA_DOMAIN").ok()) {
+        Some(value) => {
+            let value = value.trim().to_owned();
+            if value.is_empty() {
+                report_before_home("config", "public_url", "the public domain is empty");
+                bail!("--domain needs a host");
+            }
+            Some(value)
+        }
+        None => None,
+    };
+    if let Some(domain) = &domain
+        && (domain.contains("://")
+            || domain.contains('/')
+            || domain.contains('?')
+            || domain.contains('#'))
+    {
+        report_before_home("config", "public_url", "the public domain is not a host");
+        bail!("--domain takes a host[:port], not a URL or path");
+    }
+    let public_url = match domain {
+        Some(domain) => Some(format!("https://{domain}")),
+        None => match std::env::var("NEHA_PUBLIC_URL") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
+        },
+    };
+    // Validate the origin, proxy list, and listener before opening the home:
+    // a start that may not serve must not rename a database or clear temporary
+    // files. The bound listener is the one this start uses.
+    let startup = match neha_space::prepare_start(port, public_url).await {
+        Ok(startup) => startup,
+        Err(error) => {
+            let (phase, error_kind, message) = diag::startup_failure(&error);
+            tracing::error!(
+                target: "neha::space",
+                event = "space.start.failed",
+                phase,
+                error_kind,
+                error_message = message.as_str(),
+                "the Space could not start"
+            );
+            return Err(error).context("the Space cannot start");
+        }
+    };
+    // Locate the home but do not prepare it: the Space takes the home lock
+    // first, and only then creates directories, clears scratch, and renames a
+    // legacy database. Resolving here keeps a refused second start from
+    // touching a Space that already serves the home.
+    let home = match Home::resolve_from_env() {
+        Ok(home) => home,
+        Err(error) => {
+            let (error_kind, message) = diag::home_failure(&error);
+            tracing::error!(
+                target: "neha::space",
+                event = "space.start.failed",
+                phase = "home",
+                error_kind,
+                error_message = message.as_str(),
+                "the Space could not start"
+            );
+            return Err(error)
+                .context("NEHA_HOME is not set; set it to the directory that holds this Space");
+        }
+    };
+    let has_ui = ui.is_some();
+    let failure_home = home.clone();
+    let running = match neha_space::start_with_ui_prepared(home, ui, startup).await {
+        Ok(running) => running,
+        Err(error) => {
+            let (phase, error_kind, message) = diag::startup_failure(&error);
+            // A busy home belongs to the Space already serving it: the refusal
+            // is logged, but no report is written into that Space's home.
+            if matches!(
+                &error,
+                neha_space::ServerError::HomeLock(neha_space::HomeLockError::Busy)
+            ) {
+                tracing::error!(
+                    target: "neha::space",
+                    event = "space.start.failed",
+                    phase,
+                    error_kind,
+                    error_message = message.as_str(),
+                    "the Space could not start"
+                );
+            } else {
+                report_start_failure(&failure_home, phase, error_kind, &message);
+            }
+            return Err(error).context("the Space cannot start");
+        }
+    };
+    let running_since = Instant::now();
+    let public = running.public_url();
+    let cli_server = public.clone().unwrap_or_else(|| running.url());
+
+    println!("Neha is listening on {}", running.url());
+    if let Some(public) = &public {
+        println!("Public: {public}");
+    }
+    if let Some(invite) = &running.invite {
+        println!("Invite: {invite}");
+        if has_ui {
+            if let Some(browser) = running.browser_invite() {
+                println!("Open in a browser: {browser}");
+            }
+            println!("Or join from the CLI: neha join '{invite}' --name <your name>");
+        } else {
+            println!("Join with: neha join '{invite}' --name <your name>");
+            println!("Build ui/ with `pnpm --dir ui build` to use the browser client.");
+        }
+    } else if has_ui {
+        println!("Open {} in a browser.", running.browser_url());
+        println!("Sign in from the CLI with: neha login --name <name> --server {cli_server}");
+    } else {
+        println!("Sign in with: neha login --name <name> --server {cli_server}");
+        println!("Build ui/ with `pnpm --dir ui build` to use the browser client.");
+    }
+    println!("Files are stored in {}", running.storage());
+    if let Some(hint) = pairing_hint(running.local_ticket.as_deref()) {
+        println!("{hint}");
+    }
+    println!("Press Ctrl-C to stop.");
+
+    let reason = stop
+        .wait()
+        .await
+        .context("cannot listen for a stop signal")?;
+    tracing::info!(
+        target: "neha::space",
+        event = "space.stop",
+        reason = %reason,
+        uptime_s = running_since.elapsed().as_secs(),
+        "the Space is stopping"
+    );
+    running.shutdown().await;
+
+    Ok(())
+}
+
+/// Records a failed start that may happen before the prepared start opens the
+/// home. When the home is usable the private report is written; otherwise the
+/// event alone carries the typed summary.
+fn report_before_home(phase: &str, error_kind: &str, message: &str) {
+    match Home::resolve_from_env() {
+        Ok(home) => report_start_failure(&home, phase, error_kind, message),
+        Err(error) => {
+            let (_, home_message) = diag::home_failure(&error);
+            tracing::error!(
+                target: "neha::space",
+                event = "space.start.failed",
+                phase,
+                error_kind,
+                error_message = home_message.as_str(),
+                "the Space could not start"
+            );
+        }
+    }
+}
+
+/// Records a failed start in the log and leaves a private report under the home.
+///
+/// The message is a typed summary, never a raw error display: a configuration
+/// or remote error can quote a value, a path, or a response. The caller's own
+/// exit message keeps the original text.
+fn report_start_failure(home: &Home, phase: &str, error_kind: &str, message: &str) {
+    match diag::write_startup_failure(home.root(), phase, error_kind, message) {
+        Ok(path) => tracing::error!(
+            target: "neha::space",
+            event = "space.start.failed",
+            phase,
+            error_kind,
+            error_message = message,
+            file = path.display().to_string().as_str(),
+            "the Space could not start; a private report was saved"
+        ),
+        Err(write) => tracing::error!(
+            target: "neha::space",
+            event = "space.start.failed",
+            phase,
+            error_kind,
+            error_message = message,
+            write_error = neha_space::diagnostics::scrub_error(&write.to_string()).as_str(),
+            "the Space could not start; the report could not be saved"
+        ),
+    }
+}
