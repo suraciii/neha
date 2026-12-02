@@ -1,0 +1,427 @@
+//! Process lifetime, cleanup, and bounded output for the in-process Computer
+//! runtime.
+//!
+//! The shell module builds and spawns the command. This module owns the child
+//! from there: its in-flight registration, time limit, process-tree cleanup,
+//! output draining, and bounded result.
+
+#[cfg(windows)]
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use tokio::io::AsyncReadExt as _;
+use tokio::process::Child;
+
+use crate::action::{ActionResult, ActionStatus, ToolOutput};
+use crate::output::{HEAD_BYTES, TAIL_BYTES};
+
+/// The time a shell command may run before its process group is killed.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// Runs one spawned shell child and collects its bounded result.
+///
+/// The guard owns the shell until this task disarms it after its own cleanup.
+/// A future dropped mid-run (a closed channel, a shut-down worker) then finds
+/// the pid still registered and ends the whole process tree before the child
+/// below it is released.
+pub(super) async fn run(mut child: Child, slot: &AtomicU32, timeout: Duration) -> ActionResult {
+    let pid = child.id();
+    // The guard owns the shell until this task disarms it after its own
+    // cleanup. A future dropped mid-run (a closed channel, a shut-down
+    // worker) then finds the pid still registered and ends the whole
+    // process tree before the child below it is released.
+    let mut in_flight = InFlight::start(slot, pid);
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_task = stdout.map(|stdout| tokio::spawn(read_bounded(stdout)));
+    let stderr_task = stderr.map(|stderr| tokio::spawn(read_bounded(stderr)));
+    let deadline = tokio::time::Instant::now() + timeout;
+
+    let mut timed_out = false;
+    let status = match tokio::time::timeout_at(deadline, child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(error)) => {
+            kill_tree(pid);
+            in_flight.disarm();
+            return ActionResult::failed(format!("the shell failed: {error}"));
+        }
+        Err(_) => {
+            timed_out = true;
+            kill_tree(pid);
+            let _ = child.wait().await;
+            None
+        }
+    };
+    // The shell may have left children holding the pipes open. The
+    // command is over, so the group goes; the readers then drain what
+    // the pipes still hold. A full-access shell's wrapper has already
+    // ended the descendants that left its process group. The tree is
+    // cleaned here, so the guard no longer owns it.
+    kill_group(pid);
+    in_flight.disarm();
+    let grace = if timed_out {
+        DRAIN_GRACE
+    } else {
+        deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .clamp(Duration::from_millis(50), DRAIN_GRACE)
+    };
+    let (stdout, stdout_lost) = drain(stdout_task, grace).await;
+    let (stderr, stderr_lost) = drain(stderr_task, grace).await;
+    let code = status
+        .as_ref()
+        .and_then(std::process::ExitStatus::code)
+        .map_or_else(|| "none".to_owned(), |code| code.to_string());
+    let output = render_shell_output(
+        &stdout,
+        &stderr,
+        &code,
+        timed_out,
+        stdout_lost || stderr_lost,
+    );
+    if timed_out {
+        return ActionResult {
+            status: ActionStatus::TimedOut,
+            output,
+            error: Some("timed out".to_owned()),
+        };
+    }
+    if status
+        .as_ref()
+        .is_some_and(std::process::ExitStatus::success)
+    {
+        ActionResult::succeeded(output)
+    } else {
+        ActionResult {
+            status: ActionStatus::Failed,
+            output,
+            error: Some(format!("the command exited with code {code}")),
+        }
+    }
+}
+
+/// Marks the shell whose process group is running until it is gone.
+struct InFlight<'a> {
+    slot: &'a AtomicU32,
+    pid: u32,
+}
+
+impl<'a> InFlight<'a> {
+    fn start(slot: &'a AtomicU32, pid: Option<u32>) -> Self {
+        let pid = pid.unwrap_or(0);
+        slot.store(pid, Ordering::SeqCst);
+        Self { slot, pid }
+    }
+
+    /// Marks the shell finished and its process tree already cleaned by the
+    /// caller, so dropping the guard kills nothing.
+    fn disarm(&mut self) {
+        let _ = self
+            .slot
+            .compare_exchange(self.pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        // Whoever takes the pid from the slot owns the cleanup: the running
+        // task disarms after its own kill, a cancel takes the slot first, and
+        // a future dropped mid-run lands here. A second taker sees the slot
+        // empty and does nothing, so every path cleans once.
+        if self
+            .slot
+            .compare_exchange(self.pid, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            kill_tree(Some(self.pid));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Bounded {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    total: u64,
+}
+
+impl Bounded {
+    fn full(&self) -> Vec<u8> {
+        let mut bytes = self.head.clone();
+        bytes.extend(self.tail.iter().copied());
+        bytes
+    }
+
+    fn prefix(&self, length: usize) -> Vec<u8> {
+        let length = length.min(self.total as usize).min(self.head.len());
+        self.head[..length].to_vec()
+    }
+
+    fn suffix(&self, length: usize) -> Vec<u8> {
+        let length = length.min(self.total as usize);
+        if length == 0 {
+            return Vec::new();
+        }
+        if length <= self.tail.len() {
+            return self
+                .tail
+                .iter()
+                .skip(self.tail.len() - length)
+                .copied()
+                .collect();
+        }
+        let from_head = length - self.tail.len();
+        let mut bytes = self.head[self.head.len() - from_head..].to_vec();
+        bytes.extend(self.tail.iter().copied());
+        bytes
+    }
+}
+
+fn render_shell_output(
+    stdout: &Bounded,
+    stderr: &Bounded,
+    code: &str,
+    timed_out: bool,
+    drain_lost: bool,
+) -> ToolOutput {
+    let total = stdout.total.saturating_add(stderr.total);
+    let mut text = String::new();
+    if timed_out {
+        text.push_str("the command ran past its time limit and was killed\n");
+    }
+    text.push_str(&format!("exit code: {code}\n"));
+    if drain_lost {
+        text.push_str("[the shell's output could not be drained]\n");
+    }
+
+    if total <= (HEAD_BYTES + TAIL_BYTES) as u64 {
+        if stdout.total > 0 {
+            text.push_str("stdout:\n");
+            text.push_str(&String::from_utf8_lossy(&stdout.full()));
+            text.push('\n');
+        }
+        if stderr.total > 0 {
+            text.push_str("stderr:\n");
+            text.push_str(&String::from_utf8_lossy(&stderr.full()));
+            text.push('\n');
+        }
+        return ToolOutput {
+            text,
+            truncated: false,
+            omitted_bytes: 0,
+        };
+    }
+
+    // One shared budget: the first HEAD_BYTES of the output and then its
+    // last TAIL_BYTES. The omitted count is the real number of bytes
+    // between what is shown.
+    let head_stdout = HEAD_BYTES.min(stdout.total as usize);
+    let head_stderr = (HEAD_BYTES - head_stdout).min(stderr.total as usize);
+    let tail_stderr = TAIL_BYTES.min(stderr.total as usize);
+    let tail_stdout = (TAIL_BYTES - tail_stderr).min(stdout.total as usize);
+    if head_stdout > 0 {
+        text.push_str("stdout:\n");
+        text.push_str(&String::from_utf8_lossy(&stdout.prefix(head_stdout)));
+        text.push('\n');
+    }
+    if head_stderr > 0 {
+        text.push_str("stderr:\n");
+        text.push_str(&String::from_utf8_lossy(&stderr.prefix(head_stderr)));
+        text.push('\n');
+    }
+    let omitted = total
+        .saturating_sub(head_stdout as u64 + head_stderr as u64)
+        .saturating_sub(tail_stdout as u64 + tail_stderr as u64);
+    text.push_str(&format!("[... {omitted} bytes omitted ...]\n"));
+    if tail_stdout > 0 {
+        text.push_str("stdout tail:\n");
+        text.push_str(&String::from_utf8_lossy(&stdout.suffix(tail_stdout)));
+        text.push('\n');
+    }
+    if tail_stderr > 0 {
+        text.push_str("stderr tail:\n");
+        text.push_str(&String::from_utf8_lossy(&stderr.suffix(tail_stderr)));
+        text.push('\n');
+    }
+
+    ToolOutput {
+        text,
+        truncated: true,
+        omitted_bytes: omitted,
+    }
+}
+
+async fn read_bounded(mut reader: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Bounded> {
+    let mut bounded = Bounded::default();
+    let mut buffer = [0_u8; 8 * 1024];
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        bounded.total = bounded.total.saturating_add(read as u64);
+        let mut rest = &buffer[..read];
+        if bounded.head.len() < HEAD_BYTES {
+            let room = HEAD_BYTES - bounded.head.len();
+            let take = rest.len().min(room);
+            bounded.head.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+        }
+        for byte in rest {
+            if bounded.tail.len() == TAIL_BYTES {
+                bounded.tail.pop_front();
+            }
+            bounded.tail.push_back(*byte);
+        }
+    }
+
+    Ok(bounded)
+}
+
+async fn drain(
+    task: Option<tokio::task::JoinHandle<std::io::Result<Bounded>>>,
+    grace: Duration,
+) -> (Bounded, bool) {
+    let Some(task) = task else {
+        return (Bounded::default(), false);
+    };
+    let abort = task.abort_handle();
+    match tokio::time::timeout(grace, task).await {
+        Ok(Ok(Ok(bounded))) => (bounded, false),
+        Ok(_) => (Bounded::default(), true),
+        Err(_) => {
+            abort.abort();
+            (Bounded::default(), true)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill_group(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        // The child was spawned as its own process group leader.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn kill_group(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        // Windows has no process-group kill in the standard library. taskkill
+        // /T walks the child tree and /F ends it, matching the Unix path's
+        // intent for a timed-out or cancelled command.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn kill_group(_pid: Option<u32>) {}
+
+/// Kills one shell and every process below it.
+///
+/// A fenced shell dies with its bubblewrap namespace and a shell's own group
+/// with it, but an unsandboxed command can move a descendant to another process
+/// group (a `setsid` daemon) or double-fork it out of reach of the group signal.
+/// The descendants are recorded before the group goes, while their parent links
+/// still exist, and killed after it; the recorded start time refuses a process
+/// id the kernel reused in between.
+pub(super) fn kill_tree(pid: Option<u32>) {
+    let Some(pid) = pid else {
+        return;
+    };
+    #[cfg(target_os = "linux")]
+    let descendants = process_descendants(pid);
+    kill_group(Some(pid));
+    #[cfg(target_os = "linux")]
+    for (child, start_time) in descendants {
+        if process_start_time(child) != Some(start_time) {
+            continue;
+        }
+        // SAFETY: `child` names a live process with the recorded start time, so
+        // it is the descendant the snapshot saw and not a reused process id.
+        unsafe {
+            libc::kill(child as i32, libc::SIGKILL);
+        }
+    }
+}
+
+/// Returns the live descendants of `root` and their start times.
+///
+/// A `/proc` snapshot is what lets an unsandboxed shell's whole tree be found:
+/// the parent links name every process, including one in its own process group.
+/// A machine without `/proc` records nothing and falls back to the group.
+#[cfg(target_os = "linux")]
+fn process_descendants(root: u32) -> Vec<(u32, u64)> {
+    let mut parents: std::collections::HashMap<u32, (u32, u64)> = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if let Some(parent) = process_parent_and_start(pid) {
+            parents.insert(pid, parent);
+        }
+    }
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for (pid, (parent, _)) in &parents {
+        children.entry(*parent).or_default().push(*pid);
+    }
+    let mut descendants = Vec::new();
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        let Some(kids) = children.get(&parent) else {
+            continue;
+        };
+        for child in kids {
+            if !seen.insert(*child) {
+                continue;
+            }
+            if let Some((_, start_time)) = parents.get(child) {
+                descendants.push((*child, *start_time));
+            }
+            frontier.push(*child);
+        }
+    }
+
+    descendants
+}
+
+/// A process's parent and start time from one `/proc/<pid>/stat` snapshot.
+///
+/// The command name is parenthesized and may itself hold spaces or `)`, so the
+/// fields are read after its last `)`.
+#[cfg(target_os = "linux")]
+fn process_parent_and_start(pid: u32) -> Option<(u32, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.get(stat.rfind(')')? + 1..)?;
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next()?;
+    let parent = fields.next()?.parse().ok()?;
+    // `starttime` is the 22nd field of /proc/<pid>/stat; `state` and `ppid` are
+    // the 3rd and 4th, so it is the 18th field after `ppid`.
+    let start_time = fields.nth(17)?.parse().ok()?;
+
+    Some((parent, start_time))
+}
+
+/// Returns a process's start time from `/proc`, or `None` when it is gone.
+#[cfg(target_os = "linux")]
+fn process_start_time(pid: u32) -> Option<u64> {
+    process_parent_and_start(pid).map(|(_, start_time)| start_time)
+}
