@@ -128,6 +128,19 @@ describe("App bots", () => {
     expect(frames("bot_create")).toHaveLength(0);
   });
 
+  it("makes no Bot where the Space has no default Model", async () => {
+    // A Bot that follows the Space's default has nothing to run with while the
+    // Space holds no default, so the client offers no way to make one.
+    space.models = [];
+    space.chats = [];
+    const view = await openBotsList();
+
+    expect(element(view, ".side-empty__title")).toBeTruthy();
+    expect(button(view, "New Bot")).toBeNull();
+    await drain();
+    expect(frames("bot_create")).toHaveLength(0);
+  });
+
   it("creates a Bot from the Bots list and opens its Chat", async () => {
     // A Bot is made where the User works, and the Chat the Space opened with it
     // is the one that opens, so the new Bot is usable the moment it exists.

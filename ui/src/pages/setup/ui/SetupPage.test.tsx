@@ -17,7 +17,7 @@ function page(onBot: (name: string, picture: Picture) => void) {
     <SetupPage
       account={{ id: "u1", name: "Ada", is_admin: true } as unknown as Account}
       providers={[{ id: "p1", base_url: "https://example.test/v1" } as unknown as Provider]}
-      models={[] as Model[]}
+      models={[{ id: "m1", provider: "p1", name: "Atlas", is_default: true } as unknown as Model]}
       vendors={[] as CatalogVendor[]}
       bots={[]}
       busy={false}

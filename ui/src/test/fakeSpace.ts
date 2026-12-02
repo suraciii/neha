@@ -1290,7 +1290,22 @@ export const space = {
     space.providers = [
       { id: "v1", protocol: "chat_completions", base_url: "http://provider", vendor: null },
     ];
-    space.models = [];
+    space.removals = [];
+    space.models = [
+      {
+        id: "m1",
+        provider: "v1",
+        name: "Atlas",
+        context_limit: 128_000,
+        max_output: 8_192,
+        reads_images: false,
+        thinks: false,
+        tools: true,
+        thinking: null,
+        thinking_levels: [],
+        is_default: true,
+      },
+    ];
     space.rules = [];
     space.memories = {};
     space.memoryLimits = { ...MEMORY_LIMITS };
@@ -2765,8 +2780,22 @@ export class FakeCommands {
           vendor: asked.vendor,
         };
         space.providers = [...space.providers, provider];
+        const model: Model = {
+          id: `m-${provider.id}`,
+          provider: provider.id,
+          name: "Atlas",
+          context_limit: 128_000,
+          max_output: 8_192,
+          reads_images: false,
+          thinks: false,
+          tools: true,
+          thinking: null,
+          thinking_levels: [],
+          is_default: true,
+        };
+        space.models = [...space.models, model];
         emit("neha.provider.added", { provider: provider.id });
-        return { provider, models: [] } as T;
+        return { provider, models: [model] } as T;
       }
       case "provider_update": {
         const asked = args as { provider: string; api_key: string };

@@ -7667,7 +7667,7 @@ fn a_bot_owner_resets_its_model_and_thinking_from_the_cli() {
 }
 
 #[test]
-fn a_provider_whose_default_would_strand_a_bot_is_refused_by_the_cli() {
+fn a_provider_whose_default_cannot_think_leaves_the_bot_to_its_next_request() {
     let directory = tempfile::tempdir().unwrap();
     let (server, _url) = space_with_admin(directory.path(), None);
     let home = directory.path().join("home");
@@ -7709,35 +7709,8 @@ fn a_provider_whose_default_would_strand_a_bot_is_refused_by_the_cli() {
     );
     let bot = first_word(&field(&created, "Created Bot "));
 
-    // The second Provider's only Model cannot think; it would become the
-    // Space's default and strand the Bot's level.
-    let refused = cli(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:2/v1",
-            "--model",
-            "plain",
-        ],
-    );
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains("cannot think") && stderr.contains("reset their thinking levels"),
-        "{stderr}"
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    assert_eq!(defaults(&listed), before, "the old default stays");
-
-    // After the Bot gives up its level the same connection succeeds.
-    run(
-        &home,
-        &credential,
-        &["bot", "set", &bot, "--reset-thinking"],
-    );
+    // The second Provider's only Model cannot think; it becomes the default
+    // while the Bot keeps `high`.
     run(
         &home,
         &credential,
@@ -7758,13 +7731,37 @@ fn a_provider_whose_default_would_strand_a_bot_is_refused_by_the_cli() {
         .expect("plain is listed");
     let after = defaults(&listed);
     assert_eq!(after.len(), 1, "{listed}");
-    assert!(after[0].starts_with(&plain), "{listed}");
+    assert!(after[0].starts_with(&plain), "the default moved:\n{listed}");
+
+    // The Bot keeps its level, and its next message is refused.
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(shown.contains("thinking: high"), "{shown}");
+    let sent = cli(
+        &home,
+        &credential,
+        &["chat", "send", "--bot", &bot, "hello"],
+    );
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&sent.stdout),
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    assert!(said.contains("cannot think"), "{said}");
+
+    // Giving up the level leaves the Bot runnable on the new default.
+    run(
+        &home,
+        &credential,
+        &["bot", "set", &bot, "--reset-thinking"],
+    );
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(!shown.contains("thinking:"), "{shown}");
 
     drop(server);
 }
 
 #[test]
-fn a_provider_refresh_that_retires_a_bots_model_is_refused() {
+fn a_provider_refresh_that_retires_a_bots_model_leaves_the_choice() {
     let directory = tempfile::tempdir().unwrap();
     let (server, _url) = space_with_admin(directory.path(), None);
     let home = directory.path().join("home");
@@ -7838,44 +7835,36 @@ fn a_provider_refresh_that_retires_a_bots_model_is_refused() {
     assert_eq!(before.len(), 1, "{listed}");
     assert!(before[0].starts_with(&plain), "{listed}");
 
-    // The refresh retires `thinker`; the Bot would fall back to the
-    // non-thinking default while keeping `high`: refused before anything is
-    // written.
+    // The refresh retires `thinker`: it succeeds and the Bot keeps its choice.
     let providers = run(&home, &credential, &["provider", "list"]);
     let provider = providers
         .lines()
         .find(|line| line.contains(&endpoint))
         .map(first_word)
         .expect("the first Provider is listed");
-    let refused = cli(&home, &credential, &["provider", "refresh", &provider]);
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains("refreshing the Provider would leave 1 Bot")
-            && stderr.contains("thinking level"),
-        "{stderr}"
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    assert!(
-        !listed.contains("survivor"),
-        "nothing was recorded:\n{listed}"
-    );
-    assert_eq!(defaults(&listed), before, "the default stays");
-
-    // After the Bot gives up its level the same refresh succeeds; the Bot
-    // inherits the default Model.
-    run(
-        &home,
-        &credential,
-        &["bot", "set", &bot, "--reset-thinking"],
-    );
     run(&home, &credential, &["provider", "refresh", &provider]);
     let listed = run(&home, &credential, &["model", "list"]);
     assert!(listed.contains("survivor"), "{listed}");
     assert_eq!(defaults(&listed), before, "the default stays");
     let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(!shown.contains("model:"), "the Bot inherits now:\n{shown}");
-    assert!(!shown.contains("thinking:"), "{shown}");
+    assert!(
+        shown.contains(&format!("model: {thinker}")),
+        "the choice stays:\n{shown}"
+    );
+    assert!(shown.contains("thinking: high"), "{shown}");
+
+    // The next request fails before a Model call and names the Model.
+    let failed = cli(
+        &home,
+        &credential,
+        &["chat", "send", "--bot", &bot, "hello"],
+    );
+    assert!(!failed.status.success());
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains("no longer available") && stderr.contains("thinker"),
+        "{stderr}"
+    );
 
     drop(server);
 }

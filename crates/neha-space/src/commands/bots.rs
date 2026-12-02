@@ -187,7 +187,7 @@ pub(super) async fn bot_create(
     {
         return Ok(outcome);
     }
-    {
+    let created_model_name = {
         let state = context
             .state
             .lock()
@@ -207,7 +207,11 @@ pub(super) async fn bot_create(
         {
             check_thinking_capability(view, level)?;
         }
-    }
+        arguments
+            .model
+            .and_then(|selected| state.models.get(&selected))
+            .map(|view| view.name.clone())
+    };
 
     let bot = Id::new();
     let chat = Id::new();
@@ -293,8 +297,7 @@ pub(super) async fn bot_create(
         Author::User(account.id),
         json!({"chat": chat, "owner": account.id, "bot": bot}),
     ));
-    let result = json!({
-        "bot": {
+    let mut created = json!({
             "id": bot,
             "owner": account.id,
             "access": {"kind": "owner_only"},
@@ -308,7 +311,12 @@ pub(super) async fn bot_create(
             "model": arguments.model,
             "picture": picture,
             "response_mode": "mentions",
-        },
+    });
+    if let Some(name) = &created_model_name {
+        created["model_name"] = json!(name);
+    }
+    let result = json!({
+        "bot": created,
         "computer": computer_view,
         "chat": {"id": chat, "owner": account.id, "bot": bot},
         "user": account.id,
@@ -351,8 +359,7 @@ pub(super) async fn bot_create(
 
 /// Gives a User who joins a Space that can run a Bot their first Bot.
 ///
-/// A Space with no default Model can run no Bot yet: its first-run setup asks
-/// for a Provider first, so a join creates nothing.
+/// A Space with no default Model has no Bot to give, so a join creates nothing.
 pub async fn welcome_bot(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1134,11 +1141,13 @@ pub(super) async fn bot_update(
         }
         if update.reset_model {
             bot.model = None;
+            bot.model_name = None;
             data["reset_model"] = json!(true);
         }
         let mut model = bot.model;
         if let Some(selected) = update.model {
             check_model_capability(&state, selected, "the selected Model does not exist")?;
+            bot.model_name = state.models.get(&selected).map(|view| view.name.clone());
             bot.model = Some(selected);
             model = Some(selected);
             data["model"] = json!(selected);

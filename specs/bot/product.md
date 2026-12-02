@@ -12,15 +12,17 @@ Owned by bot. A Bot depends on [Computer](../computer/product.md) for where it l
 
 ## Creating a Bot
 
-A Space with a Provider offers New Bot in its roster.
+A Space with a Provider and a default Model offers New Bot in its roster.
 
 A User creates a Bot with a name and, when they choose, a picture; without a chosen picture it is drawn from the name. The Bot starts on its owner's Space Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 
-A User who joins a Space that has a default Model receives a Bot named My Bot on their Space Computer, with its own Chat, unless the Space turned First Bot off. A Space without a default Model can run no Bot yet, so its first-run setup asks for a Provider first. [Space settings](../space/product.md#settings) covers the switch.
+A User who joins a Space with a default Model receives a Bot named My Bot on their Space Computer, with its own Chat, unless the Space turned First Bot off; [Space settings](../space/product.md#settings) covers the switch.
+
+A Space without a default Model has no New Bot in its roster: a Bot made there would follow that default. Its setup asks for a Provider first. A Bot with a Model of its own still runs.
 
 The owner gives the Bot its job and its rules in that Chat, and asks it to remember them.
 
-A Bot works once the Space has a Provider.
+A Bot works once its Model is connected and can call tools.
 
 ## The Bot's picture
 
@@ -49,7 +51,9 @@ The Computer tab shows what the Bot can reach on its Computer: the granted folde
 
 The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. A clear and a choice for the same field in one change are refused, so the result never depends on their order. [Model](../model/product.md) covers connecting Providers and choosing a Model.
 
-A change to the Bot's Model or its thinking level leaves the Bot able to run: the Space refuses one that leaves a thinking level the Model cannot serve, and names the reset that fixes it.
+A change to the Bot's Model or its thinking level is checked against the Model the Bot would use: the Space refuses a combination the Model cannot serve and names the reset that fixes it.
+
+A Bot whose Model is gone keeps that choice, shown as unavailable, until its owner chooses another Model; its next Run fails and says so. A clear back to the Space's default leaves it without one when the Space has none.
 
 ## Moving a Bot
 
@@ -257,6 +261,8 @@ The Card's Send control submits the same answer.
 Skip answers `skipped` and writes no Message.
 
 A new Message from the Acting User in that conversation also answers the open Question instead of redirecting the Run.
+
+The answer is recorded even when the Run cannot resume; the resumed Run then fails and says why.
 
 The Bot receives the answer or `skipped`, and the Run continues. The Card shows its answered or skipped state from the Record.
 

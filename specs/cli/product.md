@@ -145,11 +145,13 @@ Without the option, a new Bot starts on its owner's Space Computer. A machine wh
 
 A Hosted Bot has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
-`neha bot create --model <model>` chooses the Bot's Model, and `--thinking off|minimal|low|medium|high|max` its level. Without them the Bot uses the Space's default. `neha model list` shows the Models and their levels.
+`neha bot create --model <model>` chooses the Bot's Model, and `--thinking off|minimal|low|medium|high|max` its level. Without them the Bot follows the Space's default. `neha model list` shows the Models and their levels.
 
-`neha bot set <bot> --model <model> --thinking <level>` changes the Bot's Model or level. A Model that cannot call tools refuses a run, and a level the Model does not accept is refused.
+`neha bot set <bot> --model <model> --thinking <level>` changes the Bot's Model or level. A Model that cannot call tools is refused, and a level the Model does not accept is refused.
 
-`neha bot set <bot> --reset-model` puts the Bot back on the Space's default Model, and `--reset-thinking` puts it back on the Space's default level; the command prints `Space default` for each. A reset names no value: giving `--model` with `--reset-model`, or `--thinking` with `--reset-thinking`, is refused. The browser's [Bot details panel](../client/product.md#bots) does the same.
+`neha bot set <bot> --reset-model` puts the Bot back on the Space's default Model, and `--reset-thinking` puts it back on the Space's default level; the command prints `Space default` for each.
+
+A reset names no value: giving `--model` with `--reset-model`, or `--thinking` with `--reset-thinking`, is refused. The browser's [Bot details panel](../client/product.md#bots) does the same.
 
 `neha bot rename <bot> <name>` changes the Bot's name; the browser's [Bot details panel](../client/product.md#bots) does the same.
 

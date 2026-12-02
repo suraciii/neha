@@ -27,8 +27,8 @@ use crate::store::Store;
 
 use super::{
     CommandContext, FileUpload, Outcome, RESULT_QUEUED, append, append_confirming,
-    can_use_bot_or_not_found, existing, existing_outcome, json_error, preflight, preflight_bot,
-    read, recorded_outcome, replay_owned, stop_end_events, store_error,
+    can_use_bot_or_not_found, existing, existing_outcome, json_error, message_bot, read,
+    recorded_outcome, replay_owned, stop_end_events, store_error,
 };
 
 pub(super) fn require_group_bot_access(state: &State, bot: Id, user: Id) -> Result<(), ApiError> {
@@ -980,27 +980,10 @@ pub(super) async fn message_send(
             .map_err(|_| ApiError::internal("state lock"))?;
         {
             let route = resolve_group_route(&state, arguments.chat, account.id, &arguments)?;
-            for bot in &route.bots {
-                preflight_bot(
-                    &state,
-                    context.secrets,
-                    state
-                        .bots
-                        .get(bot)
-                        .cloned()
-                        .ok_or_else(|| ApiError::not_found("no such Bot"))?,
-                )?;
-            }
             route.bots
         }
     } else {
-        let (bot, ..) = preflight(
-            context.state,
-            arguments.chat,
-            account.id,
-            context.secrets,
-            arguments.file,
-        )?;
+        let bot = message_bot(context.state, arguments.chat, account.id, arguments.file)?;
         vec![bot.id]
     };
     let mut question_candidates;
@@ -1107,27 +1090,10 @@ pub(super) async fn message_send(
             if route.bots != initial_bots {
                 return Err(ApiError::invalid_argument("the Group changed; try again"));
             }
-            for bot in &route.bots {
-                preflight_bot(
-                    &state,
-                    context.secrets,
-                    state
-                        .bots
-                        .get(bot)
-                        .cloned()
-                        .ok_or_else(|| ApiError::not_found("no such Bot"))?,
-                )?;
-            }
             route
         }
     } else {
-        preflight(
-            context.state,
-            arguments.chat,
-            account.id,
-            context.secrets,
-            arguments.file,
-        )?;
+        message_bot(context.state, arguments.chat, account.id, arguments.file)?;
         GroupRoute {
             bots: initial_bots.clone(),
             mentions: Vec::new(),

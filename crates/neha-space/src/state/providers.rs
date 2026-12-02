@@ -156,7 +156,7 @@ pub(super) fn apply_key_replaced(
     Ok(())
 }
 
-/// Replaces a Provider's catalogue and clears Bot model selections that no longer exist.
+/// Replaces a Provider's catalogue. A Bot whose Model it drops keeps its choice.
 pub(super) fn apply_models_updated(
     state: &mut State,
     data: ProviderModelsUpdated,
@@ -191,16 +191,6 @@ pub(super) fn apply_models_updated(
         let view = recorded_model(model, data.provider, protocol, data.default_model);
         state.models.insert(view.id, view);
     }
-    // A Bot whose Model disappeared falls back to the default; the next run's
-    // preflight then checks the new capabilities.
-    for bot in state.bots.values_mut() {
-        if bot
-            .model
-            .is_some_and(|model| !state.models.contains_key(&model))
-        {
-            bot.model = None;
-        }
-    }
     Ok(())
 }
 
@@ -216,9 +206,8 @@ pub(super) fn apply_removed(state: &mut State, data: ProviderRemoved) -> Result<
     state
         .models
         .retain(|_, model| model.provider != data.provider);
-    // The command refuses to remove a Provider that carries the Space's
-    // default. A record that holds one anyway replays to a Space without a
-    // default, not one that names a missing Model.
+    // A removal may take the Space's default with it. The record then holds no
+    // default rather than naming a Model it does not hold.
     if removed_default {
         state.default_thinking = None;
     }

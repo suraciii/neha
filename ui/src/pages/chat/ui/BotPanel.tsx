@@ -310,6 +310,10 @@ export default function BotPanel(props: BotPanelProps) {
   const targets = () => props.computers.filter((known) => known.id !== props.computer?.id);
   const chosen = () => inUse(props.models, draft().model);
   const levels = () => accepted(chosen());
+  const hasDefault = () => props.models.some((model) => model.is_default);
+  const modelGone = () =>
+    draft().model !== "" && !props.models.some((known) => known.id === draft().model);
+  const needsDefault = () => draft().model === "" && !hasDefault();
 
   function kindLabel(): string {
     if (props.computer === null) return t("common.loading");
@@ -428,7 +432,15 @@ export default function BotPanel(props: BotPanelProps) {
   // that follows the Space's default says so.
   function modelName(bot: Bot): string {
     const model = inUse(props.models, bot.model ?? "");
-    return model?.name ?? bot.model ?? t("bot.model.default");
+    if (model !== undefined) return model.name;
+    if (bot.model !== null) {
+      if (!isOwner()) return bot.model_name ?? t("bot.model.selected");
+      return bot.model_name
+        ? `${bot.model_name} · ${t("bot.model.unavailable")}`
+        : t("bot.model.unavailable");
+    }
+    if (!isOwner()) return t("bot.model.default");
+    return hasDefault() ? t("bot.model.default") : t("bot.model.none");
   }
 
   function thinkingName(bot: Bot): string {
@@ -1163,6 +1175,7 @@ export default function BotPanel(props: BotPanelProps) {
                         models={props.models}
                         providers={props.providers}
                         model={draft().model}
+                        modelName={props.bot?.model_name ?? undefined}
                         thinking={draft().thinking}
                         levels={levels()}
                         busy={props.busy}
@@ -1173,6 +1186,12 @@ export default function BotPanel(props: BotPanelProps) {
                   </div>
                   <Show when={isOwner() && props.models.length === 0}>
                     <p class="field__hint field__hint--warn">{t("bot.model.empty")}</p>
+                  </Show>
+                  <Show when={isOwner() && modelGone()}>
+                    <p class="field__hint field__hint--warn">{t("bot.model.unavailable.hint")}</p>
+                  </Show>
+                  <Show when={isOwner() && props.models.length > 0 && needsDefault()}>
+                    <p class="field__hint field__hint--warn">{t("bot.model.noDefault.hint")}</p>
                   </Show>
                   <Show when={!isOwner()}>
                     <div class="detail-list">

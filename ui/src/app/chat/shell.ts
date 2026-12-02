@@ -3,13 +3,11 @@
 // the signed-in frame carries. The route owns the view; this module owns what
 // that view means for the Chat surface.
 import type { Accessor } from "solid-js";
-import type { ShellState } from "@/app/model/store";
 import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
 
 export interface ChatShellDeps {
   chat: Pick<ChatState, "bots" | "chats" | "groups" | "activeChat" | "activeGroup">;
-  shell: Pick<ShellState, "providers">;
   view: Accessor<ShellView>;
   libraryView: Accessor<boolean>;
 }
@@ -22,12 +20,12 @@ export interface ChatShell {
   shellClass: Accessor<string>;
 }
 
-export function createChatShell({ chat, shell, view, libraryView }: ChatShellDeps): ChatShell {
-  // A Space with no Provider has no Model to work with, and the client creates
-  // no Bot before one exists. A Group is a conversation in its own right, so a
-  // Space with only Groups is not a first-run Space.
-  const needsSetup = () =>
-    shell.providers.length === 0 || (chat.chats.length === 0 && chat.groups.length === 0);
+export function createChatShell({ chat, view, libraryView }: ChatShellDeps): ChatShell {
+  // A Space with a Chat keeps it even when its last Provider goes: the Chat is
+  // where the refusal that follows is shown, not a first-run setup. A Group is
+  // a conversation in its own right, so a Space with only Groups is not a
+  // first-run Space.
+  const needsSetup = () => chat.chats.length === 0 && chat.groups.length === 0;
   const showChat = () =>
     !needsSetup() &&
     (chat.activeGroup !== null || (chat.activeChat !== null && chat.bots.length > 0));

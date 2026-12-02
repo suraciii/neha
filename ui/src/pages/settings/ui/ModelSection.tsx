@@ -144,22 +144,18 @@ export default function ModelSection(props: ModelSectionProps) {
     <section class="settings-section" aria-label={t("settings.section.models")}>
       <div class="model-head">
         <h2 class="settings-section__title">{t("settings.section.models")}</h2>
-        <Show when={defaultModel()}>
-          {(model) => (
-            <button
-              class="model-default"
-              type="button"
-              aria-haspopup="dialog"
-              aria-expanded={picking() ? "true" : "false"}
-              disabled={!props.admin}
-              onClick={() => showPicker(!picking())}
-            >
-              <span class="model-default__label">{t("settings.models.default")}</span>
-              <span>{model().name}</span>
-              <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
-            </button>
-          )}
-        </Show>
+        <button
+          class="model-default"
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={picking() ? "true" : "false"}
+          disabled={!props.admin || props.models.length === 0}
+          onClick={() => showPicker(!picking())}
+        >
+          <span class="model-default__label">{t("settings.models.default")}</span>
+          <span>{defaultModel()?.name ?? t("settings.models.default.none")}</span>
+          <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
+        </button>
         <Show when={picking()}>
           <div class="model-picker" role="dialog" aria-label={t("settings.models.default.title")}>
             <p class="model-picker__title">{t("settings.models.default.title")}</p>
@@ -198,6 +194,10 @@ export default function ModelSection(props: ModelSectionProps) {
         </Show>
       </div>
 
+      <Show when={!defaultModel() && props.models.length > 0}>
+        <p class="field__hint field__hint--warn">{t("settings.models.default.hint")}</p>
+      </Show>
+
       <Show when={note()}>
         <p class="dialog__note" role="status">
           {note()}
@@ -233,26 +233,14 @@ export default function ModelSection(props: ModelSectionProps) {
                       fallback={
                         <>
                           <Show when={props.admin}>
-                            <Show when={modelsOf(provider.id).some((model) => model.is_default)}>
-                              <button
-                                class="row-action row-action--danger"
-                                type="button"
-                                disabled
-                                title={t("settings.providers.remove.default")}
-                              >
-                                {t("settings.providers.remove")}
-                              </button>
-                            </Show>
-                            <Show when={!modelsOf(provider.id).some((model) => model.is_default)}>
-                              <button
-                                class="row-action"
-                                type="button"
-                                disabled={props.busy}
-                                onClick={() => void remove(provider.id)}
-                              >
-                                {t("settings.providers.remove")}
-                              </button>
-                            </Show>
+                            <button
+                              class="row-action"
+                              type="button"
+                              disabled={props.busy}
+                              onClick={() => void remove(provider.id)}
+                            >
+                              {t("settings.providers.remove")}
+                            </button>
                           </Show>
                           <button
                             class="row-action"
@@ -268,6 +256,9 @@ export default function ModelSection(props: ModelSectionProps) {
                         </>
                       }
                     >
+                      <span class="provider-line__state">
+                        {t("settings.providers.remove.hint")}
+                      </span>
                       <button
                         class="row-action row-action--danger"
                         type="button"

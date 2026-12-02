@@ -61,17 +61,19 @@ An Admin changes the default Model in [Settings](../client/product.md#settings) 
 
 Changing the default Model changes no thinking level; the Space's default level comes from a Provider connection.
 
-The new default takes over every Bot that inherits it. The Space refuses a Model that cannot serve a level such a Bot keeps, and the refusal counts those Bots and asks for their levels to be reset first. A Bot with a Model of its own is untouched.
+The new default takes over every Bot that inherits it. A Bot with a Model of its own is untouched. Changing a default never rewrites a Bot's choice: a Model that is gone leaves the Bot's choice in place, and the next Run says why it cannot start.
 
-Connecting or refreshing a Provider can move the default Model too, and the Space refuses the whole write when the Model it would set leaves a Bot unable to run, so the Space keeps the default it has.
+Connecting, refreshing, or removing a Provider never rewrites a Bot's own Model or thinking level, and no such write is refused because a Bot could no longer run. A refresh keeps a Model's identity when its name stays and retires the Models the Provider no longer offers.
 
-A refresh judges every Bot that runs on a Model of the Provider it refreshes, on the Models it would leave behind. A Bot whose own Model retires inherits the refreshed default and keeps its thinking level, even when the default does not move.
+A Bot whose Model retires or loses its Provider keeps that Model and its thinking level. Its next Run fails before a Model call, and the Bot says which Model is gone and what to do.
 
-A Model that keeps its name but changes what it serves is judged by what it now serves.
+A Message is accepted and answered that way, never refused at send. A Run already queued when the Model goes fails at its start, and the choice stays until its owner chooses another Model.
 
-When a judged Bot could no longer run, or the refreshed default cannot call tools, the Space refuses the whole refresh and records nothing: the Models and the default the Space had stay as they were.
+Removing a Provider removes its Models and saved key. A Bot that used one of them fails as above. The Space can then have no default Model.
 
-A Bot's chosen Model MUST be connected and able to call tools. Its thinking level MUST be one the Model accepts.
+A default Model MUST call tools. A Provider connection, refresh, or default change that would leave a default unable to call tools is refused and records nothing.
+
+A Run starts only while its Bot's Model is connected, can call tools, and accepts the Bot's thinking level. Otherwise the Run fails before a Model call and the Bot says why. A Run that waits for an answer checks its Model again when it continues; a Provider removed meanwhile fails it.
 
 | Thinking level | What it means |
 | --- | --- |
@@ -86,9 +88,9 @@ A Bot's level applies to every step of its runs. A Model marked as not thinking 
 
 When a Provider fails or runs out, the Bot says so as a Message and the work is done.
 
+When a Bot's Model or its Provider is gone, the next Run fails before a Model call and the Bot says so.
+
 ## Gaps
 
 - Signing in with a subscription plan instead of an API key is not yet specified.
-- Fallback Models, used when the chosen Model fails, are not yet specified.
 - Cost by Model is not yet specified.
-- Disconnecting a Provider is not yet available. When it is, Bots that used its Models fall back to the Space's default and keep their own thinking levels.
