@@ -35,7 +35,8 @@ const en = {
   "settings.account.passkeys.addedAt": "Added {time}",
   "settings.account.passkeys.remove": "Remove",
   "settings.account.passkeys.added": "The passkey is added.",
-  "settings.account.passkeys.removed": "The passkey is removed.",
+  "settings.account.passkeys.removed":
+    "The passkey is removed, and the sessions it signed in have ended.",
   "settings.account.passkeys.taken": "That passkey is already registered.",
   "settings.account.passkeys.unavailable": "This Space offers no passkey.",
   "settings.account.passkeys.unreadable": "The passkeys could not be read.",
@@ -1148,7 +1149,7 @@ const zh: Record<MessageKey, string> = {
   "settings.account.passkeys.addedAt": "添加于 {time}",
   "settings.account.passkeys.remove": "移除",
   "settings.account.passkeys.added": "通行密钥已添加。",
-  "settings.account.passkeys.removed": "通行密钥已移除。",
+  "settings.account.passkeys.removed": "通行密钥已移除，用它登录的会话也已结束。",
   "settings.account.passkeys.taken": "这个通行密钥已经注册过了。",
   "settings.account.passkeys.unavailable": "这个 Space 不提供通行密钥。",
   "settings.account.passkeys.unreadable": "无法读取通行密钥列表。",

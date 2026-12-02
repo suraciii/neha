@@ -370,16 +370,52 @@ async fn a_passkey_signs_in_and_can_be_removed() {
         .unwrap();
     assert_eq!(me["display_name"], "Ada");
 
-    // Removing the credential ends that way in, and the password still works.
+    // A second client signs in with the password, and removes the credential
+    // the first one used.
+    let password: reqwest::Response = client
+        .post(format!("{}/api/login", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(password.status(), reqwest::StatusCode::OK);
+    let other = password
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .expect("a password sign-in sets a session cookie")
+        .to_owned();
     let removed = client
         .delete(format!("{}/api/passkey/{stored_id}", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", &other)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), reqwest::StatusCode::NO_CONTENT);
+    // The session the passkey made ended with it; the password one stays.
+    let ended = client
+        .get(format!("{}/api/me", running.url()))
         .header("host", "chat.example.org")
         .header("origin", "https://chat.example.org")
         .header("cookie", &signed_in)
         .send()
         .await
         .unwrap();
-    assert_eq!(removed.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(ended.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let stayed = client
+        .get(format!("{}/api/me", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", &other)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stayed.status(), reqwest::StatusCode::OK);
     let (status, _, _) = sign_in(&client, &running, "Ada", &mut authenticator).await;
     assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
     let password = client
@@ -564,6 +600,70 @@ async fn a_sign_in_flood_cannot_displace_a_registration() {
         .await
         .unwrap();
     assert_eq!(finished.status(), reqwest::StatusCode::OK);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_passkey_closes_the_socket_it_signed_in() {
+    let (_dir, running, invite) = public_space().await;
+    let cookie = join_from_public(&running, &invite).await;
+    let client = public_client();
+    let mut authenticator = SoftPasskey::new(true);
+    let stored = register(&client, &running, &cookie, &mut authenticator).await;
+    let stored_id = stored["id"].as_str().unwrap().to_owned();
+
+    // A client that names no browser origin signs in and is answered a
+    // bearer token, which is what a socket speaks with.
+    let started: Value = client
+        .post(format!("{}/api/passkey/login/start", running.url()))
+        .header("host", "chat.example.org")
+        .json(&json!({"displayName": "Ada"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let challenge = started["challenge"].as_str().unwrap().to_owned();
+    let options: RequestChallengeResponse =
+        serde_json::from_value(started["options"].clone()).unwrap();
+    let assertion = assertion(&mut authenticator, options);
+    let finished: Value = client
+        .post(format!("{}/api/passkey/login/finish", running.url()))
+        .header("host", "chat.example.org")
+        .json(&json!({"challenge": challenge, "credential": assertion}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = finished["token"].as_str().unwrap().to_owned();
+    let mut socket = crate::server::open_socket(&running, &token).await;
+
+    // Another session removes the credential, and the socket hears it.
+    let removed = client
+        .delete(format!("{}/api/passkey/{stored_id}", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), reqwest::StatusCode::NO_CONTENT);
+    assert!(
+        crate::server::wait_for_unauthorized(&mut socket).await,
+        "the removed session is told why its socket closes"
+    );
+    let me = client
+        .get(format!("{}/api/me", running.url()))
+        .header("host", "chat.example.org")
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     running.shutdown().await;
 }

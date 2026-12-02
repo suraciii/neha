@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -226,6 +226,10 @@ const VERSION_TWENTY_FOUR_STATEMENTS: [&str; 2] = [
 /// Version 25 carries Questions and unattended request expiry in the record vocabulary.
 const VERSION_TWENTY_FIVE_STATEMENTS: [&str; 0] = [];
 
+/// Version 26 records which passkey signed a session in, so removing the
+/// credential can end the sessions it made.
+const VERSION_TWENTY_SIX_STATEMENTS: [&str; 1] =
+    ["ALTER TABLE sessions ADD COLUMN passkey_id BLOB"];
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -259,6 +263,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_TWENTY_THREE_STATEMENTS,
     &VERSION_TWENTY_FOUR_STATEMENTS,
     &VERSION_TWENTY_FIVE_STATEMENTS,
+    &VERSION_TWENTY_SIX_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -1272,6 +1277,11 @@ mod tests {
         .execute(&mut connection)
         .await
         .unwrap();
+        // A version 24 database has no passkey binding yet.
+        sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
+            .execute(&mut connection)
+            .await
+            .unwrap();
         sqlx::query("PRAGMA user_version = 24")
             .execute(&mut connection)
             .await
