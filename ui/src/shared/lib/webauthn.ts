@@ -1,0 +1,117 @@
+/**
+ * The browser half of a WebAuthn ceremony.
+ *
+ * The Space sends the options JSON its crate produced; the browser needs
+ * binary fields, so the base64url strings become buffers here and the answer
+ * goes back in the same spelling.
+ */
+
+/** Decodes a base64url string into the bytes a ceremony option requires. */
+function toBytes(value: string): Uint8Array {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
+  const text = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
+  const bytes = new Uint8Array(text.length);
+  for (let index = 0; index < text.length; index += 1) bytes[index] = text.charCodeAt(index);
+
+  return bytes;
+}
+
+/** Encodes bytes the way the ceremony options spell them. */
+function toBase64Url(bytes: ArrayBuffer): string {
+  const view = new Uint8Array(bytes);
+  let text = "";
+  for (const byte of view) text += String.fromCharCode(byte);
+
+  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+const decoders: Record<string, (value: string) => ArrayBuffer | Uint8Array> = {
+  challenge: toBytes,
+  userHandle: toBytes,
+};
+
+/** Turns one ceremony's options into what `navigator.credentials` takes. */
+function decodeOptions<T>(options: unknown): T {
+  if (options === null || typeof options !== "object") return options as T;
+  const decoded: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (Array.isArray(value)) {
+      decoded[key] = value.map((entry) => decodeOptions(entry));
+    } else if (typeof value === "string" && key in decoders) {
+      const decode = decoders[key];
+      decoded[key] = decode === undefined ? value : decode(value);
+    } else {
+      decoded[key] = value;
+    }
+  }
+
+  return decoded as T;
+}
+
+/** Reports whether this browser can perform a ceremony at all. */
+export function passkeySupported(): boolean {
+  return typeof window !== "undefined" && typeof window.PublicKeyCredential !== "undefined";
+}
+
+/** The `publicKey` member the Space's answer wraps its options in. */
+function publicKeyOf(options: unknown): unknown {
+  if (options !== null && typeof options === "object" && "publicKey" in options) {
+    return (options as { publicKey: unknown }).publicKey;
+  }
+
+  return options;
+}
+
+/** Runs a registration, answering the credential the Space will verify. */
+export async function createPasskey(options: unknown): Promise<unknown | null> {
+  const credential = await navigator.credentials.create({
+    publicKey: decodeOptions<PublicKeyCredentialCreationOptions>(publicKeyOf(options)),
+  });
+  if (credential === null) return null;
+
+  return credentialJSON(credential as PublicKeyCredential);
+}
+
+/** Runs a sign-in, answering the assertion the Space will verify. */
+export async function getPasskey(options: unknown): Promise<unknown | null> {
+  const credential = await navigator.credentials.get({
+    publicKey: decodeOptions<PublicKeyCredentialRequestOptions>(publicKeyOf(options)),
+  });
+  if (credential === null) return null;
+
+  return credentialJSON(credential as PublicKeyCredential);
+}
+
+/** Spells one credential as JSON, field by field. */
+function credentialJSON(credential: PublicKeyCredential): Record<string, unknown> {
+  const response = credential.response;
+  const base = {
+    id: credential.id,
+    rawId: toBase64Url(credential.rawId),
+    type: credential.type,
+    clientExtensionResults: credential.getClientExtensionResults(),
+  };
+  if ("attestationObject" in response) {
+    const attestation = response as AuthenticatorAttestationResponse;
+
+    return {
+      ...base,
+      response: {
+        clientDataJSON: toBase64Url(attestation.clientDataJSON),
+        attestationObject: toBase64Url(attestation.attestationObject),
+        transports: attestation.getTransports?.() ?? [],
+      },
+    };
+  }
+  const assertion = response as AuthenticatorAssertionResponse;
+
+  return {
+    ...base,
+    response: {
+      clientDataJSON: toBase64Url(assertion.clientDataJSON),
+      authenticatorData: toBase64Url(assertion.authenticatorData),
+      signature: toBase64Url(assertion.signature),
+      userHandle: assertion.userHandle === null ? null : toBase64Url(assertion.userHandle),
+    },
+  };
+}

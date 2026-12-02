@@ -20,7 +20,7 @@ A fresh Space prints one invitation link. The link carries the secret in its fra
 
 The invitation page asks for a display name and a password. It joins the first User as the Space Owner and an invited User as a Member, and a used invitation is not usable again.
 
-When the Space already has an account, the client asks for the display name and password of an existing account. A successful sign-in sets the session cookie and opens the client.
+When the Space already has an account, the client asks for the display name and password of an existing account, and offers the other sign-in ways the Space offers there. A successful sign-in sets the session cookie and opens the client.
 
 A client without a valid session shows the sign-in page. A client with a valid session opens the Chats view. An invitation page is the one exception: it opens whether or not the client is signed in, because it joins a new User rather than the signed-in one.
 

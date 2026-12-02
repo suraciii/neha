@@ -2,6 +2,7 @@ import { createSignal, Show } from "solid-js";
 import type { Account } from "@/shared/api";
 import { ApiError, api } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Brand from "@/shared/ui/Brand";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
@@ -27,6 +28,7 @@ export default function AuthView(props: AuthViewProps) {
   const [stepNote, setStepNote] = createSignal<string | null>(null);
 
   const isJoin = () => props.mode === "join";
+  const canUsePasskey = () => !isJoin() && !needsCode() && passkeySupported();
   const needsCode = () => challenge() !== null;
 
   function backToPassword() {
@@ -75,6 +77,36 @@ export default function AuthView(props: AuthViewProps) {
       history.replaceState(null, "", "/");
       props.onAuthed(account);
     } catch (reason) {
+      setError(reason);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  // A passkey proves the account without the password, and the Space answers
+  // whether one belongs to the name before the browser asks for the
+  // authenticator.
+  async function signInWithPasskey() {
+    if (pending()) return;
+    setError(null);
+    setStepNote(null);
+    setPending(true);
+    try {
+      const started = await api.passkeyLoginStart(displayName().trim());
+      const credential = await getPasskey(started.options);
+      if (credential === null) return;
+      const account = await api.passkeyLoginFinish(
+        displayName().trim(),
+        started.challenge,
+        credential,
+      );
+      history.replaceState(null, "", "/");
+      props.onAuthed(account);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.code === "not_found") {
+        setStepNote(t("auth.passkey.unavailable"));
+        return;
+      }
       setError(reason);
     } finally {
       setPending(false);
@@ -231,6 +263,16 @@ export default function AuthView(props: AuthViewProps) {
                   onClick={backToPassword}
                 >
                   {t("auth.totp.back")}
+                </button>
+              </Show>
+              <Show when={canUsePasskey()}>
+                <button
+                  class="link-btn"
+                  type="button"
+                  disabled={pending() || displayName().trim() === ""}
+                  onClick={signInWithPasskey}
+                >
+                  {t("auth.passkey.action")}
                 </button>
               </Show>
             </form>

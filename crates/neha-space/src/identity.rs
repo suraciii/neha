@@ -2492,6 +2492,116 @@ impl Identity {
         finish_immediate(&mut connection, result).await
     }
 
+    /// Returns the account a display name belongs to, compared without case.
+    pub async fn account_by_name(
+        &self,
+        display_name: &str,
+    ) -> Result<Option<Account>, IdentityError> {
+        let row = sqlx::query(
+            "SELECT id, display_name, is_admin, role, password_hash FROM accounts \
+             WHERE lower(display_name) = lower(?)",
+        )
+        .bind(display_name)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        row.as_ref().map(account_from_row).transpose()
+    }
+
+    /// Stores a passkey against the account that registered it.
+    ///
+    /// The credential identifier is the table's key, so one authenticator
+    /// cannot register the same key twice.
+    pub async fn add_passkey(
+        &self,
+        account: Id,
+        credential_id: &[u8],
+        passkey: &str,
+    ) -> Result<(), IdentityError> {
+        let inserted = sqlx::query(
+            "INSERT INTO passkeys (credential_id, account_id, passkey, created_at) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(credential_id)
+        .bind(account.to_string())
+        .bind(passkey)
+        .bind(Timestamp::now().as_microseconds())
+        .execute(&self.pool)
+        .await;
+        match inserted {
+            Ok(_) => Ok(()),
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                Err(IdentityError::PasskeyTaken)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Replaces one stored credential, as a signature's counter moves it.
+    pub async fn update_passkey(
+        &self,
+        account: Id,
+        credential_id: &[u8],
+        passkey: &str,
+    ) -> Result<(), IdentityError> {
+        sqlx::query("UPDATE passkeys SET passkey = ? WHERE credential_id = ? AND account_id = ?")
+            .bind(passkey)
+            .bind(credential_id)
+            .bind(account.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    /// Returns the account's passkeys, newest first.
+    pub async fn passkeys(
+        &self,
+        account: Id,
+    ) -> Result<Vec<(Vec<u8>, String, i64)>, IdentityError> {
+        let rows = sqlx::query(
+            "SELECT credential_id, passkey, created_at FROM passkeys \
+             WHERE account_id = ? ORDER BY created_at DESC, credential_id ASC",
+        )
+        .bind(account.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.iter()
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?)))
+            .collect()
+    }
+
+    /// Removes one of the account's passkeys, answering whether it was there.
+    pub async fn remove_passkey(
+        &self,
+        account: Id,
+        credential_id: &[u8],
+    ) -> Result<bool, IdentityError> {
+        let removed =
+            sqlx::query("DELETE FROM passkeys WHERE credential_id = ? AND account_id = ?")
+                .bind(credential_id)
+                .bind(account.to_string())
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+
+        Ok(removed == 1)
+    }
+
+    /// Returns the account a credential belongs to, if the Space holds it.
+    pub async fn passkey_owner(&self, credential_id: &[u8]) -> Result<Option<Id>, IdentityError> {
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT account_id FROM passkeys WHERE credential_id = ?")
+                .bind(credential_id)
+                .fetch_optional(&self.pool)
+                .await?;
+
+        owner
+            .map(|owner| owner.parse().map_err(|_| IdentityError::Corrupt))
+            .transpose()
+    }
+
     /// Returns the account's sealed seed and whether the User confirmed it.
     pub async fn authenticator(
         &self,
@@ -2919,6 +3029,9 @@ pub enum IdentityError {
     /// A command identifier was used for a different request.
     #[error("the command was used for a different request")]
     CommandConflict,
+    /// The credential is already registered.
+    #[error("that passkey is already registered")]
+    PasskeyTaken,
     /// The caller may not make this change.
     #[error("not allowed")]
     Forbidden,

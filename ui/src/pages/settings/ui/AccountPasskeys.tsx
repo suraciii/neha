@@ -1,0 +1,133 @@
+import { createSignal, For, onSettled, Show } from "solid-js";
+import type { ApiError } from "@/shared/api";
+import { api } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
+
+// The Account section's passkeys. A Space that answers on no public HTTPS
+// origin offers none, and the list answers empty; the button then explains
+// why instead of asking the browser for a ceremony it cannot run.
+export default function AccountPasskeys() {
+  const [keys, setKeys] = createSignal<Awaited<ReturnType<typeof api.passkeys>> | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const [status, setStatus] = createSignal<string | null>(null);
+
+  const supported = () => passkeySupported();
+
+  async function load() {
+    try {
+      setKeys(await api.passkeys());
+    } catch {
+      // A Space that answers on no public HTTPS origin offers no passkey, and
+      // that is not an error the User can act on: the list reads empty.
+      setKeys([]);
+    }
+  }
+
+  onSettled(() => {
+    void load();
+  });
+
+  async function add() {
+    if (busy()) return;
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const started = await api.passkeyRegisterStart();
+      const credential = await createPasskey(started.options);
+      if (credential === null) return;
+      await api.passkeyRegisterFinish(started.challenge, credential);
+      setStatus(t("settings.account.passkeys.added"));
+      await load();
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(id: string) {
+    if (busy()) return;
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      await api.removePasskey(id);
+      setStatus(t("settings.account.passkeys.removed"));
+      await load();
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section class="panel">
+      <div class="panel__head">
+        <h3 class="panel__title">{t("settings.account.passkeys")}</h3>
+        <button class="btn" type="button" disabled={busy() || !supported()} onClick={add}>
+          {t("settings.account.passkeys.add")}
+        </button>
+      </div>
+      <p class="panel__note">{t("settings.account.passkeys.note")}</p>
+      <Show when={!supported()}>
+        <p class="panel__note">{t("settings.account.passkeys.unsupported")}</p>
+      </Show>
+      <Show when={status()}>{(text) => <p class="field__hint">{text()}</p>}</Show>
+      <Show when={error()}>
+        {(text) => (
+          <p class="form__error" role="alert">
+            {text()}
+          </p>
+        )}
+      </Show>
+      <Show when={keys()} fallback={<p class="rows__empty">{t("common.loading")}</p>}>
+        {(list) => (
+          <Show
+            when={list().length > 0}
+            fallback={<p class="rows__empty">{t("settings.account.passkeys.empty")}</p>}
+          >
+            <div class="rows">
+              <For each={list()}>
+                {(key) => (
+                  <div class="row">
+                    <div class="row__main">
+                      <span class="row__name">{t("settings.account.passkeys.one")}</span>
+                      <span class="row__meta">
+                        {new Date(key.createdAt / 1000).toLocaleString()}
+                      </span>
+                    </div>
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={busy()}
+                      onClick={() => remove(key.id)}
+                    >
+                      {t("settings.account.passkeys.remove")}
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        )}
+      </Show>
+    </section>
+  );
+}
+
+function message(reason: unknown): string {
+  if (reason instanceof Error && "code" in reason) {
+    const code = (reason as ApiError).code;
+    if (code === "conflict") return t("settings.account.passkeys.taken");
+    if (code === "not_found") return t("settings.account.passkeys.unavailable");
+  }
+  if (reason instanceof DOMException && reason.name === "NotAllowedError") {
+    return t("settings.account.passkeys.cancelled");
+  }
+
+  return t("settings.account.passkeys.failed");
+}
