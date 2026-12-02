@@ -329,17 +329,7 @@ A Bot asks the Acting User for a credential, reads the metadata of the Vault ent
 | `list_vault` | None | Answers with the Acting User's entries the Bot MAY use: name, kind, and hint |
 | `forget_credential` | `name` | Removes one such entry |
 
-Only `request_credential` makes the run wait; `list_vault` and `forget_credential` answer at once.
-
-Only the `secret` kind can be created. A `secret` entry's name derives the variable that carries its value in a shell: upper-case the name and map `-` to `_`. A name is reserved when it is one of the exact names or starts with one of the prefixes.
-
-| Exact names | Prefixes |
-| --- | --- |
-| `PATH`, `HOME`, `TMPDIR`, `USER`, `SHELL` | `LD_`, `DYLD_`, `GIT_CONFIG_`, `NPM_CONFIG_`, `NEHA_`, `PLUGIN_` |
-
-A reserved name is refused. None of the three tools returns a value, and a refusal is the tool result the Model reads.
-
-A Vault entry's name never changes: it derives the environment variable and is how a Bot names the entry. The User changes an entry's label, hint, and Bots, or replaces its value, through the Command surface, and only its owner MAY do so; no Bot tool changes an entry, and a replacement never returns the value.
+Only `request_credential` makes the run wait; `list_vault` and `forget_credential` answer at once. No tool returns a value, and a refusal is the tool result the Model reads. [Vault](../vault/design.md) states the entry a tool names, the names a Bot can ask for, and every refusal.
 
 A `request_credential` call stops the run in Waiting. The Chat shows a Credential request Card with the entry's label, the Bot's purpose, and the name; the User types the value into a masked field and saves it or declines.
 
@@ -347,35 +337,9 @@ On a save, the Space records the entry and the run resumes from the record. The 
 
 An expired Credential request records `expired` as the call's result. The Run resumes without saving a value, and a replay returns the same result.
 
-The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a tool's answer. A save writes `neha.vault.saved`, an edit or a value replacement writes `neha.vault.updated`, a decline writes `neha.vault.declined`, a removal writes `neha.vault.removed`, and an action records one `neha.vault.used` for each secret it carries.
+Saving an entry, or changing or replacing it, is the User's approval for its delivery; the Space asks no separate approval before an action carries the value. [Vault](../vault/design.md#delivery) states how an action carries a value, what happens to one the Space cannot read, and how the Space scrubs what the Bot reads.
 
-An action that never runs records no use. [Space](../space/design.md#vault-events) owns the kinds.
-
-A `secret` entry reaches a Bot's actions when the Acting User owns the entry and the entry's `bots` field admits the Bot. That field is `all` or `chosen` with the Bots that MAY use it.
-
-A change of the Bots reaches the next action through the record, and `list_vault` answers a changed hint. A replaced value is the one the next action carries; the old value is no longer delivered.
-
-The Space puts the value in each action's environment under the derived variable. This covers shell, file, and skill-script actions on a Local Computer and a Hosted Computer.
-
-A Vault value the Space cannot read, such as a missing or corrupt stored value, is left out of that action's environment only. The other entries are still delivered, the action runs, and the run continues; no error and no value reaches the Model.
-
-When an unreadable entry was already delivered to the action's Computer, the Space replaces that action's output with a neutral note and keeps its status. The action still runs, the run continues, and no Vault diagnosis reaches the Model. A value the action never received cannot appear in its output, so its result is scrubbed as usual.
-
-An action records `neha.vault.used` for the entries it carried, and an unreadable entry records no use. `list_vault` answers the same metadata whether or not a value can be read, and returns no value or failure reason.
-
-An MCP call stays strict: when a Vault entry it selects cannot be read, the call fails value-free before the server is called. A recovered action stays strict the same way, so its recorded result never holds an unscrubbable secret.
-
-Saving an entry, or changing or replacing it, is the User's approval for its delivery; the Space asks no separate approval before an action carries the value.
-
-The Space scrubs every result it records. It replaces each form with `[redacted]`: the plain value always, and the base64 and percent-encoded forms when the value is at least 6 bytes. The run token is redacted first, and the Vault values after it.
-
-A `secret` value is at least 1 byte and at most 16 KiB, on one line, with no control character. A User holds at most 1000 Vault entries.
-
-A Vault entry's name is unique among the entries of its User. A second request for an existing name is refused unless it asks to replace the entry, and a replacement saves a new value and removes the replaced entry.
-
-A call with an unavailable kind, an invalid name, label, or purpose, a full Vault, or a pending request for the same name is refused and changes nothing.
-
-A secret is a convenience for a Bot, not a boundary against it: the Bot's shell can use the value, and redaction keeps it out of the Bot's context only. Save only values the owner would let that Bot use unattended.
+The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a tool's answer, and an action records one `neha.vault.used` for each secret it carries; an action that never runs records no use.
 
 ## Authority for an action
 

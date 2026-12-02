@@ -138,6 +138,7 @@ A Hosted Space can run in a container instead of directly on its machine. The Sp
 | Bot | [product](../specs/bot/product.md) | [design](../specs/bot/design.md) |
 | Computer | [product](../specs/computer/product.md) | [design](../specs/computer/design.md) |
 | Identity | [product](../specs/identity/product.md) | [design](../specs/identity/design.md) |
+| Vault | [product](../specs/vault/product.md) | [design](../specs/vault/design.md) |
 | Plugin | [product](../specs/plugin/product.md) | [design](../specs/plugin/design.md) |
 | Model | [product](../specs/model/product.md) | [design](../specs/model/design.md) |
 | CLI | [product](../specs/cli/product.md) | [design](../specs/cli/design.md) |

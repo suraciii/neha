@@ -300,11 +300,7 @@ The request limits in [Asking before an action](#asking-before-an-action) apply 
 
 An expired Credential request saves no value. The Bot receives `expired` as the tool call's result, and the run continues. The Bot says that the request expired.
 
-The value goes to the Vault and never appears in the Chat, the record, or what the Bot reads. The Bot's shell can use it while it works, and the Space scrubs it from what the Bot reads back.
-
-The User sees, changes, and removes the entries in [Settings](../client/product.md#vault) and with [the CLI](../cli/product.md#vault); a value is never shown. An entry keeps its name while the User changes its label, hint, and Bots and replaces its value.
-
-An entry created by a request can be used only by the Bot that asked. An entry the User creates from the CLI can be used by every Bot that acts for them.
+The value goes to the Vault and never appears in the Chat, the record, or what the Bot reads. [Vault](../vault/product.md) states the entry it becomes, who can use it, and how the owner changes it; [Settings](../client/product.md#vault) and [the CLI](../cli/product.md#vault) show the entry's metadata.
 
 ## Deleting a Bot
 

@@ -15,7 +15,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Space | Supporting | The product is the User's, runs where they choose, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
 | Identity | Supporting | Who belongs to a Space, and which role they hold | Identity: Account (Authenticator), Invitation, Session, Pairing ticket |
 | Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
-| Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry |
+| Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
 | Plugin | Supporting | Extending or replacing a part of Neha, and distributing what builders make | Plugin: Plugin (the Space's Skills), MCP server, Package index |
 | Model access | Generic | Choosing what a Bot thinks with | Model access: Provider, Model |
 | Client, CLI | Generic | Reaching a Space from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
