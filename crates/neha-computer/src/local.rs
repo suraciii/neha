@@ -28,13 +28,15 @@ use thiserror::Error;
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 
 mod fs;
+mod process;
 mod shell;
 
+pub use process::DEFAULT_TIMEOUT;
 #[cfg(unix)]
 pub(super) use shell::MOUNT_FD;
 #[cfg(target_os = "linux")]
 pub(super) use shell::SCRIPT_FD;
-pub use shell::{DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, probe_hosted};
+pub use shell::{MAX_COMMAND_BYTES, probe_hosted};
 use shell::{find_bwrap, probe_bwrap, validate_hosted_mounts};
 
 use fs::{is_symlink_error, open_directory_path, open_write_root};
