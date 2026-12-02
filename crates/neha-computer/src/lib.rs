@@ -24,12 +24,14 @@
 //!
 //! [`channel`] holds the JSON frames a real Computer and its Space exchange.
 //! [`screen`] owns the desktop a Hosted Computer keeps for each Bot.
+//! [`resident`] owns runtime selection and File transfers for the daemon.
 
 pub mod action;
 pub mod channel;
 pub mod local;
 pub mod output;
 pub mod picture;
+pub mod resident;
 pub mod screen;
 pub mod screen_driver;
 

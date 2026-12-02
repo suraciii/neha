@@ -14,6 +14,7 @@ use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha_computer::resident::{deliver_file, open_delivery, read_for_run};
 use neha_computer::{
     ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DesktopSettings, Desktops, DeviceFrame,
     HostFrame, LocalRuntime, MAX_CHANNEL_FRAME_BYTES, ToolOutput,
@@ -30,7 +31,7 @@ use super::screen::{
     Activities, ControlState, Controls, Draining, Screens, apply_control_mode, close_screen,
     inject_control, open_screen, shutdown_screens, viewer_departed,
 };
-use super::{Config, Runtimes, bot_runtime, folder_for, machine_base, worker_base};
+use super::{Config, Runtimes, bot_runtime};
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -737,7 +738,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 .await;
             }
             let runtime = match bot_runtime(
-                config,
+                &config.workspace,
                 hidden,
                 denied,
                 runtimes,
@@ -790,11 +791,8 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             working_dir,
             access,
         } => {
-            // The read uses the run's own access: a verification of a write an
-            // interrupted full-access run may have made outside the Bot's
-            // folder has to reach the same paths that run could.
-            match bot_runtime(
-                config,
+            match read_for_run(
+                &config.workspace,
                 hidden,
                 denied,
                 runtimes,
@@ -802,16 +800,13 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &access,
                 working_dir.as_deref(),
                 worker,
-            ) {
-                Ok(runtime) => match runtime.read_bytes(&path).await {
-                    Ok(bytes) => DeviceFrame::Bytes {
-                        id,
-                        bytes: encode_bytes(&bytes),
-                    },
-                    Err(error) => DeviceFrame::Failed {
-                        id,
-                        message: error.to_string(),
-                    },
+                &path,
+            )
+            .await
+            {
+                Ok(bytes) => DeviceFrame::Bytes {
+                    id,
+                    bytes: encode_bytes(&bytes),
                 },
                 Err(message) => DeviceFrame::Failed { id, message },
             }
@@ -823,36 +818,23 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             bytes,
             access,
         } => {
-            // A File delivery is chosen by the Space, so it stays inside the
-            // Bot's folder whatever the run's access: full access only picks
-            // the base runtime that opens no sandbox, and the delivery then
-            // goes through the folder descriptor with no write roots.
-            let opened: Result<LocalRuntime, String> = if worker {
-                worker_base(config, &bot).and_then(|base| {
-                    let folder = folder_for(&config.workspace, &bot)?;
-                    base.with_working_dir(&folder.to_string_lossy())
-                        .map_err(|error| error.to_string())
-                })
-            } else {
-                match machine_base(config, hidden, denied, runtimes, &bot, access.full_access) {
-                    Ok(base) => base
-                        .with_machine_access(false, &[], None)
-                        .map_err(|error| error.to_string()),
-                    Err(message) => Err(message),
-                }
-            };
-            match opened {
+            match open_delivery(
+                &config.workspace,
+                hidden,
+                denied,
+                runtimes,
+                &bot,
+                access.full_access,
+                worker,
+            ) {
                 Ok(runtime) => match decode_bytes(&bytes) {
-                    Ok(bytes) => {
-                        let length = bytes.len();
-                        match runtime.write_bytes(&path, bytes).await {
-                            Ok(()) => write_receipt(id, &path, length),
-                            Err(error) => DeviceFrame::Failed {
-                                id,
-                                message: error.to_string(),
-                            },
-                        }
-                    }
+                    Ok(bytes) => match deliver_file(&runtime, &path, bytes).await {
+                        Ok(length) => write_receipt(id, &path, length),
+                        Err(error) => DeviceFrame::Failed {
+                            id,
+                            message: error.to_string(),
+                        },
+                    },
                     Err(message) => DeviceFrame::Failed { id, message },
                 },
                 Err(message) => DeviceFrame::Failed { id, message },
