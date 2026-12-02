@@ -33,6 +33,7 @@ use crate::conversation::access::{
 };
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::{GroupRoute, resolve_group_route};
+use crate::dispatch::locks::LockPlan;
 use crate::identity::Account;
 use crate::run::admission::{self, NewRun};
 use crate::runs::RunQueue;
@@ -139,9 +140,7 @@ pub(crate) async fn message_send(
     };
     let mut question_candidates;
     let mut lock_bots;
-    let mut _group;
-    let mut admits;
-    let mut gates;
+    let mut plan;
     let mut retries = 0;
     loop {
         question_candidates = {
@@ -163,18 +162,15 @@ pub(crate) async fn message_send(
         for bot in &answer_bots {
             crate::commands::question_pause::before_gate(*bot).await;
         }
-        _group = if is_group {
-            Some(context.groups.lock_many(&[arguments.chat]).await)
-        } else {
-            None
-        };
-        admits = Vec::new();
-        for bot in &lock_bots {
-            admits.push(context.runs.admit(*bot).await);
+        plan = LockPlan::new();
+        if is_group {
+            plan.lock_group(context.groups, arguments.chat).await;
         }
-        gates = Vec::new();
         for bot in &lock_bots {
-            gates.push(context.runs.gate(*bot).await);
+            plan.admit(context.runs, *bot).await;
+        }
+        for bot in &lock_bots {
+            plan.gate(context.runs, *bot).await;
         }
         let current = {
             let state = context
@@ -193,9 +189,7 @@ pub(crate) async fn message_send(
         // A wait was answered and its Run immediately asked another Question
         // while this Message waited for the gates. Release the now-stale lock
         // set and retry against the current pending Questions.
-        drop(gates);
-        drop(admits);
-        drop(_group);
+        plan.release();
         retries += 1;
         if retries >= 8 {
             return Err(ApiError::internal(
@@ -205,9 +199,7 @@ pub(crate) async fn message_send(
         tokio::task::yield_now().await;
     }
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        drop(gates);
-        drop(admits);
-        drop(_group);
+        plan.release();
         let sender = record
             .result
             .as_ref()
@@ -230,6 +222,8 @@ pub(crate) async fn message_send(
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
         return existing_outcome(context.store, command_id, record).await;
     }
+    #[cfg(feature = "test-support")]
+    crate::commands::test_support::send_pause::before_append(command_id).await;
 
     let route = if is_group {
         let state = context
@@ -482,6 +476,7 @@ pub(crate) async fn message_send(
     )
     .await?;
     if appended.existing {
+        plan.release();
         return recorded_outcome(context.store, command_id).await;
     }
 
@@ -566,18 +561,19 @@ pub(crate) async fn bot_handoff_message(
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         ensure_bot_token_live(&state, token)?;
     }
-    let _group = groups.lock_many(&[chat]).await;
-    let _admit = runs.admit(to).await;
+    let mut plan = LockPlan::new();
+    plan.lock_group(groups, chat).await;
+    plan.admit(runs, to).await;
     let bots = std::collections::BTreeSet::from([token.bot, to]);
-    let mut gates = Vec::new();
     for bot in &bots {
-        gates.push(runs.gate(*bot).await);
+        plan.gate(runs, *bot).await;
     }
     {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         ensure_bot_token_live(&state, token)?;
     }
     if let Some(record) = existing(store, command, &fingerprint).await? {
+        plan.release();
         let mut outcome = existing_outcome(store, command, record).await?;
         outcome.queued = vec![to];
         return Ok(outcome);
@@ -708,6 +704,7 @@ pub(crate) async fn bot_handoff_message(
     )
     .await?;
     if appended.existing {
+        plan.release();
         let mut outcome = recorded_outcome(store, command).await?;
         outcome.queued = vec![to];
         return Ok(outcome);

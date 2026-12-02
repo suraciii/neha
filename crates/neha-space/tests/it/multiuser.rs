@@ -3715,6 +3715,77 @@ async fn group_queued_count(fixture: &GroupFixture) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_takes_the_source_gate_after_admitting_the_target() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Source", "Target"],
+        vec![
+            GroupReply::Hold(String::new()),
+            GroupReply::Hold(String::new()),
+        ],
+    )
+    .await;
+    let source = fixture.bots[0];
+    let target = fixture.bots[1];
+    let mut request = group_message(fixture.group, "start the work");
+    request.mentions.push(source);
+    let sent = group_send(&mut fixture.owner, request).await;
+    let source_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, source_run, "running").await;
+    group_wait_requests(&fixture, 1).await;
+    let source_token = group_bot_token(&fixture, source, source_run);
+
+    // Hold the source gate: the handoff must wait for it, not skip it.
+    let source_gate = fixture.running.test_fields().runs.gate(source).await;
+    let url = fixture.running.url();
+    let group = fixture.group;
+    let command = Id::new();
+    let handoff = tokio::spawn(async move {
+        let response = reqwest::Client::new()
+            .post(format!("{url}/api/bot/messages"))
+            .bearer_auth(source_token)
+            .json(&json!({
+                "chat": group,
+                "to": target,
+                "text": "continue the work",
+                "command": command,
+            }))
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    });
+    // The handoff must queue on the source gate; a target-only build never
+    // registers a waiter there.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while neha_space::test_support::server::gate_waiters(source) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the handoff waits on the source gate");
+    // Admit must precede gate: the target is admitted while the source gate
+    // blocks the handoff.
+    assert!(
+        fixture
+            .running
+            .test_fields()
+            .runs
+            .admit_held_for_test(target),
+        "the handoff admits the target before it waits on a gate"
+    );
+
+    drop(source_gate);
+    let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(5), handoff)
+        .await
+        .expect("the handoff finishes after the source gate is released")
+        .unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_handoff_chain_replays_once_and_each_source_finishes_silently() {
     let (mut fixture, mut outsider) = group_fixture(
         &["Source", "Target", "Last"],

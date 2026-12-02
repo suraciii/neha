@@ -11371,6 +11371,85 @@ async fn a_replayed_command_does_not_hold_the_queue() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_replay_that_misses_the_early_lookup_releases_the_lock_plan() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin, token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![hold("first answer")]).await;
+    command(&mut admin, Id::new(), provider_add(base)).await;
+    let bot = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let bot_id: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+    let command_id = Id::new();
+    fn send(chat: Id) -> CommandCall {
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "first".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+        })
+    }
+
+    let (reached, release) =
+        neha_space::test_support::commands::send_pause::pause_for_test(command_id);
+
+    // The original send takes the Bot's lock plan and pauses before append, so
+    // the duplicate's early lookup sees no record.
+    let mut original_socket = open_socket(&running, &token).await;
+    let original =
+        tokio::spawn(async move { command(&mut original_socket, command_id, send(chat)).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the original send reaches the pause");
+
+    let mut replay_socket = open_socket(&running, &token).await;
+    let replay =
+        tokio::spawn(async move { command(&mut replay_socket, command_id, send(chat)).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while neha_space::test_support::server::admit_waiters(bot_id) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the duplicate queues on the Bot's admit lock");
+
+    release.notify_one();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), original)
+        .await
+        .expect("the original send finishes")
+        .unwrap();
+    let first_run = run_of(&first);
+    // The Run needs the Bot's admit and gate. If the duplicate still held its
+    // plan while waiting for the unsettled command, neither could start.
+    wait_status(&mut admin, first_run, "running").await;
+
+    gates[0].open();
+    let replayed = tokio::time::timeout(std::time::Duration::from_secs(5), replay)
+        .await
+        .expect("the replay releases the plan before waiting")
+        .unwrap();
+    assert_eq!(replayed["status"], "succeeded", "{replayed}");
+
+    admin.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_queued_run_that_cannot_resume_is_failed() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();

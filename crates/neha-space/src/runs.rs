@@ -107,7 +107,24 @@ impl RunQueue {
             Arc::clone(&bots.entry(bot).or_insert_with(Pump::new).gate)
         };
 
-        gate.lock_owned().await
+        #[cfg(feature = "test-support")]
+        let waiting = GateWaiter::new(bot);
+        let gate = gate.lock_owned().await;
+        #[cfg(feature = "test-support")]
+        drop(waiting);
+
+        gate
+    }
+
+    /// Returns whether a Bot's admit lock is held, for lock-order tests.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn admit_held_for_test(&self, bot: Id) -> bool {
+        self.bots
+            .lock()
+            .expect("run queue lock")
+            .get(&bot)
+            .is_some_and(|pump| pump.admit.try_lock().is_err())
     }
 
     /// Wakes the Bot's pump, starting one when it is not running.
@@ -223,6 +240,54 @@ impl Drop for AdmitWaiter {
 #[cfg(feature = "test-support")]
 pub(crate) fn admit_waiters(bot: Id) -> usize {
     ADMIT_WAITERS
+        .lock()
+        .ok()
+        .and_then(|waiters| {
+            waiters
+                .as_ref()
+                .and_then(|counts| counts.get(&bot).copied())
+        })
+        .unwrap_or(0)
+}
+/// A test seam: counts the callers queued for one Bot's gate.
+#[cfg(feature = "test-support")]
+static GATE_WAITERS: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
+
+#[cfg(feature = "test-support")]
+struct GateWaiter(Id);
+
+#[cfg(feature = "test-support")]
+impl GateWaiter {
+    fn new(bot: Id) -> Self {
+        if let Ok(mut waiters) = GATE_WAITERS.lock() {
+            *waiters
+                .get_or_insert_with(HashMap::new)
+                .entry(bot)
+                .or_insert(0) += 1;
+        }
+        Self(bot)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for GateWaiter {
+    fn drop(&mut self) {
+        if let Ok(mut waiters) = GATE_WAITERS.lock()
+            && let Some(counts) = waiters.as_mut()
+            && let Some(count) = counts.get_mut(&self.0)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Returns how many callers wait for one Bot's gate.
+#[cfg(feature = "test-support")]
+pub(crate) fn gate_waiters(bot: Id) -> usize {
+    GATE_WAITERS
         .lock()
         .ok()
         .and_then(|waiters| {

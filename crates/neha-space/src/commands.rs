@@ -19720,6 +19720,43 @@ pub mod test_support {
     use crate::state::ActionView;
     use crate::store::Store;
 
+    /// A test seam: pauses the next User send with one command id after its
+    /// replay checks and while it holds its lock plan, before it appends.
+    pub mod send_pause {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        use neha::id::Id;
+        use tokio::sync::Notify;
+
+        type Pause = (Arc<Notify>, Arc<Notify>);
+        static PAUSES: Mutex<Option<HashMap<Id, Pause>>> = Mutex::new(None);
+
+        /// Installs a pause before one command's send append; returns
+        /// `(reached, release)`.
+        pub fn pause_for_test(command: Id) -> Pause {
+            let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            PAUSES
+                .lock()
+                .expect("send pause lock")
+                .get_or_insert_with(HashMap::new)
+                .insert(command, pause.clone());
+            pause
+        }
+
+        /// Waits for the test to release a send that holds its lock plan.
+        pub(crate) async fn before_append(command: Id) {
+            let pause = PAUSES
+                .lock()
+                .ok()
+                .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+            if let Some((reached, release)) = pause {
+                reached.notify_one();
+                release.notified().await;
+            }
+        }
+    }
+
     /// Returns the fingerprint the server uses for one command, for crash
     /// tests that claim a command before its effect.
     pub fn command_fingerprint(call: &neha::surface::CommandCall) -> String {
