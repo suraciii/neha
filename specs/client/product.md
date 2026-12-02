@@ -180,9 +180,25 @@ An installed client respects the device's safe areas and keeps the composer abov
 
 An installed client keeps its shell when the Space cannot be reached and offers to retry. The shell holds no copy of the record.
 
-An installed browser client can receive a system notification when a Bot finishes a run or waits on a request Card; [Notification](../messaging/notification/product.md#what-starts-a-notification) lists those requests. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite.
+An installed browser client can receive a system notification when a Bot finishes or fails a run or waits on a request Card; [Notification](../messaging/notification/product.md#what-starts-a-notification) lists those requests. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite.
 
-A notification names the Bot, not the content of the work, and opens the Chat at the Bot's reply or the waiting Card. The User can mute the whole Space for one hour, or turn notifications off for that device. A mute silences every subscribed device.
+A Notification names what happened and who caused it, carries no work content, and opens its Chat or Group at the reply Message or request Card. Bot work names the Bot; `@` addressing names the sender.
+
+A User can mute Notifications within one scope.
+
+| Scope | Where the User changes it |
+| --- | --- |
+| One Bot | The Bot's details panel and roster row menu |
+| One Group | The Group header |
+| The whole Space | [Settings → Notifications](#notifications) |
+
+Each mute belongs to the signed-in User, applies to all that User's devices, and changes no unread or waiting state. Unmuting restores later delivery for that scope. The User can also turn notifications off for this device.
+
+While the User actively uses a desktop client, the client renews an [Active lease](../../CONTEXT.md) for the open Chat or Group. It reports only that conversation, never Message or work content.
+
+The client stops reporting when its window is no longer visible and focused, the User has not interacted recently, or the client disconnects. The lease then expires.
+
+The Space decides whether the lease suppresses a push. [Notification](../messaging/notification/product.md#desktop-activity) owns the suppression rules and the lease's boundaries.
 
 A new build of the client takes effect the next time the client opens.
 
@@ -376,7 +392,7 @@ An action appears when it starts and updates with its result when it completes. 
 
 ## Needs attention
 
-The client has no Needs attention view. A waiting Approval or Credential request shows on the Bot's roster row and in the Chat header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
+The client has no Needs attention view. A waiting Question, Approval, or Credential request shows on the Bot's roster row and in the Chat header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
 
 ## Bots
 
@@ -513,6 +529,10 @@ The choice applies at once to the page it is chosen on, and it applies before th
 A tab of the client that is already open keeps the theme it painted until it opens again.
 
 The client states the theme it draws to an embedded Card, so an app paints the surface its Chat shows.
+
+### Notifications
+
+The Notifications section controls the signed-in User's whole-Space mute. The User can mute or unmute the Space there; the roster's Notifications control enables or disables this device.
 
 ### Vault
 

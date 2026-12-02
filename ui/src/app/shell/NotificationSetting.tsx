@@ -3,7 +3,6 @@ import { api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   currentPushEnvironment,
-  isMuted,
   pushCapability,
   serviceWorkerReady,
   subscriptionBody,
@@ -13,7 +12,7 @@ import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 
 // What the control has to say right now. "unsupported" is not rendered.
-type State = "loading" | "unsupported" | "ios" | "unavailable" | "off" | "on" | "muted" | "denied";
+type State = "loading" | "unsupported" | "ios" | "unavailable" | "off" | "on" | "denied";
 
 // The quiet footer control that turns a browser into a notification device.
 // The Space holds the subscriptions and the one VAPID key; this only asks the
@@ -21,40 +20,10 @@ type State = "loading" | "unsupported" | "ios" | "unavailable" | "off" | "on" | 
 export default function NotificationSetting() {
   const [open, setOpen] = createSignal(false);
   const [state, setState] = createSignal<State>("loading");
-  const [mutedUntil, setMutedUntil] = createSignal<number | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let root: HTMLDivElement | undefined;
-  let muteTimer: ReturnType<typeof setTimeout> | undefined;
-
   const support = () => pushCapability(currentPushEnvironment());
-  const muted = () => isMuted(mutedUntil());
-
-  // Keeps the panel's mute state and its expiry in one place.
-  function rememberMute(until: number | null) {
-    setMutedUntil(until);
-    if (muteTimer !== undefined) {
-      clearTimeout(muteTimer);
-      muteTimer = undefined;
-    }
-    if (until === null || until * 1000 <= Date.now()) return;
-    muteTimer = setTimeout(
-      () => {
-        muteTimer = undefined;
-        setMutedUntil(null);
-        setState((current) => (current === "muted" ? "on" : current));
-      },
-      until * 1000 - Date.now() + 1000,
-    );
-  }
-  const muteTime = () => {
-    const until = mutedUntil();
-    if (until === null) return "";
-    return new Date(until * 1000).toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
 
   async function initialise() {
     if (support() === "unsupported") {
@@ -66,8 +35,7 @@ export default function NotificationSetting() {
       return;
     }
     try {
-      const status = await api.pushStatus();
-      rememberMute(status.muted_until);
+      await api.pushStatus();
       if (Notification.permission === "denied") {
         setState("denied");
         return;
@@ -80,7 +48,7 @@ export default function NotificationSetting() {
           // A server restart keeps its state file, but re-posting makes the
           // device and the Space agree after either one lost the other.
           if (body) await api.subscribePush(body);
-          setState(isMuted(status.muted_until) ? "muted" : "on");
+          setState("on");
           return;
         }
       }
@@ -100,7 +68,6 @@ export default function NotificationSetting() {
         return;
       }
       const status = await api.pushStatus();
-      rememberMute(status.muted_until);
       const registration = await serviceWorkerReady();
       let subscription = await registration.pushManager.getSubscription();
       if (!subscription) {
@@ -112,34 +79,6 @@ export default function NotificationSetting() {
       const body = subscriptionBody(subscription);
       if (!body) throw new Error("the browser returned no subscription keys");
       await api.subscribePush(body);
-      setState(isMuted(status.muted_until) ? "muted" : "on");
-    } catch {
-      setError(t("notify.error"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function mute() {
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await api.mutePush(60);
-      rememberMute(result.muted_until);
-      setState("muted");
-    } catch {
-      setError(t("notify.error"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function unmute() {
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await api.unmutePush();
-      rememberMute(result.muted_until);
       setState("on");
     } catch {
       setError(t("notify.error"));
@@ -160,7 +99,6 @@ export default function NotificationSetting() {
         await api.unsubscribePush(subscription.endpoint);
         await subscription.unsubscribe();
       }
-      rememberMute(null);
       setState("off");
     } catch {
       setError(t("notify.error"));
@@ -178,15 +116,6 @@ export default function NotificationSetting() {
   async function toggleOpen() {
     const next = !open();
     setOpen(next);
-    if (!next || support() !== "ready" || state() === "loading") return;
-    try {
-      const status = await api.pushStatus();
-      rememberMute(status.muted_until);
-      if (state() === "muted" && !isMuted(status.muted_until)) setState("on");
-      else if (state() === "on" && isMuted(status.muted_until)) setState("muted");
-    } catch {
-      // The panel keeps what it knows; an action reports the error.
-    }
   }
 
   onSettled(() => {
@@ -199,7 +128,6 @@ export default function NotificationSetting() {
     document.addEventListener("mousedown", dismiss);
     return () => {
       document.removeEventListener("mousedown", dismiss);
-      if (muteTimer !== undefined) clearTimeout(muteTimer);
     };
   });
 
@@ -223,9 +151,7 @@ export default function NotificationSetting() {
           onClick={() => void toggleOpen()}
         >
           <Icon name="bell" size="sm" />
-          <span
-            class={`notify__dot${muted() ? " is-muted" : ""}${state() === "on" ? " is-on" : ""}`}
-          />
+          <span class={`notify__dot${state() === "on" ? " is-on" : ""}`} />
         </button>
 
         <Show when={open()}>
@@ -268,7 +194,7 @@ export default function NotificationSetting() {
               </button>
             </Show>
             <Show when={state() === "off"}>
-              <p class="notify__text">{t("notify.off.text")}</p>
+              <p class="notify__text">{t("notify.device.off")}</p>
               <button
                 class="btn btn--primary btn--wide notify__action"
                 type="button"
@@ -278,18 +204,8 @@ export default function NotificationSetting() {
                 {t("notify.enable")}
               </button>
             </Show>
-            <Show when={state() === "on" || state() === "muted"}>
-              <p class="notify__text">
-                {state() === "muted" ? t("notify.muted", { time: muteTime() }) : t("notify.on")}
-              </p>
-              <button
-                class="btn btn--primary btn--wide notify__action"
-                type="button"
-                disabled={busy()}
-                onClick={() => void (state() === "muted" ? unmute() : mute())}
-              >
-                {state() === "muted" ? t("notify.unmute") : t("notify.mute")}
-              </button>
+            <Show when={state() === "on"}>
+              <p class="notify__text">{t("notify.device.on")}</p>
               <button
                 class="btn btn--quiet btn--wide notify__quiet"
                 type="button"
@@ -301,7 +217,7 @@ export default function NotificationSetting() {
             </Show>
 
             <Show when={error()}>{(message) => <p class="notify__error">{message()}</p>}</Show>
-            <p class="notify__hint">{t("notify.hint")}</p>
+            <p class="notify__hint">{t("notify.device.hint")}</p>
           </section>
         </Show>
       </div>

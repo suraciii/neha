@@ -238,7 +238,7 @@ A request from a Bot's loop to the Acting User, asking whether one Action may ru
 _Avoid_: permission, consent, confirmation (as the term)
 
 **Question**:
-A Bot's single question to the Acting User within a Run, shown as one Question Card. An answer becomes a User Message; Skip produces none.
+A Bot's single question to the Acting User within a Run, shown as one Question Card. An answer becomes a User Message; Skip produces none. A Notification for it opens that Card.
 _Avoid_: prompt, survey
 
 **Request expiry**:
@@ -309,9 +309,17 @@ _Avoid_: post, event, reply (as the unit)
 A single-level reply chain under a Message. Under a Task, it is the work log.
 _Avoid_: nested thread, thread (as a Chat or Group)
 
+**Mute**:
+A User's setting that silences Notifications for one Bot, one Group, or the whole Space across all that User's devices. It changes no unread or waiting state.
+_Avoid_: global mute, Space mute, notification level
+
 **Notification**:
-A notice the Space sends a User about a Chat or Group; opening it opens that Chat or Group at the Message that started it. A Notification carries nothing the User cannot read.
+A notice the Space sends a User about a Chat or Group; opening it opens that Chat or Group at the source Message or request Card. A Notification carries nothing the User cannot read.
 _Avoid_: push (as the term), alert, toast, banner
+
+**Active lease**:
+A desktop client's time-limited report that its User is actively using it for one Chat or Group. It affects Notification delivery only and does not decide whether a Run is an Unattended Run.
+_Avoid_: presence, read receipt, heartbeat
 
 **File**:
 An image, document, or other artifact the Space holds for a Chat or Group. A File lives in the Space, whatever Computer produced it. A Message can carry a File, and a File belongs to the Chat or Group it was sent in.

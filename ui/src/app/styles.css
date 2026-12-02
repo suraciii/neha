@@ -953,9 +953,20 @@ code,
   padding: 6px 10px;
   border-radius: var(--r-md);
   text-align: left;
+  cursor: pointer;
   transition:
     background-color 140ms var(--ease-soft),
     transform 140ms var(--ease-soft);
+}
+
+.roster__row-menu-panel {
+  position: fixed;
+  z-index: 30;
+  width: min(240px, calc(100vw - var(--sp-8)));
+  padding: 6px;
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
 }
 
 .roster__row:hover {
@@ -1598,10 +1609,6 @@ code,
 
 .notify__dot.is-on {
   background: var(--accent-2);
-}
-
-.notify__dot.is-muted {
-  background: var(--attention);
 }
 
 .notify__panel {
@@ -4587,6 +4594,12 @@ textarea.library__script__content {
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
+}
+
+.settings-notifications__notes {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
 }
 
 .select-chat {

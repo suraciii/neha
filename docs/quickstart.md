@@ -245,6 +245,10 @@ For a Bot on a Local Computer, the Computer tab shows the folders the Bot may wr
 
 Settings shows the Space's Providers and Models, the catalog's state, and the Computers you added or created with each one's name, kind, sharing, and whether it is online. The built-in Space Computer is not listed there: it needs no setup or management.
 
+Notifications are opt-in for each installed browser. You can mute one Bot from its details panel or roster row menu, one Group from its header, or the whole Space in Settings → Notifications. A mute applies across your devices and leaves unread and waiting state unchanged.
+
+Desktop activity can skip push notifications while you use a desktop client. [Notifications](notifications.md) explains which notices are skipped and which still arrive.
+
 On a Space that runs managed Desktops ([container](container.md)), create one there, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-User and per-Space Desktop quotas there. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model there.
 
 A Hosted Computer you created offers a reset in that list; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
@@ -396,17 +400,17 @@ On a terminal with no password prompt, sign in with a device code instead. Run `
 target/debug/neha login --device-code --server http://127.0.0.1:7337
 ```
 
-The terminal's session lasts until it signs out; closing the terminal does not end it. This milestone has no device list for removing one terminal, so keep its credential private.
+The terminal's session lasts until it signs out; closing the terminal does not end it. There is no device list for removing one terminal, so keep its credential private.
 
-## What this milestone does not do
+## Limits
 
 - The Hosted Computer runs in a `bubblewrap` sandbox on the Space's machine. The sandbox mounts the machine's system directories read-only and the Computer's Workspace root as the only place where files persist; the run starts in the Bot's own directory inside it, and Bots on the same Computer can reach each other's directories. It has its own `/tmp` and process list, and it shares the machine's network. It cannot see the Space's record, its secrets, its File store, or another Computer's Workspace.
-- Hosted Computers run only in the Space process in this milestone. Starting, stopping, or deleting one on demand, and worker containers or a Supervisor, are not available.
-- A Hosted Computer has no Vault credential yet; in this milestone it runs in the Space process and has no screen, while a worker-backed Hosted Computer, which this milestone does not run, has a screen its User can watch and take control of and asks before only its first use. [Approvals](approvals.md) covers the gate.
-- Boards arrive in later milestones. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.
-- Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions come later.
-- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals and Questions that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Tasks. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
+- In a Local Space, Hosted Computers run only in the Space process. Starting, stopping, or deleting one on demand, and worker containers or a Supervisor, are not available there.
+- A Hosted Computer has no Vault credential. In a Local Space it runs in the Space process and has no screen, while a worker-backed Hosted Computer has a screen its User can watch and take control of and asks before only its first use. [Approvals](approvals.md) covers the gate.
+- Boards are outside this guide. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.
+- Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions are outside this guide.
+- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals, Questions, and Credential requests that wait, plus search, the Bot details panel, the Settings dialog, and the Computers section. It does not show Tasks. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client downloads a File and opens no preview of it. Choosing a file card downloads the File.
-- The Bot's details panel shows a Bot's picture and who can use it. The picture is chosen at creation, or drawn from the name; a User cannot replace it in this version.
+- The Bot's details panel shows a Bot's picture and who can use it. The picture is chosen at creation, or drawn from the name; a User cannot replace it.
 - A Bot on a worker-backed Hosted Computer asks before only the first use of its screen, and that answer writes the screen rules; its details panel adds no rule for those. It still lists and removes its rules for a skill's script or an MCP server's tool, which ask on either Computer.
 - The browser client does not stream a reply. It shows a working state while the Run works, and one activity card starts collapsed. A Run with a plan shows a progress bar and the count of done lines in its title row, and the plan appears when the card expands. A Run without a plan keeps the state, the step, and the tools in use in its title row. An action appears when it starts and updates with its result, and a failed Run expands the card to its reason.

@@ -93,7 +93,7 @@ The body says which script to run and what to pass. The Bot names the script by 
 - The Space parses `SKILL.md` as YAML before it records anything, and it reports the frontmatter rule a rejected document broke.
 - An Admin can set the Space to treat skills as instructions only. Add `[skills] instructions_only = true` to `config.toml` in the Space home and restart the Space; then no skill's script is offered to a Bot or reaches a Computer, and a call to one fails.
 
-## What this milestone does not do
+## Limits
 
 - A package installs the skills it carries for the Space; see
   [Plugins](plugins.md). A skill added directly still comes from one directory

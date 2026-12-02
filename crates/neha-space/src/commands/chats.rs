@@ -20,7 +20,8 @@ use crate::blobs::Blobs;
 use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::{
-    ChatStatus, ChatView, ConversationView, QuestionView, RunStatus, RunView, State,
+    ChatStatus, ChatView, ConversationView, GroupMemberView, QuestionView, RunStatus, RunView,
+    State,
 };
 use crate::store::Store;
 
@@ -659,7 +660,14 @@ fn working_directory(cwd: &str) -> Result<String, ApiError> {
     })
 }
 
-/// The Bot targets and visible addresses a Group Message resolves to.
+/// The parsed Bot targets and visible addresses of a Group Message.
+struct GroupAddresses {
+    bots: Vec<Id>,
+    mentions: Vec<Id>,
+    all_bots: bool,
+}
+
+/// The Bot targets and visible addresses a routed Group Message resolves to.
 struct GroupRoute {
     bots: Vec<Id>,
     mentions: Vec<Id>,
@@ -680,21 +688,17 @@ fn mention_at(text: &str, at: usize, len: usize) -> bool {
         && !after.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
-fn resolve_group_route(
+fn resolve_group_addresses(
     state: &State,
-    group: Id,
-    account: Id,
-    arguments: &MessageSend,
-) -> Result<GroupRoute, ApiError> {
-    let view = state
-        .reads_group(group, account)
-        .ok_or_else(|| ApiError::not_found("no such Group"))?;
+    members: &[GroupMemberView],
+    text: &str,
+    structured_mentions: &[Id],
+    mut all_bots: bool,
+) -> Result<GroupAddresses, ApiError> {
     let mut bots = Vec::new();
     let mut mentions = Vec::new();
-    let mut all_bots = arguments.all_bots;
-    for id in &arguments.mentions {
-        let member = view
-            .members
+    for id in structured_mentions {
+        let member = members
             .iter()
             .map(|member| member.member)
             .find(|member| member.id() == *id)
@@ -705,14 +709,14 @@ fn resolve_group_route(
         }
     }
     if all_bots {
-        for member in &view.members {
+        for member in members {
             if let GroupMemberRef::Bot { id } = member.member {
                 bots.push(id);
             }
         }
     }
     let mut names = BTreeMap::<String, Vec<GroupMemberRef>>::new();
-    for member in &view.members {
+    for member in members {
         if let Some(name) = group_member_name(state, member.member) {
             names.entry(name).or_default().push(member.member);
         }
@@ -721,8 +725,8 @@ fn resolve_group_route(
     for (name, members) in names {
         let needle = format!("@{name}");
         let mut found = false;
-        for (at, _) in arguments.text.match_indices(&needle) {
-            if mention_at(&arguments.text, at, needle.len()) {
+        for (at, _) in text.match_indices(&needle) {
+            if mention_at(text, at, needle.len()) {
                 found = true;
                 break;
             }
@@ -743,18 +747,65 @@ fn resolve_group_route(
         }
     }
     if !named_all
-        && arguments
-            .text
+        && text
             .match_indices("@all")
-            .any(|(at, text)| mention_at(&arguments.text, at, text.len()))
+            .any(|(at, text)| mention_at(text, at, text.len()))
     {
         all_bots = true;
-        for member in &view.members {
-            if let GroupMemberRef::Bot { id } = member.member {
-                bots.push(id);
+        for member in members {
+            match member.member {
+                GroupMemberRef::Bot { id } => bots.push(id),
+                // The parsed address also names every User for notification
+                // delivery; push never rescans the Message text.
+                GroupMemberRef::User { id } => mentions.push(id),
             }
         }
     }
+    bots.sort_unstable();
+    bots.dedup();
+    mentions.sort_unstable();
+    mentions.dedup();
+    Ok(GroupAddresses {
+        bots,
+        mentions,
+        all_bots,
+    })
+}
+
+/// Parses the mentions a Bot writes in a Group Message.
+pub(super) fn resolve_message_mentions(
+    state: &State,
+    group: Id,
+    text: &str,
+) -> Result<Vec<Id>, ApiError> {
+    let view = state
+        .groups
+        .get(&group)
+        .ok_or_else(|| ApiError::not_found("no such Group"))?;
+    Ok(resolve_group_addresses(state, &view.members, text, &[], false)?.mentions)
+}
+
+fn resolve_group_route(
+    state: &State,
+    group: Id,
+    account: Id,
+    arguments: &MessageSend,
+) -> Result<GroupRoute, ApiError> {
+    let view = state
+        .reads_group(group, account)
+        .ok_or_else(|| ApiError::not_found("no such Group"))?;
+    let addresses = resolve_group_addresses(
+        state,
+        &view.members,
+        &arguments.text,
+        &arguments.mentions,
+        arguments.all_bots,
+    )?;
+    let GroupAddresses {
+        mut bots,
+        mut mentions,
+        all_bots,
+    } = addresses;
     if mentions.is_empty()
         && !all_bots
         && let Some(reply) = arguments.reply_to
@@ -786,10 +837,6 @@ fn resolve_group_route(
             }
         }
     }
-    bots.sort_unstable();
-    bots.dedup();
-    mentions.sort_unstable();
-    mentions.dedup();
     for bot in &bots {
         require_group_bot_access(state, *bot, account)?;
     }

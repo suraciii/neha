@@ -38,7 +38,7 @@ The installed browser client subscribes each device to Web Push only after the U
 
 It asks the Space for the VAPID public key, subscribes with `userVisibleOnly`, and posts the endpoint and keys to the Space. On a later open it posts an existing subscription again, so the device and the Space agree after either one lost the other.
 
-The control waits a bounded time for the service worker and offers a retry when it cannot become ready; an expired Space mute returns the control to on.
+The control waits a bounded time for the service worker and offers a retry when it cannot become ready.
 
 On iOS and iPadOS, the client MUST NOT request notification permission outside an installed Home Screen app. It shows the Add to Home Screen prerequisite instead.
 
@@ -46,11 +46,27 @@ The Space stores a subscription with its account, the session that registered it
 
 Delivery reads the account's live sessions, so a device whose session was ended receives nothing, even while its browser is closed.
 
-A subscription the push service reports as gone is removed. The Space sends a push only for a finished or failed Run and a waiting Approval, and only while the Space is not muted; it never sends one for progress.
+A subscription the push service reports as gone is removed. The Space sends Web Push only for a Notification that [Notification](../messaging/notification/product.md#what-starts-a-notification) starts. It applies the User's mutes and Active leases and sends none for progress.
 
-The service worker shows the notification, localizing only the body. The payload carries the Bot's name and a same-origin URL with the Chat and the reply Message, Approval, or Credential request, never a token or the content of the work. A notification click focuses an existing client and navigates it to that URL; with no client it opens one.
+The service worker shows the Notification, localizing only the body. The payload names what happened and who caused it: Bot work names the Bot, and `@` addressing names the sender. It carries no token or work content.
 
-The Space's mute applies to the whole Space and every device, for the time the client asks for. Turning notifications off removes this device's subscription.
+The payload carries a same-origin URL with the Chat or Group and the reply Message or request Card. A Question Notification names its Question Card.
+
+A Notification click focuses an existing client and navigates it to that URL; with no client it opens one.
+
+Turning notifications off removes this device's subscription.
+
+### Active lease
+
+The desktop client renews an Active lease at a bounded interval while its window is visible and focused and the User has interacted recently. The renewal interval MUST be shorter than the lease lifetime.
+
+The client reports only the open Chat or Group, never Message, Card, or work content.
+
+The Space keeps accepted leases until their deadlines. A lease expires after a bounded period without renewal. The client stops renewal when the User stops interacting, the window is hidden or loses focus, or the client disconnects.
+
+The Space alone decides push suppression for each Notification. The page and service worker MUST NOT repeat that decision; [Notification](../messaging/notification/product.md#desktop-activity) owns the rules and boundaries.
+
+Lease reports create no Record.
 
 ## Desktop host
 

@@ -38,6 +38,7 @@ export type SettingsSection =
   | "members"
   | "invitations"
   | "devices"
+  | "notifications"
   | "catalog"
   | "account"
   | "appearance";
@@ -58,6 +59,7 @@ export interface SettingsDeps {
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
+  loadMutes: () => Promise<void>;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
 }
@@ -735,6 +737,15 @@ export function createSettings(deps: SettingsDeps) {
     () => (deps.open() ? (deps.section() ?? "models") : null),
     (shown) => {
       if (shown === "account") void refreshSessions();
+    },
+  );
+
+  // The Space mute is read when its own section opens, so the rest of the
+  // client does not depend on the push endpoint being configured.
+  createEffect(
+    () => deps.open() && deps.section() === "notifications",
+    (shown) => {
+      if (shown) void deps.loadMutes();
     },
   );
 

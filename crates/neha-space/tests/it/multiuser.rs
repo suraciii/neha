@@ -17,6 +17,7 @@ use neha::surface::{
 use neha_space::test_support::server::open_home_with_ticket_directory;
 use neha_space::{Home, Running};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -68,6 +69,14 @@ async fn me(running: &Running, token: &str) -> Value {
 }
 
 async fn open_socket(running: &Running, token: &str) -> Socket {
+    open_socket_with_capabilities(running, token, Vec::new()).await
+}
+
+async fn open_socket_with_capabilities(
+    running: &Running,
+    token: &str,
+    capabilities: Vec<String>,
+) -> Socket {
     let mut request = format!("ws://{}/api/socket", running.addr)
         .into_client_request()
         .unwrap();
@@ -79,7 +88,8 @@ async fn open_socket(running: &Running, token: &str) -> Socket {
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
-                capabilities: Vec::new(),
+                capabilities,
+                time_zone: None,
             })
             .unwrap()
             .into(),
@@ -2424,7 +2434,29 @@ impl GroupFixture {
 
 /// Two Users, a shared fake Computer, and Bots with real Provider runs.
 async fn group_fixture(names: &[&str], script: Vec<GroupReply>) -> (GroupFixture, Socket) {
-    let (dir, running, invite) = running().await;
+    group_fixture_with_presence(names, script, None).await
+}
+
+async fn group_fixture_with_presence(
+    names: &[&str],
+    script: Vec<GroupReply>,
+    presence_clock: Option<neha_space::test_support::presence::ManualClock>,
+) -> (GroupFixture, Socket) {
+    let (dir, running, invite) = if let Some(clock) = presence_clock {
+        let dir = tempfile::tempdir().unwrap();
+        let running = neha_space::test_support::server::start_with_presence_clock(
+            test_home(dir.path()),
+            0,
+            Arc::new(neha_space::test_support::expiry::ManualClock::default()),
+            Box::new(clock),
+        )
+        .await
+        .unwrap();
+        let invite = running.invite.clone().unwrap();
+        (dir, running, invite)
+    } else {
+        running().await
+    };
     let (mut owner, owner_id, owner_token) = owner_socket(&running, &invite).await;
     let secret = make_invite(&mut owner).await;
     let (member, member_id, member_token) = member_socket(&running, &secret, "Eve").await;
@@ -4217,8 +4249,8 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     // state from the append-only record.
     let root = fixture.running.server_home();
     let group = fixture.group;
-    let owner_token = fixture.owner_token.clone();
     let member_token = fixture.member_token.clone();
+    let owner_token = fixture.owner_token.clone();
     let dir = fixture.dir;
     outsider.close(None).await.unwrap();
     fixture.owner.close(None).await.unwrap();
@@ -4284,4 +4316,1387 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     member.close(None).await.unwrap();
     restarted.shutdown().await;
     drop(dir);
+}
+
+// ---- Delivery (M8-3) ----
+
+const PUSH_P256DH: &str =
+    "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+const PUSH_AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
+
+struct PushDevice {
+    url: String,
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    bodies: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    gate: Option<std::sync::Arc<tokio::sync::Notify>>,
+    arrived: std::sync::Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn push_device() -> PushDevice {
+    push_device_with_gate(false).await
+}
+
+async fn push_device_with_gate(gated: bool) -> PushDevice {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let requests = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let gate = gated.then(|| std::sync::Arc::new(tokio::sync::Notify::new()));
+    let wait = gate.clone();
+    let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+    let reached = arrived.clone();
+    let app = Router::new().route(
+        "/{device}",
+        post(
+            move |axum::extract::Path(_): axum::extract::Path<String>, body: Bytes| {
+                let seen = seen.clone();
+                let captured = captured.clone();
+                let wait = wait.clone();
+                let reached = reached.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    captured.lock().unwrap().push(body.to_vec());
+                    reached.notify_one();
+                    if let Some(wait) = wait {
+                        wait.notified().await;
+                    }
+                    Response::builder()
+                        .header(CONTENT_TYPE, "text/plain")
+                        .body(Body::empty())
+                        .unwrap()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    PushDevice {
+        url: format!("http://{address}/push"),
+        requests,
+        bodies,
+        gate,
+        arrived,
+        task,
+    }
+}
+
+impl PushDevice {
+    fn count(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn bodies(&self) -> Vec<Vec<u8>> {
+        self.bodies.lock().unwrap().clone()
+    }
+
+    async fn wait_arrived(&self) {
+        self.arrived.notified().await;
+    }
+
+    fn release(&self) {
+        if let Some(gate) = &self.gate {
+            gate.notify_one();
+        }
+    }
+}
+
+fn decrypt_push_body(
+    body: &[u8],
+    browser: &p256::SecretKey,
+    ua_public: &[u8],
+    auth: &[u8; 16],
+) -> serde_json::Value {
+    use aes_gcm::aead::{Aead as _, KeyInit as _};
+    use aes_gcm::{Aes128Gcm, Nonce};
+    use hkdf::Hkdf;
+    use sha2::Sha256;
+
+    assert_eq!(u32::from_be_bytes(body[16..20].try_into().unwrap()), 4096);
+    let id_length = body[20] as usize;
+    assert_eq!(id_length, 65);
+    let as_public = &body[21..21 + id_length];
+    let ciphertext = &body[21 + id_length..];
+    let ephemeral = p256::PublicKey::from_sec1_bytes(as_public).unwrap();
+    let shared = p256::ecdh::diffie_hellman(browser.to_nonzero_scalar(), ephemeral.as_affine());
+    let mut key_info = Vec::with_capacity(14 + 130);
+    key_info.extend_from_slice(b"WebPush: info\0");
+    key_info.extend_from_slice(ua_public);
+    key_info.extend_from_slice(as_public);
+    let prk_key = Hkdf::<Sha256>::new(Some(auth), shared.raw_secret_bytes().as_slice());
+    let mut ikm = [0_u8; 32];
+    prk_key.expand(&key_info, &mut ikm).unwrap();
+    let prk = Hkdf::<Sha256>::new(Some(&body[..16]), &ikm);
+    let mut cek = [0_u8; 16];
+    prk.expand(b"Content-Encoding: aes128gcm\0", &mut cek)
+        .unwrap();
+    let mut nonce = [0_u8; 12];
+    prk.expand(b"Content-Encoding: nonce\0", &mut nonce)
+        .unwrap();
+    let plaintext = Aes128Gcm::new_from_slice(&cek)
+        .unwrap()
+        .decrypt(&Nonce::from(nonce), ciphertext)
+        .unwrap();
+    let end = plaintext
+        .iter()
+        .rposition(|byte| *byte == 0x02)
+        .expect("the final record delimiter");
+    serde_json::from_slice(&plaintext[..end]).unwrap()
+}
+
+async fn delivery_subscribe(fixture: &GroupFixture, token: &str, device: &PushDevice) {
+    let authenticated = fixture
+        .running
+        .test_fields()
+        .identity
+        .authenticate_session(token)
+        .await
+        .unwrap()
+        .unwrap();
+    neha_space::test_support::server::subscribe_push(
+        &fixture.running,
+        authenticated.account.id,
+        authenticated.session.id,
+        device.url.clone(),
+        PUSH_P256DH.to_owned(),
+        PUSH_AUTH.to_owned(),
+    )
+    .unwrap();
+}
+
+/// Executes through the real command handler and publishes its record events.
+async fn delivery_command(
+    fixture: &GroupFixture,
+    token: &str,
+    command: CommandCall,
+) -> Option<neha::seq::Seq> {
+    let authenticated = fixture
+        .running
+        .test_fields()
+        .identity
+        .authenticate_session(token)
+        .await
+        .unwrap()
+        .unwrap();
+    let id = Id::new();
+    let mut context = fixture.running.command_context();
+    context.connection = if token == fixture.owner_token {
+        fixture.owner_id
+    } else {
+        fixture.member_id
+    };
+    let outcome = neha_space::commands::execute(
+        &context,
+        &authenticated.account,
+        &authenticated.session,
+        id,
+        command,
+    )
+    .await
+    .unwrap();
+    neha_space::test_support::server::broadcast(&fixture.running, &outcome.events);
+    if let Some(seq) = outcome.committed {
+        neha_space::test_support::server::wait_push_processed(&fixture.running, seq).await;
+    }
+    outcome.committed
+}
+
+async fn wait_delivery_leases(fixture: &GroupFixture, user: Id, expected: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if fixture.running.test_fields().presence.lease_count(user) == expected {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("presence connections settle");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_space_mute_silences_every_device_and_leaves_waiting_state_alone() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![GroupReply::Tool(json!({"command": "echo ok"}))],
+    )
+    .await;
+    let first = push_device().await;
+    let second = push_device().await;
+    let member = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &first).await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &second).await;
+    delivery_subscribe(&fixture, &fixture.member_token, &member).await;
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::NotificationMute {
+            scope: neha::record::NotificationScope::Space,
+            muted: true,
+        },
+    )
+    .await;
+    let mut message = group_message(fixture.group, "@Scout check");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    let approval = group_approval(&mut fixture.owner, fixture.group, run).await;
+    let waiting = command(
+        &mut fixture.owner,
+        CommandCall::GroupShow {
+            group: fixture.group,
+        },
+    )
+    .await;
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::NotificationMute {
+            scope: neha::record::NotificationScope::Space,
+            muted: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        waiting,
+        command(
+            &mut fixture.owner,
+            CommandCall::GroupShow {
+                group: fixture.group,
+            },
+        )
+        .await,
+        "changing a mute leaves the Conversation's projected state untouched"
+    );
+    assert_eq!(first.count(), 0);
+    assert_eq!(second.count(), 0);
+    assert_eq!(member.count(), 0);
+    assert_eq!(waiting["status"], "waiting");
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: false,
+            lasting: false,
+        },
+    )
+    .await;
+    group_run(&mut fixture.owner, run, "failed").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(first.count(), 0);
+    assert_eq!(second.count(), 0);
+    first.task.abort();
+    second.task.abort();
+    member.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_bot_and_group_mutes_cover_only_their_object() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Text("done".to_owned()),
+            GroupReply::Text("done".to_owned()),
+            GroupReply::Text("done".to_owned()),
+        ],
+    )
+    .await;
+    let device = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &device).await;
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::NotificationMute {
+            scope: neha::record::NotificationScope::Bot {
+                bot: fixture.bots[0],
+            },
+            muted: true,
+        },
+    )
+    .await;
+    for (index, bot) in fixture.bots.iter().enumerate() {
+        let mut message = group_message(fixture.group, "work");
+        message.mentions.push(*bot);
+        let queued = group_send(&mut fixture.owner, message).await;
+        let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+        group_run(&mut fixture.owner, run, "succeeded").await;
+        let last = fixture
+            .running
+            .test_fields()
+            .store
+            .last_seq()
+            .await
+            .unwrap();
+        neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+        assert_eq!(device.count(), usize::from(index == 1));
+    }
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::NotificationMute {
+            scope: neha::record::NotificationScope::Group {
+                group: fixture.group,
+            },
+            muted: true,
+        },
+    )
+    .await;
+    let mut message = group_message(fixture.group, "work");
+    message.mentions.push(fixture.bots[1]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(device.count(), 1);
+    device.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_group_mentions_address_only_users_and_explicit_finishes_address_the_author() {
+    let (mut fixture, _outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Text("done".to_owned())]).await;
+    let owner = push_device().await;
+    let member = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &owner).await;
+    delivery_subscribe(&fixture, &fixture.member_token, &member).await;
+    let mut explicit = group_message(fixture.group, "@Eve look");
+    explicit.mentions.push(fixture.member_id);
+    group_send(&mut fixture.owner, explicit).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!((owner.count(), member.count()), (0, 1));
+    group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "@all look"),
+    )
+    .await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!((owner.count(), member.count()), (1, 2));
+    group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "ordinary post"),
+    )
+    .await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!((owner.count(), member.count()), (1, 2));
+    let mut addressed = group_message(fixture.group, "@Scout work");
+    addressed.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, addressed).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!((owner.count(), member.count()), (2, 2));
+    owner.task.abort();
+    member.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
+    let clock = neha_space::test_support::presence::ManualClock::default();
+    let (mut fixture, _outsider) = group_fixture_with_presence(
+        &["Scout"],
+        vec![
+            GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Tool(json!({"command": "echo ok"})),
+        ],
+        Some(clock.clone()),
+    )
+    .await;
+    let device = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &device).await;
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::PresenceReport {
+            active: true,
+            conversation: Some(fixture.group),
+        },
+    )
+    .await;
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    let approval = group_approval(&mut fixture.owner, fixture.group, run).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(device.count(), 0);
+    assert_eq!(approval["run"], run.to_string());
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: false,
+            lasting: false,
+        },
+    )
+    .await;
+    group_run(&mut fixture.owner, run, "failed").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(
+        device.count(),
+        0,
+        "an active desktop gets no completion push"
+    );
+    // The next wait names the same Group as the fresh lease.
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    let approval = group_approval(&mut fixture.owner, fixture.group, run).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(
+        device.count(),
+        0,
+        "a fresh lease in this Group hides its wait"
+    );
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: false,
+            lasting: false,
+        },
+    )
+    .await;
+    group_run(&mut fixture.owner, run, "failed").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    let chats = command(&mut fixture.owner, CommandCall::ChatList).await;
+    let chat: Id = serde_json::from_value(chats[0]["id"].clone()).unwrap();
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::PresenceReport {
+            active: true,
+            conversation: Some(chat),
+        },
+    )
+    .await;
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    group_approval(&mut fixture.owner, fixture.group, run).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(
+        device.count(),
+        1,
+        "another active Conversation does not hide a wait"
+    );
+    // Return to the Group and renew before testing expiry in that same Group.
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::PresenceReport {
+            active: true,
+            conversation: Some(fixture.group),
+        },
+    )
+    .await;
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    let approval = group_approval(&mut fixture.owner, fixture.group, run).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(
+        device.count(),
+        1,
+        "the renewed Group lease still hides its wait"
+    );
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: false,
+            lasting: false,
+        },
+    )
+    .await;
+    group_run(&mut fixture.owner, run, "failed").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    clock.advance(std::time::Duration::from_secs(121));
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    group_approval(&mut fixture.owner, fixture.group, run).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(
+        device.count(),
+        2,
+        "an expired lease restores waiting pushes"
+    );
+    device.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilities() {
+    let (dir, running, invite) = running().await;
+    let (mut owner, owner_id, token) = owner_socket(&running, &invite).await;
+    let mut request = format!("ws://{}/api/socket", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: vec!["presence".to_owned(), "notification_mute".to_owned()],
+                time_zone: Some("Asia/Taipei".to_owned()),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _ = next_frame(&mut socket).await;
+    let authenticated = running
+        .test_fields()
+        .identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        running
+            .test_fields()
+            .presence
+            .time_zone(owner_id, authenticated.session.id),
+        Some("Asia/Taipei".to_owned())
+    );
+    command(
+        &mut socket,
+        CommandCall::NotificationMute {
+            scope: neha::record::NotificationScope::Space,
+            muted: true,
+        },
+    )
+    .await;
+    owner.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if running
+                .test_fields()
+                .presence
+                .time_zone(owner_id, authenticated.session.id)
+                .is_none()
+            {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the last connection releases its session time zone");
+    let mut request = format!("ws://{}/api/socket", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut invalid, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    invalid
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: Vec::new(),
+                time_zone: Some("Not/A_Zone".to_owned()),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _ = next_frame(&mut invalid).await;
+    let invalid_session = running
+        .test_fields()
+        .identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        running
+            .test_fields()
+            .presence
+            .time_zone(owner_id, invalid_session.session.id),
+        None
+    );
+    invalid.close(None).await.unwrap();
+    let mut denied = open_socket(&running, &token).await;
+    assert_eq!(
+        try_command(
+            &mut denied,
+            CommandCall::PresenceReport {
+                active: false,
+                conversation: None
+            }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        try_command(&mut denied, CommandCall::NotificationList)
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::Forbidden
+    );
+    denied.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_notification_mutes_survive_restart_but_presence_does_not() {
+    let clock = neha_space::test_support::presence::ManualClock::default();
+    let dir = tempfile::tempdir().unwrap();
+    let running = neha_space::test_support::server::start_with_presence_clock(
+        test_home(dir.path()),
+        0,
+        std::sync::Arc::new(neha_space::test_support::expiry::ManualClock::default()),
+        Box::new(clock),
+    )
+    .await
+    .unwrap();
+    let invite = running.invite.clone().unwrap();
+    let (_socket, user, token) = owner_socket(&running, &invite).await;
+    let authenticated = running
+        .test_fields()
+        .identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap();
+    let connection = Id::new();
+    running
+        .test_fields()
+        .presence
+        .connect(user, authenticated.session.id, connection, None);
+    running
+        .test_fields()
+        .presence
+        .report(user, connection, true, None);
+    assert!(running.test_fields().presence.suppresses(
+        user,
+        neha_space::test_support::presence::NoticeKind::Result,
+        Id::new()
+    ));
+    let outcome = neha_space::commands::execute(
+        &running.command_context(),
+        &authenticated.account,
+        &authenticated.session,
+        Id::new(),
+        CommandCall::NotificationMute {
+            scope: neha::record::NotificationScope::Space,
+            muted: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(outcome.committed.is_some());
+    running.shutdown().await;
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
+    assert!(
+        restarted
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .muted(user, neha::record::NotificationScope::Space)
+    );
+    assert!(!restarted.test_fields().presence.suppresses(
+        user,
+        neha_space::test_support::presence::NoticeKind::Result,
+        Id::new()
+    ));
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_notification_list_restores_every_scope_after_reconnect() {
+    let (fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    for scope in [
+        neha::record::NotificationScope::Space,
+        neha::record::NotificationScope::Group {
+            group: fixture.group,
+        },
+        neha::record::NotificationScope::Bot {
+            bot: fixture.bots[0],
+        },
+    ] {
+        delivery_command(
+            &fixture,
+            &fixture.owner_token,
+            CommandCall::NotificationMute { scope, muted: true },
+        )
+        .await;
+    }
+    let mut first = open_socket_with_capabilities(
+        &fixture.running,
+        &fixture.owner_token,
+        vec!["notification_mute".to_owned()],
+    )
+    .await;
+    first.close(None).await.unwrap();
+    let mut reconnect = open_socket_with_capabilities(
+        &fixture.running,
+        &fixture.owner_token,
+        vec!["notification_mute".to_owned()],
+    )
+    .await;
+    let listed = command(&mut reconnect, CommandCall::NotificationList).await;
+    let mutes = listed["mutes"].as_array().unwrap();
+    assert_eq!(mutes.len(), 3);
+    for scope in [
+        serde_json::json!({"kind": "space"}),
+        serde_json::json!({"kind": "group", "group": fixture.group}),
+        serde_json::json!({"kind": "bot", "bot": fixture.bots[0]}),
+    ] {
+        assert!(
+            mutes
+                .iter()
+                .any(|mute| mute["scope"] == scope && mute["muted"] == true)
+        );
+    }
+    reconnect.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_mentions_are_new_activity_for_presence() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    let device = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &device).await;
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::PresenceReport {
+            active: true,
+            conversation: Some(fixture.group),
+        },
+    )
+    .await;
+    let mut message = group_message(fixture.group, "@Ada look");
+    message.mentions.push(fixture.owner_id);
+    group_send(&mut fixture.member, message).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(device.count(), 0, "an active Group covers a new address");
+    let chats = command(&mut fixture.owner, CommandCall::ChatList).await;
+    let chat: Id = serde_json::from_value(chats[0]["id"].clone()).unwrap();
+    delivery_command(
+        &fixture,
+        &fixture.owner_token,
+        CommandCall::PresenceReport {
+            active: true,
+            conversation: Some(chat),
+        },
+    )
+    .await;
+    let mut message = group_message(fixture.group, "@Ada look");
+    message.mentions.push(fixture.owner_id);
+    group_send(&mut fixture.member, message).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(
+        device.count(),
+        1,
+        "another Conversation does not cover a new address"
+    );
+    device.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_disconnect_releases_only_its_own_connection_lease() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    let device = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &device).await;
+    let capabilities = vec!["presence".to_owned()];
+    let mut first =
+        open_socket_with_capabilities(&fixture.running, &fixture.owner_token, capabilities.clone())
+            .await;
+    let mut second =
+        open_socket_with_capabilities(&fixture.running, &fixture.owner_token, capabilities).await;
+    for socket in [&mut first, &mut second] {
+        command(
+            socket,
+            CommandCall::PresenceReport {
+                active: true,
+                conversation: Some(fixture.group),
+            },
+        )
+        .await;
+    }
+    wait_delivery_leases(&fixture, fixture.owner_id, 2).await;
+    first.close(None).await.unwrap();
+    wait_delivery_leases(&fixture, fixture.owner_id, 1).await;
+    let mut message = group_message(fixture.group, "@Ada still here");
+    message.mentions.push(fixture.owner_id);
+    group_send(&mut fixture.member, message).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(
+        device.count(),
+        0,
+        "the shared session's other connection stays active"
+    );
+    second.close(None).await.unwrap();
+    wait_delivery_leases(&fixture, fixture.owner_id, 0).await;
+    let mut message = group_message(fixture.group, "@Ada now alone");
+    message.mentions.push(fixture.owner_id);
+    group_send(&mut fixture.member, message).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!(device.count(), 1);
+    device.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_mention_push_payload_names_the_sender_without_message_text() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use p256::elliptic_curve::Generate as _;
+    use p256::elliptic_curve::sec1::ToSec1Point as _;
+
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    let device = push_device().await;
+    let browser = p256::SecretKey::generate();
+    let ua_public = browser
+        .public_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    let auth: [u8; 16] = rand::random();
+    let subscribed = reqwest::Client::new()
+        .post(format!("{}/api/push/subscriptions", fixture.running.url()))
+        .bearer_auth(&fixture.owner_token)
+        .json(&serde_json::json!({
+            "endpoint": device.url,
+            "keys": {
+                "p256dh": URL_SAFE_NO_PAD.encode(&ua_public),
+                "auth": URL_SAFE_NO_PAD.encode(auth),
+            },
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(subscribed.status(), reqwest::StatusCode::OK);
+    let mut message = group_message(fixture.group, "@Ada private-message-text");
+    message.mentions.push(fixture.owner_id);
+    group_send(&mut fixture.member, message).await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    let bodies = device.bodies();
+    assert_eq!(bodies.len(), 1);
+    let payload = decrypt_push_body(&bodies[0], &browser, &ua_public, &auth);
+    assert_eq!(payload["kind"], "message");
+    assert_eq!(payload["title"], "Launch");
+    assert_eq!(payload["actor"], "Eve");
+    assert!(!payload.to_string().contains("private-message-text"));
+    device.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_mute_replay_does_not_require_current_group_membership() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberRemove {
+            group: fixture.group,
+            member: GroupMemberRef::User {
+                id: fixture.member_id,
+            },
+        },
+    )
+    .await;
+    let appended = fixture
+        .running
+        .test_fields()
+        .store
+        .append(neha_space::AppendRequest::new(
+            Id::new(),
+            "mute-after-membership-removal",
+            vec![neha::record::EventDraft::new(
+                EventKind::NotificationMuted,
+                neha::record::Author::User(fixture.member_id),
+                serde_json::json!({
+                    "user": fixture.member_id,
+                    "scope": {"kind": "group", "group": fixture.group},
+                    "muted": true,
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(appended.events.len(), 1);
+    let mut replayed = neha_space::State::default();
+    fixture
+        .running
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    assert!(replayed.muted(
+        fixture.member_id,
+        neha::record::NotificationScope::Group {
+            group: fixture.group
+        },
+    ));
+    assert!(!replayed.reads_conversation(fixture.group, fixture.member_id));
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_named_all_member_receives_only_its_own_address() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    let secret = make_invite(&mut fixture.owner).await;
+    let (_all_user, all_id, all_token) = member_socket(&fixture.running, &secret, "all").await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberAdd {
+            group: fixture.group,
+            member: GroupMemberRef::User { id: all_id },
+        },
+    )
+    .await;
+    let all_device = push_device().await;
+    let owner_device = push_device().await;
+    delivery_subscribe(&fixture, &all_token, &all_device).await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &owner_device).await;
+    group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "@all look"),
+    )
+    .await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!((all_device.count(), owner_device.count()), (1, 0));
+    all_device.task.abort();
+    owner_device.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_rechecks_group_access_before_each_queued_http_request() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    let slow = push_device_with_gate(true).await;
+    let queued = push_device().await;
+    delivery_subscribe(&fixture, &fixture.member_token, &slow).await;
+    delivery_subscribe(&fixture, &fixture.member_token, &queued).await;
+    let mut message = group_message(fixture.group, "@Eve look");
+    message.mentions.push(fixture.member_id);
+    group_send(&mut fixture.owner, message).await;
+    let notice_seq = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    slow.wait_arrived().await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberRemove {
+            group: fixture.group,
+            member: GroupMemberRef::User {
+                id: fixture.member_id,
+            },
+        },
+    )
+    .await;
+    slow.release();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, notice_seq).await;
+    assert_eq!(slow.count(), 1, "the request already in flight may finish");
+    assert_eq!(
+        queued.count(),
+        0,
+        "the queued request sees the revoked membership"
+    );
+    slow.task.abort();
+    queued.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_bot_reply_mentions_are_recorded_and_obey_bot_mute() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Text("@Eve first reply".to_owned()),
+            GroupReply::Text("@Eve second reply".to_owned()),
+        ],
+    )
+    .await;
+    let owner = push_device().await;
+    let member = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &owner).await;
+    delivery_subscribe(&fixture, &fixture.member_token, &member).await;
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!((owner.count(), member.count()), (1, 1));
+    let history = group_history(&mut fixture).await;
+    let reply = history
+        .iter()
+        .find(|message| message["text"] == "@Eve first reply")
+        .unwrap();
+    assert_eq!(reply["mentions"], json!([fixture.member_id]));
+    delivery_command(
+        &fixture,
+        &fixture.member_token,
+        CommandCall::NotificationMute {
+            scope: neha::record::NotificationScope::Bot {
+                bot: fixture.bots[0],
+            },
+            muted: true,
+        },
+    )
+    .await;
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!((owner.count(), member.count()), (2, 1));
+    owner.task.abort();
+    member.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_bot_reply_all_addresses_every_user_including_the_sender() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![GroupReply::Text("@all Bot reply".to_owned())],
+    )
+    .await;
+    let owner = push_device().await;
+    let member = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &owner).await;
+    delivery_subscribe(&fixture, &fixture.member_token, &member).await;
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let queued = group_send(&mut fixture.owner, message).await;
+    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+    let last = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
+    assert_eq!((owner.count(), member.count()), (2, 1));
+    let history = group_history(&mut fixture).await;
+    let reply = history
+        .iter()
+        .find(|message| message["text"] == "@all Bot reply")
+        .unwrap();
+    let mentions = reply["mentions"].as_array().unwrap();
+    assert!(mentions.contains(&json!(fixture.owner_id)));
+    assert!(mentions.contains(&json!(fixture.member_id)));
+    owner.task.abort();
+    member.task.abort();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_recovered_final_message_keeps_group_mentions_and_push() {
+    let (fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    let device = push_device().await;
+    delivery_subscribe(&fixture, &fixture.member_token, &device).await;
+    let run = Id::new();
+    let message = Id::new();
+    let command_id = Id::new();
+    let drafts = vec![
+        neha::record::EventDraft::new(
+            EventKind::MessageAdded,
+            neha::record::Author::User(fixture.owner_id),
+            serde_json::json!({
+                "message": message,
+                "chat": fixture.group,
+                "text": "@Scout recover",
+                "mentions": [fixture.bots[0]],
+                "runs": [run],
+            }),
+        ),
+        neha::record::EventDraft::new(
+            EventKind::RunQueued,
+            neha::record::Author::Bot(fixture.bots[0]),
+            serde_json::json!({
+                "run": run,
+                "chat": fixture.group,
+                "bot": fixture.bots[0],
+                "command": command_id,
+                "message": message,
+                "settles_command": false,
+            }),
+        )
+        .acting(fixture.owner_id),
+        neha::record::EventDraft::new(
+            EventKind::RunStarted,
+            neha::record::Author::Bot(fixture.bots[0]),
+            serde_json::json!({
+                "run": run,
+                "chat": fixture.group,
+                "bot": fixture.bots[0],
+                "command": command_id,
+                "message": message,
+            }),
+        )
+        .acting(fixture.owner_id),
+        neha::record::EventDraft::new(
+            EventKind::RunReply,
+            neha::record::Author::Bot(fixture.bots[0]),
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "content": "@Eve recovered",
+                "calls": [],
+                "usage": null,
+            }),
+        )
+        .acting(fixture.owner_id),
+    ];
+    fixture
+        .running
+        .test_fields()
+        .store
+        .append(neha_space::AppendRequest::new(
+            Id::new(),
+            "recover-final-group-mentions",
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let member_token = fixture.member_token.clone();
+    let owner_token = fixture.owner_token.clone();
+    let member_id = fixture.member_id;
+    let group = fixture.group;
+    fixture.running.shutdown().await;
+    let restarted = crate::start(test_home(fixture.dir.path()), 0)
+        .await
+        .unwrap();
+    let mut owner = open_socket(&restarted, &owner_token).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if command(&mut owner, CommandCall::RunShow { run }).await["status"] == "succeeded" {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the recovered final run finishes");
+    owner.close(None).await.unwrap();
+    let mut member = open_socket(&restarted, &member_token).await;
+    let history = command(
+        &mut member,
+        CommandCall::ConversationRead {
+            conversation: group,
+            from: None,
+        },
+    )
+    .await;
+    let recovered = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "@Eve recovered")
+        .expect("the recovered final Message");
+    assert_eq!(recovered["mentions"], json!([member_id]));
+    member.close(None).await.unwrap();
+    let last = restarted.test_fields().store.last_seq().await.unwrap();
+    neha_space::test_support::server::wait_push_processed(&restarted, last).await;
+    assert_eq!(
+        device.count(),
+        1,
+        "recovery pushes the recovered address to Eve"
+    );
+    restarted.shutdown().await;
+    device.task.abort();
+    fixture.provider.task.abort();
 }

@@ -16,9 +16,9 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
-    ComputerSharing, Event, EventData, McpScope, McpTransport, PlanEntry, QuestionDecision,
-    QuestionInput, RuleEffect, RunReply, RunResumeReason, RunWaitReason, ScreenControlAction,
-    SkillLibrary, TakeoverAnswer,
+    ComputerSharing, Event, EventData, McpScope, McpTransport, NotificationScope, PlanEntry,
+    QuestionDecision, QuestionInput, RuleEffect, RunReply, RunResumeReason, RunWaitReason,
+    ScreenControlAction, SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -1369,6 +1369,8 @@ pub struct State {
     pub groups: HashMap<Id, GroupView>,
     /// The Groups in the order the record created them.
     pub group_order: Vec<Id>,
+    /// Recorded notification mutes, by User and scope.
+    pub notification_mutes: HashMap<(Id, NotificationScope), bool>,
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
     chat_runs: HashMap<Id, chats::ChatRuns>,
@@ -1533,6 +1535,33 @@ pub struct State {
 }
 
 impl State {
+    /// Returns whether a User muted notifications for an object.
+    #[must_use]
+    pub fn muted(&self, user: Id, scope: NotificationScope) -> bool {
+        self.notification_muted(user, scope, None)
+    }
+
+    /// Returns whether any Space, object, or Bot scope mutes a notification.
+    #[must_use]
+    pub fn notification_muted(&self, user: Id, scope: NotificationScope, bot: Option<Id>) -> bool {
+        self.notification_mutes
+            .get(&(user, NotificationScope::Space))
+            .copied()
+            .unwrap_or(false)
+            || self
+                .notification_mutes
+                .get(&(user, scope))
+                .copied()
+                .unwrap_or(false)
+            || bot
+                .and_then(|bot| {
+                    self.notification_mutes
+                        .get(&(user, NotificationScope::Bot { bot }))
+                })
+                .copied()
+                .unwrap_or(false)
+    }
+
     /// Returns a Chat the User owns.
     #[must_use]
     pub fn owned_chat(&self, chat: Id, owner: Id) -> Option<&ChatView> {
@@ -2891,6 +2920,19 @@ impl Projection for State {
                 self.group_order.retain(|known| *known != data.group);
             }
             EventData::GroupStateChanged(_) => {}
+            EventData::NotificationMuted(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("a notification mute is written by a User".to_owned());
+                };
+                if author != data.user || !self.users.contains_key(&author) {
+                    return Err("a User changes only their own notification mute".to_owned());
+                }
+                // Replay records the preference, not today's access. A later
+                // membership or access change can make the scope harmless;
+                // it must never make an already committed event unappliable.
+                self.notification_mutes
+                    .insert((data.user, data.scope), data.muted);
+            }
             EventData::FileAdded(data) => chats::apply_file_added(self, event, data)?,
             EventData::PageCreated(data) => pages::apply_created(self, event, data)?,
             EventData::PageSaved(data) => pages::apply_saved(self, event, data)?,

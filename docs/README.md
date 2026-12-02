@@ -14,7 +14,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Serve a Space on a domain](deploying.md) — put a TLS proxy in front, install the client on a phone, and keep the listener on loopback.
 - [Use Neha on Android](android.md) — install the APK, connect a Space, and know what the shell does.
 - [Run a Space in containers](container.md) — build and run a Hosted Space with Docker Compose, Caddy, and one worker container per Hosted Computer.
-- [Notifications](notifications.md) — enable Web Push on a phone or desktop, mute the Space, and know what the push service can see.
+- [Notifications](notifications.md) — enable Web Push on a phone or desktop, mute a Bot, Group, or Space, and understand desktop activity.
 - [Computers](computer.md) — the Space Computer a new Bot starts on, extra Hosted Computers and their sharing, pairing the machine that runs the Space, and each write fence.
 - [Let a Bot work on its Computer](tools.md) — the shell and file tools, the Bot's directory inside its Workspace, and their limits.
 - [Watch and control a Bot's screen](screen.md) — watch a Hosted Bot's desktop, take control, and answer its takeover requests.

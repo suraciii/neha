@@ -1,0 +1,215 @@
+// The signed-in User's notification mutes. The record is authoritative: a
+// command writes an optimistic value only while it waits, and a later event
+// from any device replaces it.
+import type { Accessor } from "solid-js";
+import { createSignal } from "solid-js";
+import type {
+  Account,
+  Commands,
+  NotificationList,
+  NotificationScope,
+  RecordEvent,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+
+function notificationScopeKey(scope: NotificationScope): string {
+  if (scope.kind === "bot") return `bot:${scope.bot}`;
+  if (scope.kind === "group") return `group:${scope.group}`;
+  return "space";
+}
+
+function readScope(value: unknown): NotificationScope | null {
+  if (typeof value !== "object" || value === null) return null;
+  const scope = value as { kind?: unknown; bot?: unknown; group?: unknown };
+  if (scope.kind === "space") return { kind: "space" };
+  if (scope.kind === "bot" && typeof scope.bot === "string") {
+    return { kind: "bot", bot: scope.bot };
+  }
+  if (scope.kind === "group" && typeof scope.group === "string") {
+    return { kind: "group", group: scope.group };
+  }
+  return null;
+}
+
+interface MuteWrite {
+  value: boolean;
+  resolve: (saved: boolean) => void;
+}
+
+interface MuteQueue {
+  epoch: number;
+  writes: MuteWrite[];
+  running: boolean;
+}
+
+export function createNotificationMutes(deps: {
+  commands: Commands;
+  account: Accessor<Account | null>;
+  listMutes?: () => Promise<NotificationList>;
+}) {
+  const [mutes, setMutes] = createSignal<Record<string, boolean>>({});
+  const [busyScopes, setBusyScopes] = createSignal<Record<string, boolean>>({});
+  // Display values may be optimistic; confirmed values are the last record or
+  // command answer. A failed write always rolls back to that confirmed value.
+  const versions = new Map<string, number>();
+  const confirmed = new Map<string, boolean>();
+  const pending = new Set<string>();
+  const queues = new Map<string, MuteQueue>();
+  let epoch = 0;
+
+  const muted = (scope: NotificationScope): boolean =>
+    mutes()[notificationScopeKey(scope)] === true;
+  const busy = (scope: NotificationScope): boolean =>
+    busyScopes()[notificationScopeKey(scope)] === true;
+
+  function setBusy(key: string, value: boolean): void {
+    setBusyScopes((current) => (current[key] === value ? current : { ...current, [key]: value }));
+  }
+
+  function writeDisplay(scope: NotificationScope, value: boolean): void {
+    const key = notificationScopeKey(scope);
+    setMutes((current) => (current[key] === value ? current : { ...current, [key]: value }));
+  }
+
+  function apply(data: unknown): void {
+    if (typeof data !== "object" || data === null) return;
+    const event = data as { user?: unknown; scope?: unknown; muted?: unknown };
+    if (event.user !== deps.account()?.id || typeof event.muted !== "boolean") return;
+    const scope = readScope(event.scope);
+    if (scope === null) return;
+    const key = notificationScopeKey(scope);
+    versions.set(key, (versions.get(key) ?? 0) + 1);
+    confirmed.set(key, event.muted);
+    writeDisplay(scope, event.muted);
+  }
+
+  // A list answer describes the record when the command ran. Merge it only
+  // into scopes that have not changed since the request left, so a live event
+  // or a local write always remains the newest word.
+  function mergeList(list: NotificationList, sent: Map<string, number>): void {
+    if (typeof list !== "object" || list === null || !Array.isArray(list.mutes)) return;
+    for (const item of list.mutes) {
+      if (typeof item !== "object" || item === null || typeof item.muted !== "boolean") continue;
+      const scope = readScope(item.scope);
+      if (scope === null) continue;
+      const key = notificationScopeKey(scope);
+      if (pending.has(key) || (versions.get(key) ?? 0) !== (sent.get(key) ?? 0)) continue;
+      versions.set(key, (versions.get(key) ?? 0) + 1);
+      confirmed.set(key, item.muted);
+      writeDisplay(scope, item.muted);
+    }
+  }
+
+  async function loadMutes(): Promise<void> {
+    if (deps.listMutes === undefined) return;
+    const account = deps.account()?.id;
+    if (account === undefined) return;
+    const requested = epoch;
+    const sent = new Map(versions);
+    try {
+      const list = await deps.listMutes();
+      if (epoch === requested && deps.account()?.id === account) mergeList(list, sent);
+    } catch {
+      // An older Space has no list command; incremental events still apply.
+    }
+  }
+
+  function applyEvent(event: RecordEvent): boolean {
+    if (event.kind !== "neha.notification.muted") return false;
+    apply(event.data);
+    return true;
+  }
+
+  async function setMuted(scope: NotificationScope, value: boolean): Promise<boolean> {
+    const key = notificationScopeKey(scope);
+    pending.add(key);
+    setBusy(key, true);
+    return new Promise((resolve) => {
+      const queue = queues.get(key) ?? { epoch, writes: [], running: false };
+      queue.writes.push({ value, resolve });
+      queues.set(key, queue);
+      void drain(key, scope, queue);
+    });
+  }
+
+  async function drain(key: string, scope: NotificationScope, queue: MuteQueue): Promise<void> {
+    if (queue.running) return;
+    queue.running = true;
+    while (queue.writes.length > 0 && queue.epoch === epoch) {
+      const write = queue.writes[0];
+      if (write === undefined) break;
+      // Rollback uses the last confirmed record value, never another write's
+      // optimistic display value.
+      const previous = confirmed.get(key) === true;
+      const version = (versions.get(key) ?? 0) + 1;
+      versions.set(key, version);
+      writeDisplay(scope, write.value);
+      let saved = false;
+      try {
+        await deps.commands.command("notification_mute", { scope, muted: write.value });
+        saved = true;
+        // The command's event normally arrives first. If it has not, the
+        // accepted command is enough to confirm the value the User chose.
+        if (queue.epoch === epoch && (versions.get(key) ?? 0) === version) {
+          confirmed.set(key, write.value);
+          writeDisplay(scope, write.value);
+        }
+      } catch {
+        if (queue.epoch === epoch && (versions.get(key) ?? 0) === version) {
+          writeDisplay(scope, previous);
+        }
+      }
+      queue.writes.shift();
+      write.resolve(saved);
+    }
+    queue.running = false;
+    if (queues.get(key) === queue) {
+      queues.delete(key);
+      pending.delete(key);
+      setBusy(key, false);
+    }
+  }
+
+  function reset(): void {
+    epoch += 1;
+    for (const queue of queues.values()) {
+      for (const write of queue.writes) write.resolve(false);
+      queue.writes.length = 0;
+    }
+    queues.clear();
+    versions.clear();
+    pending.clear();
+    confirmed.clear();
+    setBusyScopes({});
+    setMutes({});
+  }
+
+  return { muted, busy, setMuted, applyEvent, loadMutes, reset };
+}
+
+// One mute control's pending and refused states. The caller owns the scope and
+// its words; this owns the shared interaction so every entry rolls back and
+// reports a failure the same way.
+export function createNotificationMuteToggle(input: {
+  muted: () => boolean;
+  change: (muted: boolean) => Promise<boolean>;
+  busy?: () => boolean;
+}) {
+  const [error, setError] = createSignal(false);
+  const busy = input.busy ?? (() => false);
+
+  async function toggle(): Promise<void> {
+    if (busy()) return;
+    setError(false);
+    const saved = await input.change(!input.muted());
+    if (!saved) setError(true);
+  }
+
+  return {
+    muted: input.muted,
+    busy,
+    error,
+    toggle,
+    errorText: () => (error() ? t("notify.error") : null),
+  };
+}

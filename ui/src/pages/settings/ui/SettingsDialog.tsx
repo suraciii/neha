@@ -42,6 +42,7 @@ const SECTION_ICON: Record<SettingsSection, string> = {
   members: "users",
   invitations: "message",
   devices: "key",
+  notifications: "bell",
   catalog: "book",
   account: "shield",
   appearance: "contrast",
@@ -54,7 +55,7 @@ type SettingsGroup = "space" | "team" | "personal";
 const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
   { group: "space", sections: ["models", "computers", "catalog"] },
   { group: "team", sections: ["members", "invitations"] },
-  { group: "personal", sections: ["vault", "devices", "account", "appearance"] },
+  { group: "personal", sections: ["vault", "devices", "notifications", "account", "appearance"] },
 ];
 
 // What each group is called in the User's words.
@@ -130,6 +131,9 @@ interface SettingsDialogProps {
   sessions: Session[];
   // The signed-in User's Vault entries. A value is never part of one.
   vault: VaultEntry[];
+  // The signed-in User's whole-Space notification mute.
+  spaceMuted: boolean;
+  onSpaceMuted: (muted: boolean) => Promise<boolean>;
   // The terminal code the Devices form holds and approves.
   deviceCode: string;
   onDeviceCode: (code: string) => void;
@@ -618,6 +622,8 @@ function stamp(seconds: number | null): string {
 
 export default function SettingsDialog(props: SettingsDialogProps) {
   const [note, setNote] = createSignal<string | null>(null);
+  const [spaceMuteBusy, setSpaceMuteBusy] = createSignal(false);
+  const [spaceMuteError, setSpaceMuteError] = createSignal(false);
   // The invitation this page last made, with the secret it showed. The Space
   // answers a create once, so the page keeps the link only until a reload or
   // the next create replaces it.
@@ -643,6 +649,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if (props.busy) return;
     setNote(null);
     if (await props.onCatalog()) setNote(t("settings.catalog.updated"));
+  }
+
+  async function toggleSpaceMute() {
+    if (spaceMuteBusy()) return;
+    setSpaceMuteBusy(true);
+    setSpaceMuteError(false);
+    const saved = await props.onSpaceMuted(!props.spaceMuted);
+    setSpaceMuteBusy(false);
+    if (!saved) setSpaceMuteError(true);
   }
 
   async function approveDevice() {
@@ -1770,6 +1785,42 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       </button>
                     </div>
                   </form>
+                </section>
+              </Show>
+
+              <Show when={shown() === "notifications"}>
+                <section class="settings-section">
+                  <h2 class="settings-section__title">{t("settings.section.notifications")}</h2>
+                  <div class="rows">
+                    <div class="row">
+                      <span class="row__text">
+                        <span class="row__name">{t("notify.space.label")}</span>
+                        <span class="row__meta">{t("notify.space.note")}</span>
+                      </span>
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          name="space_notifications"
+                          aria-label={t("notify.space.label")}
+                          checked={props.spaceMuted}
+                          disabled={spaceMuteBusy()}
+                          onChange={() => void toggleSpaceMute()}
+                        />
+                        <span>
+                          {props.spaceMuted ? t("notify.scope.muted") : t("notify.scope.on")}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                  <Show when={spaceMuteError()}>
+                    <p class="field__error" role="alert">
+                      {t("notify.error")}
+                    </p>
+                  </Show>
+                  <div class="settings-notifications__notes">
+                    <p class="panel__note">{t("settings.notifications.active.text")}</p>
+                    <p class="panel__note">{t("settings.notifications.device.note")}</p>
+                  </div>
                 </section>
               </Show>
 

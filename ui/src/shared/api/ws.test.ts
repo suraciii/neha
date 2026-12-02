@@ -20,6 +20,11 @@ describe("commandFrame", () => {
       id,
       command: { name: "authenticator_start" },
     });
+    expect(commandFrame(id, "notification_list")).toStrictEqual({
+      type: "command",
+      id,
+      command: { name: "notification_list" },
+    });
   });
 
   it("states the args object of an argument command", () => {
@@ -55,6 +60,21 @@ describe("commandFrame", () => {
       type: "command",
       id,
       command: { name: "skill_list", args: {} },
+    });
+  });
+
+  it("classifies notification mutes and presence reports as argument commands", () => {
+    expect(
+      commandFrame(id, "notification_mute", { scope: { kind: "space" }, muted: true }),
+    ).toEqual({
+      type: "command",
+      id,
+      command: { name: "notification_mute", args: { scope: { kind: "space" }, muted: true } },
+    });
+    expect(commandFrame(id, "presence_report", { active: true, conversation: id })).toEqual({
+      type: "command",
+      id,
+      command: { name: "presence_report", args: { active: true, conversation: id } },
     });
   });
 

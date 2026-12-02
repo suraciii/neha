@@ -274,6 +274,9 @@ pub enum EventKind {
     /// An unattended run's Question expired without an answer.
     #[serde(rename = "neha.question.expired")]
     QuestionExpired,
+    /// A User changed a notification mute.
+    #[serde(rename = "neha.notification.muted")]
+    NotificationMuted,
 }
 
 impl EventKind {
@@ -361,6 +364,7 @@ impl EventKind {
             Self::QuestionRequested => "neha.question.requested",
             Self::QuestionDecided => "neha.question.decided",
             Self::QuestionExpired => "neha.question.expired",
+            Self::NotificationMuted => "neha.notification.muted",
         }
     }
 
@@ -474,6 +478,7 @@ impl EventKind {
             | Self::GroupMemberRemoved
             | Self::GroupDeleted => EventClass::Authority,
             Self::GroupStateChanged => EventClass::Presentation,
+            Self::NotificationMuted => EventClass::Presentation,
         }
     }
 }
@@ -563,6 +568,7 @@ impl FromStr for EventKind {
             "neha.question.requested" => Ok(Self::QuestionRequested),
             "neha.question.decided" => Ok(Self::QuestionDecided),
             "neha.question.expired" => Ok(Self::QuestionExpired),
+            "neha.notification.muted" => Ok(Self::NotificationMuted),
             _ => Err(UnknownEventKind(text.to_owned())),
         }
     }
@@ -676,6 +682,37 @@ mod tests {
         assert!(data.validate().is_err());
         data.skipped = vec!["a\ncontrol character".to_owned()];
         assert!(data.validate().is_err());
+    }
+
+    #[test]
+    fn a_notification_mute_is_written_only_by_the_user_it_names() {
+        let user = Id::new();
+        let draft = EventDraft::new(
+            EventKind::NotificationMuted,
+            Author::User(user),
+            serde_json::json!({
+                "user": user,
+                "scope": {"kind": "space"},
+                "muted": true,
+            }),
+        );
+        draft.validate().unwrap();
+        let mut other = draft.clone();
+        other.author = Author::User(Id::new());
+        assert!(other.validate().is_err());
+        let mut bot = draft.clone();
+        bot.author = Author::Bot(Id::new());
+        bot.acting = Some(user);
+        assert!(bot.validate().is_err());
+        for scope in [
+            serde_json::json!({"kind": "space", "group": Id::new()}),
+            serde_json::json!({"kind": "group", "group": Id::new(), "extra": 1}),
+            serde_json::json!({"kind": "bot", "bot": Id::new(), "extra": 1}),
+        ] {
+            let mut unknown = draft.clone();
+            unknown.data["scope"] = scope;
+            assert!(unknown.validate().is_err());
+        }
     }
 
     #[test]
@@ -4253,6 +4290,8 @@ pub enum EventData {
     QuestionDecided(QuestionDecided),
     /// An unattended run's Question expired.
     QuestionExpired(QuestionExpired),
+    /// A User changed a notification mute.
+    NotificationMuted(NotificationMuted),
 }
 
 /// The first version of every event kind.
@@ -4486,6 +4525,7 @@ impl EventKind {
                 EventData::QuestionDecided(data)
             }
             Self::QuestionExpired => EventData::QuestionExpired(decode(data)?),
+            Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
         };
 
         Ok(decoded)
@@ -4539,6 +4579,11 @@ impl EventKind {
                 }
             }
             Self::GroupStateChanged => {}
+            Self::NotificationMuted => {
+                if !matches!(author, Author::User(_)) || acting.is_some() {
+                    return Err(EventDataError::Author);
+                }
+            }
             Self::MessageAdded | Self::FileAdded => match (author, acting) {
                 (Author::User(_), None) | (Author::Bot(_), Some(_)) => {}
                 _ => return Err(EventDataError::Author),
@@ -4681,6 +4726,12 @@ impl EventDraft {
         }
         self.kind.validate_author(self.author, self.acting)?;
         self.kind.decode(&self.data)?;
+        if self.kind == EventKind::NotificationMuted {
+            let data: NotificationMuted = decode(&self.data)?;
+            if self.author != Author::User(data.user) {
+                return Err(EventDataError::Author);
+            }
+        }
 
         Ok(())
     }
@@ -5195,6 +5246,65 @@ pub struct ComputerRenamed {
 pub struct ComputerDeleted {
     /// The Desktop.
     pub computer: Id,
+}
+
+/// The object a User's notification mute covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NotificationScope {
+    /// Every notification in the Space.
+    Space,
+    /// Every notification in one Group.
+    Group { group: Id },
+    /// Every notification from one Bot.
+    Bot { bot: Id },
+}
+
+// Serde's internally tagged unit variant ignores unrecognised fields. That
+// would turn a malformed local scope into a Space-wide mute, so validate the
+// exact object shape here while keeping the published tagged wire form.
+impl<'de> Deserialize<'de> for NotificationScope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error as _;
+
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| D::Error::custom("a mute scope is an object"))?;
+        match object.get("kind").and_then(serde_json::Value::as_str) {
+            Some("space") if object.len() == 1 => Ok(Self::Space),
+            Some("group") if object.len() == 2 => {
+                let group =
+                    serde_json::from_value(object["group"].clone()).map_err(D::Error::custom)?;
+                Ok(Self::Group { group })
+            }
+            Some("bot") if object.len() == 2 => {
+                let bot =
+                    serde_json::from_value(object["bot"].clone()).map_err(D::Error::custom)?;
+                Ok(Self::Bot { bot })
+            }
+            _ => Err(D::Error::custom(
+                "a mute scope has unknown or missing fields",
+            )),
+        }
+    }
+}
+
+/// The data of `neha.notification.muted`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct NotificationMuted {
+    /// The User whose preference changed.
+    pub user: Id,
+    /// The object the preference covers.
+    pub scope: NotificationScope,
+    /// Whether matching notifications are muted.
+    pub muted: bool,
 }
 
 /// The data of `neha.chat.created`.

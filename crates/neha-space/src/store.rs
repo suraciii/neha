@@ -1263,6 +1263,15 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"group": Id::new()}),
             ),
+            EventKind::NotificationMuted => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "user": user,
+                    "scope": {"kind": "space"},
+                    "muted": true,
+                }),
+            ),
             EventKind::GroupDeleted => EventDraft::new(
                 kind,
                 Author::User(user),

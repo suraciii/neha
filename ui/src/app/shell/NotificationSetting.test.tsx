@@ -2,7 +2,6 @@ import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/shared/api";
-import { isMuted } from "@/shared/lib/push";
 import { closeShortcutLayer, shortcutFor } from "@/shared/lib/shortcuts";
 import NotificationSetting from "./NotificationSetting";
 
@@ -76,7 +75,7 @@ afterEach(() => {
 
 describe("notification settings", () => {
   it("closes the panel on Escape through the client's keyboard layer", async () => {
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
     browser({ permission: "default", subscription: null });
     const view = render(() => <NotificationSetting />);
     await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());
@@ -127,7 +126,7 @@ describe("notification settings", () => {
   it("enables notifications and stores the browser subscription", async () => {
     const subscription = fakeSubscription();
     const { requestPermission } = browser({ subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <NotificationSetting />);
 
@@ -142,13 +141,15 @@ describe("notification settings", () => {
       endpoint: subscription.endpoint,
       keys: { p256dh: "p256dh", auth: "auth" },
     });
-    await waitFor(() => expect(view.container.textContent).toContain("Notifications are on."));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Notifications are on for this device."),
+    );
   });
 
   it("subscribes the browser for the first time", async () => {
     const created = fakeSubscription();
     const { registration } = browser({ permission: "granted", created });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
     const stored = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <NotificationSetting />);
 
@@ -165,7 +166,9 @@ describe("notification settings", () => {
       endpoint: created.endpoint,
       keys: { p256dh: "p256dh", auth: "auth" },
     });
-    await waitFor(() => expect(view.container.textContent).toContain("Notifications are on."));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Notifications are on for this device."),
+    );
   });
 
   it("reports a failed service worker and offers a retry", async () => {
@@ -177,7 +180,9 @@ describe("notification settings", () => {
         throw new Error("the worker did not register");
       }),
     });
-    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    const status = vi
+      .spyOn(api, "pushStatus")
+      .mockResolvedValue({ key: "BOr", space_muted: false });
     const view = render(() => <NotificationSetting />);
 
     await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());
@@ -196,41 +201,19 @@ describe("notification settings", () => {
     );
   });
 
-  it("refreshes an expired mute when the panel opens", async () => {
-    const until = Math.floor(Date.now() / 1000) + 3600;
-    const subscription = fakeSubscription();
-    browser({ permission: "granted", subscription });
-    const status = vi
-      .spyOn(api, "pushStatus")
-      .mockResolvedValueOnce({ key: "BOr", muted_until: until })
-      .mockResolvedValueOnce({ key: "BOr", muted_until: null });
-    vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
-    const view = render(() => <NotificationSetting />);
-
-    await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());
-    fireEvent.click(view.container.querySelector(".notify__button")!);
-    // The first open can land while the initial check is still running; it
-    // must not refresh on top of it.
-    await waitFor(() => expect(view.container.textContent).toContain("Muted until"));
-    fireEvent.click(view.container.querySelector(".notify__button")!);
-    await waitFor(() => expect(view.container.querySelector(".notify__panel")).toBeNull());
-    fireEvent.click(view.container.querySelector(".notify__button")!);
-
-    await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(view.container.textContent).toContain("Notifications are on."));
-  });
-
   it("keeps the device when the Space cannot forget it", async () => {
     const subscription = fakeSubscription();
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     vi.spyOn(api, "unsubscribePush").mockRejectedValue(new Error("offline"));
     const view = render(() => <NotificationSetting />);
 
     await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());
     fireEvent.click(view.container.querySelector(".notify__button")!);
-    await waitFor(() => expect(view.container.textContent).toContain("Notifications are on."));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Notifications are on for this device."),
+    );
     fireEvent.click(view.container.querySelector(".notify__quiet")!);
 
     await waitFor(() =>
@@ -239,7 +222,7 @@ describe("notification settings", () => {
       ),
     );
     expect(subscription.unsubscribe).not.toHaveBeenCalled();
-    expect(view.container.textContent).toContain("Notifications are on.");
+    expect(view.container.textContent).toContain("Notifications are on for this device.");
   });
 
   it("reports a browser that cannot forget the device", async () => {
@@ -248,14 +231,16 @@ describe("notification settings", () => {
       new Error("the browser is busy"),
     );
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const forget = vi.spyOn(api, "unsubscribePush").mockResolvedValue({ subscribed: false });
     const view = render(() => <NotificationSetting />);
 
     await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());
     fireEvent.click(view.container.querySelector(".notify__button")!);
-    await waitFor(() => expect(view.container.textContent).toContain("Notifications are on."));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Notifications are on for this device."),
+    );
     fireEvent.click(view.container.querySelector(".notify__quiet")!);
 
     await waitFor(() => expect(forget).toHaveBeenCalled());
@@ -264,41 +249,38 @@ describe("notification settings", () => {
         "The notification setting could not be changed.",
       ),
     );
-    expect(view.container.textContent).toContain("Notifications are on.");
+    expect(view.container.textContent).toContain("Notifications are on for this device.");
   });
 
-  it("shows a stored mute and unmutes the Space", async () => {
-    const until = Math.floor(Date.now() / 1000) + 3600;
+  it("keeps the device switch separate from the Space mute", async () => {
     const subscription = fakeSubscription();
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: until });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: true });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
-    const unmute = vi.spyOn(api, "unmutePush").mockResolvedValue({ muted_until: null });
     const view = render(() => <NotificationSetting />);
 
     await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());
     fireEvent.click(view.container.querySelector(".notify__button")!);
-    await waitFor(() => expect(view.container.textContent).toContain("Muted until"));
-    expect(isMuted(until)).toBe(true);
-    expect(view.container.textContent).toContain("Unmute");
-
-    fireEvent.click(view.container.querySelector(".notify__action")!);
-
-    await waitFor(() => expect(unmute).toHaveBeenCalled());
-    await waitFor(() => expect(view.container.textContent).toContain("Notifications are on."));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Notifications are on for this device."),
+    );
+    expect(view.container.textContent).toContain("This controls this device only.");
+    expect(view.container.querySelector(".notify__action")).toBeNull();
   });
 
   it("turns off notifications on this device", async () => {
     const subscription = fakeSubscription();
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const unsubscribe = vi.spyOn(api, "unsubscribePush").mockResolvedValue({ subscribed: false });
     const view = render(() => <NotificationSetting />);
 
     await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());
     fireEvent.click(view.container.querySelector(".notify__button")!);
-    await waitFor(() => expect(view.container.textContent).toContain("Notifications are on."));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Notifications are on for this device."),
+    );
     fireEvent.click(view.container.querySelector(".notify__quiet")!);
 
     await waitFor(() => expect(unsubscribe).toHaveBeenCalledWith(subscription.endpoint));
@@ -308,7 +290,7 @@ describe("notification settings", () => {
 
   it("reports a blocked permission and an unavailable Space", async () => {
     browser({ permission: "denied" });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted_until: null });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
     const view = render(() => <NotificationSetting />);
 
     await waitFor(() => expect(view.container.querySelector(".notify__button")).toBeTruthy());

@@ -37,6 +37,9 @@ export interface SettingsPageProps {
   onOpenDesktop: (bot: string) => void;
   signOut: () => void;
   signOutEverywhere: () => Promise<boolean>;
+  spaceMuted: boolean;
+  onSpaceMuted: (muted: boolean) => Promise<boolean>;
+  loadMutes: () => Promise<void>;
 }
 
 export default function SettingsPage(props: SettingsPageProps) {
@@ -53,6 +56,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     peopleEvents: props.peopleEvents,
     providerEvents: props.providerEvents,
     computerEvents: props.computerEvents,
+    loadMutes: props.loadMutes,
     open,
     section,
   });
@@ -74,6 +78,8 @@ export default function SettingsPage(props: SettingsPageProps) {
         adminComputers={props.state.adminComputers}
         sessions={props.state.sessions}
         vault={props.state.vault}
+        spaceMuted={props.spaceMuted}
+        onSpaceMuted={props.onSpaceMuted}
         deviceCode={props.state.deviceCode}
         onDeviceCode={settings.setDeviceCode}
         section={section()}

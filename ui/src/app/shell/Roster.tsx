@@ -8,6 +8,7 @@ import type {
   ChatStatus,
   Computer,
   Group,
+  NotificationScope,
   PlanProgress,
   Preview,
   User,
@@ -100,6 +101,9 @@ interface RosterProps {
   onPlugins: () => void;
   onSettings: () => void;
   onSignOut: () => void;
+  notificationBusy: (scope: NotificationScope) => boolean;
+  notificationMuted: (scope: NotificationScope) => boolean;
+  onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
 }
 
 // The desktop app's create-page colour order; the derivation owns the other
@@ -317,6 +321,9 @@ export default function Roster(props: RosterProps) {
   let newGroupButton: HTMLButtonElement | undefined;
   let list: HTMLDivElement | undefined;
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const [botMenu, setBotMenu] = createSignal<string | null>(null);
+  const [botMenuAt, setBotMenuAt] = createSignal({ top: 0, left: 0 });
+  const [botMuteError, setBotMuteError] = createSignal(false);
 
   // Chats and Groups share one scrolling list. Whichever Conversation a link,
   // search result, or creation opened is the row the reader needs to see.
@@ -480,6 +487,31 @@ export default function Roster(props: RosterProps) {
     else props.onChat(chat);
   }
 
+  function openBotMenu(bot: Bot, row: HTMLElement) {
+    const rect = row.getBoundingClientRect();
+    setBotMenuAt({
+      top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 80)),
+      left: rect.left,
+    });
+    setBotMuteError(false);
+    setBotMenu(bot.id);
+  }
+
+  function closeBotMenu() {
+    const id = botMenu();
+    setBotMenu(null);
+    if (id !== null) list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`)?.focus();
+  }
+
+  async function toggleBotMute(bot: Bot) {
+    const scope: NotificationScope = { kind: "bot", bot: bot.id };
+    if (props.notificationBusy(scope)) return;
+    setBotMuteError(false);
+    const saved = await props.onNotificationMute(scope, !props.notificationMuted(scope));
+    if (saved) closeBotMenu();
+    else setBotMuteError(true);
+  }
+
   function nameBot() {
     props.onNameBot();
     setNaming(true);
@@ -511,6 +543,23 @@ export default function Roster(props: RosterProps) {
     if (!menuOpen()) return;
     return openShortcutLayer({ id: "account-menu", close: () => closeMenu() });
   });
+
+  createTrackedEffect(() => {
+    if (botMenu() === null) return;
+    return openShortcutLayer({ id: "bot-menu", close: closeBotMenu });
+  });
+
+  createEffect(
+    () => botMenu(),
+    (id) => {
+      if (id === null) return;
+      queueMicrotask(() => {
+        document
+          .querySelector<HTMLElement>(`[data-bot-menu-panel="${id}"] [role="menuitem"]`)
+          ?.focus();
+      });
+    },
+  );
 
   function chooseMenu(action: () => void) {
     setMenuOpen(false);
@@ -549,6 +598,13 @@ export default function Roster(props: RosterProps) {
   }
   onSettled(() => {
     const dismiss = (event: MouseEvent) => {
+      if (
+        botMenu() !== null &&
+        event.target instanceof Element &&
+        !event.target.closest("[data-bot-menu]")
+      ) {
+        setBotMenu(null);
+      }
       if (
         menuOpen() &&
         account &&
@@ -733,54 +789,101 @@ export default function Roster(props: RosterProps) {
                           ? "unread"
                           : "idle";
                   return (
-                    <button
-                      class={`roster__row${active() ? " is-active" : ""}`}
-                      type="button"
-                      aria-current={active() ? "page" : undefined}
-                      onClick={() => open(bot, chat())}
-                    >
-                      <span class="roster__avatar">
-                        <BotAvatar
-                          name={bot.name}
-                          state={avatarState()}
-                          shape={bot.picture?.shape}
-                          colour={bot.picture?.colour}
-                          value={bot.picture?.value ?? undefined}
-                        />
-                      </span>
-                      <span class="roster__text">
-                        <span class="roster__top">
-                          <span class="roster__name">{bot.name}</span>
-                          {/* A Bot the reader does not own names its owner, so a
-                              shared Bot is not mistaken for one of theirs. The
-                              badge stands beside the ellipsised name rather
-                              than inside it, so a long name still truncates. */}
-                          <Show when={ownerOf(bot)}>
-                            {(owner) => (
-                              <span
-                                class="roster__badge"
-                                role="img"
-                                title={t("roster.sharedBy", { name: owner() })}
-                                aria-label={t("roster.sharedBy", { name: owner() })}
-                              >
-                                {owner()}
-                              </span>
-                            )}
-                          </Show>
-                          <Show when={time()}>
-                            {(at) => <span class="roster__time">{at()}</span>}
+                    <>
+                      <button
+                        class={`roster__row${active() ? " is-active" : ""}`}
+                        type="button"
+                        aria-current={active() ? "page" : undefined}
+                        aria-keyshortcuts="ContextMenu Shift+F10"
+                        title={t("notify.rowMenu", { name: bot.name })}
+                        data-bot-row={bot.id}
+                        onClick={() => open(bot, chat())}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          openBotMenu(bot, event.currentTarget);
+                        }}
+                        onKeyDown={(event) => {
+                          if (
+                            event.key !== "ContextMenu" &&
+                            !(event.shiftKey && event.key === "F10")
+                          )
+                            return;
+                          event.preventDefault();
+                          openBotMenu(bot, event.currentTarget);
+                        }}
+                      >
+                        <span class="roster__avatar">
+                          <BotAvatar
+                            name={bot.name}
+                            state={avatarState()}
+                            shape={bot.picture?.shape}
+                            colour={bot.picture?.colour}
+                            value={bot.picture?.value ?? undefined}
+                          />
+                        </span>
+                        <span class="roster__text">
+                          <span class="roster__top">
+                            <span class="roster__name">{bot.name}</span>
+                            {/* A Bot the reader does not own names its owner, so a
+                                shared Bot is not mistaken for one of theirs. The
+                                badge stands beside the ellipsised name rather
+                                than inside it, so a long name still truncates. */}
+                            <Show when={ownerOf(bot)}>
+                              {(owner) => (
+                                <span
+                                  class="roster__badge"
+                                  role="img"
+                                  title={t("roster.sharedBy", { name: owner() })}
+                                  aria-label={t("roster.sharedBy", { name: owner() })}
+                                >
+                                  {owner()}
+                                </span>
+                              )}
+                            </Show>
+                            <Show when={time()}>
+                              {(at) => <span class="roster__time">{at()}</span>}
+                            </Show>
+                          </span>
+                          <Show
+                            when={state() !== null}
+                            fallback={<span class="roster__preview">{preview()}</span>}
+                          >
+                            <span class={`roster__state roster__state--${state()}`}>
+                              {stateLabel()}
+                            </span>
                           </Show>
                         </span>
-                        <Show
-                          when={state() !== null}
-                          fallback={<span class="roster__preview">{preview()}</span>}
+                      </button>
+                      <Show when={botMenu() === bot.id}>
+                        <div
+                          class="roster__row-menu-panel"
+                          id={`bot-menu-${bot.id}`}
+                          role="menu"
+                          aria-label={t("notify.rowMenu", { name: bot.name })}
+                          data-bot-menu={bot.id}
+                          data-bot-menu-panel={bot.id}
+                          style={`top: ${botMenuAt().top}px; left: ${botMenuAt().left}px;`}
                         >
-                          <span class={`roster__state roster__state--${state()}`}>
-                            {stateLabel()}
-                          </span>
-                        </Show>
-                      </span>
-                    </button>
+                          <button
+                            class="roster__menu-item"
+                            type="button"
+                            role="menuitem"
+                            disabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
+                            onClick={() => void toggleBotMute(bot)}
+                          >
+                            <Icon name="bell" size="sm" />
+                            {props.notificationMuted({ kind: "bot", bot: bot.id })
+                              ? t("notify.bot.unmute", { name: bot.name })
+                              : t("notify.bot.mute", { name: bot.name })}
+                          </button>
+                          <Show when={botMuteError()}>
+                            <p class="field__error" role="alert">
+                              {t("notify.error")}
+                            </p>
+                          </Show>
+                        </div>
+                      </Show>
+                    </>
                   );
                 }}
               </For>

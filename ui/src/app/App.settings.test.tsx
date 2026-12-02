@@ -209,6 +209,7 @@ describe("the Settings dialog", () => {
       "Members",
       "Invitations",
       "Devices",
+      "Notifications",
       "Catalog",
       "Account",
       "Appearance",
@@ -237,7 +238,10 @@ describe("the Settings dialog", () => {
     expect(listed).toEqual([
       { title: "Space", sections: ["Models", "Computers", "Catalog"] },
       { title: "Team", sections: ["Members", "Invitations"] },
-      { title: "Personal", sections: ["Vault", "Devices", "Account", "Appearance"] },
+      {
+        title: "Personal",
+        sections: ["Vault", "Devices", "Notifications", "Account", "Appearance"],
+      },
     ]);
     // The first group is the one the wide pane opens on.
     expect(element(view, ".settings__item").textContent?.trim()).toBe("Models");

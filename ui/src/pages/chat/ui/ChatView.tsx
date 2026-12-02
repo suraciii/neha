@@ -22,6 +22,7 @@ import type {
   GroupApproval,
   Message,
   MessageRoute,
+  NotificationScope,
   QuestionDecision,
   QuestionView,
   RunActivity,
@@ -40,6 +41,7 @@ import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import { isAudienceApproval, isWaitingApproval } from "../model/approvals";
 import { cardFile } from "../model/cards";
+import { createNotificationMuteToggle } from "../model/notifications";
 import ActivityCard from "./ActivityCard";
 import AppCard from "./AppCard";
 import ApprovalCard from "./ApprovalCard";
@@ -162,6 +164,9 @@ interface ChatViewProps {
     add: boolean,
   ) => Promise<string | null>;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
+  notificationBusy?: (scope: NotificationScope) => boolean;
+  notificationMuted?: (scope: NotificationScope) => boolean;
+  onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
   onDecideQuestion: (question: QuestionView, decision: QuestionDecision) => void;
   // Saves the value the User typed for one request. The value leaves with the
@@ -282,6 +287,20 @@ export default function ChatView(props: ChatViewProps) {
   const [attachment, setAttachment] = createSignal<File | null>(null);
   const [membersOpen, setMembersOpen] = createSignal(false);
   const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
+  const groupNotifications = createNotificationMuteToggle({
+    muted: () =>
+      props.group !== null &&
+      props.group !== undefined &&
+      (props.notificationMuted?.({ kind: "group", group: props.group.id }) ?? false),
+    busy: () =>
+      props.group !== null &&
+      props.group !== undefined &&
+      (props.notificationBusy?.({ kind: "group", group: props.group.id }) ?? false),
+    change: (muted) =>
+      props.group !== null && props.group !== undefined && props.onNotificationMute !== undefined
+        ? props.onNotificationMute({ kind: "group", group: props.group.id }, muted)
+        : Promise.resolve(false),
+  });
   const [mentionOpen, setMentionOpen] = createSignal(false);
   const [mentionQuery, setMentionQuery] = createSignal("");
   const [mentions, setMentions] = createSignal<string[]>([]);
@@ -470,11 +489,9 @@ export default function ChatView(props: ChatViewProps) {
           findAttribute("data-request", wanted) ??
           findAttribute("data-question", wanted);
         if (!card) return;
-        if (typeof card.scrollIntoView !== "function") return;
-        card.scrollIntoView({ block: "center" });
-        // A Card that can take focus (the Credential request Card) takes it, so
-        // the reader lands on the answer it asks for. Other cards have no
-        // tabindex, so focusing one changes nothing.
+        if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
+        // Request Cards carry tabindex -1, so the reader lands on the Card the
+        // notification named rather than only scrolling past it.
         card.focus();
         props.onFocused();
       });
@@ -517,8 +534,8 @@ export default function ChatView(props: ChatViewProps) {
       queueMicrotask(() => {
         const row = findAttribute("data-message", message);
         if (!row) return;
-        if (typeof row.scrollIntoView !== "function") return;
-        row.scrollIntoView({ block: "center" });
+        if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "center" });
+        row.focus();
         setAnchored(message);
         props.onFocused();
       });
@@ -949,6 +966,29 @@ export default function ChatView(props: ChatViewProps) {
         <Show when={props.group}>
           {(group) => (
             <button
+              class={`chat__group-mute${groupNotifications.muted() ? " is-muted" : ""}`}
+              type="button"
+              aria-label={
+                groupNotifications.muted()
+                  ? t("notify.group.unmute", { name: group().name })
+                  : t("notify.group.mute", { name: group().name })
+              }
+              title={
+                groupNotifications.muted()
+                  ? t("notify.group.unmute", { name: group().name })
+                  : t("notify.group.mute", { name: group().name })
+              }
+              aria-pressed={groupNotifications.muted() ? "true" : "false"}
+              disabled={groupNotifications.busy()}
+              onClick={() => void groupNotifications.toggle()}
+            >
+              <Icon name="bell" size="sm" />
+            </button>
+          )}
+        </Show>
+        <Show when={props.group}>
+          {(group) => (
+            <button
               class={`chat__group-action${group().owner === props.account.id ? " chat__group-action--danger" : ""}`}
               type="button"
               aria-label={
@@ -1040,10 +1080,10 @@ export default function ChatView(props: ChatViewProps) {
         </Show>
       </header>
 
-      <Show when={props.error}>
+      <Show when={props.error || groupNotifications.errorText()}>
         <div class="banner banner--error banner--inchat" role="alert">
           <Icon name="alert" size="sm" />
-          {props.error}
+          {props.error ?? groupNotifications.errorText()}
         </div>
       </Show>
 
@@ -1258,6 +1298,7 @@ export default function ChatView(props: ChatViewProps) {
                   <article
                     class={`chat__turn ${isBot() || !isOwnUser() ? "chat__turn--bot" : "chat__turn--user"}`}
                     data-message={message.id}
+                    tabindex={-1}
                   >
                     <span class="chat__author-sr">{author()}</span>
                     <Show when={props.group}>

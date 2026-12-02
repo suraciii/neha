@@ -11,14 +11,16 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::{
-    ApprovalRequested, Event, EventKind, QuestionRequested, RunFinished, RunStatus, VaultRequested,
+    ApprovalRequested, Author, Event, EventKind, MessageAdded, NotificationScope,
+    QuestionRequested, RunFinished, RunStatus, VaultRequested,
 };
 use neha::seq::Seq;
 use p256::PublicKey;
@@ -58,20 +60,21 @@ struct Subscription {
 struct Store {
     #[serde(default)]
     subscriptions: Vec<Subscription>,
-    /// Unix seconds. A User mutes the whole Space for a time.
-    #[serde(default)]
-    muted_until: Option<u64>,
 }
 
 /// The public answer to `GET /api/push`.
 pub(crate) struct Status {
     pub(crate) key: String,
-    pub(crate) muted_until: Option<u64>,
 }
 
 /// A notification the record asked for, before it is addressed to a device.
 struct Notice {
     account: Id,
+    actor: Option<String>,
+    bot: Option<Id>,
+    conversation: Id,
+    scope: NotificationScope,
+    attention: crate::presence::NoticeKind,
     title: String,
     kind: &'static str,
     url: String,
@@ -84,6 +87,8 @@ struct Payload<'a> {
     title: &'a str,
     url: &'a str,
     tag: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor: Option<&'a str>,
 }
 
 enum Delivery {
@@ -142,6 +147,8 @@ pub(crate) struct Push {
     /// The VAPID contact URI: the public origin, or a local placeholder.
     contact: String,
     client: reqwest::Client,
+    /// The last event whose notifications finished, for deterministic tests.
+    pub(crate) processed: AtomicU64,
 }
 
 impl Push {
@@ -213,20 +220,17 @@ impl Push {
             public,
             contact,
             client,
+            processed: AtomicU64::new(0),
         })
     }
 
-    /// Returns the public key and the current mute, when push is configured.
+    /// Returns the public key when push is configured.
     pub(crate) fn status(&self) -> Option<Status> {
         if self.storage_error.is_some() {
             return None;
         }
         let key = self.public.clone()?;
-        let store = self.store.lock().ok()?;
-        Some(Status {
-            key,
-            muted_until: store.muted_until.filter(|until| *until > now()),
-        })
+        Some(Status { key })
     }
 
     /// Stores or updates one browser subscription.
@@ -306,37 +310,6 @@ impl Push {
         Ok(())
     }
 
-    /// Mutes the whole Space for a number of minutes.
-    pub(crate) fn mute(&self, minutes: u64) -> Result<u64, SubscribeError> {
-        self.writable()?;
-        if !(1..=24 * 60).contains(&minutes) {
-            return Err(SubscribeError::Invalid("mute from 1 to 1440 minutes"));
-        }
-        let until = now().saturating_add(minutes.saturating_mul(60));
-        let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
-        let mut next = store.clone();
-        next.muted_until = Some(until);
-        self.save(&next).map_err(|_| SubscribeError::Store)?;
-        *store = next;
-
-        Ok(until)
-    }
-
-    /// Ends a mute.
-    pub(crate) fn unmute(&self) -> Result<(), SubscribeError> {
-        self.writable()?;
-        let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
-        if store.muted_until.is_none() {
-            return Ok(());
-        }
-        let mut next = store.clone();
-        next.muted_until = None;
-        self.save(&next).map_err(|_| SubscribeError::Store)?;
-        *store = next;
-
-        Ok(())
-    }
-
     fn writable(&self) -> Result<(), SubscribeError> {
         if self.storage_error.is_some() {
             return Err(SubscribeError::Store);
@@ -344,29 +317,30 @@ impl Push {
         Ok(())
     }
 
-    /// Builds the notification an event names, if it names one this device
-    /// class should receive.
-    fn notice(&self, event: &Event, state: &State) -> Option<Notice> {
-        self.public.as_ref()?;
-        let store = self.store.lock().ok()?;
-        if store.muted_until.is_some_and(|until| until > now()) {
-            return None;
+    /// Builds the notifications an event names, addressed by the record.
+    fn notices(&self, event: &Event, state: &State) -> Vec<Notice> {
+        if self.public.is_none() {
+            return Vec::new();
         }
-        let acting = event.acting?;
-        if !store
-            .subscriptions
-            .iter()
-            .any(|subscription| subscription.account == acting)
-        {
-            return None;
-        }
-        match event.kind {
-            EventKind::RunFinished => finished(event, state, acting),
-            EventKind::ApprovalRequested => approval(event, state, acting),
-            EventKind::VaultRequested => credential(event, state, acting),
-            EventKind::QuestionRequested => question(event, state, acting),
-            _ => None,
-        }
+        let mut notices = match event.kind {
+            EventKind::RunFinished => finished(event, state).into_iter().collect(),
+            EventKind::ApprovalRequested => approval(event, state).into_iter().collect(),
+            EventKind::VaultRequested => credential(event, state).into_iter().collect(),
+            EventKind::QuestionRequested => question(event, state).into_iter().collect(),
+            EventKind::MessageAdded => mentions(event, state),
+            _ => Vec::new(),
+        };
+        let Ok(store) = self.store.lock() else {
+            return Vec::new();
+        };
+        notices.retain(|notice| {
+            store
+                .subscriptions
+                .iter()
+                .any(|subscription| subscription.account == notice.account)
+                && !state.notification_muted(notice.account, notice.scope, notice.bot)
+        });
+        notices
     }
 
     /// Addresses one notice to the live sessions of its User.
@@ -395,6 +369,7 @@ impl Push {
             title: &notice.title,
             url: &notice.url,
             tag: &notice.tag,
+            actor: notice.actor.as_deref(),
         })
         .ok()?;
         Some((subscriptions, payload))
@@ -407,6 +382,7 @@ impl Push {
         notice: &Notice,
         sent: &Subscription,
         live: &std::collections::HashSet<Id>,
+        suppressed: bool,
     ) -> Readiness {
         if self.storage_error.is_some() {
             return Readiness::Muted;
@@ -414,7 +390,7 @@ impl Push {
         let Ok(store) = self.store.lock() else {
             return Readiness::Muted;
         };
-        if store.muted_until.is_some_and(|until| until > now()) {
+        if suppressed {
             return Readiness::Muted;
         }
         if store.subscriptions.iter().any(|subscription| {
@@ -607,15 +583,22 @@ async fn process(server: &Arc<SpaceServer>, event: Event, cursor: &mut Seq) {
         return;
     }
     *cursor = event.seq;
-    let notice = {
+    let notices = {
         let Ok(state) = server.state.lock() else {
             return;
         };
-        server.push.notice(&event, &state)
+        server.push.notices(&event, &state)
     };
-    let Some(notice) = notice else {
-        return;
-    };
+    for notice in notices {
+        process_notice(server, &notice).await;
+    }
+    server
+        .push
+        .processed
+        .store(event.seq.as_i64() as u64, Ordering::SeqCst);
+}
+
+async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
     // A notice belongs to the sessions that exist now: a revoked browser, a
     // changed password, or a sign-out everywhere stops its device.
     let live: std::collections::HashSet<Id> = server
@@ -624,7 +607,7 @@ async fn process(server: &Arc<SpaceServer>, event: Event, cursor: &mut Seq) {
         .await
         .map(|sessions| sessions.into_iter().map(|session| session.id).collect())
         .unwrap_or_default();
-    let Some((subscriptions, payload)) = server.push.jobs(&notice, &live) else {
+    let Some((subscriptions, payload)) = server.push.jobs(notice, &live) else {
         return;
     };
     // Sends are sequential: two notifications for one Chat must not race and
@@ -647,8 +630,36 @@ async fn process(server: &Arc<SpaceServer>, event: Event, cursor: &mut Seq) {
             continue;
         }
         let live_now = std::collections::HashSet::from([session]);
-        match server.push.readiness(&notice, &subscription, &live_now) {
-            Readiness::Muted => break,
+        // A slow earlier endpoint can outlive a membership or access change.
+        // Recheck the notice's audience immediately before this HTTP request.
+        let (allowed, suppressed) = match server.state.lock() {
+            Ok(state) => (
+                state.reads_conversation(notice.conversation, notice.account)
+                    && notice
+                        .bot
+                        .is_none_or(|bot| state.can_use_bot(bot, notice.account).is_some()),
+                state.notification_muted(notice.account, notice.scope, notice.bot)
+                    || server.presence.suppresses(
+                        notice.account,
+                        notice.attention,
+                        notice.conversation,
+                    ),
+            ),
+            Err(_) => (false, false),
+        };
+        if !allowed {
+            break;
+        }
+        match server
+            .push
+            .readiness(notice, &subscription, &live_now, suppressed)
+        {
+            Readiness::Muted => {
+                if suppressed {
+                    break;
+                }
+                continue;
+            }
             Readiness::Gone => continue,
             Readiness::Ready => {}
         }
@@ -686,19 +697,53 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
     }
 }
 
-fn finished(event: &Event, state: &State, acting: Id) -> Option<Notice> {
+fn finished(event: &Event, state: &State) -> Option<Notice> {
     let data: RunFinished = serde_json::from_value(event.data.clone()).ok()?;
     let run = state.runs.get(&data.run)?;
-    if run.acting != acting || state.chats.get(&run.chat)?.owner != acting {
-        return None;
-    }
-    // A User whose access was taken away gets no notice about the Bot.
-    state.can_use_bot(run.bot, acting)?;
     let kind = match data.status {
         RunStatus::Succeeded => "finished",
         RunStatus::Failed => "failed",
         _ => return None,
     };
+    let account = if let Some(chat) = state.chats.get(&run.chat) {
+        if chat.owner != run.acting || event.acting != Some(run.acting) {
+            return None;
+        }
+        run.acting
+    } else {
+        let group = state.groups.get(&run.chat)?;
+        let source = state
+            .messages
+            .iter()
+            .find(|message| message.id == run.message)?;
+        let Author::User(author) = source.author else {
+            return None;
+        };
+        let addressed = source.mentions.contains(&run.bot)
+            || source.reply_to.is_some_and(|reply| {
+                state
+                    .messages
+                    .iter()
+                    .find(|message| message.id == reply)
+                    .is_some_and(|message| message.author == Author::Bot(run.bot))
+            });
+        if !addressed || event.acting != Some(run.acting) {
+            return None;
+        }
+        if !group
+            .members
+            .iter()
+            .any(|member| member.member == neha::record::GroupMemberRef::User { id: author })
+        {
+            return None;
+        }
+        author
+    };
+    if !state.reads_conversation(run.chat, account) {
+        return None;
+    }
+    // A User whose access was taken away gets no notice about the Bot.
+    state.can_use_bot(run.bot, account)?;
     let title = state
         .bots
         .get(&run.bot)
@@ -710,7 +755,16 @@ fn finished(event: &Event, state: &State, acting: Id) -> Option<Notice> {
     }
 
     Some(Notice {
-        account: acting,
+        account,
+        actor: None,
+        bot: Some(run.bot),
+        conversation: run.chat,
+        scope: if state.groups.contains_key(&run.chat) {
+            NotificationScope::Group { group: run.chat }
+        } else {
+            NotificationScope::Bot { bot: run.bot }
+        },
+        attention: crate::presence::NoticeKind::Result,
         title,
         kind,
         url,
@@ -718,25 +772,53 @@ fn finished(event: &Event, state: &State, acting: Id) -> Option<Notice> {
     })
 }
 
-fn approval(event: &Event, state: &State, acting: Id) -> Option<Notice> {
+fn approval(event: &Event, state: &State) -> Option<Notice> {
     let data: ApprovalRequested = serde_json::from_value(event.data.clone()).ok()?;
-    if data.acting != acting || state.chats.get(&data.chat)?.owner != acting {
+    waiting_notice(
+        state,
+        event.acting?,
+        data.acting,
+        data.bot,
+        data.chat,
+        "approval",
+        &format!("approval={}", data.approval),
+    )
+}
+
+fn waiting_notice(
+    state: &State,
+    event_acting: Id,
+    acting: Id,
+    bot: Id,
+    chat: Id,
+    kind: &'static str,
+    target: &str,
+) -> Option<Notice> {
+    if event_acting != acting || !state.reads_conversation(chat, acting) {
         return None;
     }
-    // A User whose access was taken away gets no notice about the Bot.
-    state.can_use_bot(data.bot, acting)?;
+    state.can_use_bot(bot, acting)?;
     let title = state
         .bots
-        .get(&data.bot)
+        .get(&bot)
         .map(|bot| bot.name.clone())
         .unwrap_or_else(|| "Neha".to_owned());
 
     Some(Notice {
         account: acting,
+        actor: None,
+        bot: Some(bot),
+        conversation: chat,
+        scope: if state.groups.contains_key(&chat) {
+            NotificationScope::Group { group: chat }
+        } else {
+            NotificationScope::Bot { bot }
+        },
+        attention: crate::presence::NoticeKind::Waiting,
         title,
-        kind: "approval",
-        url: format!("/?chat={}&approval={}", data.chat, data.approval),
-        tag: format!("chat-{}", data.chat),
+        kind,
+        url: format!("/?chat={chat}&{target}"),
+        tag: format!("chat-{chat}"),
     })
 }
 
@@ -746,48 +828,77 @@ fn approval(event: &Event, state: &State, acting: Id) -> Option<Notice> {
 /// title is the Bot's name alone. The request's label and purpose are the
 /// Chat's content, and the value does not exist yet; the link opens the Chat
 /// where the User answers.
-fn credential(event: &Event, state: &State, acting: Id) -> Option<Notice> {
+fn credential(event: &Event, state: &State) -> Option<Notice> {
     let data: VaultRequested = serde_json::from_value(event.data.clone()).ok()?;
-    if data.acting != acting || state.chats.get(&data.chat)?.owner != acting {
-        return None;
-    }
-    // A User whose access was taken away gets no notice about the Bot.
-    state.can_use_bot(data.bot, acting)?;
-    let title = state
-        .bots
-        .get(&data.bot)
-        .map(|bot| bot.name.clone())
-        .unwrap_or_else(|| "Neha".to_owned());
-
-    Some(Notice {
-        account: acting,
-        title,
-        kind: "credential",
-        url: format!("/?chat={}&credential={}", data.chat, data.request),
-        tag: format!("chat-{}", data.chat),
-    })
+    waiting_notice(
+        state,
+        event.acting?,
+        data.acting,
+        data.bot,
+        data.chat,
+        "credential",
+        &format!("credential={}", data.request),
+    )
 }
 
 /// A Question the acting User answers in the Chat.
-fn question(event: &Event, state: &State, acting: Id) -> Option<Notice> {
+fn question(event: &Event, state: &State) -> Option<Notice> {
     let data: QuestionRequested = serde_json::from_value(event.data.clone()).ok()?;
-    if data.acting != acting || !state.reads_conversation(data.chat, acting) {
-        return None;
-    }
-    state.can_use_bot(data.bot, acting)?;
-    let title = state
-        .bots
-        .get(&data.bot)
-        .map(|bot| bot.name.clone())
-        .unwrap_or_else(|| "Neha".to_owned());
+    waiting_notice(
+        state,
+        event.acting?,
+        data.acting,
+        data.bot,
+        data.chat,
+        "question",
+        &format!("question={}", data.question),
+    )
+}
 
-    Some(Notice {
-        account: acting,
-        title,
-        kind: "question",
-        url: format!("/?chat={}&question={}", data.chat, data.question),
-        tag: format!("chat-{}", data.chat),
-    })
+fn mentions(event: &Event, state: &State) -> Vec<Notice> {
+    let Ok(data) = serde_json::from_value::<MessageAdded>(event.data.clone()) else {
+        return Vec::new();
+    };
+    let Some(group) = state.groups.get(&data.chat) else {
+        return Vec::new();
+    };
+    let mut users = Vec::new();
+    for member in &group.members {
+        let neha::record::GroupMemberRef::User { id: user } = member.member else {
+            continue;
+        };
+        if data.mentions.contains(&user) {
+            users.push(user);
+        }
+    }
+    users.sort_unstable();
+    users.dedup();
+    let title = group.name.clone();
+    let actor = match event.author {
+        Author::User(user) => state.users.get(&user).map(|user| user.display_name.clone()),
+        Author::Bot(bot) => state.bots.get(&bot).map(|bot| bot.name.clone()),
+    };
+    let bot = match event.author {
+        Author::User(_) => None,
+        Author::Bot(bot) => Some(bot),
+    };
+    users
+        .into_iter()
+        .map(|account| Notice {
+            account,
+            actor: actor.clone(),
+            bot,
+            conversation: group.id,
+            scope: NotificationScope::Group { group: group.id },
+            // An address is new activity in this Conversation, not a Bot
+            // result: only a lease for this Conversation covers it.
+            attention: crate::presence::NoticeKind::Address,
+            title: title.clone(),
+            kind: "message",
+            url: format!("/?chat={}&message={}", group.id, data.message),
+            tag: format!("chat-{}", group.id),
+        })
+        .collect()
 }
 
 fn validate_subscription(endpoint: &str, p256dh: &str, auth: &str) -> Result<(), SubscribeError> {
@@ -911,13 +1022,6 @@ fn endpoint_host(endpoint: &str) -> String {
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_else(|| "the push service".to_owned())
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
 }
 
 /// A subscription, mute, or state request was refused.
@@ -1053,6 +1157,32 @@ mod tests {
             command: None,
             data,
         }
+    }
+
+    #[test]
+    fn mute_scopes_cover_the_space_group_or_bot_without_changing_state() {
+        use neha::record::NotificationScope::{Bot, Group, Space};
+        let (state, user, bot, group, _) = state();
+        let other = Id::new();
+        let mut state = state;
+        assert!(!state.muted(user, Space));
+        state.notification_mutes.insert((user, Space), true);
+        assert!(state.muted(user, Group { group }));
+        assert!(state.muted(user, Bot { bot }));
+        assert!(!state.muted(other, Space));
+        state.notification_mutes.insert((user, Space), false);
+        state
+            .notification_mutes
+            .insert((user, Group { group }), true);
+        assert!(state.muted(user, Group { group }));
+        assert!(!state.muted(user, Bot { bot }));
+        state.notification_mutes.insert((user, Bot { bot }), true);
+        assert!(state.notification_muted(user, Group { group }, Some(bot)));
+        state
+            .notification_mutes
+            .insert((user, Group { group }), false);
+        assert!(state.notification_muted(user, Group { group }, Some(bot)));
+        assert!(!state.notification_muted(user, Group { group }, Some(Id::new())));
     }
 
     #[test]
@@ -1214,19 +1344,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mute_survives_a_restart() {
-        let (directory, push) = push();
-        let until = push.mute(60).unwrap();
-        drop(push);
-        let home = Home::open(directory.path()).unwrap();
-        let secrets = Secrets::load(&home).unwrap();
-        let reopened = Push::open(&home, &secrets, "mailto:test@example.com".to_owned());
-        assert_eq!(reopened.status().unwrap().muted_until, Some(until));
-        reopened.unmute().unwrap();
-        assert_eq!(reopened.status().unwrap().muted_until, None);
-    }
-
-    #[test]
     fn a_new_subscription_reclaims_dead_slots() {
         let (_directory, push) = push();
         {
@@ -1327,7 +1444,7 @@ mod tests {
         )
         .unwrap();
         let notice = push
-            .notice(
+            .notices(
                 &event(
                     EventKind::RunFinished,
                     user,
@@ -1338,6 +1455,8 @@ mod tests {
                 ),
                 &state,
             )
+            .into_iter()
+            .next()
             .unwrap();
         assert_eq!(notice.account, user);
         assert_eq!(notice.kind, "finished");
@@ -1385,17 +1504,33 @@ mod tests {
         };
         let notice = Notice {
             account,
+            actor: None,
+            bot: None,
+            conversation: Id::new(),
+            scope: neha::record::NotificationScope::Space,
+            attention: crate::presence::NoticeKind::Result,
             title: "Scout".to_owned(),
             kind: "finished",
             url: "/?chat=1".to_owned(),
             tag: "chat-1".to_owned(),
         };
-        assert!(matches!(push.readiness(&notice, &first, &live), Ready));
+        assert!(matches!(
+            push.readiness(&notice, &first, &live, false),
+            Ready
+        ));
         push.unsubscribe(account, &second.endpoint).unwrap();
-        assert!(matches!(push.readiness(&notice, &second, &live), Gone));
-        assert!(matches!(push.readiness(&notice, &first, &live), Ready));
-        push.mute(60).unwrap();
-        assert!(matches!(push.readiness(&notice, &first, &live), Muted));
+        assert!(matches!(
+            push.readiness(&notice, &second, &live, false),
+            Gone
+        ));
+        assert!(matches!(
+            push.readiness(&notice, &first, &live, false),
+            Ready
+        ));
+        assert!(matches!(
+            push.readiness(&notice, &first, &live, true),
+            Muted
+        ));
     }
 
     #[test]
@@ -1414,6 +1549,11 @@ mod tests {
         .unwrap();
         let notice = Notice {
             account,
+            actor: None,
+            bot: None,
+            conversation: Id::new(),
+            scope: neha::record::NotificationScope::Space,
+            attention: crate::presence::NoticeKind::Result,
             title: "Scout".to_owned(),
             kind: "finished",
             url: "/?chat=1".to_owned(),
@@ -1426,7 +1566,7 @@ mod tests {
         );
         let subscription = push.store.lock().unwrap().subscriptions[0].clone();
         assert!(matches!(
-            push.readiness(&notice, &subscription, &dead),
+            push.readiness(&notice, &subscription, &dead, false),
             Readiness::Gone
         ));
 
@@ -1434,14 +1574,14 @@ mod tests {
         assert!(push.jobs(&notice, &live).is_some());
         let subscription = push.store.lock().unwrap().subscriptions[0].clone();
         assert!(matches!(
-            push.readiness(&notice, &subscription, &live),
+            push.readiness(&notice, &subscription, &live, false),
             Readiness::Ready
         ));
     }
 
     #[test]
     fn a_muted_space_builds_no_notice() {
-        let (state, user, _, _, run) = state();
+        let (mut state, user, _, _, run) = state();
         let (_directory, push) = push();
         push.subscribe(
             user,
@@ -1452,15 +1592,19 @@ mod tests {
             None,
         )
         .unwrap();
-        push.mute(60).unwrap();
+        state
+            .notification_mutes
+            .insert((user, neha::record::NotificationScope::Space), true);
         let finished = event(
             EventKind::RunFinished,
             user,
             serde_json::json!({"run": run, "status": "succeeded"}),
         );
-        assert!(push.notice(&finished, &state).is_none());
-        push.unmute().unwrap();
-        assert!(push.notice(&finished, &state).is_some());
+        assert!(push.notices(&finished, &state).is_empty());
+        state
+            .notification_mutes
+            .insert((user, neha::record::NotificationScope::Space), false);
+        assert_eq!(push.notices(&finished, &state).len(), 1);
     }
 
     #[test]
@@ -1478,7 +1622,7 @@ mod tests {
         .unwrap();
         let approval = Id::new();
         let notice = push
-            .notice(
+            .notices(
                 &event(
                     EventKind::ApprovalRequested,
                     user,
@@ -1506,6 +1650,8 @@ mod tests {
                 ),
                 &state,
             )
+            .into_iter()
+            .next()
             .unwrap();
         assert_eq!(notice.kind, "approval");
         assert_eq!(notice.url, format!("/?chat={chat}&approval={approval}"));
@@ -1543,7 +1689,7 @@ mod tests {
         .unwrap();
         let question = Id::new();
         let notice = push
-            .notice(
+            .notices(
                 &event(
                     EventKind::QuestionRequested,
                     user,
@@ -1563,6 +1709,8 @@ mod tests {
                 ),
                 &state,
             )
+            .into_iter()
+            .next()
             .unwrap();
         assert_eq!(notice.kind, "question");
         assert_eq!(notice.url, format!("/?chat={chat}&question={question}"));
@@ -1583,7 +1731,7 @@ mod tests {
         .unwrap();
         let request = Id::new();
         let notice = push
-            .notice(
+            .notices(
                 &event(
                     EventKind::VaultRequested,
                     user,
@@ -1605,6 +1753,8 @@ mod tests {
                 ),
                 &state,
             )
+            .into_iter()
+            .next()
             .unwrap();
         assert_eq!(notice.account, user);
         assert_eq!(notice.kind, "credential");
@@ -1628,7 +1778,7 @@ mod tests {
 
     #[test]
     fn progress_and_other_users_are_not_noticed() {
-        let (state, user, _, _, _) = state();
+        let (state, user, _, _, run) = state();
         let (_directory, push) = push();
         push.subscribe(
             user,
@@ -1640,14 +1790,14 @@ mod tests {
         )
         .unwrap();
         assert!(
-            push.notice(
+            push.notices(
                 &event(EventKind::RunStep, user, serde_json::json!({})),
                 &state
             )
-            .is_none()
+            .is_empty()
         );
         assert!(
-            push.notice(
+            push.notices(
                 &event(
                     EventKind::RunFinished,
                     Id::new(),
@@ -1655,8 +1805,130 @@ mod tests {
                 ),
                 &state
             )
-            .is_none()
+            .is_empty()
         );
+        assert!(
+            push.notices(
+                &event(
+                    EventKind::RunFinished,
+                    user,
+                    serde_json::json!({"run": run, "status": "cancelled"}),
+                ),
+                &state
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn group_audiences_follow_explicit_addresses_and_user_mentions() {
+        let (mut state, owner, bot, group, run) = state();
+        let other = Id::new();
+        state.chats.clear();
+        state.groups.insert(
+            group,
+            crate::state::GroupView {
+                id: group,
+                owner,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members: vec![
+                    crate::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::User { id: owner },
+                        added_by: None,
+                    },
+                    crate::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::User { id: other },
+                        added_by: None,
+                    },
+                    crate::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::Bot { id: bot },
+                        added_by: Some(owner),
+                    },
+                ],
+                status: crate::state::ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+            },
+        );
+        let source = Id::new();
+        state.runs.get_mut(&run).unwrap().message = source;
+        state.messages.push(crate::state::MessageView {
+            id: source,
+            chat: group,
+            author: Author::User(owner),
+            acting: None,
+            text: "work".to_owned(),
+            file: None,
+            card: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::ZERO,
+            run: None,
+            runs: Vec::new(),
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: None,
+            handoff: None,
+            compacted: Some(false),
+            compacted_summary: None,
+        });
+        let (_directory, push) = push();
+        for user in [owner, other] {
+            push.subscribe(
+                user,
+                Id::new(),
+                format!("https://push.example.com/{user}"),
+                P256DH.to_owned(),
+                AUTH.to_owned(),
+                None,
+            )
+            .unwrap();
+        }
+        let finished = event(
+            EventKind::RunFinished,
+            owner,
+            serde_json::json!({"run": run, "status": "succeeded"}),
+        );
+        let notices = push.notices(&finished, &state);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].account, owner);
+        assert!(notices[0].url.contains(&format!("chat={group}")));
+        state.messages[0].mentions.clear();
+        assert!(push.notices(&finished, &state).is_empty());
+        let bot_reply = Id::new();
+        let mut replied = state.messages[0].clone();
+        replied.id = bot_reply;
+        replied.author = Author::Bot(bot);
+        state.messages.push(replied);
+        state.messages[0].reply_to = Some(bot_reply);
+        assert_eq!(push.notices(&finished, &state)[0].account, owner);
+
+        let mut mentioned = event(
+            EventKind::MessageAdded,
+            owner,
+            serde_json::json!({
+                "message": Id::new(),
+                "chat": group,
+                "text": "@Eve look",
+                "mentions": [other],
+            }),
+        );
+        mentioned.author = Author::User(owner);
+        mentioned.acting = None;
+        let notices = push.notices(&mentioned, &state);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].account, other);
+        assert_eq!(notices[0].kind, "message");
+
+        let mut all = mentioned.clone();
+        all.data["text"] = serde_json::json!("@all look");
+        all.data["mentions"] = serde_json::json!([owner, other]);
+        let notices = push.notices(&all, &state);
+        assert_eq!(notices.len(), 2);
+        assert!(notices.iter().all(|notice| notice.kind == "message"));
+        all.data["text"] = serde_json::json!("ordinary post");
+        all.data["mentions"] = serde_json::json!([]);
+        assert!(push.notices(&all, &state).is_empty());
     }
 
     #[test]

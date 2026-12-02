@@ -1,11 +1,4 @@
-import type {
-  Account,
-  ApiErrorBody,
-  FileSummary,
-  PushMute,
-  PushStatus,
-  PushSubscriptionBody,
-} from "../wire";
+import type { Account, ApiErrorBody, FileSummary, PushStatus, PushSubscriptionBody } from "../wire";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -140,10 +133,4 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ endpoint }),
     }),
-  mutePush: (minutes: number) =>
-    request<PushMute>("/api/push/mute", {
-      method: "POST",
-      body: JSON.stringify({ minutes }),
-    }),
-  unmutePush: () => request<PushMute>("/api/push/unmute", { method: "POST" }),
 };

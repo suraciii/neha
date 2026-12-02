@@ -27,6 +27,8 @@ import type {
   MemoryList,
   Message,
   Model,
+  NotificationList,
+  NotificationScope,
   PackageBrowseView,
   PackageIndexView,
   PackageView,
@@ -773,6 +775,13 @@ function copyPage(view: PageView): PageView {
   };
 }
 
+function sameNotificationScope(left: NotificationScope, right: NotificationScope): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "bot" && right.kind === "bot") return left.bot === right.bot;
+  if (left.kind === "group" && right.kind === "group") return left.group === right.group;
+  return true;
+}
+
 // Answers the client's HTTP calls from the fake Space: the File download path,
 // which is how an app Card's HTML arrives, and the sign-out route, whose body
 // says which sessions it ends.
@@ -863,6 +872,9 @@ export const space = {
   groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
+  notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
+  storedNotificationMutes: [] as NotificationList["mutes"],
+  presenceReports: [] as { active: boolean; conversation: string | null }[],
   botDeletes: [] as string[],
   runConversations: {} as Record<string, string>,
   runBots: {} as Record<string, string>,
@@ -1221,6 +1233,9 @@ export const space = {
     space.groupMemberRemoves = [];
     space.groupLeaves = [];
     space.groupDeletes = [];
+    space.notificationMutes = [];
+    space.storedNotificationMutes = [];
+    space.presenceReports = [];
     space.botDeletes = [];
     space.runConversations = {};
     space.runBots = {};
@@ -1698,8 +1713,11 @@ function checkCommandShape(name: string, args: unknown): void | Promise<void> {
 }
 
 export class FakeCommands {
+  onConnectionChange: ((connected: boolean) => void) | null = null;
+
   async subscribe(handlers: SubscriptionHandlers): Promise<void> {
     space.handlers = handlers;
+    this.onConnectionChange?.(true);
     // A real Space answers a subscribe with one snapshot frame, which a page
     // that asked for no cursor reads as its first page of the record.
     await Promise.resolve();
@@ -1708,6 +1726,7 @@ export class FakeCommands {
 
   async close(): Promise<void> {
     space.handlers = null;
+    this.onConnectionChange?.(false);
   }
 
   async command<T>(name: CommandCall["name"], args?: unknown, timeoutMs?: number): Promise<T> {
@@ -1750,6 +1769,29 @@ export class FakeCommands {
             ),
           ),
         ) as T;
+      case "notification_list":
+        return {
+          mutes: space.storedNotificationMutes.map((mute) => ({
+            scope: { ...mute.scope },
+            muted: mute.muted,
+          })),
+        } as T;
+      case "notification_mute": {
+        const asked = args as { scope: NotificationScope; muted: boolean };
+        space.notificationMutes.push(asked);
+        const stored = space.storedNotificationMutes.find((mute) =>
+          sameNotificationScope(mute.scope, asked.scope),
+        );
+        if (stored) stored.muted = asked.muted;
+        else space.storedNotificationMutes.push({ ...asked, scope: { ...asked.scope } });
+        emit("neha.notification.muted", { user: account.id, ...asked });
+        return asked as T;
+      }
+      case "presence_report": {
+        const asked = args as { active: boolean; conversation: string | null };
+        space.presenceReports.push(asked);
+        return {} as T;
+      }
       case "group_show": {
         const asked = args as { group: string };
         const known = space.groups.find((group) => group.id === asked.group);

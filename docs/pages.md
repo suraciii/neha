@@ -62,5 +62,5 @@ A User's credential can read and manage a Page. Only a Bot's shell creates or up
 
 - A Page version is at most 2 MiB.
 - A title is at most 200 bytes.
-- A Page has no public link, no Group sharing, and no older-version viewer yet.
-- The Library has no search in this release.
+- A Page has no public link, no Group sharing, and no older-version viewer.
+- The Library has no search.
