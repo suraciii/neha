@@ -1,0 +1,128 @@
+import { createSignal } from "solid-js";
+import type { Computer, CreatedInvitation } from "@/shared/api";
+
+// Section drafts and confirmations live for the whole dialog, not for one
+// mount of its pane. A phone's Back removes the pane from the DOM; reopening a
+// section must restore the state the User already entered.
+export interface VaultEditor {
+  entry: string;
+  form: "edit" | "replace";
+}
+
+export function createAccountSectionState() {
+  const [armedSignOutEverywhere, setArmedSignOutEverywhere] = createSignal(false);
+  const [currentPassword, setCurrentPassword] = createSignal("");
+  const [newPassword, setNewPassword] = createSignal("");
+  const [againPassword, setAgainPassword] = createSignal("");
+  const [passwordError, setPasswordError] = createSignal<string | null>(null);
+  const [passwordChanged, setPasswordChanged] = createSignal(false);
+  return {
+    armedSignOutEverywhere,
+    setArmedSignOutEverywhere,
+    currentPassword,
+    setCurrentPassword,
+    newPassword,
+    setNewPassword,
+    againPassword,
+    setAgainPassword,
+    passwordError,
+    setPasswordError,
+    passwordChanged,
+    setPasswordChanged,
+  };
+}
+
+export function createComputersSectionState() {
+  const [armedReset, setArmedReset] = createSignal<string | null>(null);
+  const [armedDesktopDelete, setArmedDesktopDelete] = createSignal<string | null>(null);
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [renameDraft, setRenameDraft] = createSignal("");
+  const [editingQuotas, setEditingQuotas] = createSignal(false);
+  const [quotaUserDraft, setQuotaUserDraft] = createSignal("1");
+  const [quotaSpaceDraft, setQuotaSpaceDraft] = createSignal("1");
+  const [armedAdminStop, setArmedAdminStop] = createSignal<string | null>(null);
+  const [computerName, setComputerName] = createSignal("");
+  const [computerSharing, setComputerSharing] = createSignal<Computer["sharing"]>("exclusive");
+  const [pairingCode, setPairingCode] = createSignal("");
+  const [armedComputerRevoke, setArmedComputerRevoke] = createSignal<string | null>(null);
+  return {
+    armedReset,
+    setArmedReset,
+    armedDesktopDelete,
+    setArmedDesktopDelete,
+    renaming,
+    setRenaming,
+    renameDraft,
+    setRenameDraft,
+    editingQuotas,
+    setEditingQuotas,
+    quotaUserDraft,
+    setQuotaUserDraft,
+    quotaSpaceDraft,
+    setQuotaSpaceDraft,
+    armedAdminStop,
+    setArmedAdminStop,
+    computerName,
+    setComputerName,
+    computerSharing,
+    setComputerSharing,
+    pairingCode,
+    setPairingCode,
+    armedComputerRevoke,
+    setArmedComputerRevoke,
+  };
+}
+
+export function createInvitationsSectionState() {
+  const [created, setCreated] = createSignal<CreatedInvitation | null>(null);
+  const [inviteLabel, setInviteLabel] = createSignal("");
+  const [copied, setCopied] = createSignal(false);
+  const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
+  return {
+    created,
+    setCreated,
+    inviteLabel,
+    setInviteLabel,
+    copied,
+    setCopied,
+    armedRevoke,
+    setArmedRevoke,
+  };
+}
+
+export function createMembersSectionState() {
+  const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
+  const [armedAuthenticatorReset, setArmedAuthenticatorReset] = createSignal<string | null>(null);
+  const [welcomeWanted, setWelcomeWanted] = createSignal<boolean | null>(null);
+  return {
+    armedTransfer,
+    setArmedTransfer,
+    armedAuthenticatorReset,
+    setArmedAuthenticatorReset,
+    welcomeWanted,
+    setWelcomeWanted,
+  };
+}
+
+export function createNotificationsSectionState() {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal(false);
+  return { busy, setBusy, error, setError };
+}
+
+export function createVaultSectionState() {
+  const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
+  const [editor, setEditor] = createSignal<VaultEditor | null>(null);
+  return { armedRemove, setArmedRemove, editor, setEditor };
+}
+
+export function createSettingsSectionState() {
+  return {
+    account: createAccountSectionState(),
+    computers: createComputersSectionState(),
+    invitations: createInvitationsSectionState(),
+    members: createMembersSectionState(),
+    notifications: createNotificationsSectionState(),
+    vault: createVaultSectionState(),
+  };
+}
