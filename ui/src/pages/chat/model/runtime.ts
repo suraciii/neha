@@ -3017,13 +3017,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // resumed. A queued target carries its place; a resumed Run continues.
       if (!isCurrentChat(chat, generation)) return "sent";
       for (const target of result.targets) {
+        // A receipt can arrive after the Run's end. That Run must not come back
+        // into the active projection, and a projected step must not regress.
+        if (settledRuns.has(target.run)) continue;
         noteRun(target.run, chat.id, target.bot);
         const position = target.kind === "queued" ? target.position : undefined;
-        if (target.kind === "queued") holdRun(setChatState, chat.id, target.run, "queued");
-        if (settledRuns.has(target.run)) continue;
-        if (isFollowing(target.run)) advanceRun(target.run, "queued", position);
-        else if (!followed || result.targets.length === 1)
-          followRun(target.run, "queued", position);
+        if (target.kind === "queued") seedRun(setChatState, chat.id, target.run, "queued");
+        if (isFollowing(target.run)) {
+          advanceRun(target.run, "queued", position);
+        } else if (!followed || (!isGroup(chat) && result.targets.length === 1)) {
+          const projected = chatState.runs[chat.id]?.active[target.run];
+          followRun(target.run, projected ?? "queued", position);
+        }
       }
       queueRefresh();
     } catch (reason) {

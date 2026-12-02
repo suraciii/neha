@@ -159,6 +159,42 @@ describe("App Groups", () => {
     );
   });
 
+  it("keeps following a Group Run when a new Message has one target", async () => {
+    const started = groupMessage("m1", "first", "user", "u1");
+    started.runs = ["r7"];
+    started.run = "r7";
+    const group: Group = {
+      ...groupFixture(),
+      status: "working",
+      active_runs: [{ run: "r7", bot: "b1", status: "running" }],
+    };
+    const view = await openGroup([started], group);
+    space.runs.r7 = { status: "running", position: 1 };
+    space.statuses.g1 = "working";
+    space.activeRuns.g1 = "r7";
+    record("neha.run.started", { chat: "g1", run: "r7", bot: "b1" });
+    await waitFor(() => expect(element(view, ".activity__bot").textContent).toContain("Scout"));
+
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
+    const quill = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".mention__row"),
+    ).find((row) => row.textContent?.includes("Quill"));
+    expect(quill).toBeTruthy();
+    flush(() => fireEvent.click(quill as HTMLButtonElement));
+    flush(() => fireEvent.input(input, { target: { value: "@Quill more" } }));
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    const newRun = Object.keys(space.runs).find((run) => run !== "r7");
+    expect(newRun).toBeTruthy();
+    record("neha.run.started", { chat: "g1", run: newRun, bot: "b2" });
+    await drain();
+    // One target in a Group does not take the page away from the Run it was
+    // already following.
+    expect(element(view, ".activity__bot").textContent).toContain("Scout");
+    expect(element(view, ".chat__state").textContent).toContain("Working");
+  });
+
   it("uploads a Group File and sends it with the Message", async () => {
     const file: FileSummary = {
       id: "f-group",

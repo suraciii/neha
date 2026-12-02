@@ -10021,6 +10021,8 @@ async fn a_no_wait_send_prints_its_targets_and_skips_the_run() {
         ],
     );
     assert!(output.contains("queued (position 2)"), "{output}");
+    assert!(output.contains(&format!("run {target_run}")), "{output}");
+    assert!(output.contains(&format!("bot {bot}")), "{output}");
     let commands = commands.lock().unwrap();
     assert_eq!(
         commands.len(),
@@ -10062,6 +10064,108 @@ async fn a_send_replays_a_pre_receipt_result() {
         commands.len(),
         1,
         "the legacy result is terminal: {commands:?}"
+    );
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_receipt_is_refused() {
+    use neha::surface::CommandCall;
+
+    let (url, _commands, space) = fake_space(move |command| match command {
+        CommandCall::MessageSend(_) => Ok(serde_json::json!({
+            "message": neha::id::Id::new(),
+            "sender": neha::id::Id::new(),
+            "targets": [{"kind": "bogus"}],
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "chat",
+            "send",
+            "--chat",
+            &neha::id::Id::new().to_string(),
+            "hello",
+        ],
+    );
+    assert!(
+        !output.status.success(),
+        "a malformed target must fail: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("malformed Message result"), "{stderr}");
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_send_follows_every_resumed_target() {
+    use neha::surface::CommandCall;
+
+    let first = neha::id::Id::new();
+    let second = neha::id::Id::new();
+    let first_reply = neha::id::Id::new();
+    let second_reply = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::MessageSend(_) => Ok(serde_json::json!({
+            "message": neha::id::Id::new(),
+            "sender": neha::id::Id::new(),
+            "targets": [
+                {"kind": "answered", "bot": bot, "run": first, "question": neha::id::Id::new()},
+                {"kind": "answered", "bot": bot, "run": second, "question": neha::id::Id::new()},
+            ],
+        })),
+        CommandCall::RunShow { .. } => Ok(serde_json::json!({
+            "id": first,
+            "status": "succeeded",
+            "reply": first_reply,
+            "approval": null,
+            "waiting": null,
+            "steps": [],
+            "actions": [],
+        })),
+        CommandCall::ChatRead { .. } | CommandCall::ConversationRead { .. } => {
+            Ok(serde_json::json!([{
+                "id": first_reply,
+                "text": "first done",
+            }, {
+                "id": second_reply,
+                "text": "second done",
+            }]))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let output = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat.to_string(), "answer"],
+    );
+    assert!(output.contains("first done"), "{output}");
+    let commands = commands.lock().unwrap();
+    let followed = commands
+        .iter()
+        .filter(|command| matches!(command, CommandCall::RunShow { run } if *run == first || *run == second))
+        .count();
+    assert_eq!(
+        followed, 2,
+        "both resumed targets are followed: {commands:?}"
     );
     space.abort();
 }

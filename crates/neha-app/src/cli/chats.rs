@@ -270,19 +270,15 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 reply_to,
             });
             let result = client::command(&credential, command).await?;
-            let result: MessageSendResult = match serde_json::from_value(result.clone()) {
-                Ok(result) => result,
-                Err(_) => {
+            let result: MessageSendResult = match decode_send(&result)? {
+                SendOutcome::Receipt(result) => result,
+                SendOutcome::Legacy { run, status } => {
                     // A command recorded before the receipt still settles when
                     // its Run ends. That result is terminal, so print it rather
                     // than waiting again.
-                    if let Some(run) = result["run"].as_str() {
-                        println!(
-                            "  run {run} ({})",
-                            result["status"].as_str().unwrap_or("settled")
-                        );
-                    } else {
-                        println!("{}", result["status"].as_str().unwrap_or("sent"));
+                    match run {
+                        Some(run) => println!("  run {run} ({status})"),
+                        None => println!("{status}"),
                     }
                     if let Some(uploaded) = uploaded {
                         println!("  file {} ({})", uploaded.id, uploaded.name);
@@ -297,14 +293,27 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 }
                 return Ok(());
             }
-            if let Some(conversation) = group {
-                follow_group_send(&credential, conversation, result, follow).await?;
+            let conversation = if let Some(group) = group {
+                group
+            } else {
+                conversation
+            };
+            if group.is_some() {
+                follow_group_send(&credential, conversation, result, follow, true).await?;
                 if let Some(uploaded) = uploaded {
                     println!("  file {} ({})", uploaded.id, uploaded.name);
                 }
                 return Ok(());
             }
-            // A Chat has exactly one target: a new or resumed Run.
+            // A send may resume several waiting Runs; follow all of them. A
+            // single target keeps the Chat presentation below.
+            if result.targets.len() > 1 {
+                follow_group_send(&credential, conversation, result, follow, false).await?;
+                if let Some(uploaded) = uploaded {
+                    println!("  file {} ({})", uploaded.id, uploaded.name);
+                }
+                return Ok(());
+            }
             let target = result
                 .targets
                 .first()
@@ -381,6 +390,39 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
     Ok(())
 }
 
+/// What the Space answered a send with.
+enum SendOutcome {
+    /// A v11 receipt.
+    Receipt(MessageSendResult),
+    /// A result recorded before the receipt: terminal when replayed.
+    Legacy { run: Option<Id>, status: String },
+}
+
+/// Recognizes the v11 receipt, or the two historical result shapes.
+fn decode_send(result: &Value) -> Result<SendOutcome> {
+    if result.get("targets").is_some() {
+        let receipt = serde_json::from_value(result.clone())
+            .context("the Space returned a malformed Message result")?;
+        return Ok(SendOutcome::Receipt(receipt));
+    }
+    if let Some(run) = result["run"].as_str() {
+        return Ok(SendOutcome::Legacy {
+            run: Some(
+                run.parse()
+                    .context("the legacy result names no valid Run")?,
+            ),
+            status: result["status"].as_str().unwrap_or("settled").to_owned(),
+        });
+    }
+    if result["runs"].is_array() && result["status"].is_string() {
+        return Ok(SendOutcome::Legacy {
+            run: None,
+            status: result["status"].as_str().unwrap_or("sent").to_owned(),
+        });
+    }
+    bail!("the Space returned no Message result")
+}
+
 /// Reports the targets of a `--no-wait` send.
 fn report_send_targets(result: &MessageSendResult) {
     if result.targets.is_empty() {
@@ -388,10 +430,25 @@ fn report_send_targets(result: &MessageSendResult) {
     }
     for target in &result.targets {
         match target {
-            DispatchTarget::Queued { position, .. } => println!("queued (position {position})"),
-            DispatchTarget::Steered { .. } => println!("steered"),
-            DispatchTarget::Answered { .. } => println!("answered"),
-            DispatchTarget::Expired { .. } => println!("expired"),
+            DispatchTarget::Queued {
+                bot,
+                run,
+                position,
+                cwd,
+            } => {
+                print!("queued (position {position}) run {run} bot {bot}");
+                if let Some(cwd) = cwd {
+                    print!(" cwd {cwd}");
+                }
+                println!();
+            }
+            DispatchTarget::Steered { bot, run } => println!("steered run {run} bot {bot}"),
+            DispatchTarget::Answered { bot, run, question } => {
+                println!("answered Question {question} run {run} bot {bot}")
+            }
+            DispatchTarget::Expired { bot, run, question } => {
+                println!("expired Question {question} run {run} bot {bot}")
+            }
         }
     }
 }
@@ -402,9 +459,14 @@ async fn follow_group_send(
     conversation: Id,
     result: MessageSendResult,
     follow: bool,
+    in_group: bool,
 ) -> Result<()> {
     if result.targets.is_empty() {
-        println!("Sent {} in Group {conversation}.", result.message);
+        if in_group {
+            println!("Sent {} in Group {conversation}.", result.message);
+        } else {
+            println!("Sent {}.", result.message);
+        }
         return Ok(());
     }
     let mut progresses = result
@@ -467,7 +529,7 @@ async fn follow_group_send(
         }
     }
     if waiting && !terminal {
-        report_group_waits(credential, conversation, &result.targets).await?;
+        report_group_waits(credential, conversation, &result.targets, in_group).await?;
     }
     if let Some(failure) = failure {
         return Err(failure);
@@ -676,6 +738,7 @@ async fn report_group_waits(
     credential: &Credential,
     conversation: Id,
     targets: &[DispatchTarget],
+    in_group: bool,
 ) -> Result<()> {
     for target in targets {
         let run = target.run();
@@ -688,7 +751,7 @@ async fn report_group_waits(
                         .context("the run names no valid Question")?;
                     println!(
                         "{}",
-                        waiting_question_advice(run, question, conversation, true)
+                        waiting_question_advice(run, question, conversation, in_group)
                     );
                 } else if let Some(approval) = view["approval"].as_str() {
                     let approval = approval

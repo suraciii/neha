@@ -4117,18 +4117,31 @@ async fn a_chat_send_returns_the_target_receipt() {
     )
     .await;
 
-    // The receipt names the Message, its sender, and the Run; the old
-    // single-Run fields are gone.
-    assert!(receipt["message"].is_string(), "{receipt}");
-    assert!(receipt["sender"].is_string(), "{receipt}");
-    assert!(receipt["run"].is_null(), "{receipt}");
-    assert!(receipt["status"].is_null(), "{receipt}");
-    let target = &receipt["targets"][0];
-    assert_eq!(target["kind"], "queued");
-    assert_eq!(target["bot"], json!(bot));
-    assert_eq!(target["position"], 1);
-    let run: Id = serde_json::from_value(target["run"].clone()).unwrap();
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    // The receipt names the Message, its sender, and the Run; it has exactly
+    // those keys and deserializes into the wire type.
+    let mut keys = receipt
+        .as_object()
+        .expect("a receipt object")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(keys, ["message", "sender", "targets"], "{receipt}");
+    let parsed: neha::surface::MessageSendResult =
+        serde_json::from_value(receipt.clone()).expect("a valid Message result");
+    let neha::surface::DispatchTarget::Queued {
+        bot: target_bot,
+        run,
+        position,
+        cwd,
+    } = parsed.targets.first().expect("one target")
+    else {
+        panic!("a queued target: {receipt}");
+    };
+    assert_eq!(*target_bot, bot);
+    assert_eq!(*position, 1);
+    assert!(cwd.is_none());
+    assert_eq!(wait_run(&mut socket, *run).await["status"], "succeeded");
 
     // A Group Message that addresses no Bot still has a receipt.
     let group = command(
@@ -4157,10 +4170,9 @@ async fn a_chat_send_returns_the_target_receipt() {
         }),
     )
     .await;
-    assert!(
-        receipt["targets"].as_array().unwrap().is_empty(),
-        "{receipt}"
-    );
+    let parsed: neha::surface::MessageSendResult =
+        serde_json::from_value(receipt.clone()).expect("a valid Message result");
+    assert!(parsed.targets.is_empty(), "{receipt}");
 
     socket.close(None).await.unwrap();
     provider_task.abort();

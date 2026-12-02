@@ -624,6 +624,8 @@ function project(known: Chat): Chat {
 // A send or a decision can be held open, so a test can act while the Space
 // has not answered yet.
 let sendGate: Promise<void> | null = null;
+let sendAckGate: Promise<void> | null = null;
+let openSendAck: (() => void) | null = null;
 // A send whose answer is lost: the Message is recorded, as a Space that took it
 // and never answered records it. The test states the answer, the way it states a
 // refusal.
@@ -1331,6 +1333,19 @@ export const space = {
     openBotShow = null;
     botShowGate = null;
     sendAckLost = null;
+    sendAckGate = null;
+    openSendAck = null;
+  },
+  // Holds a recorded Message's acknowledgement open, after its Run exists.
+  holdSendAck() {
+    sendAckGate = new Promise<void>((resolve) => {
+      openSendAck = resolve;
+    });
+  },
+  releaseSendAck() {
+    openSendAck?.();
+    openSendAck = null;
+    sendAckGate = null;
   },
   holdSends() {
     sendGate = new Promise<void>((resolve) => {
@@ -2815,6 +2830,7 @@ export class FakeCommands {
           space.runs[run] = { status: "queued", position };
           space.runConversations[run] = sent.chat;
           space.runBots[run] = space.chat.id === sent.chat ? space.bot.id : space.otherBot.id;
+          if (sendAckGate) await sendAckGate;
           if (sendAckLost !== null) {
             const lost = sendAckLost;
             sendAckLost = null;
