@@ -31,6 +31,7 @@ mod device_login;
 mod invitation;
 mod pairing;
 mod session;
+pub(crate) mod ticket;
 
 pub use account::{
     Account, AuthenticatorChange, AuthenticatorStarted, Login, MAX_DISPLAY_NAME_CHARS,
