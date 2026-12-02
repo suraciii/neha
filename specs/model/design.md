@@ -44,13 +44,13 @@ A Model that cannot call tools never enters the loop. The loop's tool schemas ar
 
 ## The default Model
 
-The record names one default Model for the whole Space, and an event that names one clears the mark on every other Model.
+The record names one default Model for the whole Space, and an Event that names one clears the mark on every other Model.
 
-An Admin's choice arrives as a `neha.provider.models_updated` event on the chosen Model's Provider, which re-states that Provider's Models and names the default one. The event changes no thinking level; the Space's default level comes from a Provider connection.
+An Admin's choice arrives as a `neha.provider.models_updated` Event on the chosen Model's Provider, which re-states that Provider's Models and names the default one. The Event changes no thinking level; the Space's default level comes from a Provider connection.
 
 ## Catalog
 
-The catalog is a versioned data file, not a record event. A build embeds a full models.dev snapshot, and a Space reads the cached copy under its home when one is usable. A failed fetch leaves the last known good catalog in place.
+The catalog is a versioned data file, not a record Event. A build embeds a full models.dev snapshot, and a Space reads the cached copy under its home when one is usable. A failed fetch leaves the last known good catalog in place.
 
 The catalog maps a vendor's `npm` package to one protocol: OpenAI to Responses, Anthropic to Messages, and OpenAI-compatible to Chat Completions. A vendor with another package is visible but not connectable.
 

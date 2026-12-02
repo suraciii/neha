@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by messaging. A Group shares the Message and Approval contracts with [Chat](../chat/product.md) and [Message](../message/product.md). The [Space](../../space/design.md) owns the record and event visibility.
+Owned by messaging. A Group shares the Message and Approval contracts with [Chat](../chat/product.md) and [Message](../message/product.md). The [Space](../../space/design.md) owns the record and Event visibility.
 
 ## Laws
 
@@ -23,11 +23,11 @@ The projection reads a Group from `neha.group.created`, `neha.group.member_added
 
 ## Membership
 
-Adding a User or Bot checks the whole Group: every User member MUST be allowed to use every Bot member. The check names the first missing access and writes no event when it fails.
+Adding a User or Bot checks the whole Group: every User member MUST be allowed to use every Bot member. The check names the first missing access and writes no Event when it fails.
 
 The Space rechecks the acting User's Bot Access and Group membership before queueing, resuming, handing off, or starting another Action. Membership never substitutes for Bot Access.
 
-Revoking Bot Access writes the access change, the affected `neha.group.member_removed` events, and the ends of affected Runs in one transaction. The Space takes the affected Bots' gates in Bot-id order before it reads the projection and appends.
+Revoking Bot Access writes the access change, the affected `neha.group.member_removed` Events, and the ends of affected Runs in one transaction. The Space takes the affected Bots' gates in Bot-id order before it reads the projection and appends.
 
 ## Events
 
@@ -79,15 +79,15 @@ Conversation content uses `reads_conversation`: a Chat reader MUST own the Chat 
 
 Run diagnostics keep the acting-User boundary. Group membership grants no `run_show`, Action output, screenshot, or Action image access.
 
-The event stream selects Conversation visibility for Messages, Files, and Approval projections, and Run visibility for Run and Action events. Catch-up and live delivery use the same rule.
+The Event stream selects Conversation visibility for Messages, Files, and Approval projections, and Run visibility for Run and Action Events. Catch-up and live delivery use the same rule.
 
-For a member who is not the Acting User, a Run lifecycle event becomes `neha.group.state_changed` with only the Group id. It invalidates the aggregate Group state without exposing Run diagnostics; the Acting User keeps the original Run event.
+For a member who is not the Acting User, a Run lifecycle Event becomes `neha.group.state_changed` with only the Group id. It invalidates the aggregate Group state without exposing Run diagnostics; the Acting User keeps the original Run Event.
 
-`neha.bot.deleted` reaches every signed-in User because its payload names only ids. The projection captures the Bot's name in each affected Group's deleted-Bot tombstones, so catch-up and restart preserve the marker without replaying a live event.
+`neha.bot.deleted` reaches every signed-in User because its payload names only ids. The projection captures the Bot's name in each affected Group's deleted-Bot tombstones, so catch-up and restart preserve the marker without replaying a live Event.
 
-A new member reads full history through `conversation_read` after its membership event. A removed member receives only the membership event that removes it, then no Group content.
+A new member reads full history through `conversation_read` after its membership Event. A removed member receives only the membership Event that removes it, then no Group content.
 
-`neha.group.deleted` reaches exactly the former members named by the event. File reads and Search use `reads_conversation`, so deletion removes Group content from both without deleting record rows or File bytes.
+`neha.group.deleted` reaches exactly the former members named by the Event. File reads and Search use `reads_conversation`, so deletion removes Group content from both without deleting record rows or File bytes.
 
 ## Approval projection
 
@@ -105,4 +105,4 @@ A Group request injects no owner job and no owner, User, or Group memory. The so
 
 ## Versions
 
-Group membership changes authority, so these events are Authority events. The record schema and command protocol advance together; an older client is refused at the handshake rather than shown a partial Group.
+Group membership changes authority, so these Events are Authority Events. The record schema and command protocol advance together; an older client is refused at the handshake rather than shown a partial Group.

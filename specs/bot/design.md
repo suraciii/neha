@@ -59,13 +59,13 @@ An action whose result never returns is unknown. The loop checks its effect on t
 
 ## Plan
 
-The record holds a Plan as `neha.run.planned` events. Each event names the run, the step, and the call, and holds the whole `entries` list, where each entry is `{title, state}`.
+The record holds a Plan as `neha.run.planned` Events. Each Event names the run, the step, and the call, and holds the whole `entries` list, where each entry is `{title, state}`.
 
 Every write replaces the whole list, so the last write wins and entries have no identity. An empty list clears the Plan.
 
-The projection keeps the newest event of one Run. A plan write answers one unrefused call of the run's recorded reply with the list that call asked for, and a finished run takes no write. A Plan is not a Message, and a compaction removes no Plan: it is the current state of the Run, not history.
+The projection keeps the newest Event of one Run. A plan write answers one unrefused call of the run's recorded reply with the list that call asked for, and a finished run takes no write. A Plan is not a Message, and a compaction removes no Plan: it is the current state of the Run, not history.
 
-The event is a Presentation event: a reader that does not know it skips it. A Bot writes it acting for the User it acts for, as it writes a memory answer.
+The Event is a Presentation Event: a reader that does not know it skips it. A Bot writes it acting for the User it acts for, as it writes a memory answer.
 
 The built-in loop offers a `plan` tool that takes `{ entries: [{ title, state }] }`. A `plan` call is a Record operation, not an Action: it runs no Computer action, asks no approval, and no Ask or Allow rule covers it.
 
@@ -89,7 +89,7 @@ A run resumes after the User submits a Credential request, replaying recorded an
 
 A run that yields to a User's control records `neha.run.waiting` with reason `control`. A Takeover request records it with reason `takeover`, the sentence the User reads, and a request identity. Neither records a start for the action the run stood before, so the resumed step meets that action as new work.
 
-The end of a wait is recorded as `neha.run.resumed` with reason `control`, `takeover_accepted`, or `takeover_declined`, and the sentence its first request reads. A run whose wait has a resume after it is not waiting: a later approval or a later wait replays as the run's own event.
+The end of a wait is recorded as `neha.run.resumed` with reason `control`, `takeover_accepted`, or `takeover_declined`, and the sentence its first request reads. A run whose wait has a resume after it is not waiting: a later approval or a later wait replays as the run's own Event.
 
 A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User cannot take over and it continues another way. The sentence is read once, and a later request keeps only the rebuilt prompt.
 
@@ -140,7 +140,7 @@ A User's Message that arrives while a run works or waits redirects the Chat's ol
 
 The redirect stops a waiting Run older than a working sibling, and the new Run joins the queue behind the sibling. If the target ends between the redirect's read and the gate that ends it, the redirect stops nothing and the Message joins the queue.
 
-The stopped end is one event, and the command that started the run settles with it. An action still in flight gets an unknown end before it.
+The stopped end is one Event, and the command that started the run settles with it. An action still in flight gets an unknown end before it.
 
 The loop checks for a stop before each step and before each Model request. A Model request already in flight MAY answer, but the loop records no reply, step, or action after the end, and a write for the ended run is refused.
 
@@ -244,11 +244,11 @@ The built-in loop offers `remember`, `forget`, and `list_memories`. `remember` w
 
 `remember` names its targets by id, and each target is an entry of the same Bot that still applies and that the Acting User can remove. A call with a target that is absent, superseded, or not removable changes no Memory entry.
 
-A memory write is a record event and needs no approval. It records `neha.memory.added`, a removal records `neha.memory.removed`, and [Space](../space/design.md#memory-events) owns those kinds. A memory read records no entry change; its answer is still a record event.
+A memory write is a record Event and needs no approval. It records `neha.memory.added`, a removal records `neha.memory.removed`, and [Space](../space/design.md#memory-events) owns those kinds. A memory read records no entry change; its answer is still a record Event.
 
 A memory tool is a Record operation and not an Action: it never reaches the Computer, no unknown-action recovery applies to it, and no approval or Ask or Allow rule covers it.
 
-A memory tool call's answer is a record event: it is appended with the entry changes the call makes, or alone when the call changes no Memory entry. It covers a no-op, a refusal, and an error alike. A replay returns the recorded answer and does not run the call again; [Space](../space/design.md#memory-events) owns its kind `neha.memory.answered`.
+A memory tool call's answer is a record Event: it is appended with the entry changes the call makes, or alone when the call changes no Memory entry. It covers a no-op, a refusal, and an error alike. A replay returns the recorded answer and does not run the call again; [Space](../space/design.md#memory-events) owns its kind `neha.memory.answered`.
 
 For one Bot, a memory read, a tool write, and a management removal form one serial order: each is planned and recorded without another of them in flight, and a second removal of one id sees the first one committed. A write and its answer commit together or not at all.
 
@@ -299,7 +299,7 @@ A run compacts its starting history before that request when the estimate reache
 
 The summary is one separate request to the same Model, with a handoff prompt that adds no instruction to the summary and an output cap of 8192 tokens.
 
-The summary becomes the record event `neha.chat.compacted`, whose data [Space](../space/design.md#chat-events) owns. It is no Message in the conversation, and the Model sees it and the original text after the cut.
+The summary becomes the record Event `neha.chat.compacted`, whose data [Space](../space/design.md#chat-events) owns. It is no Message in the conversation, and the Model sees it and the original text after the cut.
 
 ## Credentials
 

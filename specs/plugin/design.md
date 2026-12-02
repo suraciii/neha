@@ -130,7 +130,7 @@ An installed Plugin reads and writes the record like a member and holds none of 
 | `neha.skill.added`, `neha.skill.removed` | A skill, the Space or Bot it is kept for, and the package that brought it when one did |
 | `neha.bot.skill.enabled`, `neha.bot.skill.disabled` | Whether a Bot can use a skill |
 
-Each is an Authority event, except the install's report: its lines only state what the page shows, so a reader that does not know the kind skips it and reads on. An installed Plugin declares no kind.
+Each is an Authority Event, except the install's report: its lines only state what the page shows, so a reader that does not know the kind skips it and reads on. An installed Plugin declares no kind.
 
 ## Skills
 

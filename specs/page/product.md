@@ -125,7 +125,7 @@ The Library uses the viewer's local time for the boundaries, and the week starts
 
 A Library with no item says so. A Library still loading says it is loading rather than empty. A failed read names the failure and offers a retry.
 
-A Page event or a File arrival refreshes the open Library. The Library follows the record; it does not poll, and it does not keep a removed item visible.
+A Page Event or a File arrival refreshes the open Library. The Library follows the record; it does not poll, and it does not keep a removed item visible.
 
 ### Boundaries
 
