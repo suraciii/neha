@@ -31,8 +31,11 @@ mod device_login;
 mod invitation;
 mod invitations;
 mod pairing;
-mod session;
+mod sessions;
 pub(crate) mod ticket;
+
+// Keep the former module path for existing internal imports.
+use self::sessions as session;
 
 pub use account::{
     Account, AuthenticatorChange, AuthenticatorStarted, Login, MAX_DISPLAY_NAME_CHARS,
@@ -47,7 +50,7 @@ pub use pairing::{
     MAX_CODE_TRIES, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE, PAIRING_POLL_SECS,
     PAIRING_TTL_SECS, PairingAttempts, PairingClaim, PairingRequest, PairingStart, PairingState,
 };
-pub use session::{
+pub use sessions::{
     Authenticated, SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS, Session, SessionClient,
 };
 
