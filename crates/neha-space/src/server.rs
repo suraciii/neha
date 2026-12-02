@@ -2568,6 +2568,11 @@ pub mod test_support {
         crate::runs::admit_waiters(bot)
     }
 
+    /// Returns how many callers wait for one Bot's gate.
+    pub fn gate_waiters(bot: neha::id::Id) -> usize {
+        crate::runs::gate_waiters(bot)
+    }
+
     /// The fixed page a Card's sandbox proxy answers with.
     pub const CARD_SANDBOX_PAGE: &str = super::CARD_SANDBOX_PAGE;
 
