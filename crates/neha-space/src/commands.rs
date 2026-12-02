@@ -25,7 +25,7 @@ use neha::memory::MemoryKind;
 #[cfg(test)]
 use neha::record::ApprovalScope;
 use neha::record::{
-    Author, CardData, Event, EventDraft, EventKind, GroupMemberRef, MAX_PAGE_BYTES, PAGE_CARD_KIND,
+    Author, CardData, Event, EventDraft, EventKind, MAX_PAGE_BYTES, PAGE_CARD_KIND,
     PAGE_MEDIA_TYPE, PageCardReference, PageCreated, PageSaved, check_page_title,
 };
 use neha::seq::Seq;
@@ -40,16 +40,15 @@ use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
-use crate::conversation::access::require_group_bot_access;
 use crate::conversation::drafts::MessageDraft;
 use crate::diagnostics::scrub_error;
+pub(crate) use crate::dispatch::send::bot_handoff_message;
 use crate::dispatch::send::message_send;
 use crate::home::Home;
 use crate::identity::{Account, Identity};
 #[cfg(test)]
 use crate::model::ModelClient;
 
-use crate::runs::RunQueue;
 use crate::secrets::Secrets;
 use crate::server::{ApiError, PairingAttempts};
 use crate::state::{
@@ -1836,7 +1835,10 @@ fn can_use_bot_or_not_found(
         .ok_or_else(|| ApiError::not_found("no such Bot"))
 }
 
-fn ensure_bot_token_live(state: &State, token: &crate::state::BotToken) -> Result<(), ApiError> {
+pub(crate) fn ensure_bot_token_live(
+    state: &State,
+    token: &crate::state::BotToken,
+) -> Result<(), ApiError> {
     let live = state.bot_tokens.values().any(|live| {
         live.run == token.run
             && live.bot == token.bot
@@ -2149,206 +2151,6 @@ pub async fn bot_message(
     })
 }
 
-/// Sends an ordinary Bot Message that hands work to another Bot in the same Group.
-#[allow(clippy::too_many_arguments)]
-pub async fn bot_handoff_message(
-    store: &Store,
-    state: &Mutex<State>,
-    groups: &GroupLocks,
-    runs: &RunQueue,
-    secrets: &Secrets,
-    token: &crate::state::BotToken,
-    chat: Id,
-    to: Id,
-    text: String,
-    file: Option<Id>,
-    command: Id,
-) -> Result<Outcome, ApiError> {
-    if chat != token.chat {
-        return Err(ApiError::forbidden(
-            "a Bot's run token is bound to its own Conversation",
-        ));
-    }
-    if to == token.bot {
-        return Err(ApiError::invalid_argument(
-            "a Bot cannot hand work to itself",
-        ));
-    }
-    if text.trim().is_empty() && file.is_none() {
-        return Err(ApiError::invalid_argument("a handoff needs text or a File"));
-    }
-    let fingerprint = format!(
-        "bot.handoff:{}:{chat}:{to}:{}:{}",
-        token.run,
-        file.map_or_else(String::new, |file| file.to_string()),
-        text
-    );
-    if let Some(record) = existing(store, command, &fingerprint).await? {
-        let mut outcome = existing_outcome(store, command, record).await?;
-        outcome.queued = vec![to];
-        return Ok(outcome);
-    }
-    {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        ensure_bot_token_live(&state, token)?;
-    }
-    let _group = groups.lock_many(&[chat]).await;
-    let _admit = runs.admit(to).await;
-    let bots = std::collections::BTreeSet::from([token.bot, to]);
-    let mut gates = Vec::new();
-    for bot in &bots {
-        gates.push(runs.gate(*bot).await);
-    }
-    {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        ensure_bot_token_live(&state, token)?;
-    }
-    if let Some(record) = existing(store, command, &fingerprint).await? {
-        let mut outcome = existing_outcome(store, command, record).await?;
-        outcome.queued = vec![to];
-        return Ok(outcome);
-    }
-    let (message, target_run, handoff, position) = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        let run = state
-            .runs
-            .get(&token.run)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Run"))?;
-        if run.chat != chat || run.bot != token.bot || run.acting != token.acting {
-            return Err(ApiError::forbidden(
-                "the run token no longer names this Run",
-            ));
-        }
-        let group = state
-            .reads_group(chat, token.acting)
-            .ok_or_else(|| ApiError::not_found("no such Group"))?;
-        let has_bot = |bot: Id| {
-            group
-                .members
-                .iter()
-                .any(|member| member.member == GroupMemberRef::Bot { id: bot })
-        };
-        if !has_bot(token.bot) || !has_bot(to) {
-            return Err(ApiError::not_found("no such Group Bot"));
-        }
-        require_group_bot_access(&state, to, token.acting)?;
-        preflight_bot(
-            &state,
-            secrets,
-            state
-                .bots
-                .get(&to)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Bot"))?,
-        )?;
-        if file.is_some_and(|file| state.file_of(chat, file).is_none()) {
-            return Err(ApiError::invalid_argument(
-                "a handoff File must belong to the same Group",
-            ));
-        }
-        let source = state
-            .messages
-            .iter()
-            .find(|message| message.id == run.message)
-            .cloned()
-            .ok_or_else(|| ApiError::internal("the source Message is gone"))?;
-        let (root, mut path, hop) = source.handoff.map_or_else(
-            || (source.id, vec![token.bot], 0),
-            |handoff| (handoff.root, handoff.path, handoff.hop),
-        );
-        if path.contains(&to) {
-            return Err(ApiError::invalid_argument(
-                "a handoff cannot return to a Bot on its path",
-            ));
-        }
-        let hop = hop
-            .checked_add(1)
-            .filter(|hop| *hop <= 4)
-            .ok_or_else(|| ApiError::invalid_argument("a request has at most four handoffs"))?;
-        path.push(to);
-        let position = u32::try_from(state.active_runs(to).len())
-            .ok()
-            .and_then(|active| active.checked_add(1))
-            .ok_or_else(|| ApiError::internal("too many Runs are active"))?;
-        let message = Id::new();
-        let target_run = Id::new();
-        let handoff = neha::record::Handoff {
-            root,
-            hop,
-            path,
-            command,
-        };
-        (message, target_run, handoff, position)
-    };
-    let mut message_draft = MessageDraft::handoff(
-        token.bot,
-        token.acting,
-        chat,
-        message,
-        text,
-        token.run,
-        handoff.clone(),
-    )
-    .target(target_run, to);
-    if let Some(file) = file {
-        message_draft = message_draft.file(file);
-    }
-    let drafts = vec![
-        message_draft.into_draft(),
-        EventDraft::new(
-            EventKind::RunQueued,
-            Author::Bot(to),
-            json!({
-                "run": target_run,
-                "chat": chat,
-                "bot": to,
-                "message": message,
-                "command": command,
-                "settles_command": false,
-                "allow_silent": state
-                    .lock()
-                    .map_err(|_| ApiError::internal("state lock"))?
-                    .bots
-                    .get(&to)
-                    .is_some_and(|bot| {
-                        bot.response_mode == neha::surface::BotResponseMode::All
-                    }),
-            }),
-        )
-        .acting(token.acting),
-    ];
-    let result = json!({
-        "message": message,
-        "run": target_run,
-        "bot": to,
-        "handoff": handoff,
-        "position": position,
-        "silent": true,
-    });
-    let appended = append(
-        store,
-        state,
-        command,
-        fingerprint,
-        drafts,
-        Some(result.clone()),
-        None,
-    )
-    .await?;
-    if appended.existing {
-        let mut outcome = recorded_outcome(store, command).await?;
-        outcome.queued = vec![to];
-        return Ok(outcome);
-    }
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: vec![to],
-        events: appended.events,
-    })
-}
-
 /// Returns whether a recorded call runs a memory tool.
 ///
 /// A memory call is a record operation, not an action: the record keeps the
@@ -2585,7 +2387,7 @@ pub(crate) fn message_bot(
         .ok_or_else(|| ApiError::internal("the Chat has no Bot"))
 }
 
-fn preflight_bot(
+pub(crate) fn preflight_bot(
     state: &State,
     secrets: &Secrets,
     bot: BotView,
@@ -2653,7 +2455,7 @@ fn provider_protocol(provider: &ProviderView) -> Result<ProviderProtocol, ApiErr
         .map_err(|_| ApiError::internal("the Provider records an unknown protocol"))
 }
 
-async fn append(
+pub(crate) async fn append(
     store: &Store,
     state: &Mutex<State>,
     command: Id,
@@ -2911,6 +2713,7 @@ mod tests {
     use sqlx::Connection as _;
 
     use crate::authenticator::Challenges;
+    use crate::runs::RunQueue;
     use neha::record::SkillLibrary;
 
     use super::{
@@ -2929,7 +2732,6 @@ mod tests {
     use crate::config::{CatalogConfig, PluginsConfig, Storage};
     use crate::home::Home;
     use crate::identity::{Account, Identity};
-    use crate::runs::RunQueue;
     use crate::secrets::Secrets;
     use crate::server::PairingAttempts;
     use crate::state::{
