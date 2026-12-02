@@ -1,0 +1,742 @@
+//! Computer control channels, screen attachment, and handshake policy.
+
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::HashMap;
+use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Query, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use futures_util::{SinkExt, StreamExt};
+use neha::error::ErrorCode;
+use neha::id::Id;
+
+use crate::computer_link::{self as computer_link, AccessCapabilities};
+use neha_computer::channel::{
+    CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
+};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+use tracing::Instrument as _;
+
+use super::proxy::computer_origin;
+use super::{
+    AcceptedSocket, ApiError, SpaceServer, bearer, computer_is_recorded, identity_error,
+    screen_generation,
+};
+
+/// How long a Computer may take to send its Hello.
+///
+/// Ten seconds in a release build; the test build uses a short limit so the
+/// timeout is asserted without slowing the suite.
+const COMPUTER_HELLO: Duration = if cfg!(any(test, feature = "test-support")) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(10)
+};
+/// How often the Space pings a Computer's channel.
+const COMPUTER_PING: Duration = Duration::from_secs(15);
+/// How long a Computer may stay silent before the channel is dropped.
+const COMPUTER_IDLE: Duration = Duration::from_secs(60);
+
+/// Upgrades a paired Computer's control connection.
+pub(super) async fn computer_socket(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let token = bearer(&headers)
+        .ok_or_else(unauthorized_computer)?
+        .to_owned();
+    // A token only opens a channel for a Computer the record holds: until the
+    // append commits, the token may still be rolled back by the start-up
+    // reconciliation, and the hung-up handshake is refused exactly like an
+    // unknown Computer's.
+    let computer = authenticate_computer(&server, &headers).await?;
+
+    let span = tracing::info_span!(
+        target: "neha::computer",
+        "computer.channel",
+        computer_id = %computer,
+        otel.kind = "internal",
+    );
+    // Count the accepted channel before axum spawns its upgrade task, so a
+    // stop waits for it even when the runtime has not polled it yet.
+    let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
+    let failed_upgrade = Arc::clone(&live_socket);
+    Ok(ws
+        .max_message_size(MAX_CHANNEL_FRAME_BYTES)
+        .max_frame_size(MAX_CHANNEL_FRAME_BYTES)
+        .on_failed_upgrade(move |_error| {
+            // The handler never ran; its count ends with the failed upgrade.
+            drop(failed_upgrade);
+        })
+        .on_upgrade(move |socket| {
+            let live_socket = Arc::clone(&live_socket);
+            let span = span.clone();
+            let token = token.to_owned();
+            async move {
+                span.in_scope(|| {
+                    tracing::debug!(target: "neha::computer", event = "computer.connected", computer_id = %computer, "a Computer connected");
+                });
+                handle_computer_socket(socket, server, computer, token)
+                    .instrument(span.clone())
+                    .await;
+                span.in_scope(|| {
+                    tracing::debug!(target: "neha::computer", event = "computer.disconnected", computer_id = %computer, "a Computer disconnected");
+                });
+                // The stop waits for this handler to end before it returns.
+                drop(live_socket);
+            }
+        }))
+}
+
+/// The Computer's own connection for one screen session.
+///
+/// The Computer opens it after the Space asks for a screen on the control
+/// channel, so it is authenticated as that Computer and may attach only to its
+/// own sessions.
+pub(super) async fn computer_screen(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    Query(query): Query<ScreenQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let computer = authenticate_computer(&server, &headers).await?;
+    // Count the accepted picture line before axum spawns its upgrade task, so
+    // a stop waits for it even when the runtime has not polled it yet.
+    let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
+    let failed_upgrade = Arc::clone(&live_socket);
+    Ok(ws
+        .max_message_size(MAX_SCREEN_FRAME_BYTES)
+        .max_frame_size(MAX_SCREEN_FRAME_BYTES)
+        .on_failed_upgrade(move |_error| {
+            // The handler never ran; its count ends with the failed upgrade.
+            drop(failed_upgrade);
+        })
+        .on_upgrade(move |socket| {
+            let live_socket = Arc::clone(&live_socket);
+            async move {
+                serve_screen_line(server, computer, query.session, socket).await;
+                // The stop waits for this handler to end before it returns.
+                drop(live_socket);
+            }
+        }))
+}
+
+/// The query a Computer's screen connection carries.
+#[derive(Deserialize)]
+pub(super) struct ScreenQuery {
+    session: String,
+}
+
+/// Copies a Computer's screen to the viewer waiting for it.
+async fn serve_screen_line(
+    server: Arc<SpaceServer>,
+    computer: Id,
+    session: String,
+    socket: WebSocket,
+) {
+    let Some((to_viewer, mut from_viewer)) = server.screens.attach(&session, computer) else {
+        // No viewer waits for this session, or it belongs to another Computer.
+        return;
+    };
+    let (mut sink, mut stream) = socket.split();
+    loop {
+        tokio::select! {
+            message = stream.next() => match message {
+                Some(Ok(Message::Binary(bytes))) => {
+                    if to_viewer
+                        .send(crate::screens::ScreenEvent::Bytes(bytes.to_vec()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => {
+                    let _ = to_viewer
+                        .send(crate::screens::ScreenEvent::Stopped)
+                        .await;
+                    break;
+                }
+                Some(Err(_)) => {
+                    let _ = to_viewer
+                        .send(crate::screens::ScreenEvent::Stopped)
+                        .await;
+                    break;
+                }
+                Some(Ok(_)) => {}
+            },
+            bytes = from_viewer.recv() => match bytes {
+                Some(bytes) => {
+                    if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
+        }
+    }
+}
+
+/// Returns the Computer a Bearer token authenticates, or the refusal to send.
+async fn authenticate_computer(
+    server: &Arc<SpaceServer>,
+    headers: &HeaderMap,
+) -> Result<Id, ApiError> {
+    let token = bearer(headers)
+        .ok_or_else(unauthorized_computer)?
+        .to_owned();
+    let computer = server
+        .identity
+        .authenticate_computer(&token)
+        .await
+        .map_err(identity_error)?
+        .ok_or_else(unauthorized_computer)?;
+    if !computer_is_recorded(server, computer)? {
+        return Err(unauthorized_computer());
+    }
+    Ok(computer)
+}
+
+fn unauthorized_computer() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::Unauthorized,
+        "a Computer token is required",
+    )
+}
+
+/// Whether the Space operator explicitly accepted an unsandboxed Local
+/// Computer. The Windows desktop sets this for its bundled Space; a remote
+/// Space operator must set it deliberately.
+fn unsandboxed_computers_allowed() -> bool {
+    std::env::var("NEHA_ALLOW_UNSANDBOXED_COMPUTERS")
+        .ok()
+        .is_some_and(|value| allows_unsandboxed(Some(value.as_str())))
+}
+
+pub(super) fn allows_unsandboxed(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+/// Serves one Computer's channel until it goes away.
+///
+/// The first frame must be a `Hello` naming the Computer the token belongs to,
+/// speaking this Space's version, and stating that the machine fences its
+/// Bots. The channel then registers, the run queue wakes, and frames flow both
+/// ways until the connection drops, the Computer stays silent for too long, or
+/// the Computer breaks the protocol.
+/// Returns the access a Computer's greeting declares.
+///
+/// A greeting written before the capability fields takes them from its
+/// `sandbox` flag: a sandboxed machine had the access model, and an
+/// unsandboxed machine (an opted-in Windows daemon) had none of it. The
+/// explicit fields win when a newer daemon sends them.
+pub(super) fn hello_access(
+    sandbox: bool,
+    supports_grants: Option<bool>,
+    supports_full_access: Option<bool>,
+) -> AccessCapabilities {
+    AccessCapabilities {
+        grants: supports_grants.unwrap_or(sandbox),
+        full_access: supports_full_access.unwrap_or(sandbox),
+        sandboxed: sandbox,
+    }
+}
+
+async fn handle_computer_socket(
+    mut socket: WebSocket,
+    server: Arc<SpaceServer>,
+    computer: Id,
+    token: String,
+) {
+    // A connection that never greets is not the Computer we paired: it must
+    // not hold a task open while waiting for a frame that may never come, and
+    // a stop must end that wait so its handler drops the home lock.
+    let mut stopping = server.stopping.subscribe();
+    if server.is_closed() {
+        return;
+    }
+    let hello = tokio::select! {
+        _ = stopping.recv() => return,
+        received = tokio::time::timeout(COMPUTER_HELLO, socket.recv()) => {
+            match received {
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    match serde_json::from_str::<DeviceFrame>(text.as_str()) {
+                        Ok(DeviceFrame::Hello {
+                            version,
+                            computer: named,
+                            workspace: _,
+                            sandbox,
+                            supports_grants,
+                            supports_full_access,
+                            origin,
+                        }) => Some((
+                            version,
+                            named,
+                            sandbox,
+                            hello_access(sandbox, supports_grants, supports_full_access),
+                            origin,
+                        )),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+    };
+    // A daemon that cannot fence its machine never runs unless the Space
+    // operator explicitly opted in to unsandboxed Local Computers. A connection
+    // that names another Computer would act as that Computer: both are refused.
+    let Some((version, named, sandbox, access, origin)) = hello else {
+        return;
+    };
+    if version != CHANNEL_VERSION
+        || named != computer.to_string()
+        || (!sandbox && !unsandboxed_computers_allowed())
+    {
+        let unsandboxed_allowed = unsandboxed_computers_allowed();
+        let reason = if version != CHANNEL_VERSION {
+            "version_mismatch"
+        } else if named != computer.to_string() {
+            "name_mismatch"
+        } else {
+            "sandbox_not_allowed"
+        };
+        if version != CHANNEL_VERSION {
+            // A version mismatch is an upgrade, not a fault: say which side is
+            // old enough to fix.
+            eprintln!(
+                "neha: this Computer speaks channel version {version}, but this Space speaks {CHANNEL_VERSION}: update the Computer (or the Space) to the same release, then reconnect it"
+            );
+        }
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.reject",
+            computer_id = %computer,
+            version,
+            sandbox,
+            unsandboxed_allowed,
+            reason,
+            "Computer handshake rejected"
+        );
+        return;
+    }
+    // The origin reaches a Bot's shell environment; a malformed one would put
+    // a different host in front of the run token, so the handshake is refused.
+    let origin = match origin {
+        Some(value) => match computer_origin(&value) {
+            Some(origin) => Some(origin),
+            None => {
+                eprintln!("computer handshake rejected: the reported origin is not an origin");
+                return;
+            }
+        },
+        None => None,
+    };
+
+    // A revoke may have deleted the token after the HTTP check and before this
+    // Hello passed its checks. The gate makes the final authentication and the
+    // link publication one step: a revoked token cannot register a channel.
+    let revoking = server.links.lock_revocations().await;
+    let still_allowed = match server.identity.authenticate_computer(&token).await {
+        Ok(Some(found)) => {
+            found == computer && computer_is_recorded(&server, computer).unwrap_or(false)
+        }
+        Ok(None) | Err(_) => false,
+    };
+    if !still_allowed {
+        return;
+    }
+
+    let (sink, mut stream) = socket.split();
+    let (frames, mut outgoing) = mpsc::channel::<HostFrame>(computer_link::FRAME_QUEUE);
+    // The daemon waits for this acknowledgement before it calls the channel
+    // connected and resets its retry delay. Queue it before the link is
+    // published, so a request that obtains the link cannot put an Action ahead
+    // of the greeting answer.
+    frames
+        .send(HostFrame::Welcome)
+        .await
+        .expect("the fresh channel queue accepts its first frame");
+    let link = server
+        .links
+        .connect_with_origin(computer, frames.clone(), access, origin);
+    drop(revoking);
+    // When a Computer reconnects, it replaces its old link and this handler
+    // must stop: the Space already failed the old link's requests, and two
+    // readers acting as one Computer would race each other.
+    let mut closing = link.closed_signal();
+    server.runs.wake_all(&server);
+    // The writer owns the sending half, so this reader never blocks on a
+    // Computer that stopped reading. Every frame has a deadline; one that
+    // misses it closes the link, which fails its request and wakes this loop.
+    let mut writer = tokio::spawn({
+        let link = Arc::clone(&link);
+        let mut closing = link.closed_signal();
+        let mut sink = sink;
+        async move {
+            let mut cancelled_mid_send = false;
+            loop {
+                // A revoke can land between publishing the link and this
+                // writer subscribing; the close signal already recorded then
+                // would not wake `changed`, so read the current value too.
+                if *closing.borrow() {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    _ = closing.changed() => break,
+                    frame = outgoing.recv() => {
+                        let Some(frame) = frame else { break; };
+                        #[cfg(feature = "test-support")]
+                        let is_action = matches!(frame, HostFrame::Action { .. });
+                        #[cfg(feature = "test-support")]
+                        if is_action {
+                            crate::computer_link::pause_writer(link.computer).await;
+                        }
+                        let Ok(text) = serde_json::to_string(&frame) else { break; };
+                        let deadline =
+                            tokio::time::Instant::now() + computer_link::FRAME_TIMEOUT;
+                        // `feed` accepts the frame into the sink's buffer but
+                        // does not flush it. A close arriving while it waits
+                        // must drop the socket without flushing: a buffered
+                        // Action must not leave after a revoke reports success.
+                        let fed = {
+                            let feed = sink.feed(Message::Text(text.into()));
+                            tokio::pin!(feed);
+                            tokio::select! {
+                                biased;
+                                _ = closing.changed() => {
+                                    cancelled_mid_send = true;
+                                    break;
+                                }
+                                fed = tokio::time::timeout_at(deadline, &mut feed) => fed,
+                            }
+                        };
+                        if !matches!(fed, Ok(Ok(()))) {
+                            cancelled_mid_send = true;
+                            link.close();
+                            break;
+                        }
+                        #[cfg(feature = "test-support")]
+                        if is_action {
+                            crate::computer_link::pause_writer_after_feed(link.computer).await;
+                            crate::computer_link::stall_writer_after_feed(link.computer).await;
+                        }
+                        if *closing.borrow() {
+                            cancelled_mid_send = true;
+                            break;
+                        }
+                        let flushed = tokio::select! {
+                            biased;
+                            _ = closing.changed() => {
+                                cancelled_mid_send = true;
+                                break;
+                            }
+                            flushed = tokio::time::timeout_at(deadline, sink.flush()) => flushed,
+                        };
+                        if !matches!(flushed, Ok(Ok(()))) {
+                            cancelled_mid_send = true;
+                            link.close();
+                            break;
+                        }
+                    }
+                }
+            }
+            if cancelled_mid_send {
+                // The sink may hold a partially sent or buffered frame. Drop
+                // it without flushing, then tell the revoke it can answer.
+                drop(sink);
+                link.mark_writer_stopped();
+            } else {
+                // Every earlier frame was flushed, so no Action is buffered:
+                // the revoke can answer before the courtesy Close is sent.
+                link.mark_writer_stopped();
+                // Close from our side so a replaced Computer learns its
+                // channel moved instead of discovering it on its next write.
+                let _ = tokio::time::timeout(
+                    computer_link::FRAME_TIMEOUT,
+                    sink.send(Message::Close(None)),
+                )
+                .await;
+            }
+        }
+    });
+    link.set_writer_abort(writer.abort_handle());
+    // A Computer that comes back lost the control state with its old channel.
+    // The writer is running now, so it is told every screen a User still
+    // holds; each notice is sent under its screen's control guard.
+    restate_controls(&server, &link, computer).await;
+    let mut ping =
+        tokio::time::interval_at(tokio::time::Instant::now() + COMPUTER_PING, COMPUTER_PING);
+    let mut last_pong = Instant::now();
+    loop {
+        if *closing.borrow() || server.is_closed() {
+            break;
+        }
+        tokio::select! {
+            // The Space is stopping: end this channel so its handler can drop
+            // the server handle that keeps the home lock.
+            _ = stopping.recv() => break,
+            changed = closing.changed() => {
+                let _ = changed;
+                break;
+            }
+            message = stream.next() => {
+                let Some(Ok(message)) = message else { break; };
+                let text = match message {
+                    Message::Text(text) => text,
+                    Message::Close(_) => break,
+                    Message::Ping(_) | Message::Pong(_) => continue,
+                    // The channel speaks JSON text, nothing else.
+                    Message::Binary(_) => break,
+                };
+                if text.len() > MAX_CHANNEL_FRAME_BYTES {
+                    break;
+                }
+                match serde_json::from_str::<DeviceFrame>(text.as_str()) {
+                    Ok(DeviceFrame::Pong) => last_pong = Instant::now(),
+                    // A second Hello is a protocol error, not a heartbeat.
+                    Ok(DeviceFrame::Hello { .. }) => break,
+                    // A screen says why it stopped on the control channel;
+                    // the viewer waiting on it reads that here.
+                    Ok(DeviceFrame::ScreenFailed { session, reason }) => {
+                        server.screens.report(
+                            &session,
+                            computer,
+                            crate::screens::ScreenEvent::Failed(reason),
+                        );
+                    }
+                    Ok(DeviceFrame::ScreenStopped { session }) => {
+                        server
+                            .screens
+                            .report(&session, computer, crate::screens::ScreenEvent::Stopped);
+                    }
+                    Ok(frame) => {
+                        if let Some((id, answer)) = computer_link::answer(frame) {
+                            link.deliver(id, answer);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            _ = ping.tick() => {
+                if last_pong.elapsed() >= COMPUTER_IDLE {
+                    break;
+                }
+                // A heartbeat must never block the reader: when the queue is
+                // full the Computer is already wedged, and its requests will
+                // fail on their own deadline.
+                let _ = frames.try_send(HostFrame::Ping);
+            }
+        }
+    }
+
+    server.links.disconnect(&link);
+    server.runs.wake_all(&server);
+    // The writer stops on the link's close signal; give it its deadline, then
+    // abort it if the socket refuses to finish. A revoke may already have
+    // aborted it, but this handler alone joins it and publishes completion.
+    if tokio::time::timeout(computer_link::FRAME_TIMEOUT, &mut writer)
+        .await
+        .is_err()
+    {
+        writer.abort();
+        let _ = writer.await;
+    }
+    link.mark_writer_stopped();
+}
+
+/// Tells a reconnected Computer which screens a User still holds.
+///
+/// Each notice is sent under its screen's control guard, after the state was
+/// read under that same guard: a release that races the reconnection is
+/// ordered before or after this notice and the notice reads the state after
+/// it, so the Computer never learns a hold that already ended.
+async fn restate_controls(
+    server: &Arc<SpaceServer>,
+    link: &crate::computer_link::ComputerLink,
+    computer: Id,
+) {
+    // The pairs are a snapshot of what the Space held when the channel came
+    // up; a claim that lands later tells the new channel itself.
+    for held in server.screens.held_on(computer) {
+        #[cfg(any(test, feature = "test-support"))]
+        pause_restate(computer).await;
+        let ordering = server.screens.lock_control(computer, held.bot).await;
+        let Some(now) = server.screens.held_screen(computer, held.bot) else {
+            continue;
+        };
+        let generation = screen_generation(&server.state, computer, held.bot);
+        let sent = link.notify_control(HostFrame::ControlMode {
+            session: now.session,
+            bot: held.bot.to_string(),
+            controlled: now.controlled,
+            held: true,
+            generation,
+        });
+        drop(ordering);
+        if !sent {
+            break;
+        }
+    }
+}
+
+/// A pause installed before a reconnection reads one screen's control state,
+/// for a reconnect-versus-release test.
+#[cfg(any(test, feature = "test-support"))]
+type RestatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static RESTATE_PAUSES: Mutex<Option<HashMap<Id, RestatePause>>> = Mutex::new(None);
+
+/// Installs a pause before a reconnection restates one Computer's screens;
+/// returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_restate_for_test(computer: Id) -> RestatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    RESTATE_PAUSES
+        .lock()
+        .expect("restate pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(computer, pause.clone());
+    pause
+}
+
+/// Waits before a reconnection reads one screen's control state, when a test
+/// installed a pause.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_restate(computer: Id) {
+    let pause = RESTATE_PAUSES
+        .lock()
+        .expect("restate pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&computer));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// A pause installed right before a watch waits for its Computer's channel,
+/// for a test that ends the sign-in while the wait is the only thing running.
+#[cfg(any(test, feature = "test-support"))]
+type AttachPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static ATTACH_PAUSES: Mutex<Option<HashMap<Id, AttachPause>>> = Mutex::new(None);
+
+/// Installs a pause before the attach wait; returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_attach_for_test(bot: Id) -> AttachPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    ATTACH_PAUSES
+        .lock()
+        .expect("attach pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(bot, pause.clone());
+    pause
+}
+
+/// Waits at the attach boundary when a test installed a pause there.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) async fn pause_attach(bot: Id) {
+    let pause = ATTACH_PAUSES
+        .lock()
+        .expect("attach pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&bot));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// A pause installed after a viewer reconnection inherited one screen's
+/// control, before the Computer is told, for a reconnect-versus-release test.
+#[cfg(any(test, feature = "test-support"))]
+type InheritPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static INHERIT_PAUSES: Mutex<Option<HashMap<Id, InheritPause>>> = Mutex::new(None);
+
+/// Installs a pause after a reconnection inherits one screen's control;
+/// returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_inherit_for_test(computer: Id) -> InheritPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    INHERIT_PAUSES
+        .lock()
+        .expect("inherit pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(computer, pause.clone());
+    pause
+}
+
+/// A pause installed after a claim took one screen and before it records
+/// what the claim binds, for a claim-versus-withdrawal test.
+#[cfg(any(test, feature = "test-support"))]
+type ClaimPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static CLAIM_PAUSES: Mutex<Option<HashMap<Id, ClaimPause>>> = Mutex::new(None);
+
+/// Installs a pause after a claim took one screen; returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_claim_for_test(computer: Id) -> ClaimPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    CLAIM_PAUSES
+        .lock()
+        .expect("claim pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(computer, pause.clone());
+    pause
+}
+
+/// Waits after a claim took one screen, when a test installed a pause.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) async fn pause_claim(computer: Id) {
+    let pause = CLAIM_PAUSES
+        .lock()
+        .expect("claim pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&computer));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Waits after a reconnection inherited one screen's control, when a test
+/// installed a pause.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) async fn pause_inherit(computer: Id) {
+    let pause = INHERIT_PAUSES
+        .lock()
+        .expect("inherit pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&computer));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
