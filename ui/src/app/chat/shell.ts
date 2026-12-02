@@ -1,0 +1,56 @@
+// The Chat shell's visibility rules: when setup or a conversation owns the
+// main area, when the Bot details panel replaces it, and which layout classes
+// the signed-in frame carries. The route owns the view; this module owns what
+// that view means for the Chat surface.
+import type { Accessor } from "solid-js";
+import type { ShellState } from "@/app/model/store";
+import type { ShellView } from "@/app/shell/Roster";
+import type { ChatState } from "@/pages/chat";
+
+export interface ChatShellDeps {
+  chat: Pick<ChatState, "bots" | "chats" | "groups" | "activeChat" | "activeGroup">;
+  shell: Pick<ShellState, "providers">;
+  view: Accessor<ShellView>;
+  libraryView: Accessor<boolean>;
+}
+
+export interface ChatShell {
+  needsSetup: Accessor<boolean>;
+  showChat: Accessor<boolean>;
+  showManage: Accessor<boolean>;
+  chatSurface: Accessor<boolean>;
+  shellClass: Accessor<string>;
+}
+
+export function createChatShell({ chat, shell, view, libraryView }: ChatShellDeps): ChatShell {
+  // A Space with no Provider has no Model to work with, and the client creates
+  // no Bot before one exists. A Group is a conversation in its own right, so a
+  // Space with only Groups is not a first-run Space.
+  const needsSetup = () =>
+    shell.providers.length === 0 || (chat.chats.length === 0 && chat.groups.length === 0);
+  const showChat = () =>
+    !needsSetup() &&
+    (chat.activeGroup !== null || (chat.activeChat !== null && chat.bots.length > 0));
+  // The Bot details panel is a surface of its own; the Chat behind it is the
+  // screen it was opened from. The panel is the surface while the view is the
+  // Bot's, its own read or not: a phone shows it alone, loading state included.
+  const showManage = () => view() === "bots";
+  const showDetail = () => showManage() || showChat();
+  // The setup view fills the main area too, so the roster is the one hidden.
+  const showSetup = () => needsSetup() && !showManage();
+  // The conversation and its wide Computer panel belong to the Chat surface.
+  // A Bot's details panel and the libraries take the main area instead.
+  const chatSurface = () => showChat() && !showManage() && !libraryView();
+  // The shell's classes: the detail and setup surfaces main's layout gives the
+  // main area, plus the library shell a narrow viewport fills with the view and
+  // the Chat's own row the Computer panel joins.
+  const shellClass = () => {
+    const library = libraryView();
+    const detail = showDetail() ? " app--detail" : "";
+    const setup = showSetup() && !library ? " app--setup" : "";
+    const chat = chatSurface() ? " app--chat" : "";
+    return `app${detail}${setup}${library ? " app--library" : ""}${chat}`;
+  };
+
+  return { needsSetup, showChat, showManage, chatSurface, shellClass };
+}
