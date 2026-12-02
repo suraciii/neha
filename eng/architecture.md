@@ -102,7 +102,7 @@ The repository root is a virtual manifest: the root `Cargo.toml` declares the me
 
 The Android shell keeps the Capacitor bridge on its bundled address and error pages. The Space is user-supplied content and runs in a plain `WebView` with no JavaScript interface; the two share Android's cookie jar, and a provider sign-in gets one temporary plain `WebView` so its bind nonce and callback stay in one browser. This is the shell's native security boundary, not a UI preference.
 
-Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`, `pages/`, and `shared/`, and adds a layer only when code earns one. The app shell owns the connection, the session, and the route; a page owns its runtime and reaches the shell only through what the shell hands it. [ui/README.md](../ui/README.md) states the layers, the import rules, and each page's `index.ts` as its public API.
+Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`, `pages/`, and `shared/`, and adds a layer only when code earns one. The app shell owns the connection, the session, and the route; a page owns its runtime and reaches the shell only through what the shell hands it. The Chat runtime keeps event folding and cross-page orchestration, while Bot page generations and pure display selectors have their own model modules. Settings sections are focused modules inside the Settings page slice; test fixtures remain under `ui/src/test/`. [ui/README.md](../ui/README.md) states the layers, the import rules, and each page's `index.ts` as its public API.
 
 ## Adding a crate
 
