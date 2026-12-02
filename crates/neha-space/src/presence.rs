@@ -1,0 +1,302 @@
+//! Live desktop presence and per-session time zones.
+//!
+//! Neither is recorded: a lease exists only while its session reports activity,
+//! and a restart forgets both. The lease clock is monotonic. Presence suppresses
+//! only Web Push: it changes no conversation state, no Standing Work deadline,
+//! and no decision about whether a run is attended.
+
+use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use neha::id::Id;
+
+/// How long a presence report suppresses notifications.
+pub const LEASE_TTL: Duration = Duration::from_secs(120);
+
+/// The delivery rule a notification follows against an Active lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// A Bot result: any fresh lease covers it.
+    Result,
+    /// A waiting card: only a lease for its Conversation covers it.
+    Waiting,
+    /// A new address: only a lease for its Conversation covers it.
+    Address,
+}
+
+impl NoticeKind {
+    /// Returns whether a fresh lease covers this notification.
+    #[must_use]
+    pub fn suppresses_on(self, lease: Option<Id>, conversation: Id) -> bool {
+        match self {
+            Self::Result => true,
+            Self::Waiting | Self::Address => lease == Some(conversation),
+        }
+    }
+}
+
+/// The monotonic clock used by desktop leases.
+pub trait Clock: Send + Sync {
+    /// Returns the current instant.
+    fn now(&self) -> Instant;
+}
+
+/// The production monotonic clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// A clock an integration test advances without sleeping.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Debug)]
+pub struct ManualClock(Arc<Mutex<Instant>>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl Default for ManualClock {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ManualClock {
+    /// Advances this clock.
+    pub fn advance(&self, duration: Duration) {
+        let mut now = self.0.lock().expect("presence clock");
+        *now += duration;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Clock for ManualClock {
+    fn now(&self) -> Instant {
+        *self.0.lock().expect("presence clock")
+    }
+}
+
+#[derive(Debug)]
+struct Lease {
+    seen: Instant,
+    conversation: Option<Id>,
+}
+
+/// Connection membership and session time zones share one critical section.
+#[derive(Default)]
+struct Sessions {
+    connections: HashSet<(Id, Id, Id)>,
+    time_zones: HashMap<(Id, Id), Option<String>>,
+}
+
+/// The live session state used to decide whether a desktop already sees a notice.
+#[derive(Default)]
+pub struct Presence {
+    clock: Option<Box<dyn Clock>>,
+    /// One lease per WebSocket connection, never per authenticated session.
+    leases: Mutex<HashMap<(Id, Id), Lease>>,
+    /// Membership and zone release are atomic with respect to a new hello.
+    sessions: Mutex<Sessions>,
+    /// Pauses a disconnect after membership removal for an interleaving test.
+    #[cfg(any(test, feature = "test-support"))]
+    disconnect_pause: Mutex<Option<Arc<std::sync::Barrier>>>,
+}
+
+impl Presence {
+    /// Uses an explicit monotonic clock.
+    pub fn with_clock(clock: Box<dyn Clock>) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Self::default()
+        }
+    }
+
+    fn now(&self) -> Instant {
+        self.clock
+            .as_ref()
+            .map_or_else(Instant::now, |clock| clock.now())
+    }
+
+    /// Pauses each disconnect at its session-membership critical section.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pause_disconnect_for_test(&self, pause: Arc<std::sync::Barrier>) {
+        *self.disconnect_pause.lock().expect("presence test pause") = Some(pause);
+    }
+
+    /// Opens one connection and remembers its session's validated time zone.
+    pub fn connect(&self, user: Id, session: Id, connection: Id, time_zone: Option<&str>) {
+        let mut sessions = self.sessions.lock().expect("presence sessions");
+        sessions.connections.insert((user, session, connection));
+        // An omitted or invalid zone on one tab must not clear another tab's
+        // valid value for the same authenticated session.
+        if let Some(name) = time_zone.filter(|name| neha::time::time_zone(name).is_some()) {
+            sessions
+                .time_zones
+                .insert((user, session), Some(name.to_owned()));
+        }
+    }
+
+    /// Records or releases one connection's desktop lease.
+    pub fn report(&self, user: Id, connection: Id, active: bool, conversation: Option<Id>) {
+        let mut leases = self.leases.lock().expect("presence leases");
+        if active {
+            leases.insert(
+                (user, connection),
+                Lease {
+                    seen: self.now(),
+                    conversation,
+                },
+            );
+        } else {
+            leases.remove(&(user, connection));
+        }
+    }
+
+    /// Releases only the disconnecting connection's lease.
+    pub fn disconnect(&self, user: Id, session: Id, connection: Id) {
+        self.leases
+            .lock()
+            .expect("presence leases")
+            .remove(&(user, connection));
+        let mut sessions = self.sessions.lock().expect("presence sessions");
+        sessions.connections.remove(&(user, session, connection));
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pause) = self
+            .disconnect_pause
+            .lock()
+            .expect("presence test pause")
+            .clone()
+        {
+            pause.wait();
+        }
+        if !sessions
+            .connections
+            .iter()
+            .any(|(account, authenticated, _)| *account == user && *authenticated == session)
+        {
+            sessions.time_zones.remove(&(user, session));
+        }
+    }
+
+    /// Returns whether an active desktop already covers this notification.
+    #[must_use]
+    pub fn suppresses(&self, user: Id, kind: NoticeKind, conversation: Id) -> bool {
+        let now = self.now();
+        let leases = self.leases.lock().expect("presence leases");
+        leases.iter().any(|((account, _), lease)| {
+            *account == user
+                && now.duration_since(lease.seen) <= LEASE_TTL
+                && kind.suppresses_on(lease.conversation, conversation)
+        })
+    }
+
+    /// Returns how many fresh or stale connection leases a User currently holds.
+    #[must_use]
+    pub fn lease_count(&self, user: Id) -> usize {
+        self.leases
+            .lock()
+            .expect("presence leases")
+            .keys()
+            .filter(|(account, _)| *account == user)
+            .count()
+    }
+
+    /// Returns a session's remembered IANA time zone.
+    #[must_use]
+    pub fn time_zone(&self, user: Id, session: Id) -> Option<String> {
+        self.sessions
+            .lock()
+            .expect("presence sessions")
+            .time_zones
+            .get(&(user, session))
+            .cloned()
+            .flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lease_covers_completion_or_its_own_conversation_until_the_ttl() {
+        let clock = ManualClock::default();
+        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let user = Id::new();
+        let session = Id::new();
+        let connection = Id::new();
+        let here = Id::new();
+        let elsewhere = Id::new();
+        presence.connect(user, session, connection, None);
+        presence.report(user, connection, true, Some(here));
+        assert!(presence.suppresses(user, NoticeKind::Result, elsewhere));
+        assert!(presence.suppresses(user, NoticeKind::Waiting, here));
+        assert!(presence.suppresses(user, NoticeKind::Address, here));
+        assert!(!presence.suppresses(user, NoticeKind::Waiting, elsewhere));
+        assert!(!presence.suppresses(user, NoticeKind::Address, elsewhere));
+        clock.advance(LEASE_TTL);
+        assert!(presence.suppresses(user, NoticeKind::Result, elsewhere));
+        clock.advance(Duration::from_nanos(1));
+        assert!(!presence.suppresses(user, NoticeKind::Result, elsewhere));
+        presence.report(user, connection, false, None);
+        assert!(!presence.suppresses(user, NoticeKind::Result, elsewhere));
+    }
+
+    #[test]
+    fn disconnecting_one_connection_keeps_the_shared_sessions_other_lease() {
+        let presence = Presence::default();
+        let user = Id::new();
+        let session = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let conversation = Id::new();
+        presence.connect(user, session, first, Some("Asia/Taipei"));
+        presence.connect(user, session, second, None);
+        presence.report(user, first, true, Some(conversation));
+        presence.report(user, second, true, Some(conversation));
+        presence.disconnect(user, session, first);
+        assert_eq!(presence.lease_count(user), 1);
+        assert!(presence.suppresses(user, NoticeKind::Address, conversation));
+        assert_eq!(
+            presence.time_zone(user, session),
+            Some("Asia/Taipei".to_owned())
+        );
+        presence.disconnect(user, session, second);
+        assert_eq!(presence.lease_count(user), 0);
+        assert!(!presence.suppresses(user, NoticeKind::Address, conversation));
+        assert_eq!(presence.time_zone(user, session), None);
+    }
+
+    #[test]
+    fn a_new_hello_interleaved_with_the_last_disconnect_keeps_its_time_zone() {
+        let presence = std::sync::Arc::new(Presence::default());
+        let user = Id::new();
+        let session = Id::new();
+        let old = Id::new();
+        let new = Id::new();
+        presence.connect(user, session, old, Some("Asia/Taipei"));
+        let pause = std::sync::Arc::new(std::sync::Barrier::new(2));
+        presence.pause_disconnect_for_test(pause.clone());
+        let disconnecting = {
+            let presence = presence.clone();
+            std::thread::spawn(move || presence.disconnect(user, session, old))
+        };
+        pause.wait();
+        let connecting = {
+            let presence = presence.clone();
+            std::thread::spawn(move || presence.connect(user, session, new, Some("Asia/Tokyo")))
+        };
+        disconnecting.join().unwrap();
+        connecting.join().unwrap();
+        assert_eq!(
+            presence.time_zone(user, session),
+            Some("Asia/Tokyo".to_owned())
+        );
+    }
+}

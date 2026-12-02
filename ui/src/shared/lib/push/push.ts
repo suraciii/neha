@@ -90,11 +90,6 @@ export function subscriptionBody(subscription: PushSubscription): PushSubscripti
   };
 }
 
-/** Whether a stored mute is still in effect. */
-export function isMuted(mutedUntil: number | null): boolean {
-  return mutedUntil !== null && mutedUntil * 1000 > Date.now();
-}
-
 // `navigator.serviceWorker.ready` never settles when registration or
 // installation fails, so the panel needs a bounded wait to report it.
 export function serviceWorkerReady(timeout = 5000): Promise<ServiceWorkerRegistration> {

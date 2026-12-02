@@ -520,6 +520,45 @@ describe("the installed shell worker", () => {
     );
   });
 
+  it("names the sender of a Group mention in the device's language", async () => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
+      kind: "message",
+      title: "Design",
+      actor: "Ava",
+      url: "/?chat=g1&message=m1",
+    });
+    expect(english.showNotification).toHaveBeenCalledWith(
+      "Design",
+      expect.objectContaining({ body: "Ava mentioned you in Design" }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind: "message",
+      title: "Design",
+      actor: "Ava",
+      url: "/?chat=g1&message=m1",
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "Design",
+      expect.objectContaining({ body: "Ava 在 Design 提到了你" }),
+    );
+  });
+
+  it("falls back to the Group name when a mention payload has no actor", async () => {
+    const worker = fakeWorker(async () => new Response("ok"));
+    await pushed(worker.handlers, {
+      kind: "message",
+      title: "Design",
+      url: "/?chat=g1&message=m1",
+    });
+    expect(worker.showNotification).toHaveBeenCalledWith(
+      "Design",
+      expect.objectContaining({ body: "Design" }),
+    );
+  });
+
   it("opens a window when the click cannot focus the app", async () => {
     const worker = fakeWorker(async () => new Response("ok"));
     worker.clients.matchAll.mockResolvedValue([{ focus: worker.focus, navigate: worker.navigate }]);

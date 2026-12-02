@@ -64,6 +64,8 @@ fn main() {
         neha::record::MemoryAnswered,
         neha::record::MemoryRemoved,
         neha::record::MessageAdded,
+        neha::record::NotificationMuted,
+        neha::record::NotificationScope,
         neha::record::McpScope,
         neha::record::ModelData,
         neha::record::PageAccess,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PushEnvironment } from "./push";
-import { isIos, isMuted, pushCapability, urlBase64ToUint8Array } from "./push";
+import { isIos, pushCapability, urlBase64ToUint8Array } from "./push";
 
 function environment(overrides: Partial<PushEnvironment> = {}): PushEnvironment {
   return {
@@ -57,11 +57,8 @@ describe("push capability", () => {
     );
   });
 
-  it("decodes the VAPID key and reads a mute", () => {
+  it("decodes the VAPID key", () => {
     const bytes = urlBase64ToUint8Array("AQID");
     expect([...bytes]).toEqual([1, 2, 3]);
-    expect(isMuted(null)).toBe(false);
-    expect(isMuted(Math.floor(Date.now() / 1000) + 60)).toBe(true);
-    expect(isMuted(Math.floor(Date.now() / 1000) - 60)).toBe(false);
   });
 });

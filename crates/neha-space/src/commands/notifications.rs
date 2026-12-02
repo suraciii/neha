@@ -1,0 +1,128 @@
+//! Recorded notification preferences and live desktop presence.
+
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind, NotificationScope};
+use serde_json::{Value, json};
+
+use crate::identity::Account;
+use crate::server::ApiError;
+use crate::state::State;
+
+use super::{CommandContext, Outcome, append, replay_owned};
+
+pub(super) fn notification_list(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let state = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let mut mutes = state
+        .notification_mutes
+        .iter()
+        .filter(|((user, _), _)| *user == account.id)
+        .map(|((_, scope), muted)| (*scope, *muted))
+        .collect::<Vec<_>>();
+    mutes.sort_unstable();
+    Ok(Outcome {
+        committed: None,
+        result: json!({
+            "mutes": mutes
+                .into_iter()
+                .map(|(scope, muted)| json!({"scope": scope, "muted": muted}))
+                .collect::<Vec<_>>()
+        }),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+pub(super) async fn notification_mute(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    scope: NotificationScope,
+    muted: bool,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_scope(&state, account.id, scope)?;
+    }
+    let result = json!({"scope": scope, "muted": muted});
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::NotificationMuted,
+            Author::User(account.id),
+            json!({"user": account.id, "scope": scope, "muted": muted}),
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return super::recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+fn validate_scope(state: &State, user: Id, scope: NotificationScope) -> Result<(), ApiError> {
+    match scope {
+        NotificationScope::Space => {}
+        NotificationScope::Group { group } => {
+            if !state.user_in_group(group, user) {
+                return Err(ApiError::not_found("no such Group"));
+            }
+        }
+        NotificationScope::Bot { bot } => {
+            if state.can_use_bot(bot, user).is_none() {
+                return Err(ApiError::not_found("no such Bot"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn presence_report(
+    context: &CommandContext<'_>,
+    account: &Account,
+    active: bool,
+    conversation: Option<Id>,
+) -> Result<Outcome, ApiError> {
+    if active
+        && conversation.is_some_and(|conversation| {
+            !context
+                .state
+                .lock()
+                .map(|state| state.reads_conversation(conversation, account.id))
+                .unwrap_or(false)
+        })
+    {
+        return Err(ApiError::not_found("no such Conversation"));
+    }
+    context
+        .presence
+        .report(account.id, context.connection, active, conversation);
+    Ok(Outcome {
+        committed: None,
+        result: Value::Object(serde_json::Map::new()),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}

@@ -118,9 +118,11 @@ describe("record subscription", () => {
 
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0]!;
+    expect(PROTOCOL_VERSION).toBe(10);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
+      time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
       capabilities: [
         "memory",
         "compaction",
@@ -133,9 +135,27 @@ describe("record subscription", () => {
         "page",
         "question",
         "expiry",
+        "notification_mute",
+        "presence",
       ],
     });
     await commands.close();
+  });
+
+  it("omits the time zone when the browser cannot name one", async () => {
+    const dateTimeFormat = vi.spyOn(Intl, "DateTimeFormat").mockImplementationOnce(() => {
+      throw new Error("no time zone");
+    });
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+    try {
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const socket = FakeSocket.instances[0];
+      expect(socket?.sent.find((frame) => frame.type === "hello")).not.toHaveProperty("time_zone");
+    } finally {
+      dateTimeFormat.mockRestore();
+      await commands.close();
+    }
   });
 
   it("leaves the sign-in when a refused upgrade closed the socket", async () => {
@@ -192,6 +212,7 @@ describe("record subscription", () => {
     // stays silent receives the shape written before the mapping existed.
     expect(socket.sent.find((frame) => frame.type === "hello")).toMatchObject({
       version: SERVER_PROTOCOL_VERSION,
+      time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
       capabilities: [
         "memory",
         "compaction",
@@ -204,6 +225,8 @@ describe("record subscription", () => {
         "page",
         "question",
         "expiry",
+        "notification_mute",
+        "presence",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
@@ -294,6 +317,29 @@ describe("record subscription", () => {
       expect(second!.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
         cursor: "5",
       });
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("announces disconnection and the renewed connection after a reconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      const changes: boolean[] = [];
+      commands.onConnectionChange = (connected) => changes.push(connected);
+
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      await Promise.resolve();
+      const first = FakeSocket.instances[0]!;
+      first.close();
+      expect(changes).toEqual([true, false]);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changes).toEqual([true, false, true]);
       await commands.close();
     } finally {
       vi.useRealTimers();

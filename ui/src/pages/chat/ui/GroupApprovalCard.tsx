@@ -40,6 +40,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
       class="approval approval--group"
       aria-live="polite"
       data-approval={props.approval.approval}
+      tabindex={-1}
     >
       <header class="approval__head">
         <BotAvatar

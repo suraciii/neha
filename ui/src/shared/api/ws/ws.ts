@@ -1,5 +1,5 @@
 import { uuidv7 } from "@/shared/lib/uuid";
-import type { CommandCall, RecordEvent } from "../wire";
+import type { ClientFrame, CommandCall, RecordEvent } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
 
 export class ProtocolError extends Error {
@@ -90,6 +90,7 @@ const UNIT_COMMAND_NAMES = [
   "authenticator_start",
   "session_list",
   "session_revoke_all",
+  "notification_list",
 ] as const satisfies readonly UnitVariantName[];
 
 const ARGUMENT_COMMAND_NAMES = [
@@ -188,6 +189,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "password_change",
   "control_release",
   "vault_set",
+  "notification_mute",
+  "presence_report",
 ] as const satisfies readonly ArgumentVariantName[];
 
 /** A command whose frame carries no `args` object. */
@@ -257,9 +260,21 @@ export class Commands {
    * the workspace it can no longer read.
    */
   onUnauthorized: (() => void) | null = null;
+  // The runtime renews its Active lease after every successful hello and stops
+  // reporting while the command connection is gone.
+  onConnectionChange: ((connected: boolean) => void) | null = null;
+
+  private connected = false;
+
+  private setConnected(connected: boolean): void {
+    if (this.connected === connected) return;
+    this.connected = connected;
+    this.onConnectionChange?.(connected);
+  }
 
   async close(): Promise<void> {
     this.closed = true;
+    this.setConnected(false);
     this.following = null;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
@@ -363,6 +378,7 @@ export class Commands {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
+        this.setConnected(true);
         resolve();
       };
       const fail = (error: Error) => {
@@ -374,6 +390,7 @@ export class Commands {
           reject(error);
           return;
         }
+        this.setConnected(false);
         this.rejectAll(error);
         reject(error);
         if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
@@ -392,25 +409,28 @@ export class Commands {
         // sends the memory, compaction, plan, Vault, Vault update, and Page
         // events only to a client that names their capabilities, so an older
         // client that stays silent never receives them.
-        socket.send(
-          JSON.stringify({
-            type: "hello",
-            version: PROTOCOL_VERSION,
-            capabilities: [
-              "memory",
-              "compaction",
-              "plan",
-              "thinking",
-              "bot_picture",
-              "bot_response",
-              "vault",
-              "vault_update",
-              "page",
-              "question",
-              "expiry",
-            ],
-          }),
-        );
+        const hello: ClientFrame = {
+          type: "hello",
+          version: PROTOCOL_VERSION,
+          capabilities: [
+            "memory",
+            "compaction",
+            "plan",
+            "thinking",
+            "bot_picture",
+            "bot_response",
+            "vault",
+            "vault_update",
+            "page",
+            "question",
+            "expiry",
+            "notification_mute",
+            "presence",
+          ],
+        };
+        const timeZone = browserTimeZone();
+        if (timeZone !== null) hello.time_zone = timeZone;
+        socket.send(JSON.stringify(hello));
         this.hello = new Promise<void>((helloResolve, helloReject) => {
           const onHello = (event: MessageEvent) => {
             if (this.socket !== socket) return;
@@ -514,6 +534,7 @@ export class Commands {
         this.socket = null;
         this.connecting = null;
         this.hello = null;
+        this.setConnected(false);
         if (this.following) this.following.frameSent = false;
         this.rejectAll(new ProtocolError("closed", "The Space connection closed."));
         if (!greeted) {
@@ -600,6 +621,16 @@ export class Commands {
       window.clearTimeout(pending.timer);
       pending.reject(lost);
     }
+  }
+}
+
+// The session's IANA time zone. A browser that cannot name one omits the field;
+// the Space then keeps no zone for this session.
+function browserTimeZone(): string | null {
+  try {
+    return new Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
   }
 }
 

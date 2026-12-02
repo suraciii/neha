@@ -2904,11 +2904,12 @@ describe("App management", () => {
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
     // One Models section holds the Providers and their Models; Providers has
     // no row of its own.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(element(view, ".settings__item").textContent).toBe("Models");
     // Members and Invitations are two sections now, in the product's order.
     expect(settingsSection(view, "Members")).toBeTruthy();
     expect(settingsSection(view, "Invitations")).toBeTruthy();
+    expect(settingsSection(view, "Notifications")).toBeTruthy();
     // The dialog opens on Close, so the keyboard is inside it at once.
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Settings");
 

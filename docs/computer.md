@@ -233,7 +233,7 @@ A worker-backed Hosted Computer wakes when it has queued work and stops after an
 
 On a worker-backed deployment, a Desktop may be renamed, woken, or stopped from the browser client's Computers list, and an empty Desktop may be deleted there. Choosing a Bot's chip on a Desktop opens that Bot's Chat and Screen. A Desktop with a Bot is refused until its Bots move off, and the Space Computer is never deleted. The operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Computers. An Admin also reads every Hosted Computer and can force-stop its worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The Space and the daemon must come from the same release. The channel speaks version 9, and the Space refuses a daemon whose channel version does not match. A daemon left on an older release connects and is refused; restart it with the `neha computer run` of this release.
+The Space and the daemon must use the same version. The channel speaks version 9, and the Space refuses a daemon whose channel version does not match. A daemon left on an older version connects and is refused; restart it with the matching `neha computer run`.
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.
 
@@ -269,12 +269,12 @@ The machine ends the command it was running when the channel drops, so no action
 | `bot create` or `computer create` fails because a Hosted Computer cannot start | The Space machine needs a working `bubblewrap`. Install it; for a Bot, pairing this machine and running `neha bot create <name> --computer local` is the alternative. |
 | A Hosted Bot says it could not start its Computer | `bubblewrap` on the Space machine is missing or broken. Install it and check the sandbox as above; the run fails instead of starting. |
 | `computer reset` reports a run in progress | A queued, running, or waiting run blocks the reset. Wait for the run to end, then run `neha computer reset <computer-id>` again. |
-| A Computer shows offline | The daemon is not running, or it lost the Space. Start it with `neha computer run` and check its terminal; a reconnect prints a `computer.connect.failed` event on stderr. A daemon that speaks a different channel version is closed the same way: restart it with the `neha computer run` of this release. |
+| A Computer shows offline | The daemon is not running, or it lost the Space. Start it with `neha computer run` and check its terminal; a reconnect prints a `computer.connect.failed` event on stderr. A daemon that speaks a different channel version is closed the same way: restart it with the matching `neha computer run`. |
 | A write is refused | The path is outside the Bot's Workspace, the folders its owner granted, and the run's `--cwd` directory. Write inside those, grant the folder, or answer the approval card that asks for it. Full access removes the fence. |
 
 [Building and verification](building.md#a-computer-sandbox) shows how to install `bubblewrap`.
 
-## What this milestone does not do
+## Limits
 
 - A Local Computer can be revoked but not deleted; re-pairing creates a new Computer and leaves the old record offline.
 - Moving a Bot does not carry its files: the old Computer keeps its Workspace, and the new one gives the Bot a directory of its own. Saving and restoring a Workspace are not available.

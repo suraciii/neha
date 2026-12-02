@@ -312,7 +312,7 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn push_subscriptions_and_mute_are_stored() {
+async fn push_subscriptions_are_stored_and_the_legacy_mute_routes_are_gone() {
     const P256DH: &str =
         "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
     const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
@@ -330,6 +330,7 @@ async fn push_subscriptions_and_mute_are_stored() {
     assert_eq!(status.status(), reqwest::StatusCode::OK);
     let status: serde_json::Value = status.json().await.unwrap();
     assert!(status["key"].as_str().unwrap().len() > 80);
+    assert_eq!(status["space_muted"], false);
 
     let unauthorized = client
         .get(format!("{}/api/push", running.url()))
@@ -357,27 +358,21 @@ async fn push_subscriptions_and_mute_are_stored() {
         .unwrap();
     assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
 
-    let muted: serde_json::Value = client
+    let legacy_mute = client
         .post(format!("{}/api/push/mute", running.url()))
         .bearer_auth(token)
         .json(&serde_json::json!({"minutes": 60}))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert!(muted["muted_until"].as_u64().unwrap() > 0);
-    let unmuted: serde_json::Value = client
+    assert_eq!(legacy_mute.status(), reqwest::StatusCode::NOT_FOUND);
+    let legacy_unmute = client
         .post(format!("{}/api/push/unmute", running.url()))
         .bearer_auth(token)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert!(unmuted["muted_until"].is_null());
+    assert_eq!(legacy_unmute.status(), reqwest::StatusCode::NOT_FOUND);
 
     let removed = client
         .delete(format!("{}/api/push/subscriptions", running.url()))
@@ -733,7 +728,13 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
     wait_accepted
         .await
         .expect("the first device received the first request");
-    neha_space::test_support::server::mute_push(&running, 60).unwrap();
+    running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .notification_mutes
+        .insert((account, neha::record::NotificationScope::Space), true);
     let _ = release.send(());
     let first_request = tokio::time::timeout(std::time::Duration::from_secs(2), first_device)
         .await
@@ -1012,6 +1013,7 @@ async fn the_socket_requires_a_token_and_answers_hello() {
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
+                time_zone: None,
             })
             .unwrap()
             .into(),
@@ -1042,6 +1044,7 @@ async fn a_subscription_returns_the_record() {
         ClientFrame::Hello {
             version: PROTOCOL_VERSION,
             capabilities: Vec::new(),
+            time_zone: None,
         },
         ClientFrame::Subscribe {
             id: neha::id::Id::new(),
@@ -1690,6 +1693,7 @@ async fn open_socket_with(running: &Running, token: &str, capabilities: &[&str])
                     .iter()
                     .map(|capability| (*capability).to_owned())
                     .collect(),
+                time_zone: None,
             })
             .unwrap()
             .into(),
@@ -3416,6 +3420,7 @@ async fn the_socket_rejects_a_bad_greeting() {
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION + 1,
                 capabilities: Vec::new(),
+                time_zone: None,
             })
             .unwrap()
             .into(),

@@ -60,6 +60,7 @@ use crate::state::{
 };
 use crate::store::{AppendRequest, ContinuationWrite, Store, StoredVaultValue, VaultValueWrite};
 
+use super::chats;
 use super::mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 #[cfg(any(test, feature = "test-support"))]
 use super::memory_pause;
@@ -871,17 +872,17 @@ async fn finish_recovered_final(
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         text.trim().is_empty() && allows_silent(&state, run)
     };
-    let message = Id::new();
+    let reply = if silent {
+        None
+    } else {
+        Some(final_message_draft(
+            state, run.chat, run.bot, run.acting, run.id, &text,
+        )?)
+    };
+    let message = reply.as_ref().map(|(id, _)| *id);
     let mut drafts = Vec::new();
     if !silent {
-        drafts.push(
-            EventDraft::new(
-                EventKind::MessageAdded,
-                Author::Bot(run.bot),
-                json!({"message": message, "chat": run.chat, "text": text, "run": run.id}),
-            )
-            .acting(run.acting),
-        );
+        drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
     drafts.push(
         EventDraft::new(
@@ -894,7 +895,7 @@ async fn finish_recovered_final(
                 } else {
                     crate::state::RunStatus::Failed
                 },
-                "reply": if silent { None } else { Some(message) },
+                "reply": message,
                 "usage": usage,
                 "error": if succeeded { serde_json::Value::Null } else {
                     serde_json::json!("the Model returned an empty reply")
@@ -907,7 +908,7 @@ async fn finish_recovered_final(
         "run": run.id,
         "message": run.message,
         "status": if succeeded { "succeeded" } else { "failed" },
-        "reply": if silent { None } else { Some(message) },
+        "reply": message,
         "text": text,
         "usage": usage,
     });
@@ -1566,7 +1567,7 @@ pub(super) async fn finish_completion(
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         pending.allow_silent || state.run_may_finish_silently(pending.run)
     };
-    let (drafts, result) = completion_drafts(&pending, text, usage, succeeded, silent);
+    let (drafts, result) = completion_drafts(state, &pending, text, usage, succeeded, silent)?;
     let completion = append(
         store,
         state,
@@ -1630,28 +1631,34 @@ pub(crate) fn known_usage(state: &Mutex<State>, run: Id) -> neha::usage::Usage {
 }
 
 fn completion_drafts(
+    state: &Mutex<State>,
     pending: &PendingRun,
     text: String,
     usage: neha::usage::Usage,
     succeeded: bool,
     silent: bool,
-) -> (Vec<EventDraft>, Value) {
-    let reply_id = Id::new();
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let status = if succeeded {
         RunStatus::Succeeded
     } else {
         RunStatus::Failed
     };
+    let reply = if silent {
+        None
+    } else {
+        Some(final_message_draft(
+            state,
+            pending.chat.id(),
+            pending.bot.id,
+            pending.acting,
+            pending.run,
+            &text,
+        )?)
+    };
+    let reply_id = reply.as_ref().map(|(id, _)| *id);
     let mut drafts = Vec::new();
     if !silent {
-        drafts.push(
-            EventDraft::new(
-                EventKind::MessageAdded,
-                Author::Bot(pending.bot.id),
-                json!({"message": reply_id, "chat": pending.chat.id(), "text": text, "run": pending.run}),
-            )
-            .acting(pending.acting),
-        );
+        drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
     drafts.push(
         EventDraft::new(
@@ -1660,7 +1667,7 @@ fn completion_drafts(
             json!({
                 "run": pending.run,
                 "status": status,
-                "reply": if silent { None } else { Some(reply_id) },
+                "reply": reply_id,
                 "usage": usage,
                 "error": if succeeded { None } else { Some(text.clone()) },
             }),
@@ -1671,13 +1678,46 @@ fn completion_drafts(
         "run": pending.run,
         "message": pending.message,
         "status": status,
-        "reply": if silent { None } else { Some(reply_id) },
+        "reply": reply_id,
         "silent": silent,
         "text": text,
         "usage": usage,
     });
 
-    (drafts, result)
+    Ok((drafts, result))
+}
+
+/// Constructs the final Bot Message for both live completion and recovery.
+fn final_message_draft(
+    state: &Mutex<State>,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    run: Id,
+    text: &str,
+) -> Result<(Id, EventDraft), ApiError> {
+    let message = Id::new();
+    let mentions = {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        if state.groups.contains_key(&chat) {
+            chats::resolve_message_mentions(&state, chat, text)?
+        } else {
+            Vec::new()
+        }
+    };
+    let draft = EventDraft::new(
+        EventKind::MessageAdded,
+        Author::Bot(bot),
+        json!({
+            "message": message,
+            "chat": chat,
+            "text": text,
+            "run": run,
+            "mentions": mentions,
+        }),
+    )
+    .acting(acting);
+    Ok((message, draft))
 }
 
 /// The current value projection for an entry this delivery may use.

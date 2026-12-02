@@ -50,7 +50,7 @@ NEHA_HOME="$HOME_DIR" target/debug/neha serve
 
 A service manager already passes that home in its unit, so the unit needs no change; the prefix above is for a start you run yourself. The Space migrates the record's schema in one step and prints its address as before. The Provider, the Bots, the Chats, and every File stay where they were. An open client loads the new build the next time it opens.
 
-A Local Computer is not part of the Space's home. On that machine, replace the daemon binary with the one this release built, then start it again with `neha computer run`. The daemon and the Space must speak the same channel version, and a mismatch closes the connection.
+A Local Computer is not part of the Space's home. On that machine, replace the daemon binary with the one built for the Space's version, then start it again with `neha computer run`. The daemon and the Space must speak the same channel version, and a mismatch closes the connection.
 
 ## When the record is newer than the build
 
@@ -69,4 +69,4 @@ Two builds that write the same schema version each start on the other's record. 
 
 - Neha makes no backup of the Space's home before it migrates the record. The copy you make is the only one.
 - Neha restores no home and exports no record, so a rollback is the copy you put back yourself, with the older binary.
-- Neha upgrades no Local Computer's daemon. Replace the daemon binary on that machine with this release's, then start it with `neha computer run`.
+- Neha upgrades no Local Computer's daemon. Replace the daemon binary on that machine with the one built for the Space's version, then start it with `neha computer run`.

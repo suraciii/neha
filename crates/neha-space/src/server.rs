@@ -154,6 +154,8 @@ pub struct SpaceServer {
     pub(crate) links: ComputerLinks,
     /// The screens clients are watching, by session.
     pub(crate) screens: crate::screens::Screens,
+    /// Live desktop leases and session time zones.
+    pub(crate) presence: crate::presence::Presence,
     /// Pairing attempts that are running or recently failed, per account.
     pub(crate) pairings: tokio::sync::Mutex<PairingAttempts>,
     /// Serializes approval answers, rule changes, and memory writes: each
@@ -394,6 +396,7 @@ impl SpaceServer {
             public_url,
             worker_config,
             Arc::new(crate::expiry::SystemClock),
+            Box::new(crate::presence::SystemClock),
         )
         .await
     }
@@ -405,6 +408,7 @@ impl SpaceServer {
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
         clock: Arc<dyn crate::expiry::Clock>,
+        presence_clock: Box<dyn crate::presence::Clock>,
     ) -> Result<Self, ServerError> {
         // One Space per home. Take the lock before anything under the home is
         // touched: a second server that replayed a stale projection would undo
@@ -491,6 +495,7 @@ impl SpaceServer {
                 ComputerLinks::new()
             },
             screens: crate::screens::Screens::default(),
+            presence: crate::presence::Presence::with_clock(presence_clock),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             approvals: tokio::sync::Mutex::new(()),
             groups: crate::commands::GroupLocks::default(),
@@ -633,8 +638,6 @@ impl SpaceServer {
                 "/api/push/subscriptions",
                 post(push_subscribe).delete(push_unsubscribe),
             )
-            .route("/api/push/mute", post(push_mute))
-            .route("/api/push/unmute", post(push_unmute))
             .route("/api/socket", get(socket))
             .route("/api/computer/socket", get(computer_socket))
             .route("/api/computer/screen", get(computer_screen))
@@ -971,6 +974,27 @@ pub async fn start_with_clock(
         neha_computer::local::DEFAULT_TIMEOUT,
         startup,
         clock,
+        Box::new(crate::presence::SystemClock),
+    )
+    .await
+}
+
+/// Starts a test Space with independently advanceable expiry and presence clocks.
+#[cfg(feature = "test-support")]
+pub async fn start_with_presence_clock(
+    home: Home,
+    port: u16,
+    expiry_clock: Arc<dyn crate::expiry::Clock>,
+    presence_clock: Box<dyn crate::presence::Clock>,
+) -> Result<Running, ServerError> {
+    let startup = prepare_start_with(port, None, None).await?;
+    start_prepared_with_clock(
+        home,
+        None,
+        neha_computer::local::DEFAULT_TIMEOUT,
+        startup,
+        expiry_clock,
+        presence_clock,
     )
     .await
 }
@@ -1085,6 +1109,7 @@ async fn start_prepared(
         tool_timeout,
         startup,
         Arc::new(crate::expiry::SystemClock),
+        Box::new(crate::presence::SystemClock),
     )
     .await
 }
@@ -1095,6 +1120,7 @@ async fn start_prepared_with_clock(
     tool_timeout: Duration,
     startup: Startup,
     clock: Arc<dyn crate::expiry::Clock>,
+    presence_clock: Box<dyn crate::presence::Clock>,
 ) -> Result<Running, ServerError> {
     crate::diagnostics::install_propagator();
     let _ = crate::metrics::install();
@@ -1126,6 +1152,7 @@ async fn start_prepared_with_clock(
         public_url,
         worker_config,
         clock,
+        presence_clock,
     )
     .await?;
     server.trusted_proxies = trusted_proxies;
@@ -1454,6 +1481,14 @@ async fn api_not_found() -> Response {
 impl SpaceServer {
     /// The authority one command reads and writes through.
     fn command_context(&self) -> crate::commands::CommandContext<'_> {
+        self.command_context_for_connection(Id::new())
+    }
+
+    /// The authority one command reads and writes through for one connection.
+    fn command_context_for_connection(
+        &self,
+        connection: Id,
+    ) -> crate::commands::CommandContext<'_> {
         crate::commands::CommandContext {
             store: &self.store,
             state: &self.state,
@@ -1464,6 +1499,8 @@ impl SpaceServer {
             authenticators: &self.authenticators,
             links: &self.links,
             screens: &self.screens,
+            presence: &self.presence,
+            connection,
             pairings: &self.pairings,
             approvals: &self.approvals,
             groups: &self.groups,
@@ -1658,7 +1695,8 @@ async fn me(Authed { account, .. }: Authed) -> Json<Account> {
 #[derive(Serialize)]
 struct PushStatusBody {
     key: String,
-    muted_until: Option<u64>,
+    /// The signed-in User's recorded Space-wide mute.
+    space_muted: bool,
 }
 
 #[derive(Deserialize)]
@@ -1678,24 +1716,25 @@ struct PushUnsubscribeBody {
     endpoint: String,
 }
 
-#[derive(Deserialize)]
-struct PushMuteBody {
-    minutes: u64,
-}
-
-/// Returns the VAPID public key and the Space's mute, when push is configured.
+/// Returns the VAPID public key and the User's mute, when push is configured.
 async fn push_status(
     State(server): State<Arc<SpaceServer>>,
-    Authed { .. }: Authed,
+    Authed { account, .. }: Authed,
 ) -> Result<Json<PushStatusBody>, ApiError> {
     let status = server
         .push
         .status()
         .ok_or_else(|| ApiError::unavailable("notifications are not configured"))?;
 
+    let space_muted = server
+        .state
+        .lock()
+        .map(|state| state.muted(account.id, neha::record::NotificationScope::Space))
+        .map_err(|_| ApiError::internal("state lock"))?;
+
     Ok(Json(PushStatusBody {
         key: status.key,
-        muted_until: status.muted_until,
+        space_muted,
     }))
 }
 
@@ -1737,27 +1776,6 @@ async fn push_unsubscribe(
         .map_err(push_error)?;
 
     Ok(Json(serde_json::json!({"subscribed": false})))
-}
-
-/// Mutes the whole Space for a number of minutes.
-async fn push_mute(
-    State(server): State<Arc<SpaceServer>>,
-    Authed { .. }: Authed,
-    Json(body): Json<PushMuteBody>,
-) -> Result<Json<Value>, ApiError> {
-    let until = server.push.mute(body.minutes).map_err(push_error)?;
-
-    Ok(Json(serde_json::json!({"muted_until": until})))
-}
-
-/// Ends a mute.
-async fn push_unmute(
-    State(server): State<Arc<SpaceServer>>,
-    Authed { .. }: Authed,
-) -> Result<Json<Value>, ApiError> {
-    server.push.unmute().map_err(push_error)?;
-
-    Ok(Json(serde_json::json!({"muted_until": null})))
 }
 
 fn push_error(error: crate::push::SubscribeError) -> ApiError {
@@ -3086,6 +3104,7 @@ async fn handle_socket(
     account: Account,
     session: crate::identity::Session,
 ) {
+    let connection = Id::new();
     // The handshake and the record subscription are two waits; a removal that
     // lands between the request's authentication and this point must still
     // end the socket. Subscribe first, and state the session is live.
@@ -3191,13 +3210,16 @@ async fn handle_socket(
             },
         }
     };
-    let (hello, capabilities) = match serde_json::from_str::<ClientFrame>(text.as_str()) {
+    let (hello, capabilities, time_zone) = match serde_json::from_str::<ClientFrame>(text.as_str())
+    {
         Ok(ClientFrame::Hello {
             version,
             capabilities,
+            time_zone,
         }) => (
             version,
             capabilities.into_iter().collect::<HashSet<String>>(),
+            time_zone,
         ),
         _ => {
             let _ = send_raw(
@@ -3220,6 +3242,9 @@ async fn handle_socket(
         .await;
         return;
     }
+    server
+        .presence
+        .connect(account.id, session.id, connection, time_zone.as_deref());
     if send_raw(
         &mut socket,
         ServerFrame::Hello {
@@ -3230,6 +3255,9 @@ async fn handle_socket(
     .await
     .is_err()
     {
+        server
+            .presence
+            .disconnect(account.id, session.id, connection);
         return;
     }
 
@@ -3395,6 +3423,31 @@ async fn handle_socket(
                                 break;
                             }
                         }
+                        let required = match &command {
+                            CommandCall::NotificationList | CommandCall::NotificationMute { .. } => {
+                                Some(neha::surface::NOTIFICATION_MUTE_CAPABILITY)
+                            }
+                            CommandCall::PresenceReport { .. } => {
+                                Some(neha::surface::PRESENCE_CAPABILITY)
+                            }
+                            _ => None,
+                        };
+                        if let Some(capability) = required
+                            && !capabilities.contains(capability)
+                        {
+                            let _ = send(
+                                &out,
+                                ServerFrame::Error {
+                                    id: Some(id),
+                                    code: ErrorCode::Forbidden,
+                                    message: format!(
+                                        "this command requires the {capability} capability"
+                                    ),
+                                },
+                            )
+                            .await;
+                            continue;
+                        }
                         // A recorded command answers from the record; it must not
                         // hold the Bot's place while it waits for the run's result.
                         let replayed = match &command {
@@ -3446,7 +3499,7 @@ async fn handle_socket(
                             }
                             _ => None,
                         };
-                        let context = server.command_context();
+                        let context = server.command_context_for_connection(connection);
                         let reset = matches!(command, CommandCall::ComputerReset { .. });
                         let command_span = tracing::info_span!(
                             target: "neha::command",
@@ -3534,6 +3587,9 @@ async fn handle_socket(
         }
     }
 
+    server
+        .presence
+        .disconnect(account.id, session.id, connection);
     if let Some(task) = forwarder.take() {
         // Await the abort so the forwarder's server handle is dropped before
         // this handler ends: the home lock lives as long as the last handle.
@@ -4996,7 +5052,7 @@ pub mod test_support {
     use crate::state::State;
     use crate::store::{Store, StoreReader};
 
-    pub use super::start_with_clock;
+    pub use super::{start_with_clock, start_with_presence_clock};
 
     /// The longest machine name or workspace a pairing request may carry.
     pub const MAX_PAIRING_FIELD_BYTES: usize = super::MAX_PAIRING_FIELD_BYTES;
@@ -5051,6 +5107,7 @@ pub mod test_support {
         pub blobs: &'a crate::blobs::Blobs,
         /// The screens clients are watching.
         pub screens: &'a crate::screens::Screens,
+        pub presence: &'a crate::presence::Presence,
     }
 
     impl Running {
@@ -5082,6 +5139,7 @@ pub mod test_support {
                 catalog: &server.catalog,
                 blobs: &server.blobs,
                 screens: &server.screens,
+                presence: &server.presence,
             }
         }
     }
@@ -5153,13 +5211,24 @@ pub mod test_support {
             .map_err(|error| error.message().to_owned())
     }
 
-    /// Mutes this Space's push notifications for a while.
-    pub fn mute_push(running: &Running, minutes: u64) -> Result<u64, String> {
-        running
-            .server
-            .push
-            .mute(minutes)
-            .map_err(|error| error.message().to_owned())
+    /// Waits until push delivery has considered every event through a cursor.
+    pub async fn wait_push_processed(running: &Running, seq: neha::seq::Seq) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if running
+                    .server
+                    .push
+                    .processed
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    >= seq.as_i64() as u64
+                {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("push delivery catches up");
     }
 
     /// Opens a Home whose ticket file stays inside the test's own directory.

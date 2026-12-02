@@ -120,6 +120,7 @@ export default function App() {
     view,
     setView,
     settingsOpen,
+    searchOpen,
     isMobile,
     remember,
     screenOf,
@@ -173,9 +174,13 @@ export default function App() {
     invalidateBotReads,
     leaveGroup,
     vendors,
+    loadMutes,
     leavingChat,
     loadWorkspace,
     moveBotTo,
+    notificationBusy,
+    notificationMuted,
+    setNotificationMuted,
     openBotChat,
     openBotPanel,
     pageBotId,
@@ -426,6 +431,9 @@ export default function App() {
                 onPlugins={() => selectView("integrations")}
                 onSettings={() => openSettings()}
                 onSignOut={() => signOut()}
+                notificationMuted={notificationMuted}
+                notificationBusy={notificationBusy}
+                onNotificationMute={setNotificationMuted}
               />
               <main class="main">
                 <LibraryPage
@@ -479,6 +487,9 @@ export default function App() {
                     onRuleAdd={(rule) => addRule(rule)}
                     onRuleRemove={(rule) => removeRule(rule)}
                     onMemoryRemove={(memory) => removeMemory(memory)}
+                    notificationMuted={notificationMuted}
+                    notificationBusy={notificationBusy}
+                    onNotificationMute={setNotificationMuted}
                   />
                 </Show>
                 <ChatPage
@@ -552,6 +563,9 @@ export default function App() {
                   closeChat={closeChat}
                   openBotPanel={openBotPanel}
                   finishChatRetire={finishChatRetire}
+                  notificationMuted={notificationMuted}
+                  notificationBusy={notificationBusy}
+                  onNotificationMute={setNotificationMuted}
                 />
               </main>
               <SearchPage
@@ -587,6 +601,9 @@ export default function App() {
                 onOpenDesktop={(bot) => void openDesktop(bot)}
                 signOut={signOut}
                 signOutEverywhere={signOutEverywhere}
+                spaceMuted={notificationMuted({ kind: "space" })}
+                onSpaceMuted={(muted) => setNotificationMuted({ kind: "space" }, muted)}
+                loadMutes={loadMutes}
               />
             </div>
           )}

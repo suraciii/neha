@@ -25,6 +25,7 @@ import type {
   Message,
   MessageRoute,
   Model,
+  NotificationList,
   PlanEntry,
   PlanProgress,
   PlanRead,
@@ -81,10 +82,12 @@ import { attentionId } from "./attention";
 import { readCard } from "./cards";
 import { isRequestAnswered, vaultRequested } from "./credentials";
 import { preserveMessages, previewOf, readHandoff } from "./messages";
+import { createNotificationMutes } from "./notifications";
 import { isPageEvent } from "./pages";
 import { emptyMemories } from "./panels";
 import type { ChatPane, FrozenChat } from "./panes";
 import { CHAT_HANDOFF_MS } from "./panes";
+import { createPresenceReporter } from "./presence";
 import {
   applyQuestionEvent,
   mergeQuestions,
@@ -184,6 +187,7 @@ export interface ChatRuntimeDeps {
   setComputerEvents: Setter<number>;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
+  searchOpen: Accessor<boolean>;
   updateChat: (patch: Partial<ChatState>) => void;
   updateSettings: (patch: { managing?: boolean; manageError?: unknown }) => void;
   updateShell: (patch: {
@@ -213,6 +217,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setComputerEvents,
     setView,
     settingsOpen,
+    searchOpen,
     updateChat,
     updateSettings,
     updateShell,
@@ -224,6 +229,34 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const activeId = (): string | null => activeConversation()?.id ?? null;
   const isGroupConversation = (id: string) =>
     chatState.activeGroup?.id === id || chatState.groups.some((group) => group.id === id);
+
+  // A Conversation is leased only while its Chat is the surface the User reads.
+  // Settings, Search, libraries, and Bot details cover it; an active desktop
+  // still reports activity, but names no Conversation so waiting pushes resume.
+  const readsConversation = (chat: string) =>
+    !settingsOpen() && !searchOpen() && view() === "chats" && activeId() === chat;
+  const visibleConversation = (): string | null => {
+    const id = activeId();
+    return id !== null && readsConversation(id) ? id : null;
+  };
+
+  const notifications = createNotificationMutes({
+    commands,
+    account,
+    listMutes: () => commands.command<NotificationList>("notification_list"),
+  });
+  const presence = createPresenceReporter({ commands, activeId: visibleConversation });
+  let mutesLoaded = false;
+  commands.onConnectionChange = (connected) => {
+    presence.connectionChanged(connected);
+    if (connected && mutesLoaded) void notifications.loadMutes();
+  };
+  // Opening a Conversation is a lease change of its own: report it now rather
+  // than waiting for the next renewal tick.
+  createEffect(
+    () => visibleConversation(),
+    (conversation) => void presence.report(conversation),
+  );
 
   // The catalog belongs to first run, not to the shell's record: a slow or
   // failed directory read must not delay the workspace on a later reconnect.
@@ -1143,10 +1176,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           // instead of reading the whole record.
           onSnapshot: (events, cursor, resumed) => {
             saveCursor(cursor);
-            if (resumed) {
-              for (const event of events ?? []) {
+            for (const event of events ?? []) {
+              if (resumed) {
                 saveCursor(event.seq);
                 handleRecordEvent(event);
+              } else if (event.kind === "neha.notification.muted") {
+                notifications.applyEvent(event);
               }
             }
             queueCalibrate();
@@ -1160,6 +1195,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         },
         { cursor: readCursor() },
       );
+      presence.start();
+      await notifications.loadMutes();
+      mutesLoaded = true;
     } catch (reason) {
       following = false;
       updateShell({ error: reason });
@@ -1504,6 +1542,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // A calibration read in flight answers about the record as it was when the
     // read was sent, so what lands now is replayed over that answer later.
     calibrateEvents?.push(event);
+    if (notifications.applyEvent(event)) return;
     const data = event.data ?? {};
     const chat = typeof data.chat === "string" ? data.chat : null;
     if (event.kind === "neha.group.state_changed") {
@@ -2026,7 +2065,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // Every credential request that waits is its own entry, wherever it runs.
       rememberRequest(setChatState, request);
       applyRequestEvents();
-      if (request.chat !== chatState.activeChat?.id) return;
+      if (request.chat !== activeId()) return;
       showCredential(setChatState, request);
       applyRequestEvents();
       // The Run stops here until the User answers, and no longer holds a place.
@@ -2084,11 +2123,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       queueRefresh();
     }
   }
-
-  // A Chat the User is reading. A management surface leaves the Chat open, but
-  // the User is not reading it there, so its new activity is still new.
-  const readsConversation = (chat: string) =>
-    !settingsOpen() && view() === "chats" && activeId() === chat;
 
   // A Run the page heard about ended: its Chat keeps whatever else holds it,
   // and the approvals it waited for no longer need attention.
@@ -2692,18 +2726,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       let vault: VaultList | null = null;
       let questions: QuestionView[] | null = null;
       if (isGroup(conversation)) {
-        const [read, cards, shown, listed, asked] = await Promise.all([
+        const [read, cards, shown, listed, asked, requests] = await Promise.all([
           commands.command<Message[]>("conversation_read", { conversation: conversation.id }),
           commands.command<GroupApproval[]>("approval_list", { chat: conversation.id }),
           commands.command<Group>("group_show", { group: conversation.id }),
           commands.command<FileSummary[]>("file_list", { chat: conversation.id }),
           readQuestions(conversation.id),
+          readChatVault(conversation.id),
         ]);
         messages = read;
         approvals = cards;
         answered = { ...conversation, ...shown };
         files = listed;
         questions = asked;
+        vault = requests;
       } else {
         const [read, listed, cards, known, credentials, asked] = await Promise.all([
           commands.command<Message[]>("chat_read", { chat: conversation.id }),
@@ -2764,6 +2800,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (focus) {
         setFocus(null);
         setFocus(focus);
+      }
+      if (message) {
+        setFocusMessage(null);
+        setFocusMessage(message);
       }
       // The Space's word about why this Chat waits for its screen, when it
       // names a Run and a wait: the page renders the Card from the record and
@@ -2907,10 +2947,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       let files: FileSummary[] = [];
       let vault: VaultList | null = null;
       if (isGroup(chat)) {
-        [messages, approvals, files] = await Promise.all([
+        [messages, approvals, files, vault] = await Promise.all([
           commands.command<Message[]>("conversation_read", { conversation: chat.id }),
           commands.command<GroupApproval[]>("approval_list", { chat: chat.id }),
           commands.command<FileSummary[]>("file_list", { chat: chat.id }),
+          readChatVault(chat.id),
         ]);
       } else {
         [messages, files, approvals, vault] = await Promise.all([
@@ -4056,6 +4097,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // a Bot page closes its read generation, and the app's cleanup stops the
   // timers the runtime owns.
   function resetSession(): void {
+    notifications.reset();
+    presence.stop();
+    mutesLoaded = false;
     following = false;
     pageGen += 1;
     runGeneration += 1;
@@ -4084,6 +4128,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   function dispose(): void {
+    presence.stop();
+    commands.onConnectionChange = null;
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -4132,7 +4178,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     loadVendors,
     leavingChat,
     loadWorkspace,
+    loadMutes: notifications.loadMutes,
     moveBotTo,
+    notificationBusy: notifications.busy,
+    notificationMuted: notifications.muted,
+    setNotificationMuted: notifications.setMuted,
     openBotChat,
     openBotPanel,
     pageBotId,

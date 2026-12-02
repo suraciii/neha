@@ -14,6 +14,7 @@ import type {
   Group,
   GroupApproval,
   MessageRoute,
+  NotificationScope,
   QuestionDecision,
   QuestionView,
   RunActivity,
@@ -97,6 +98,9 @@ export interface ChatPageProps {
   closeChat: () => void;
   openBotPanel: (bot: Bot) => void;
   finishChatRetire: (id: string) => void;
+  notificationBusy: (scope: NotificationScope) => boolean;
+  notificationMuted: (scope: NotificationScope) => boolean;
+  onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
 }
 
 export default function ChatPage(props: ChatPageProps) {
@@ -145,6 +149,9 @@ export default function ChatPage(props: ChatPageProps) {
     closeChat,
     openBotPanel,
     finishChatRetire,
+    notificationBusy,
+    notificationMuted,
+    onNotificationMute,
   } = props;
 
   return (
@@ -348,6 +355,9 @@ export default function ChatPage(props: ChatPageProps) {
                   if (retiring() || shownGroup === null) return Promise.resolve(null);
                   return action === "leave" ? leaveGroup(shownGroup) : deleteGroup(shownGroup);
                 }}
+                notificationBusy={notificationBusy}
+                notificationMuted={notificationMuted}
+                onNotificationMute={onNotificationMute}
                 onDecide={(approval, allow, lasting) => {
                   if (!retiring()) decideApproval(approval, allow, lasting);
                 }}

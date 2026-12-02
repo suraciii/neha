@@ -1301,6 +1301,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
+                time_zone: None,
             })?
             .into(),
         ))

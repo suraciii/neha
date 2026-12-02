@@ -1,0 +1,372 @@
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import type { Group, Message, VaultRequest } from "@/shared/api";
+import { space } from "@/test/fakeSpace";
+import {
+  element,
+  openBotPanel,
+  openBotTab,
+  openChat,
+  openPlugins,
+  openSettingsSection,
+  openSettingsSurface,
+  record,
+  renderApp,
+  rosterRow,
+  useView,
+} from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+useView();
+
+function groupFixture(): Group {
+  return {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [
+      { member: { kind: "user", id: "u1" } },
+      { member: { kind: "bot", id: "b1" }, added_by: "u1" },
+      { member: { kind: "bot", id: "b2" }, added_by: "u1" },
+    ],
+    status: "idle",
+    active_runs: [],
+  };
+}
+
+async function openGroup(): Promise<ReturnType<typeof renderApp>> {
+  space.groups = [groupFixture()];
+  space.extraBots = [space.otherBot];
+  const view = await openChat();
+  flush(() => fireEvent.click(rosterRow(view, "Launch")));
+  await waitFor(() => expect(element(view, ".chat__name--group").textContent).toContain("Launch"));
+  return view;
+}
+
+describe("notification mutes", () => {
+  it("restores a stored Bot mute after the App renders again", async () => {
+    space.storedNotificationMutes = [{ scope: { kind: "bot", bot: "b1" }, muted: true }];
+    const first = await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+    flush(() => fireEvent.contextMenu(rosterRow(first, "Scout"), { button: 2 }));
+    await waitFor(() =>
+      expect(element(first, ".roster__row-menu-panel [role='menuitem']").textContent).toContain(
+        "Unmute notifications for Scout",
+      ),
+    );
+    first.unmount();
+
+    const restored = renderApp();
+    await waitFor(() => expect(element(restored, ".chat__name-text").textContent).toBe("Scout"));
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+    flush(() => fireEvent.contextMenu(rosterRow(restored, "Scout"), { button: 2 }));
+    await waitFor(() =>
+      expect(element(restored, ".roster__row-menu-panel [role='menuitem']").textContent).toContain(
+        "Unmute notifications for Scout",
+      ),
+    );
+  });
+
+  it("mutes one Bot from its details panel and follows external events", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    const toggle = element<HTMLInputElement>(view, '[name="bot_notifications"]');
+    expect(toggle.checked).toBe(false);
+
+    flush(() => fireEvent.click(toggle));
+    await waitFor(() =>
+      expect(space.notificationMutes).toContainEqual({
+        scope: { kind: "bot", bot: "b1" },
+        muted: true,
+      }),
+    );
+    await waitFor(() => expect(toggle.checked).toBe(true));
+
+    record("neha.notification.muted", {
+      user: "u1",
+      scope: { kind: "bot", bot: "b1" },
+      muted: false,
+    });
+    await waitFor(() => expect(toggle.checked).toBe(false));
+  });
+
+  it("shares one scope's busy state and keeps the confirmed value after two refusals", async () => {
+    space.refuse.notification_mute = new Error("the Space said no");
+    const releaseFirst = space.holdCommand("notification_mute");
+    const releaseSecond = space.holdCommand("notification_mute");
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    const toggle = element<HTMLInputElement>(view, '[name="bot_notifications"]');
+
+    flush(() => fireEvent.click(toggle));
+    await waitFor(() => expect(toggle.disabled).toBe(true));
+    flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
+    const item = element<HTMLButtonElement>(view, ".roster__row-menu-panel [role='menuitem']");
+    expect(item.disabled).toBe(true);
+
+    releaseFirst();
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    await waitFor(() => expect(item.disabled).toBe(false));
+    expect(toggle.checked).toBe(false);
+
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(item.disabled).toBe(true));
+    releaseSecond();
+    await waitFor(() => expect(item.disabled).toBe(false));
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(false);
+    expect(space.notificationMutes).toEqual([]);
+  });
+
+  it("mutes one Bot from its roster row menu and follows external events", async () => {
+    const view = await openChat();
+    const row = rosterRow(view, "Scout");
+    flush(() => fireEvent.contextMenu(row, { button: 2 }));
+    const item = element<HTMLButtonElement>(view, ".roster__row-menu-panel [role='menuitem']");
+    expect(element(view, ".roster__row-menu-panel [role='menuitem']").textContent).toContain(
+      "Mute notifications for Scout",
+    );
+
+    flush(() => fireEvent.click(item));
+    await waitFor(() =>
+      expect(space.notificationMutes).toContainEqual({
+        scope: { kind: "bot", bot: "b1" },
+        muted: true,
+      }),
+    );
+    await waitFor(() => expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull());
+
+    record("neha.notification.muted", {
+      user: "u1",
+      scope: { kind: "bot", bot: "b1" },
+      muted: false,
+    });
+    flush(() => fireEvent.contextMenu(row, { button: 2 }));
+    expect(element(view, ".roster__row-menu-panel [role='menuitem']").textContent).toContain(
+      "Mute notifications for Scout",
+    );
+  });
+
+  it("rolls back a refused roster mute and reports the failure", async () => {
+    space.refuse.notification_mute = new Error("the Space said no");
+    const view = await openChat();
+    flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
+    flush(() => fireEvent.click(element(view, ".roster__row-menu-panel [role='menuitem']")));
+
+    await waitFor(() =>
+      expect(element(view, ".roster__row-menu-panel [role='alert']")).toBeTruthy(),
+    );
+    expect(element(view, ".roster__row-menu-panel").textContent).toContain(
+      "Mute notifications for Scout",
+    );
+    expect(space.notificationMutes).toEqual([]);
+  });
+
+  it("mutes one Group from its header and follows external events", async () => {
+    const view = await openGroup();
+    const control = element<HTMLButtonElement>(view, ".chat__group-mute");
+    expect(control.getAttribute("aria-label")).toBe("Mute notifications for Launch");
+
+    flush(() => fireEvent.click(control));
+    await waitFor(() =>
+      expect(space.notificationMutes).toContainEqual({
+        scope: { kind: "group", group: "g1" },
+        muted: true,
+      }),
+    );
+    await waitFor(() => expect(control.getAttribute("aria-pressed")).toBe("true"));
+
+    record("neha.notification.muted", {
+      user: "u1",
+      scope: { kind: "group", group: "g1" },
+      muted: false,
+    });
+    await waitFor(() => expect(control.getAttribute("aria-pressed")).toBe("false"));
+  });
+
+  it("reads the Space mute from the notification list and changes it through the command", async () => {
+    const view = await openChat();
+    space.storedNotificationMutes = [{ scope: { kind: "space" }, muted: true }];
+    const listed = space.asked.filter((name) => name === "notification_list").length;
+    await openSettingsSection(view, "Notifications");
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "notification_list").length).toBeGreaterThan(
+        listed,
+      ),
+    );
+    const toggle = element<HTMLInputElement>(view, '[name="space_notifications"]');
+    await waitFor(() => expect(toggle.checked).toBe(true));
+
+    flush(() => fireEvent.click(toggle));
+    await waitFor(() =>
+      expect(space.notificationMutes).toContainEqual({
+        scope: { kind: "space" },
+        muted: false,
+      }),
+    );
+    await waitFor(() => expect(toggle.checked).toBe(false));
+
+    record("neha.notification.muted", {
+      user: "u1",
+      scope: { kind: "space" },
+      muted: true,
+    });
+    await waitFor(() => expect(toggle.checked).toBe(true));
+  });
+});
+
+describe("Group notification links", () => {
+  it("opens and focuses the Group Message a notification names", async () => {
+    const message: Message = {
+      id: "gm-target",
+      chat: "g1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "The Group result.",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: null,
+      runs: [],
+      mentions: [],
+      all_bots: false,
+      file: null,
+    };
+    space.groups = [groupFixture()];
+    space.extraBots = [space.otherBot];
+    space.groupMessages = [message];
+    history.replaceState(null, "", "/?chat=g1&message=gm-target");
+    const scrolled: string[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this.getAttribute("data-message") ?? "");
+    };
+    try {
+      const view = renderApp();
+      await waitFor(() =>
+        expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+      );
+      await waitFor(() => expect(scrolled).toContain("gm-target"));
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-message")).toBe("gm-target"),
+      );
+      expect(location.search).toBe("");
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("focuses a Group Approval named by a notification", async () => {
+    space.groups = [{ ...groupFixture(), status: "waiting" }];
+    space.groupApprovals = [
+      {
+        approval: "a-group",
+        conversation: "g1",
+        bot: "b1",
+        tool: "shell",
+        cautions: [],
+        waiting_on: "u2",
+        decided: null,
+        can_answer: false,
+      },
+    ];
+    history.replaceState(null, "", "/?chat=g1&approval=a-group");
+    try {
+      const view = renderApp();
+      await waitFor(() => expect(element(view, '[data-approval="a-group"]')).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-approval")).toBe("a-group"),
+      );
+      expect(location.search).toBe("");
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("focuses a Group Credential request named by a notification", async () => {
+    const request: VaultRequest = {
+      request: "v-group",
+      run: "r-group",
+      chat: "g1",
+      bot: "b1",
+      kind: "secret",
+      name: "group-key",
+      label: "Group key",
+      purpose: "Use the Group key.",
+      replace: null,
+      saved: false,
+      declined: false,
+    };
+    space.groups = [groupFixture()];
+    space.vaultRequests = [request];
+    history.replaceState(null, "", "/?chat=g1&credential=v-group");
+    try {
+      const view = renderApp();
+      await waitFor(() => expect(element(view, '[data-request="v-group"]')).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-request")).toBe("v-group"),
+      );
+      expect(location.search).toBe("");
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+});
+
+describe("the Active lease in the client", () => {
+  it("reports the Conversation on screen and reports a switch immediately", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    space.chats = [space.chat, space.otherChat];
+    const view = await openChat();
+    await waitFor(() =>
+      expect(space.presenceReports).toContainEqual({ active: true, conversation: "h1" }),
+    );
+
+    flush(() => fireEvent.click(rosterRow(view, "Quill")));
+    await waitFor(() =>
+      expect(space.presenceReports).toContainEqual({ active: true, conversation: "h2" }),
+    );
+  });
+
+  it("names no Conversation while Settings or a library covers the Chat", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const view = await openChat();
+    await waitFor(() =>
+      expect(space.presenceReports).toContainEqual({ active: true, conversation: "h1" }),
+    );
+
+    let reported = space.presenceReports.length;
+    await openSettingsSurface(view);
+    await waitFor(() =>
+      expect(space.presenceReports.slice(reported)).toContainEqual({
+        active: true,
+        conversation: null,
+      }),
+    );
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() =>
+      expect(space.presenceReports).toContainEqual({ active: true, conversation: "h1" }),
+    );
+
+    reported = space.presenceReports.length;
+    await openPlugins(view);
+    await waitFor(() =>
+      expect(space.presenceReports.slice(reported)).toContainEqual({
+        active: true,
+        conversation: null,
+      }),
+    );
+    flush(() => fireEvent.click(element(view, ".library__head button")));
+    await waitFor(() =>
+      expect(space.presenceReports).toContainEqual({ active: true, conversation: "h1" }),
+    );
+  });
+});

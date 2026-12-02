@@ -21,6 +21,7 @@ pub mod oauth;
 pub mod passkey;
 pub mod plugin_index;
 pub mod plugins;
+mod presence;
 mod proxy;
 mod push;
 pub mod remote;
@@ -67,5 +68,10 @@ pub mod test_support {
     /// The clock seam used by expiry integration tests.
     pub mod expiry {
         pub use super::super::expiry::{Clock, ManualClock};
+    }
+
+    /// The monotonic clock seam used by desktop presence tests.
+    pub mod presence {
+        pub use super::super::presence::{Clock, ManualClock, NoticeKind};
     }
 }

@@ -66,6 +66,7 @@ mod chats;
 mod computers;
 mod mcp;
 mod memory;
+mod notifications;
 mod oauth_sign_in;
 mod page;
 mod plugins;
@@ -114,6 +115,7 @@ use neha_loop::RunOutcome;
 use neha_loop::model::Role as LoopRole;
 #[cfg(test)]
 use neha_loop::{RecordedCall as LoopCall, VaultAnswer};
+use notifications::{notification_list, notification_mute, presence_report};
 #[cfg(test)]
 pub(crate) use oauth_sign_in::complete_sign_in;
 pub(crate) use oauth_sign_in::{
@@ -279,6 +281,10 @@ pub struct CommandContext<'a> {
     pub links: &'a ComputerLinks,
     /// The screens clients are watching.
     pub screens: &'a crate::screens::Screens,
+    /// Live desktop leases and session time zones.
+    pub presence: &'a crate::presence::Presence,
+    /// The WebSocket connection this command arrived on.
+    pub connection: Id,
     /// The Space's pairing attempts.
     pub pairings: &'a tokio::sync::Mutex<PairingAttempts>,
     /// Serializes answers and rule changes, so two clients cannot decide one
@@ -408,6 +414,14 @@ pub async fn execute(
     let account = &account;
 
     match command {
+        CommandCall::NotificationList => notification_list(context, account),
+        CommandCall::NotificationMute { scope, muted } => {
+            notification_mute(context, account, command_id, fingerprint, scope, muted).await
+        }
+        CommandCall::PresenceReport {
+            active,
+            conversation,
+        } => presence_report(context, account, active, conversation),
         CommandCall::ProviderAdd(arguments) => {
             if !account.is_admin {
                 return Err(ApiError::forbidden("only the Admin connects a Provider"));
@@ -2930,6 +2944,7 @@ mod tests {
         authenticators: Challenges,
         links: ComputerLinks,
         screens: crate::screens::Screens,
+        presence: crate::presence::Presence,
         pairings: tokio::sync::Mutex<PairingAttempts>,
         approvals: tokio::sync::Mutex<()>,
         groups: GroupLocks,
@@ -2974,6 +2989,7 @@ mod tests {
                 authenticators: Challenges::default(),
                 links: ComputerLinks::new(),
                 screens: crate::screens::Screens::default(),
+                presence: crate::presence::Presence::default(),
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
                 approvals: tokio::sync::Mutex::new(()),
                 groups: GroupLocks::default(),
@@ -3010,6 +3026,8 @@ mod tests {
                 authenticators: &self.authenticators,
                 links: &self.links,
                 screens: &self.screens,
+                presence: &self.presence,
+                connection: Id::new(),
                 pairings: &self.pairings,
                 approvals: &self.approvals,
                 groups: &self.groups,

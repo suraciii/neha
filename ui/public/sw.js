@@ -27,8 +27,14 @@ const COPY = {
   },
 };
 
-function notificationBody(kind) {
+function notificationBody(kind, title, actor) {
   const language = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+  if (kind === "message") {
+    const group = typeof title === "string" && title ? title : "Neha";
+    const name = typeof actor === "string" && actor.trim() ? actor.trim() : null;
+    if (name === null) return group;
+    return language === "zh" ? `${name} 在 ${group} 提到了你` : `${name} mentioned you in ${group}`;
+  }
   return COPY[language][kind] || "";
 }
 
@@ -246,7 +252,7 @@ self.addEventListener("push", (event) => {
   const kind = typeof payload.kind === "string" ? payload.kind : "";
   const url = typeof payload.url === "string" && payload.url.startsWith("/") ? payload.url : "/";
   const options = {
-    body: notificationBody(kind),
+    body: notificationBody(kind, title, payload.actor),
     data: { url },
     icon: "/icons/icon-192.png",
     badge: "/icons/icon-192.png",

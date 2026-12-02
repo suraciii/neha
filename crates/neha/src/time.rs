@@ -42,6 +42,12 @@ impl Timestamp {
     }
 }
 
+/// Parses an IANA time zone name at the client boundary.
+#[must_use]
+pub fn time_zone(name: &str) -> Option<jiff::tz::TimeZone> {
+    jiff::tz::TimeZone::get(name).ok()
+}
+
 impl fmt::Display for Timestamp {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)

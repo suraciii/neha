@@ -28,7 +28,7 @@ A Bot's picture is chosen when the User creates it: one of its eleven named die 
 
 The twenty-six shape values stay in the catalogue for pictures recorded before the dice engine. A create that names no picture gets a persisted colour and result from the Space; an old picture that names no result derives one from the name.
 
-A User cannot replace the picture after creation in this version. [Client](../client/design-system.md) owns the colours and how the client draws the d20.
+A User cannot replace the picture after creation. [Client](../client/design-system.md) owns the colours and how the client draws the d20.
 
 ## The Bot's details panel
 

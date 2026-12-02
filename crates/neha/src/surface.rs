@@ -18,7 +18,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -73,6 +73,12 @@ pub const QUESTION_CAPABILITY: &str = "question";
 /// The capability a caller names to receive Approval and credential expiry.
 pub const EXPIRY_CAPABILITY: &str = "expiry";
 
+/// The capability a caller names to change its notification mutes.
+pub const NOTIFICATION_MUTE_CAPABILITY: &str = "notification_mute";
+
+/// The capability a caller names to report its active desktop lease.
+pub const PRESENCE_CAPABILITY: &str = "presence";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
@@ -107,6 +113,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         crate::record::EventKind::QuestionRequested
         | crate::record::EventKind::QuestionDecided
         | crate::record::EventKind::QuestionExpired => Some(QUESTION_CAPABILITY),
+        crate::record::EventKind::NotificationMuted => Some(NOTIFICATION_MUTE_CAPABILITY),
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
             Some(EXPIRY_CAPABILITY)
         }
@@ -126,6 +133,9 @@ pub enum ClientFrame {
         /// Optional capabilities the client understands.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         capabilities: Vec<String>,
+        /// The session's IANA time zone; an unknown name is ignored.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
     },
     /// Runs one command.
     Command {
@@ -152,6 +162,22 @@ pub enum ClientFrame {
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "name", content = "args", rename_all = "snake_case")]
 pub enum CommandCall {
+    /// Lists the caller's current notification mute projection.
+    NotificationList,
+    /// Changes one of the caller's recorded notification mutes.
+    NotificationMute {
+        /// The Space, Group, or Bot to mute or unmute.
+        scope: crate::record::NotificationScope,
+        /// Whether notifications for this scope are muted.
+        muted: bool,
+    },
+    /// Reports this desktop session's active conversation lease.
+    PresenceReport {
+        /// Whether the client is visible and focused.
+        active: bool,
+        /// The Conversation currently in view, when active.
+        conversation: Option<Id>,
+    },
     /// Connects a Provider to the Space.
     ProviderAdd(ProviderAdd),
     /// Connects a known vendor whose preset comes from the catalog.

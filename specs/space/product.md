@@ -95,7 +95,9 @@ The Space shows each Run's and Bot's token usage. It does not turn that usage in
 
 ## Notifications
 
-A Space delivers Notifications to a User's clients. [Notification](../messaging/notification/product.md) covers what starts one and how a User controls it.
+A Space decides whether to deliver each Notification. It applies the User's mutes and evaluates Active leases reported by desktop clients.
+
+[Notification](../messaging/notification/product.md) covers what starts one and how a User controls it.
 
 ## Gaps
 

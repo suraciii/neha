@@ -367,6 +367,7 @@ async fn a_same_origin_join_sets_a_host_only_session_cookie() {
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
+                time_zone: None,
             })
             .unwrap()
             .into(),

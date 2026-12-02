@@ -14,11 +14,13 @@ Owned by [messaging](../product.md). A Notification depends on [Chat](../chat/pr
 
 | Event | Who is notified |
 | --- | --- |
-| A Bot finishes work | The User it acts for, in a Chat; in a Group, the User who explicitly addressed the Bot or created the Standing Work |
+| A Bot completes or fails work in a Chat | The User it acts for |
+| A User explicitly addresses a Bot in a Group with `@Bot` or a reply, and the Bot completes or fails that request | That User |
+| A Standing Work produces a result | The User who created the Standing Work |
 | A Bot waits for a User: a Question, an Approval, or a Credential request | The User it acts for |
 | A User is addressed with `@` in a Group | That User |
-| `@all` in a Group | Every member |
-| A Bot's ordinary Group post without addressing anyone | Nobody; a Standing Work result follows the completion row above |
+| `@all` in a Group | Every User member, including the sender when the sender is a User |
+| A Bot's ordinary Group post without addressing anyone | Nobody |
 
 A Bot's progress never starts a Notification, and a stopped Run starts none: it leaves no reply, and its end is not the Bot finishing work.
 
@@ -30,24 +32,62 @@ The header keeps its waiting pill while its Chat waits, and the pill opens the w
 
 ## Mute controls
 
-A User can mute one Bot, one Group, or the whole Space. A mute silences every device and changes no Conversation state.
+A User can mute Notifications within one scope.
 
-The Client suppresses a phone Notification while the same User is actively using the desktop app. The Conversation still keeps its unread and waiting state.
+| Scope | What the User silences |
+| --- | --- |
+| One Bot | Notifications about that Bot |
+| One Group | Notifications in that Group |
+| The whole Space | Notifications in the Space |
+
+Each mute belongs to one User and silences every device that belongs to that User. A mute MUST NOT change any Chat's or Group's unread or waiting state.
+
+Ending a mute restores later delivery for that scope.
+
+## Desktop activity
+
+Only a desktop client reports an Active lease. It reports one while its window is visible and focused and the User has interacted recently.
+
+The lease names the open Chat or Group. The client renews it at intervals, and it expires when renewals stop.
+
+The Space uses the User's fresh Active leases to suppress push delivery.
+
+| Notification | Push suppressed when |
+| --- | --- |
+| Completion: a Bot's completed or failed result | The User has a fresh Active lease |
+| Address: a User is named with `@`, or `@all` names every User member | The User has a fresh Active lease that names the Group of the Message |
+| Waiting: a Question, an Approval, or a Credential request | The User has a fresh Active lease that names the request's Chat or Group |
+
+Without the listed condition, the usual delivery rules apply.
+
+A suppressed push is skipped, not deferred.
+
+An Active lease suppresses push delivery only. It MUST NOT change any Chat's or Group's unread or waiting state.
+
+It is neither a read receipt nor presence. It does not delay Standing Work or an unattended request's expiry.
+
+The Run's source decides whether it is an Unattended Run, not the Active lease.
 
 ## Delivery
 
-A Notification arrives as a desktop system notification, as a phone Web Push notification from an installed browser app, and as the Chat's state on the Bot's roster row. A native Android push service is not part of this delivery path.
+A Notification arrives as a desktop system notification, as Web Push from an installed browser app, and as Chat or Group state on the roster row and in the header.
 
 A browser receives Web Push only after the User enables notifications on that device. On iOS and iPadOS, Web Push is available only to an installed Home Screen app; the client shows that prerequisite instead of asking for permission.
 
 A subscription belongs to one device. The Space stores it and sends only to the devices of each notified User who can read the source, over a public HTTPS push service. It connects directly and resolves only globally routable addresses; redirects stay disabled and a private destination is refused.
 
-The payload names the Bot and what happened, not the content of the work, and carries a same-origin address, never a token.
+The payload names what happened and who caused it: Bot work names the Bot, and `@` addressing names the sender. It carries no work content or token and carries a same-origin address.
 
-Opening a Notification opens the Chat or Group at the Message that started it. A result opens the Bot's reply Message; a waiting request opens its Card.
+| A Notification for | Opens at |
+| --- | --- |
+| A Bot result | The Bot's reply Message |
+| A Question, an Approval, or a Credential request | That Card, including a Question Card in a Group |
+| A User address | The Message that addressed the User |
+
+The Space decides whether to suppress push delivery from the User's Active lease. The client and service worker MUST NOT repeat that decision.
 
 ## Gaps
 
-- Mute controls are not implemented. Group unread and waiting state are implemented, while Web Push in this build still covers one-to-one Chats.
-- The client's Space mute lasts one hour.
-- The Electron desktop shell does not use Web Push in this build; use the installed browser app.
+- Standing Work is not implemented; its results follow the recipient rule above.
+- A native Android push service is outside this delivery path.
+- The Electron desktop shell does not use Web Push; use the installed browser client.

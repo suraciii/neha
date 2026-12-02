@@ -24,6 +24,7 @@ import type {
   MemoryKind,
   MemoryScope,
   MemorySourceKind,
+  NotificationScope,
   PageAccess,
   PageCardReference,
   PlanEntry,
@@ -120,6 +121,7 @@ export type {
   MemorySourceKind,
   MemoryView as Memory,
   ModelView as Model,
+  NotificationScope,
   PackageBrowseView,
   PackageIndexView,
   PackageView,
@@ -762,15 +764,17 @@ export type RunActionView = Omit<ActionView, "output" | "arguments" | "omitted_b
 export interface PushStatus {
   // The public VAPID key, and the Space's current mute.
   key: string;
-  muted_until: number | null;
+  space_muted: boolean;
+}
+
+// The current User's notification mute projection. The Space builds this
+// command answer as JSON, so its shape lives beside the other client types.
+export interface NotificationList {
+  mutes: { scope: NotificationScope; muted: boolean }[];
 }
 
 // One browser subscription's address and encryption keys.
 export interface PushSubscriptionBody {
   endpoint: string;
   keys: { p256dh: string; auth: string };
-}
-
-export interface PushMute {
-  muted_until: number | null;
 }

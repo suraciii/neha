@@ -89,6 +89,22 @@ describe("i18n", () => {
     expect(t("settings.appearance.system.hint")).toContain("设备");
   });
 
+  it("names per-User notification scopes separately from the device switch", () => {
+    expect(t("notify.bot.mute", { name: "Scout" })).toBe("Mute notifications for Scout");
+    expect(t("notify.group.unmute", { name: "Launch" })).toBe("Unmute notifications for Launch");
+    expect(t("notify.space.label")).toBe("Space notifications");
+    expect(t("notify.device.on")).toBe("Notifications are on for this device.");
+    expect(t("settings.section.notifications")).toBe("Notifications");
+    expect(t("settings.notifications.active.text")).toContain("reports only the conversation");
+    flush(() => setLocale("zh-CN"));
+    expect(t("notify.bot.mute", { name: "Scout" })).toBe("静音 Scout 的通知");
+    expect(t("notify.group.unmute", { name: "Launch" })).toBe("取消 Launch 的通知静音");
+    expect(t("notify.space.label")).toBe("Space 通知");
+    expect(t("notify.device.on")).toBe("这台设备的通知已开启。");
+    expect(t("settings.section.notifications")).toBe("通知");
+    expect(t("settings.notifications.active.text")).toContain("只发送 Chat 或 Group");
+  });
+
   it("invites a User to join as a Member, never as the Admin", () => {
     expect(t("auth.join.hint")).not.toContain("Admin");
     flush(() => setLocale("zh-CN"));

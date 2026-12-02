@@ -12,6 +12,7 @@ import type {
   MemoryList,
   MemoryScope,
   Model,
+  NotificationScope,
   Provider,
   ResponseMode,
   Rule,
@@ -25,6 +26,7 @@ import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { computerKind, computerSharing } from "../model/computer";
+import { createNotificationMuteToggle } from "../model/notifications";
 import BotLibrary from "./BotLibrary";
 import BotModelPicker from "./BotModelPicker";
 import DeleteBotDialog from "./DeleteBotDialog";
@@ -240,6 +242,10 @@ interface BotPanelProps {
   }) => void | Promise<void>;
   onRuleRemove: (rule: string) => void | Promise<void>;
   onMemoryRemove: (memory: string) => void | Promise<void>;
+  // The signed-in User's per-Bot notification mute, shared with every entry.
+  notificationBusy: (scope: NotificationScope) => boolean;
+  notificationMuted: (scope: NotificationScope) => boolean;
+  onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
 }
 
 export default function BotPanel(props: BotPanelProps) {
@@ -251,6 +257,14 @@ export default function BotPanel(props: BotPanelProps) {
   // viewer returns to the Library it came from; the tab and its pins stay.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
+  const botNotifications = createNotificationMuteToggle({
+    muted: () => props.bot !== null && props.notificationMuted({ kind: "bot", bot: props.bot.id }),
+    busy: () => props.bot !== null && props.notificationBusy({ kind: "bot", bot: props.bot.id }),
+    change: (muted) =>
+      props.bot === null
+        ? Promise.resolve(false)
+        : props.onNotificationMute({ kind: "bot", bot: props.bot.id }, muted),
+  });
   // The Library row that opened the Page, so closing the viewer gives the
   // keyboard back to it.
   let pageTrigger: HTMLElement | null = null;
@@ -1113,6 +1127,30 @@ export default function BotPanel(props: BotPanelProps) {
                     </Row>
                     <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
                       <span>{ownerName()}</span>
+                    </Row>
+                    <Row label={t("notify.bot.label")} note={t("notify.bot.note")}>
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          name="bot_notifications"
+                          aria-label={t("notify.bot.switch", { name: bot().name })}
+                          checked={botNotifications.muted()}
+                          disabled={botNotifications.busy()}
+                          onChange={() => void botNotifications.toggle()}
+                        />
+                        <span>
+                          {botNotifications.muted()
+                            ? t("notify.scope.muted")
+                            : t("notify.scope.on")}
+                        </span>
+                      </label>
+                      <Show when={botNotifications.errorText()}>
+                        {(message) => (
+                          <p class="field__error" role="alert">
+                            {message()}
+                          </p>
+                        )}
+                      </Show>
                     </Row>
                   </div>
                 </section>

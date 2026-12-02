@@ -33,6 +33,9 @@ const base = {
   onPlugins: () => {},
   onSettings: () => {},
   onSignOut: () => {},
+  notificationBusy: () => false,
+  notificationMuted: () => false,
+  onNotificationMute: async () => true,
 };
 
 function roster(overrides: Partial<Parameters<typeof Roster>[0]> = {}) {
