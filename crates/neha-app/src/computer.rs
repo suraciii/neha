@@ -857,7 +857,9 @@ fn refused_by_proxy(error: &anyhow::Error) -> bool {
 }
 
 /// Returns the HTTP status a WebSocket upgrade answered with, if any.
-fn http_status(error: &anyhow::Error) -> Option<tokio_tungstenite::tungstenite::http::StatusCode> {
+pub(crate) fn http_status(
+    error: &anyhow::Error,
+) -> Option<tokio_tungstenite::tungstenite::http::StatusCode> {
     error.chain().find_map(|cause| {
         match cause.downcast_ref::<tokio_tungstenite::tungstenite::Error>() {
             Some(tokio_tungstenite::tungstenite::Error::Http(response)) => Some(response.status()),
