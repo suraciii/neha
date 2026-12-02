@@ -1,0 +1,552 @@
+import type { Accessor } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
+import type {
+  Approval,
+  ApprovalAudienceView,
+  GroupApproval,
+  Message,
+  QuestionView,
+} from "@/shared/api";
+import { locale, t } from "@/shared/i18n";
+import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
+import MemberPictures from "@/shared/ui/MemberPictures";
+import { isAudienceApproval } from "../../model/approvals";
+import { cardFile } from "../../model/cards";
+import ActivityCard from "../ActivityCard";
+import AppCard from "../AppCard";
+import ApprovalCard from "../ApprovalCard";
+import CardPlaceholder from "../CardPlaceholder";
+import CredentialCard from "../CredentialCard";
+import FileCard from "../FileCard";
+import GroupApprovalCard from "../GroupApprovalCard";
+import PageCard from "../PageCard";
+import QuestionCard from "../QuestionCard";
+import TakeoverCard from "../TakeoverCard";
+import type { ChatIdentity } from "./identity";
+import type { ChatViewProps } from "./props";
+import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
+import type { ChatStatusView } from "./status";
+import type { MessageTimelineController } from "./useMessageTimeline";
+
+type MessageTimelineProps = Pick<
+  ChatViewProps,
+  | "account"
+  | "bot"
+  | "group"
+  | "bots"
+  | "users"
+  | "commands"
+  | "pageEvents"
+  | "files"
+  | "credentials"
+  | "questions"
+  | "decidingQuestion"
+  | "answering"
+  | "deciding"
+  | "activity"
+  | "activities"
+  | "stopped"
+  | "takeoverPending"
+  | "retiring"
+  | "onTakeover"
+  | "onSaveCredential"
+  | "onDeclineCredential"
+  | "onDecide"
+  | "onDecideQuestion"
+  | "onAllowAll"
+  | "onSend"
+  | "onEdit"
+> & {
+  identity: ChatIdentity;
+  status: ChatStatusView;
+  timeline: MessageTimelineController;
+  onOpenPage: (page: string) => void;
+  onReply: (message: Message) => void;
+};
+
+// The complete conversation stream: Message identity and grouping, inline
+// Cards, waiting and ended approvals, takeover and credential requests, and Run
+// activity. It owns no page state; the timeline controller owns the row and
+// scroll bookkeeping shared with the header and composer.
+export default function MessageTimeline(props: MessageTimelineProps) {
+  const { identity, status, timeline } = props;
+
+  function endedApproval(approval: GroupApproval) {
+    const bot = identity.botOf(approval.bot);
+    if (isAudienceApproval(approval)) {
+      return (
+        <GroupApprovalCard
+          approval={approval}
+          botName={bot?.name ?? t("group.member")}
+          botPicture={bot?.picture ?? undefined}
+          waitingName={identity.userNameOf(approval.waiting_on)}
+        />
+      );
+    }
+    return (
+      <ApprovalCard
+        approval={approval}
+        botName={bot?.name ?? status.botName()}
+        botPicture={bot?.picture ?? props.bot?.picture ?? undefined}
+        group={!!props.group}
+        pending={false}
+        onDecide={props.onDecide}
+      />
+    );
+  }
+
+  function currentApproval(approval: Accessor<GroupApproval>) {
+    const bot = () => identity.botOf(approval().bot);
+    return (
+      <Show
+        when={isAudienceApproval(approval()) ? (approval() as ApprovalAudienceView) : null}
+        fallback={
+          <ApprovalCard
+            approval={approval() as Approval}
+            botName={bot()?.name ?? status.botName()}
+            botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
+            canLasting={
+              !props.group && (props.bot === null || props.bot.owner === props.account.id)
+            }
+            group={!!props.group}
+            allowAllOffered={!props.group}
+            pending={props.deciding === approval().approval}
+            stack={status.waiting()}
+            position={timeline.position()}
+            onDecide={props.onDecide}
+            onNavigate={timeline.show}
+            onAllowAll={
+              props.group
+                ? undefined
+                : () =>
+                    props.onAllowAll(
+                      status
+                        .waiting()
+                        .filter((card): card is Approval => !isAudienceApproval(card)),
+                    )
+            }
+          />
+        }
+      >
+        {(card) => (
+          <GroupApprovalCard
+            approval={card()}
+            botName={bot()?.name ?? t("group.member")}
+            botPicture={bot()?.picture ?? undefined}
+            waitingName={identity.userNameOf(card().waiting_on)}
+            position={timeline.position()}
+            total={status.waiting().length}
+            onNavigate={timeline.show}
+          />
+        )}
+      </Show>
+    );
+  }
+
+  return (
+    <div class="chat__stream" ref={timeline.setStream}>
+      <Show
+        // A retired Card's hidden row is still a row: the stream stays while
+        // the app answers the host's teardown request.
+        when={
+          timeline.rows().length > 0 ||
+          status.approvalCards().length > 0 ||
+          props.credentials.length > 0 ||
+          status.takeover() !== null
+        }
+        fallback={
+          <div class="chat__empty">
+            <Show
+              when={props.group}
+              fallback={
+                <Show when={props.bot}>
+                  {(bot) => (
+                    <div class="chat__empty-avatar">
+                      <BotAvatar
+                        name={bot().name}
+                        size="lg"
+                        shape={bot().picture?.shape}
+                        colour={bot().picture?.colour}
+                        value={bot().picture?.value ?? undefined}
+                      />
+                    </div>
+                  )}
+                </Show>
+              }
+            >
+              {(group) => (
+                <div class="chat__empty-avatar">
+                  <MemberPictures group={group()} bots={props.bots ?? []} users={props.users} />
+                </div>
+              )}
+            </Show>
+            <h2>
+              {props.group
+                ? t("group.empty.conversation", { name: props.group.name })
+                : props.bot
+                  ? t("chat.new.title", { name: props.bot.name })
+                  : t("chat.opening")}
+            </h2>
+            <Show when={!props.group}>
+              <div class="chips">
+                <For each={suggestions}>
+                  {(suggestion) => {
+                    const text = () => t(suggestion);
+                    return (
+                      <button
+                        class="chip chip--button"
+                        type="button"
+                        onClick={() => props.onEdit(text())}
+                      >
+                        {text()}
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </div>
+        }
+      >
+        <For each={timeline.rows()}>
+          {(row, index) => {
+            const message = row.message;
+            const previous = () => timeline.rows()[index() - 1]?.message;
+            const newDay = () => {
+              const before = previous();
+              return !before || startsDay(before, message, locale());
+            };
+            // A time group opens a span of Messages under one centred time.
+            // The day's first Message opens the day and its first group; a
+            // lull since the last Message opens another, so a long
+            // conversation reads as a few spans, not one endless run.
+            const newGroup = () => {
+              const before = previous();
+              return !before || startsTimeGroup(before, message, locale());
+            };
+            const isBot = () => message.author.kind === "bot";
+            const isOwnUser = () =>
+              message.author.kind === "user" && message.author.id === props.account.id;
+            const author = () => identity.authorName(message);
+            const handoffSource = () =>
+              message.handoff
+                ? identity.botNameOf(
+                    message.handoff.path[message.handoff.path.length - 2] ?? message.author.id,
+                  )
+                : "";
+            const handoffTarget = () =>
+              message.handoff
+                ? identity.botNameOf(message.handoff.path[message.handoff.path.length - 1] ?? "")
+                : "";
+            const handoffPath = () =>
+              message.handoff?.path.map(identity.botNameOf).join(" / ") ?? "";
+            // A run of turns by one author keeps one acting mark on the turn
+            // that starts it; the day's first turn starts a run too.
+            const startsRun = () => {
+              const before = previous();
+              return !before || startsAuthorRun(before, message, locale());
+            };
+            // The row is kept attached, in its place, while its app answers
+            // the teardown request; it is only hidden, never moved, because a
+            // moved iframe resets the document the app is running in. A view
+            // the page is retiring hides and closes every app row the same
+            // way: the page keeps the frame alive until the app answers.
+            const hidden = () => props.retiring === true || timeline.retiringRow(row);
+            // The reference spaces turns by who wrote them: a change of
+            // author opens a beat, and consecutive turns by one author sit
+            // close. The stylesheet spends those two margins.
+            const rowClass = () => {
+              const parts = [
+                "chat-row",
+                isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user",
+              ];
+              if (props.group && startsRun()) parts.push("chat-row--author-change");
+              if (hidden()) parts.push("chat-row--closing");
+              return parts.join(" ");
+            };
+            return (
+              <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
+                <Show when={newDay()}>
+                  <div class="chat__day">
+                    <time datetime={message.at}>
+                      {dayLabel(message.at, locale())}
+                      {" · "}
+                      {timeOfDay(message.at)}
+                    </time>
+                  </div>
+                </Show>
+                <Show when={!newDay() && newGroup()}>
+                  <div class="chat__time">
+                    <time datetime={message.at}>{timeOfDay(message.at)}</time>
+                  </div>
+                </Show>
+                <article
+                  class={`chat__turn ${isBot() || !isOwnUser() ? "chat__turn--bot" : "chat__turn--user"}`}
+                  data-message={message.id}
+                  tabindex={-1}
+                >
+                  <span class="chat__author-sr">{author()}</span>
+                  <Show when={props.group}>
+                    <span class="chat__author-line">
+                      <Show when={isBot()}>
+                        <BotAvatar
+                          name={author()}
+                          shape={identity.botOf(message.author.id)?.picture?.shape}
+                          colour={identity.botOf(message.author.id)?.picture?.colour}
+                          value={identity.botOf(message.author.id)?.picture?.value ?? undefined}
+                          size="sm"
+                        />
+                      </Show>
+                      <span class="chat__author" aria-hidden="true">
+                        {author()}
+                      </span>
+                    </span>
+                  </Show>
+                  <Show when={props.group ? message.handoff : null}>
+                    {(handoff) => (
+                      <span class="chat__handoff" role="note">
+                        <span class="chat__handoff-main">
+                          <Icon name="arrow-right" size="sm" />
+                          <span>
+                            {t("group.handoff", {
+                              source: handoffSource(),
+                              target: handoffTarget(),
+                              hop: handoff().hop,
+                            })}
+                          </span>
+                        </span>
+                        <span class="chat__handoff-path">
+                          {t("group.handoff.chain", { path: handoffPath() })}
+                        </span>
+                      </span>
+                    )}
+                  </Show>
+                  <div class="chat__body">
+                    <Show when={message.text || message.file}>
+                      <div
+                        class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
+                      >
+                        <Show when={message.text}>
+                          <p class="chat__text">{message.text}</p>
+                        </Show>
+                        <Show when={message.file}>
+                          {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
+                        </Show>
+                      </div>
+                    </Show>
+                    {/* A Message shows its Card beside its text; neither is
+                        nested in the other. */}
+                    <Show when={message.card}>
+                      {(card) => (
+                        <Switch fallback={<CardPlaceholder kind={card().kind} />}>
+                          <Match when={card().kind === "app"}>
+                            <AppCard
+                              card={card()}
+                              file={cardFile(props.files, card().file)}
+                              onSend={(text) => props.onSend(text, null)}
+                              closing={hidden()}
+                              onClosed={() => timeline.removeRow(row)}
+                            />
+                          </Match>
+                          <Match when={card().kind === "page"}>
+                            <PageCard
+                              card={card()}
+                              commands={props.commands}
+                              pageEvents={props.pageEvents}
+                              onOpen={props.onOpenPage}
+                            />
+                          </Match>
+                          <Match
+                            when={card().kind === "question" ? (card().question ?? null) : null}
+                          >
+                            {(id) => {
+                              const question = () =>
+                                props.questions[id()] ?? {
+                                  question: id(),
+                                  answer: null,
+                                  message: message.id,
+                                  run: message.run ?? "",
+                                  chat: message.chat,
+                                  bot: message.author.kind === "bot" ? message.author.id : "",
+                                  acting: message.acting ?? "",
+                                  step: 0,
+                                  index: 0,
+                                  call: "",
+                                  input: (card().input ?? {
+                                    text: message.text,
+                                  }) as QuestionView["input"],
+                                  decision: null,
+                                  expired: false,
+                                  expires_at: null,
+                                  closed: false,
+                                  seq: message.seq,
+                                };
+                              return (
+                                <QuestionCard
+                                  question={question()}
+                                  text={message.text}
+                                  botName={identity.botOf(question().bot)?.name ?? status.botName()}
+                                  botPicture={props.bot?.picture ?? undefined}
+                                  viewer={props.account.id}
+                                  actingName={identity.userNameOf(question().acting)}
+                                  pending={props.decidingQuestion === question().question}
+                                  closed={question().closed === true}
+                                  onDecide={props.onDecideQuestion}
+                                />
+                              );
+                            }}
+                          </Match>
+                        </Switch>
+                      )}
+                    </Show>
+                  </div>
+                  <Show when={isBot() && startsRun() && message.acting === props.account.id}>
+                    <span class="chat__acting">{t("chat.acting")}</span>
+                  </Show>
+                  <Show when={props.group}>
+                    <button
+                      class="chat__reply"
+                      type="button"
+                      aria-label={t("group.reply.to", { name: author() })}
+                      onClick={() => props.onReply(message)}
+                    >
+                      {t("group.reply")}
+                    </button>
+                  </Show>
+                </article>
+                {/* The boundary the Chat's compaction left. The stream
+                    still shows every Message above it, and choosing the
+                    mark opens the summary that stands in for that span. */}
+                <Show when={message.compacted}>
+                  <CompactionMarker summary={message.compacted_summary ?? null} />
+                </Show>
+              </div>
+            );
+          }}
+        </For>
+
+        {/* The cards the User answered and the offers that ended keep their
+            outcome in the stream, in the order they arrived. */}
+        <For each={status.ended()}>{endedApproval}</For>
+
+        <Show when={status.takeover()}>
+          {(card) => (
+            <TakeoverCard
+              botName={status.botName()}
+              botPicture={props.bot?.picture ?? undefined}
+              text={card().text}
+              accepted={card().accepted}
+              pending={props.takeoverPending}
+              onDecide={(takeControl) => props.onTakeover(card().run, takeControl)}
+            />
+          )}
+        </Show>
+
+        <For each={props.credentials}>
+          {(request) => (
+            <CredentialCard
+              request={request}
+              botName={status.botName()}
+              botPicture={props.bot?.picture ?? undefined}
+              pending={props.answering === request.request}
+              onSave={props.onSaveCredential}
+              onDecline={props.onDeclineCredential}
+            />
+          )}
+        </For>
+
+        {/* One waiting card at a time: the first that waits, with its place
+            among the others and the way to them. */}
+        <Show when={timeline.current()}>{currentApproval}</Show>
+
+        <Show when={props.stopped}>
+          {(stopped) => (
+            <ActivityCard
+              activity={stopped()}
+              botName={status.botName()}
+              botPicture={props.bot?.picture ?? undefined}
+              files={props.files}
+              failed={false}
+              stopped={true}
+              showBot={!!props.group}
+            />
+          )}
+        </Show>
+
+        <Show when={!props.group && props.activity}>
+          {(activity) => (
+            <ActivityCard
+              activity={activity()}
+              botName={status.botName()}
+              botPicture={props.bot?.picture ?? undefined}
+              files={props.files}
+              failed={status.failed()}
+              stopped={false}
+              showBot={false}
+            />
+          )}
+        </Show>
+        <Show when={props.group}>
+          <For each={props.activities ?? []}>
+            {(activity) => {
+              const bot = identity.botOf(activity.bot ?? "");
+              return (
+                <ActivityCard
+                  activity={activity}
+                  botName={bot?.name ?? status.botName()}
+                  botPicture={bot?.picture ?? props.bot?.picture ?? undefined}
+                  files={props.files}
+                  failed={status.failed()}
+                  stopped={false}
+                  showBot={true}
+                />
+              );
+            }}
+          </For>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+const suggestions = [
+  "chat.suggestion.hello",
+  "chat.suggestion.work",
+  "chat.suggestion.plan",
+] as const;
+
+// The boundary a Chat's compaction left. The mark starts closed and shows no
+// summary; choosing it opens the summary the Model reads in place of the
+// compacted span. A record that carries no summary keeps the plain mark: there
+// is nothing to disclose, so the mark offers no control.
+function CompactionMarker(props: { summary: string | null }) {
+  const summary = () => props.summary ?? "";
+  const [expanded, setExpanded] = createSignal(false);
+  return (
+    <div class="chat__compaction">
+      <Show
+        when={summary() !== ""}
+        fallback={
+          <p class="chat__compacted chat__compacted--static" role="note">
+            <span>{t("chat.compacted")}</span>
+          </p>
+        }
+      >
+        <button
+          class="chat__compacted"
+          type="button"
+          aria-expanded={expanded() ? "true" : "false"}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          <span>{t("chat.compacted")}</span>
+          <Icon name="chevron-down" size="sm" class="chat__compacted-chev" />
+        </button>
+      </Show>
+      <Show when={expanded() && summary() !== ""}>
+        <p class="chat__compacted-summary">{summary()}</p>
+      </Show>
+    </div>
+  );
+}

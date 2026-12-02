@@ -10,6 +10,7 @@ import type {
   Computer,
   Group,
   Message,
+  MessageRoute,
 } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
 import ChatView from "./ChatView";
@@ -105,6 +106,7 @@ const secondUse: Approval = {
 interface Overrides {
   account?: Account;
   group?: Group;
+  bots?: Bot[];
   onGroupAction?: ChatViewProps["onGroupAction"];
   computer?: Computer | null;
   messages?: Message[];
@@ -136,6 +138,7 @@ function view(overrides: Overrides = {}) {
     commands,
     pageEvents: 0,
     bot,
+    bots: overrides.bots,
     computer: overrides.computer === undefined ? computer : overrides.computer,
     messages: overrides.messages ?? [],
     files: {},
@@ -345,6 +348,44 @@ describe("ChatView", () => {
     flush(() => fireEvent.input(input, { target: { value: "keep me" } }));
     fireEvent.submit(element<HTMLFormElement>(screen.container, ".composer"));
     await waitFor(() => expect(input.value).toBe("keep me"));
+  });
+
+  it("sends a Group mention and reply target through the composer", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "bot", id: "b1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const routes: (MessageRoute | undefined)[] = [];
+    const screen = view({
+      group,
+      bots: [bot],
+      messages: [message("reply to this", "bot", "2026-01-01T09:00:00.000Z", "m1")],
+      onSend: async (_text, _file, route) => {
+        routes.push(route);
+        return "sent";
+      },
+    });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+
+    flush(() => fireEvent.click(element(screen.container, ".composer__mention")));
+    const mention = [...screen.container.querySelectorAll<HTMLButtonElement>(".mention__row")].find(
+      (candidate) => candidate.textContent?.includes("Scout"),
+    );
+    if (!mention) throw new Error("no Scout mention in the Group composer");
+    flush(() => fireEvent.click(mention));
+    expect(input.value).toBe("@Scout ");
+
+    flush(() => fireEvent.click(element(screen.container, ".chat__reply")));
+    flush(() => fireEvent.input(input, { target: { value: "@Scout hello" } }));
+    fireEvent.submit(element<HTMLFormElement>(screen.container, ".composer"));
+
+    await waitFor(() => expect(routes).toHaveLength(1));
+    expect(routes[0]).toEqual({ mentions: ["b1"], allBots: false, replyTo: "m1" });
   });
 
   it("stays live while a Run works and says a Message redirects it", () => {
@@ -630,13 +671,11 @@ describe("ChatView", () => {
       element<HTMLButtonElement>(screen.container, ".approval__stack .btn--quiet").disabled,
     ).toBe(true);
 
-    flush(() =>
-      fireEvent.click(
-        [
-          ...screen.container.querySelectorAll<HTMLButtonElement>(".approval__stack .btn--quiet"),
-        ][1]!,
-      ),
-    );
+    const next = screen.container.querySelectorAll<HTMLButtonElement>(
+      ".approval__stack .btn--quiet",
+    )[1];
+    if (!next) throw new Error("no Next approval control in the view");
+    flush(() => fireEvent.click(next));
     expect(element(screen.container, ".approval__head h3").textContent).toContain(
       "access your files",
     );

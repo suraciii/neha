@@ -1,0 +1,232 @@
+import { Show } from "solid-js";
+import { t } from "@/shared/i18n";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Icon from "@/shared/ui/Icon";
+import MemberPictures from "@/shared/ui/MemberPictures";
+import type { createNotificationMuteToggle } from "../../model/notifications";
+import type { GroupAction } from "../GroupActionDialog";
+import type { ChatViewProps } from "./props";
+import type { ChatStatusView } from "./status";
+
+type ChatHeaderProps = Pick<
+  ChatViewProps,
+  | "account"
+  | "users"
+  | "bots"
+  | "bot"
+  | "group"
+  | "computer"
+  | "busy"
+  | "canStop"
+  | "stopping"
+  | "screenOpen"
+  | "onStop"
+  | "onScreenToggle"
+  | "onBack"
+  | "onBot"
+> & {
+  status: ChatStatusView;
+  groupNotifications: ReturnType<typeof createNotificationMuteToggle>;
+  onJumpToWait: () => void;
+  onOpenMembers: () => void;
+  onGroupAction: (action: GroupAction) => void;
+};
+
+// The Chat header: one identity control, Group controls, the waiting pill, and
+// the Run's working, stop, screen, and failed marks.
+export default function ChatHeader(props: ChatHeaderProps) {
+  const { status, groupNotifications } = props;
+
+  return (
+    <header class="chat__head">
+      <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
+        <Icon name="chevron-left" size="sm" />
+      </button>
+      {/* The Bot's identity is one control: the picture, the name, and a
+          quiet chevron open its details panel, so the header offers a single
+          focus target instead of a picture and a name that lead to the same
+          place. On a phone the same control is the reference's floating name
+          pill; the wrapper generates no box above the narrow breakpoint. */}
+      <div class="chat__identity">
+        <Show
+          when={props.group}
+          fallback={
+            <Show
+              when={props.bot}
+              fallback={
+                <>
+                  <BotAvatar name={status.title()} size="sm" />
+                  <div class="chat__titles">
+                    <h1>{status.title()}</h1>
+                  </div>
+                </>
+              }
+            >
+              {(bot) => (
+                <div class="chat__titles">
+                  <h1>
+                    <button
+                      class="chat__name"
+                      type="button"
+                      aria-label={t("chat.openBot", { name: status.title() })}
+                      onClick={props.onBot}
+                    >
+                      <span class="chat__avatar">
+                        <BotAvatar
+                          name={status.title()}
+                          size="sm"
+                          shape={bot().picture?.shape}
+                          colour={bot().picture?.colour}
+                          value={bot().picture?.value ?? undefined}
+                        />
+                      </span>
+                      <span class="chat__name-text">{status.title()}</span>
+                      <Icon name="chevron-right" size="sm" class="chat__name-chev" />
+                    </button>
+                  </h1>
+                </div>
+              )}
+            </Show>
+          }
+        >
+          {(group) => (
+            <div class="chat__titles">
+              <h1>
+                <button
+                  class="chat__name chat__name--group"
+                  type="button"
+                  aria-label={t("group.members.open", { name: group().name })}
+                  onClick={props.onOpenMembers}
+                >
+                  <MemberPictures
+                    group={group()}
+                    bots={props.bots ?? []}
+                    users={props.users}
+                    size="sm"
+                  />
+                  <span class="chat__name-text">{group().name}</span>
+                  <Icon name="users" size="sm" class="chat__name-chev" />
+                </button>
+              </h1>
+            </div>
+          )}
+        </Show>
+      </div>
+      <Show when={props.group}>
+        {(group) => (
+          <button
+            class={`chat__group-mute${groupNotifications.muted() ? " is-muted" : ""}`}
+            type="button"
+            aria-label={
+              groupNotifications.muted()
+                ? t("notify.group.unmute", { name: group().name })
+                : t("notify.group.mute", { name: group().name })
+            }
+            title={
+              groupNotifications.muted()
+                ? t("notify.group.unmute", { name: group().name })
+                : t("notify.group.mute", { name: group().name })
+            }
+            aria-pressed={groupNotifications.muted() ? "true" : "false"}
+            disabled={groupNotifications.busy()}
+            onClick={() => void groupNotifications.toggle()}
+          >
+            <Icon name="bell" size="sm" />
+          </button>
+        )}
+      </Show>
+      <Show when={props.group}>
+        {(group) => (
+          <button
+            class={`chat__group-action${group().owner === props.account.id ? " chat__group-action--danger" : ""}`}
+            type="button"
+            aria-label={
+              group().owner === props.account.id
+                ? t("group.delete.aria", { name: group().name })
+                : t("group.leave.aria", { name: group().name })
+            }
+            title={
+              group().owner === props.account.id
+                ? t("group.delete.action")
+                : t("group.leave.action")
+            }
+            onClick={() =>
+              props.onGroupAction(group().owner === props.account.id ? "delete" : "leave")
+            }
+          >
+            <Icon name={group().owner === props.account.id ? "x" : "arrow-right"} size="sm" />
+            <span class="chat__group-action-long">
+              {group().owner === props.account.id
+                ? t("group.delete.action")
+                : t("group.leave.action")}
+            </span>
+          </button>
+        )}
+      </Show>
+      <Show when={status.waitingForAnswer()}>
+        <button
+          class="chat__attention"
+          type="button"
+          aria-label={status.attention().long}
+          title={status.attention().long}
+          onClick={props.onJumpToWait}
+        >
+          <Icon name="alert" size="sm" />
+          <span class="chat__attention-long">{status.attention().long}</span>
+          <span class="chat__attention-short">{status.attention().short}</span>
+        </button>
+      </Show>
+      <Show when={props.bot && props.computer?.screen === true}>
+        <button
+          class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
+          type="button"
+          onClick={props.onScreenToggle}
+          aria-label={props.screenOpen ? t("chat.screen.hide") : t("chat.screen")}
+          title={props.screenOpen ? t("chat.screen.hide") : t("chat.screen")}
+        >
+          <Icon name="monitor" size="sm" />
+          <span class="chat__screen-long">{t("chat.screen")}</span>
+        </button>
+      </Show>
+      <Show when={props.busy && !status.waitingForAnswer() && !status.failed()}>
+        <span
+          class="chat__state"
+          role="status"
+          aria-label={t("chat.working")}
+          title={t("chat.working")}
+        >
+          <Icon name="clock" size="sm" />
+          <span class="chat__state-long">{t("chat.working")}</span>
+        </span>
+      </Show>
+      <Show when={props.canStop}>
+        <button
+          class="chat__stop"
+          type="button"
+          aria-label={t("chat.stop.aria", { name: status.title() })}
+          title={t("chat.stop")}
+          disabled={props.stopping}
+          onClick={props.onStop}
+        >
+          <Show when={props.stopping} fallback={<Icon name="stop" size="sm" />}>
+            <Icon name="clock" size="sm" />
+          </Show>
+          <span class="chat__stop-label">
+            {props.stopping ? t("chat.stopping") : t("chat.stop")}
+          </span>
+        </button>
+      </Show>
+      <Show when={status.failed()}>
+        <span
+          class="chat__state chat__state--failed"
+          role="status"
+          aria-label={t("chat.failed")}
+          title={t("chat.failed")}
+        >
+          <Icon name="alert" size="sm" />
+          <span class="chat__state-long">{t("chat.failed")}</span>
+        </span>
+      </Show>
+    </header>
+  );
+}
