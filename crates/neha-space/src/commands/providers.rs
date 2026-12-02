@@ -5,7 +5,7 @@
 //! refresh reads the record's default before its HTTP call and writes after
 //! it, so each Provider write re-checks the command table under that lock.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use neha::id::Id;
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::{ModelView, State, legacy_thinking_levels};
+use crate::state::{ModelView, legacy_thinking_levels};
 
 use super::{
     CommandContext, Outcome, append, existing, existing_outcome, json_error, provider_protocol,
@@ -431,6 +431,10 @@ pub(super) async fn provider_update(
         }
         Err(_) => return Err(ApiError::internal("cannot read the Provider key")),
     };
+    // Store the key and append its event as one step under the commit lock: a
+    // queued Run must see either the old key or the recorded new one, never a
+    // replacement whose event later fails to land.
+    let _commit = context.provider_commit.lock().await;
     context
         .secrets
         .store_provider_key(arguments.provider, &arguments.api_key)
@@ -492,9 +496,8 @@ pub(super) async fn provider_remove(
         return existing_outcome(context.store, command_id, record).await;
     }
     let _provider_write = context.provider_writes.lock().await;
-    // A Bot selection changes under the approvals lock; holding it keeps a Bot
-    // from choosing one of the Models this removal is about to drop between the
-    // check below and the event.
+    // A Bot selection and an approval answer change under the approvals lock.
+    // Holding it orders this removal against them; the removal reads no Bots.
     let _decisions = context.approvals.lock().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
@@ -507,33 +510,9 @@ pub(super) async fn provider_remove(
         if !state.providers.contains_key(&provider) {
             return Err(ApiError::not_found("no such Provider"));
         }
-        let models: HashSet<Id> = state
-            .models
-            .values()
-            .filter(|model| model.provider == provider)
-            .map(|model| model.id)
-            .collect();
-        if state
-            .models
-            .values()
-            .any(|model| model.provider == provider && model.is_default)
-        {
-            return Err(ApiError::invalid_argument(
-                "the Space's default Model belongs to this Provider",
-            ));
-        }
-        let users = state
-            .bots
-            .values()
-            .filter(|bot| bot.model.is_some_and(|model| models.contains(&model)))
-            .count();
-        if users > 0 {
-            return Err(ApiError::invalid_argument(format!(
-                "{users} Bot(s) still use a Model this Provider offers; change their Model first"
-            )));
-        }
     }
     let result = json!({"provider": provider});
+    let _commit = context.provider_commit.lock().await;
     let appended = append(
         context.store,
         context.state,
@@ -649,8 +628,7 @@ async fn record_provider(
     let model_views: Vec<ModelView> = entries.iter().map(|(view, _)| view.clone()).collect();
     let models: Vec<Value> = entries.iter().map(|(_, data)| data.clone()).collect();
     // A Provider add or connect makes one of its Models the Space's default.
-    // That may strand a Bot that inherits the default and keeps a thinking
-    // level: refuse the write before anything is recorded.
+    // The default must call tools; a Bot that inherits it keeps its choice.
     let default_index = plan
         .default_model
         .as_ref()
@@ -665,16 +643,9 @@ async fn record_provider(
         .map(|data| data["id"].clone())
         .ok_or_else(|| ApiError::invalid_argument("the default Model is not declared"))?;
     // A Provider write brings a default Model with it. Bot selection changes
-    // take this lock, so holding it keeps a Bot from choosing against the old
-    // default between the check and the event.
+    // take this lock too, so a selection and this write cannot interleave.
     let _decisions = context.approvals.lock().await;
-    {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        check_default_model(&state, &default_view)?;
-    }
+    check_default_model(&default_view)?;
     let protocol = serde_json::to_value(plan.protocol).map_err(json_error)?;
     let thinking = thinking.or(Some(ThinkingLevel::Medium));
     let data = json!({
@@ -697,6 +668,7 @@ async fn record_provider(
         .store_provider_key(plan.provider, &api_key)
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
     let draft = EventDraft::new(EventKind::ProviderAdded, Author::User(account.id), data);
+    let _commit = context.provider_commit.lock().await;
     let appended = match append(
         context.store,
         context.state,
@@ -851,11 +823,9 @@ pub(super) async fn provider_refresh(
         view.is_default = default_model.as_ref() == Some(&json!(view.id));
     }
     // The refresh replaces this Provider's Models and may move the Space's
-    // default. Bot selection changes take the same lock as this write, so the
-    // check below and the event cannot interleave with one; the record's final
-    // state must leave every affected Bot runnable. A Bot whose Model retires
-    // starts inheriting the default, so the check works on the Model set the
-    // event would leave behind.
+    // default. Bot selection changes take the same lock as this write, so a
+    // selection and this event cannot interleave. A Bot whose Model retires
+    // keeps its choice.
     let _decisions = context.approvals.lock().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
@@ -893,58 +863,6 @@ pub(super) async fn provider_refresh(
                 "the new default Model cannot call tools, so a Bot cannot use it",
             ));
         }
-        // Every affected Bot's actual Model: its own when it survives (a kept
-        // name may come back with other capabilities), else the default it
-        // falls back to. Errors carry counts, never another account's Bot
-        // name.
-        let mut unusable = 0_usize;
-        let mut cannot_think = 0_usize;
-        let mut unaccepted = 0_usize;
-        for bot in state.bots.values() {
-            let affected = match bot.model {
-                Some(selected) => {
-                    old_models.values().any(|old| old.id == selected)
-                        || !post.contains_key(&selected)
-                }
-                None => was_space_default,
-            };
-            if !affected {
-                continue;
-            }
-            let Some(model) = bot
-                .model
-                .and_then(|selected| post.get(&selected))
-                .or_else(|| default_id.and_then(|id| post.get(&id)))
-            else {
-                continue;
-            };
-            if !model.tools {
-                unusable += 1;
-                continue;
-            }
-            if let Some(level) = bot.thinking {
-                if !model.thinks {
-                    cannot_think += 1;
-                } else if !model.accepted_thinking().contains(&level) {
-                    unaccepted += 1;
-                }
-            }
-        }
-        if unusable > 0 {
-            return Err(ApiError::invalid_argument(format!(
-                "refreshing the Provider would leave {unusable} Bot(s) with a Model that cannot call tools; choose a Model for them first"
-            )));
-        }
-        if cannot_think > 0 {
-            return Err(ApiError::invalid_argument(format!(
-                "refreshing the Provider would leave {cannot_think} Bot(s) with a thinking level their Model cannot think; reset their thinking levels first"
-            )));
-        }
-        if unaccepted > 0 {
-            return Err(ApiError::invalid_argument(format!(
-                "refreshing the Provider would leave {unaccepted} Bot(s) with a thinking level their Model does not accept; reset their thinking levels first"
-            )));
-        }
     }
     let data = json!({
         "provider": provider,
@@ -952,6 +870,7 @@ pub(super) async fn provider_refresh(
         "default_model": default_model,
     });
     let result = json!({"provider": provider, "models": models});
+    let _commit = context.provider_commit.lock().await;
     let appended = append(
         context.store,
         context.state,
@@ -991,10 +910,8 @@ pub(super) async fn model_default(
         return existing_outcome(context.store, command_id, record).await;
     }
     let _provider_write = context.provider_writes.lock().await;
-    // A default change and a Bot's own selection answer one question: which
-    // Model and level a Bot runs with. Bot changes already hold this lock, so
-    // taking it here keeps a Bot from choosing a level against the old default
-    // between the check below and the event.
+    // A default change and a Bot's own selection both change what a Bot runs
+    // with. Holding this lock orders them.
     let _decisions = context.approvals.lock().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
@@ -1012,7 +929,7 @@ pub(super) async fn model_default(
         if !state.providers.contains_key(&provider) {
             return Err(ApiError::invalid_argument("the Model has no Provider"));
         }
-        check_default_model(&state, selected)?;
+        check_default_model(selected)?;
         let mut provider_models: Vec<&ModelView> = state
             .models
             .values()
@@ -1037,6 +954,7 @@ pub(super) async fn model_default(
         "models": models,
         "default_model": model,
     });
+    let _commit = context.provider_commit.lock().await;
     let appended = append(
         context.store,
         context.state,
@@ -1081,8 +999,8 @@ pub(super) async fn model_thinking_set(
         return existing_outcome(context.store, command_id, record).await;
     }
     let _provider_write = context.provider_writes.lock().await;
-    // The Bot stranding check and the event answer one question with a run's
-    // selection, so they hold the same lock the selection takes.
+    // A Bot selection takes the same lock, so the edit and a selection cannot
+    // interleave.
     let _decisions = context.approvals.lock().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
@@ -1126,44 +1044,17 @@ pub(super) async fn model_thinking_set(
             }
         };
         let thinks = thinking.as_ref().is_some_and(Thinking::is_thinking);
-        let accepted: Vec<ThinkingLevel> =
-            thinking.as_ref().map(Thinking::levels).unwrap_or_default();
-        // Every Bot that runs on the edited Model must stay runnable: one
-        // pinned to it, and one inheriting it as the Space default. Counts
-        // never name another account's Bot.
+        let mut edited = selected.clone();
+        edited.thinking = thinking;
+        edited.thinks = thinks;
+        edited.thinking_levels = legacy_thinking_levels(edited.thinking.as_ref());
+        // The default belongs to one Provider; a write by another Provider
+        // names none, so a replay cannot erase it.
         let default_id = state
             .models
             .values()
             .find(|view| view.is_default)
             .map(|view| view.id);
-        let (mut cannot_think, mut unaccepted) = (0_usize, 0_usize);
-        for bot in state.bots.values() {
-            if bot.model.or(default_id) != Some(model) {
-                continue;
-            }
-            let Some(level) = bot.thinking else {
-                continue;
-            };
-            if !thinks {
-                cannot_think += 1;
-            } else if !accepted.contains(&level) {
-                unaccepted += 1;
-            }
-        }
-        if cannot_think > 0 {
-            return Err(ApiError::invalid_argument(format!(
-                "the edit would leave {cannot_think} Bot(s) with a thinking level their Model cannot think; reset their thinking levels first"
-            )));
-        }
-        if unaccepted > 0 {
-            return Err(ApiError::invalid_argument(format!(
-                "the edit would leave {unaccepted} Bot(s) with a thinking level their Model does not accept; reset their thinking levels first"
-            )));
-        }
-        let mut edited = selected.clone();
-        edited.thinking = thinking;
-        edited.thinks = thinks;
-        edited.thinking_levels = legacy_thinking_levels(edited.thinking.as_ref());
         let mut provider_models: Vec<&ModelView> = state
             .models
             .values()
@@ -1180,8 +1071,6 @@ pub(super) async fn model_thinking_set(
                 }
             })
             .collect();
-        // The default belongs to one Provider; a write by another Provider
-        // names none, so a replay cannot erase it.
         let default_model =
             default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
         (provider, models, default_model)
@@ -1196,6 +1085,7 @@ pub(super) async fn model_thinking_set(
         "models": models,
         "default_model": default_model,
     });
+    let _commit = context.provider_commit.lock().await;
     let appended = append(
         context.store,
         context.state,
@@ -1341,40 +1231,13 @@ async fn discover_models(base_url: &str, api_key: &str) -> Result<Vec<String>, A
 
 /// Checks that a Model can be the Space's default.
 ///
-/// Every Bot that inherits the default and keeps its own thinking level must
-/// be able to run with the Model, and the Model must call tools. A Provider
-/// write may move the default, so it checks this before recording anything,
-/// exactly as an Admin's `model default` does.
-fn check_default_model(state: &State, model: &ModelView) -> Result<(), ApiError> {
+/// A Provider write may move the default, so it checks this before recording
+/// anything, exactly as an Admin's `model default` does.
+fn check_default_model(model: &ModelView) -> Result<(), ApiError> {
     if !model.tools {
         return Err(ApiError::invalid_argument(
             "the Model cannot call tools, so a Bot cannot use it",
         ));
-    }
-    let mut cannot_think = 0_usize;
-    let mut unaccepted = 0_usize;
-    for bot in state.bots.values() {
-        let Some(level) = bot.thinking else {
-            continue;
-        };
-        if bot.model.is_some() {
-            continue;
-        }
-        if !model.thinks {
-            cannot_think += 1;
-        } else if !model.accepted_thinking().contains(&level) {
-            unaccepted += 1;
-        }
-    }
-    if cannot_think > 0 {
-        return Err(ApiError::invalid_argument(format!(
-            "the new default Model cannot think, but {cannot_think} Bot(s) using the Space's default keep a thinking level; reset their thinking levels first"
-        )));
-    }
-    if unaccepted > 0 {
-        return Err(ApiError::invalid_argument(format!(
-            "the new default Model does not accept the thinking level of {unaccepted} Bot(s) using the Space's default; reset their thinking levels first"
-        )));
     }
 
     Ok(())

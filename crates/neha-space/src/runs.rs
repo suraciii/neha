@@ -411,6 +411,7 @@ async fn work(
                         &server.links,
                         &server.screens,
                         &server.approvals,
+                        &server.provider_commit,
                         &run,
                         &server.runs,
                         &server.expiry,
@@ -452,6 +453,12 @@ async fn work(
                     }
                 }
                 Work::Queued(run) => {
+                    #[cfg(feature = "test-support")]
+                    pause_before_start(bot).await;
+                    // A Provider commit takes this lock too. The snapshot and
+                    // the recorded start therefore see one state, while a slow
+                    // Provider read holds only provider_writes.
+                    let commit = server.provider_commit.lock().await;
                     let pending = match commands::resume_pending(
                         &server.state,
                         &server.secrets,
@@ -461,6 +468,7 @@ async fn work(
                     {
                         Ok(pending) => pending,
                         Err(error) => {
+                            drop(commit);
                             drop(admit);
                             let reason = error.to_string();
                             if let Err(failure) = commands::fail_queued_run(
@@ -487,8 +495,6 @@ async fn work(
                             continue;
                         }
                     };
-                    #[cfg(feature = "test-support")]
-                    pause_before_start(bot).await;
                     // A revoke may land between selecting this run and
                     // recording its start. Take the same gate the revoke
                     // holds and re-check the channel under it: revocation wins
@@ -499,6 +505,7 @@ async fn work(
                         bot_computer_online(&state, &server.links, pending.bot.id)
                     });
                     if !still_online {
+                        drop(commit);
                         drop(revoking);
                         drop(admit);
                         continue;
@@ -515,17 +522,20 @@ async fn work(
                         // The run was stopped before it could start; the pump
                         // keeps working the queue behind it.
                         Ok(false) => {
+                            drop(commit);
                             drop(revoking);
                             drop(admit);
                             continue;
                         }
                         Ok(true) => {}
                         Err(_) => {
+                            drop(commit);
                             drop(revoking);
                             drop(admit);
                             return;
                         }
                     }
+                    drop(commit);
                     drop(revoking);
                     drop(admit);
                     let started_at = std::time::Instant::now();

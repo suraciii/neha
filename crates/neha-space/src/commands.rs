@@ -305,6 +305,9 @@ pub struct CommandContext<'a> {
     /// its HTTP call and writes after it, so nothing else may write a Provider
     /// in between.
     pub provider_writes: &'a tokio::sync::Mutex<()>,
+    /// Serializes a Provider write's append with a queued Run's snapshot and
+    /// recorded start; a write holds it only for its append.
+    pub provider_commit: &'a tokio::sync::Mutex<()>,
     /// Serializes changes to the Space's libraries: skills, MCP servers, and
     /// packages. One mutex covers every one of them, so a decision that reads
     /// what the Space offers and appends the change cannot interleave with
@@ -2541,22 +2544,12 @@ fn selected_default_thinking(
     Some(closest_thinking(model, wanted).unwrap_or(wanted))
 }
 
-fn preflight(
+fn message_bot(
     state: &Mutex<State>,
     chat: Id,
     owner: Id,
-    secrets: &Secrets,
     file: Option<Id>,
-) -> Result<
-    (
-        BotView,
-        ModelView,
-        ProviderView,
-        String,
-        Option<ThinkingLevel>,
-    ),
-    ApiError,
-> {
+) -> Result<BotView, ApiError> {
     let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
     state
         .reads_chat(chat, owner)
@@ -2569,12 +2562,11 @@ fn preflight(
             "the Message's File must belong to the Chat",
         ));
     }
-    let bot = state
+    state
         .bots
         .get(&chat_view.bot)
         .cloned()
-        .ok_or_else(|| ApiError::internal("the Chat has no Bot"))?;
-    preflight_bot(&state, secrets, bot)
+        .ok_or_else(|| ApiError::internal("the Chat has no Bot"))
 }
 
 fn preflight_bot(
@@ -2591,25 +2583,38 @@ fn preflight_bot(
     ),
     ApiError,
 > {
+    let chose_a_model = bot.model.is_some();
     let model = match bot.model {
-        Some(selected) => state
-            .models
-            .get(&selected)
-            .cloned()
-            .ok_or_else(|| ApiError::invalid_argument("the Bot's Model does not exist"))?,
-        None => state
-            .default_model()
-            .cloned()
-            .ok_or_else(|| ApiError::invalid_argument("the Space has no default Model"))?,
+        Some(selected) => state.models.get(&selected).cloned().ok_or_else(|| {
+            let message = match bot.model_name.as_deref() {
+                Some(name) => format!(
+                    "the Bot's Model \"{name}\" is no longer available; choose another Model"
+                ),
+                None => "the Bot's Model is no longer available; choose another Model".to_owned(),
+            };
+            ApiError::invalid_argument(message)
+        })?,
+        None => state.default_model().cloned().ok_or_else(|| {
+            ApiError::invalid_argument(
+                "the Space has no default Model; ask an Admin to connect a Provider",
+            )
+        })?,
     };
     let provider = state
         .providers
         .get(&model.provider)
         .cloned()
-        .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
-    let api_key = secrets
-        .provider_key(provider.id)
-        .map_err(|_| ApiError::invalid_argument("the Provider key is missing"))?;
+        .ok_or_else(|| {
+            let message = if chose_a_model {
+                "the Bot's Model has no Provider; choose another Model"
+            } else {
+                "the Space's default Model has no Provider; ask an Admin to connect a Provider"
+            };
+            ApiError::invalid_argument(message)
+        })?;
+    let api_key = secrets.provider_key(provider.id).map_err(|_| {
+        ApiError::invalid_argument("the Provider key is missing; connect the Provider again")
+    })?;
     if !model.tools {
         return Err(ApiError::invalid_argument(
             "the Bot's Model cannot call tools",
@@ -2950,6 +2955,7 @@ mod tests {
         groups: GroupLocks,
         computer_assignments: tokio::sync::Mutex<()>,
         provider_writes: tokio::sync::Mutex<()>,
+        provider_commit: tokio::sync::Mutex<()>,
         library: tokio::sync::Mutex<()>,
         roles: tokio::sync::Mutex<()>,
         runs: RunQueue,
@@ -2995,6 +3001,7 @@ mod tests {
                 groups: GroupLocks::default(),
                 computer_assignments: tokio::sync::Mutex::new(()),
                 provider_writes: tokio::sync::Mutex::new(()),
+                provider_commit: tokio::sync::Mutex::new(()),
                 library: tokio::sync::Mutex::new(()),
                 roles: tokio::sync::Mutex::new(()),
                 runs: RunQueue::new(),
@@ -3033,6 +3040,7 @@ mod tests {
                 groups: &self.groups,
                 computer_assignments: &self.computer_assignments,
                 provider_writes: &self.provider_writes,
+                provider_commit: &self.provider_commit,
                 workers: false,
                 worker: None,
                 library: &self.library,
@@ -3506,6 +3514,7 @@ mod tests {
             grants: Vec::new(),
             thinking: None,
             model: None,
+            model_name: None,
             skills: Vec::new(),
             mcps: Vec::new(),
             picture: None,

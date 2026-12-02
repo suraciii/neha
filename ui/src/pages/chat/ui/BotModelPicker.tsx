@@ -15,6 +15,8 @@ interface BotModelPickerProps {
   providers: Provider[];
   // The Bot's own Model and thinking level. Empty follows the Space's default.
   model: string;
+  // The name of the Model the Bot holds when the Space no longer lists it.
+  modelName?: string;
   thinking: string;
   // The levels the effective Model accepts, cheapest first.
   levels: ThinkingLevel[];
@@ -123,9 +125,18 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     return grouped;
   };
 
+  const followsDefault = () => props.models.some((model) => model.is_default);
+  const gone = () => props.model !== "" && !props.models.some((known) => known.id === props.model);
+
   // The value says what the Bot uses. A Bot that follows a Space default says
   // so rather than naming a Model the User never chose.
   function value(): string {
+    if (gone()) {
+      return props.modelName
+        ? `${props.modelName} · ${t("bot.model.unavailable")}`
+        : t("bot.model.unavailable");
+    }
+    if (props.model === "" && !followsDefault()) return t("bot.model.none");
     const model =
       props.model === ""
         ? t("bot.model.default")
@@ -205,7 +216,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                   name="bot_model"
                   value=""
                   checked={props.model === ""}
-                  disabled={props.busy}
+                  disabled={props.busy || !followsDefault()}
                   onChange={() => chooseModel("")}
                   onClick={() => chooseModel("")}
                 />
@@ -214,6 +225,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                   <Icon name="check" size="sm" />
                 </Show>
               </label>
+              <Show when={!followsDefault()}>
+                <p class="bot-model__note">{t("bot.model.noDefault")}</p>
+              </Show>
               <div class="bot-model__separator" />
               <For each={groups()}>
                 {(group) => (
@@ -293,7 +307,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                 )}
               </For>
               <Show when={props.levels.length === 0}>
-                <p class="bot-model__note">{t("bot.model.thinking.none")}</p>
+                <p class="bot-model__note">
+                  {gone() ? t("bot.model.unavailable.hint") : t("bot.model.thinking.none")}
+                </p>
               </Show>
             </div>
           </div>

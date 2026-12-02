@@ -128,7 +128,7 @@ The avatar at the top left of the roster opens the account menu, and the plus at
 
 The search field sits directly below the header. The list scrolls between the field and the roster's foot and shows the Bots the User owns or can use in record order.
 
-A Space with no Provider creates no Bot, so the roster offers no `+ New Bot` action.
+A Space with no Provider, or with no default Model, offers no `+ New Bot` action.
 
 | Row | What it opens |
 | --- | --- |
@@ -215,7 +215,7 @@ The shell remains during first run. On a viewport 900 CSS pixels or narrower, th
    A catalog connection takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. A custom connection takes an address, a protocol, an API key, and one Model name, with context and output limits under Advanced. Switching ways clears the API key, and an API key is never displayed again.
 2. The User creates a Bot with a name. A new Bot has one owned Chat and starts on its owner's Space Computer.
 
-A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before a Provider exists.
+A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before the Space has a default Model.
 
 After the Bot is created, the client opens its Chat.
 
@@ -434,6 +434,10 @@ The owner chooses the Bot's Model and thinking level in Info, and clears each ba
 
 Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
 
+A Model the Space no longer offers stays on the row with its name and an unavailable mark, and the panel offers another choice. A Bot without its own Model says when the Space has none.
+
+A reader who does not own the Bot reads the Model's name without the unavailable mark: the Space does not show them its Model list, so they cannot know whether it is gone.
+
 A Local Bot's Computer tab shows the folders it can write and whether it has full access. The owner grants a folder, revokes one, and turns full access on or off there. The panel offers only the access the Bot's Computer supports.
 
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
@@ -498,9 +502,13 @@ The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, 
 
 On a viewport 900 CSS pixels or narrower, the full-screen sheet opens a section in place of the list. The header names the selected section. Back returns focus to its row in the list.
 
-The Model section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, and the action that asks it for them again. [Model](../model/product.md#providers) covers connecting one.
+The Model section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, the action that asks it for them again, and Remove.
+
+Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request. [Model](../model/product.md#providers) covers connecting one.
 
 A Space with no Provider shows that empty state with the action that connects one.
+
+A Space with no default Model says so and asks an Admin to choose one.
 
 The Catalog section shows the catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the catalog there. [Model](../model/product.md#catalog) covers the catalog.
 

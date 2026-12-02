@@ -946,6 +946,7 @@ pub async fn resume_run(
     links: &ComputerLinks,
     screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
+    provider_commit: &tokio::sync::Mutex<()>,
     run: &crate::state::RunView,
     runs: &RunQueue,
     expiry: &Expiry,
@@ -957,7 +958,11 @@ pub async fn resume_run(
     if resumable {
         // The run's Model is resolved once, before its tools are chosen: the
         // offer and the adapter must name the same Model.
-        let pending = match resume_pending(state, secrets, run).await {
+        let pending = {
+            let _commit = provider_commit.lock().await;
+            resume_pending(state, secrets, run).await
+        };
+        let pending = match pending {
             Ok(pending) => pending,
             Err(error) => {
                 let events = fail_run(
@@ -1041,7 +1046,10 @@ pub async fn resume_run(
     }
     // A run whose final answer the record already holds finishes without a
     // Model, so a missing Model is only an error for a run that continues.
-    let pending = resume_pending(state, secrets, run).await;
+    let pending = {
+        let _commit = provider_commit.lock().await;
+        resume_pending(state, secrets, run).await
+    };
     let screens_for_run = pending
         .as_ref()
         .is_ok_and(|pending| screens_offered(state, &pending.model, pending.computer, links));
