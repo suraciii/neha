@@ -1,8 +1,8 @@
 //! Run admission, command handling, recovery, Memory tools, prompts, and history.
 //!
-//! This module owns the queue lifecycle, terminal event writes, recovery
-//! planning, Memory tool execution, prompt assembly, history projection, and
-//! the Model execution loop for new and resumed Runs.
+//! This module owns recovery planning, Memory tool execution, prompt assembly,
+//! history projection, and the Model execution loop for new and resumed Runs.
+//! Queue-side lifecycle writes live in [`crate::runs`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -24,7 +24,7 @@ use neha::record::{
     RunPlanned,
 };
 use neha::seq::Seq;
-use neha::surface::{ProviderProtocol, Thinking, ThinkingLevel};
+use neha::surface::{ProviderProtocol, Thinking};
 use neha::vault::{
     MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultKind, check_hint, check_kind_usable, check_label,
     check_name, secret_variable,
@@ -54,12 +54,14 @@ pub(super) use crate::memory::{MemoryWrite, plan_memory};
 use crate::memory::{memory_applies, plan_remember};
 use crate::model::{ModelClient, SpaceModel};
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
-use crate::runs::RunQueue;
+use crate::runs::{
+    ContinuePlan, PendingRun, RecoveryPlan, RunQueue, fail_resume, fail_run, known_usage,
+    resume_pending, run_is_active,
+};
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::state::{
-    BotView, ComputerView, MemoryView, ModelView, ProviderView, RuleView, RunStatus, State,
-    VaultRequestView,
+    ComputerView, MemoryView, ModelView, RuleView, RunStatus, State, VaultRequestView,
 };
 use crate::store::{AppendRequest, ContinuationWrite, Store, VaultValueWrite};
 use crate::vault::open_stored_vault_value;
@@ -80,9 +82,9 @@ use super::pause_wait_before_record;
 use super::{
     CommandContext, MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL, Outcome, VAULT_WITHHELD_FAILURE,
     VAULT_WITHHELD_SUCCESS, append, apply, existing, existing_outcome, is_memory_call,
-    is_plan_call, is_question_call, is_vault_call, json_error, preflight_bot, provider_protocol,
-    read, replayed_memory_answer, replayed_plan_answer, replayed_question_answer,
-    replayed_vault_answer, store_error,
+    is_plan_call, is_question_call, is_vault_call, json_error, provider_protocol, read,
+    replayed_memory_answer, replayed_plan_answer, replayed_question_answer, replayed_vault_answer,
+    store_error,
 };
 pub(super) use crate::approvals::{
     ScriptCall, action_path, ambiguous_rule_at, cautions, decisive_rule, grant_folder,
@@ -381,283 +383,6 @@ pub(super) fn run_show(
         }
         Ok(value)
     })
-}
-
-/// A run the queue is about to work.
-pub struct PendingRun {
-    /// The run.
-    pub run: Id,
-    /// The Conversation.
-    pub chat: crate::state::ConversationView,
-    /// The Bot.
-    pub bot: BotView,
-    /// The Computer the run works on; a start snapshots the Bot's Computer,
-    /// and a resume keeps the one the run started on.
-    pub computer: Id,
-    /// The User the Bot acts for.
-    pub acting: Id,
-    /// The Message that started the run.
-    pub message: Id,
-    /// The command to confirm when the run finishes.
-    pub command: Id,
-    /// Whether this Run settles the command that queued it.
-    pub settles_command: bool,
-    /// Whether an empty final reply is a silent success.
-    pub allow_silent: bool,
-    /// The directory this run works in, when it named one.
-    pub cwd: Option<String>,
-    /// The access the run's actions carry, fixed when it starts.
-    pub access: crate::state::AccessView,
-    /// A folder allowed for the next action after a one-time grant.
-    pub once_grant: Option<String>,
-    /// The Model to call.
-    pub model: ModelView,
-    /// The Provider that offers the Model.
-    pub provider: ProviderView,
-    /// The Provider's API key.
-    pub api_key: String,
-    /// The thinking level this run uses, when its Model can think.
-    pub thinking: Option<ThinkingLevel>,
-    /// How a run this Space start recovered from the record continues.
-    pub recovery: Option<RecoveryPlan>,
-}
-
-/// How one interrupted run continues from the record.
-pub enum RecoveryPlan {
-    /// The record already holds the run's final answer; finish it without a
-    /// Model call.
-    Final {
-        /// The text the Bot answered.
-        text: String,
-        /// Whether the answer was a final answer.
-        succeeded: bool,
-        /// The usage the completed steps reported, including the final reply.
-        usage: neha::usage::Usage,
-        /// The step to record before finishing, when the final reply was
-        /// recorded but its step was not.
-        record_step: Option<u32>,
-        /// The usage the final reply reported.
-        reply_usage: neha::usage::Usage,
-    },
-    /// The run continues from the first step it did not finish.
-    Continue(Box<ContinuePlan>),
-}
-
-/// The record a continuation replays.
-pub struct ContinuePlan {
-    /// The step the run continues with.
-    pub next_step: u32,
-    /// The Messages the completed steps replay.
-    pub history: Vec<neha_loop::Message>,
-    /// The reply of the step in flight, when the record kept one.
-    pub resume: Option<Resume>,
-    /// The usage of the completed steps.
-    pub base_usage: neha::usage::Usage,
-    /// An action that started and never returned, when its effect can be
-    /// verified before the run continues.
-    pub unknown: Option<crate::state::ActionView>,
-}
-
-/// Records that the Bot starts a queued run and streams the event.
-pub async fn start_run(
-    store: &Store,
-    state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    pending: &PendingRun,
-    runs: &RunQueue,
-) -> Result<bool, ApiError> {
-    // The start is recorded under the Bot's gate, so it cannot land after the
-    // stop that ended the run it selected.
-    let _gate = runs.gate(pending.bot.id).await;
-    let queued = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .runs
-            .get(&pending.run)
-            .is_some_and(|run| run.status == RunStatus::Queued)
-    };
-    if !queued {
-        return Ok(false);
-    }
-    let drafts = vec![
-        EventDraft::new(
-            EventKind::RunStarted,
-            Author::Bot(pending.bot.id),
-            json!({
-                "run": pending.run,
-                "chat": pending.chat.id(),
-                "bot": pending.bot.id,
-                "message": pending.message,
-                "command": pending.command,
-            }),
-        )
-        .acting(pending.acting),
-        // The access is recorded with the start, so every action this run
-        // takes carries the same permission whatever the owner changes after.
-        EventDraft::new(
-            EventKind::RunAccess,
-            Author::Bot(pending.bot.id),
-            json!({
-                "run": pending.run,
-                "full_access": pending.access.full_access,
-                "grants": pending.access.grants,
-                "cwd_writable": pending.access.cwd_writable,
-            }),
-        )
-        .acting(pending.acting),
-    ];
-    let appended = append(
-        store,
-        state,
-        Id::new(),
-        format!("run.start:{}", pending.run),
-        drafts,
-        None,
-        None,
-    )
-    .await?;
-    for event in appended.events {
-        let _ = events.send(event);
-    }
-
-    Ok(true)
-}
-
-/// Rebuilds the work of a run that was still waiting when the Space stopped.
-///
-/// The Chat, the Provider, or its key may be gone; the caller records the run
-/// as failed then, so a restored queue never keeps a run that cannot start.
-pub async fn resume_pending(
-    state: &Mutex<State>,
-    secrets: &Secrets,
-    run: &crate::state::RunView,
-) -> Result<PendingRun, ApiError> {
-    let (bot, model, provider, api_key, thinking, chat) = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        if let Some(chat) = state.chats.get(&run.chat) {
-            let bot = state
-                .bots
-                .get(&chat.bot)
-                .cloned()
-                .ok_or_else(|| ApiError::internal("the Chat has no Bot"))?;
-            let (bot, model, provider, api_key, thinking) = preflight_bot(&state, secrets, bot)?;
-            (
-                bot,
-                model,
-                provider,
-                api_key,
-                thinking,
-                crate::state::ConversationView::Chat(chat.clone()),
-            )
-        } else {
-            if !state.can_act_in_conversation(run.chat, run.bot, run.acting) {
-                return Err(ApiError::not_found("no such Conversation"));
-            }
-            let bot = state
-                .bots
-                .get(&run.bot)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-            let (bot, model, provider, api_key, thinking) = preflight_bot(&state, secrets, bot)?;
-            let group = state
-                .groups
-                .get(&run.chat)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Group"))?;
-            (
-                bot,
-                model,
-                provider,
-                api_key,
-                thinking,
-                crate::state::ConversationView::Group(group),
-            )
-        }
-    };
-
-    let computer = run.computer.unwrap_or(bot.computer);
-    let access = resumed_access(run, &bot)?;
-
-    Ok(PendingRun {
-        run: run.id,
-        chat,
-        bot,
-        computer,
-        acting: run.acting,
-        message: run.message,
-        command: run.command,
-        settles_command: run.settles_command,
-        allow_silent: run.allow_silent,
-        cwd: run.cwd.clone(),
-        access,
-        once_grant: run.once_grant.clone(),
-        model,
-        provider,
-        api_key,
-        thinking,
-        recovery: None,
-    })
-}
-
-/// Records a queued run that cannot start as failed, confirming its command.
-///
-/// The Bot answers in the Chat and the run ends, so a restart never leaves the
-/// waiting run and its command hanging.
-pub async fn fail_queued_run(
-    store: &Store,
-    state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    run: &crate::state::RunView,
-    reason: &str,
-    runs: &RunQueue,
-) -> Result<(), ApiError> {
-    // A stop already recorded the end: the failure writes nothing.
-    let _gate = runs.gate(run.bot).await;
-    if !run_is_active(state, run.id)? {
-        return Ok(());
-    }
-    let reply = Id::new();
-    let text = format!("I could not start my run: {reason}");
-    let usage = neha::usage::Usage::default();
-    let drafts = vec![
-        MessageDraft::bot_reply(run.bot, run.acting, run.chat, reply, text.clone(), run.id)
-            .into_draft(),
-        EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(run.bot),
-            json!({
-                "run": run.id,
-                "status": RunStatus::Failed,
-                "reply": reply,
-                "usage": usage,
-                "error": reason,
-            }),
-        )
-        .acting(run.acting),
-    ];
-    let result = json!({
-        "run": run.id,
-        "message": run.message,
-        "status": RunStatus::Failed,
-        "reply": reply,
-        "text": text,
-        "usage": usage,
-    });
-    let appended = append(
-        store,
-        state,
-        Id::new(),
-        format!("run.fail:{}", run.id),
-        drafts,
-        None,
-        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
-    )
-    .await?;
-    for event in appended.events {
-        let _ = events.send(event);
-    }
-
-    Ok(())
 }
 
 /// What a finished entry point left for the pump.
@@ -1400,113 +1125,6 @@ fn action_result_text(action: &crate::state::ActionView) -> String {
     }
 }
 
-/// Records a waiting run as failed because the user denied its action.
-pub async fn fail_denied_run(
-    store: &Store,
-    state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    run: &crate::state::RunView,
-    runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
-    fail_run(
-        store,
-        state,
-        events,
-        run,
-        "You denied the action, so I stopped.",
-        "You denied the action, so I stopped.",
-        runs,
-    )
-    .await
-}
-
-/// Records a waiting run as failed because it could not be resumed.
-async fn fail_resume(
-    store: &Store,
-    state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    run: &crate::state::RunView,
-    runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
-    fail_run(
-        store,
-        state,
-        events,
-        run,
-        "I could not continue after the approval.",
-        "the approval could not be resumed",
-        runs,
-    )
-    .await
-}
-
-/// Writes a Bot Message and a failed [`EventKind::RunFinished`] for one run.
-async fn fail_run(
-    store: &Store,
-    state: &Mutex<State>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    run: &crate::state::RunView,
-    text: &str,
-    error: &str,
-    runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
-    let _gate = runs.gate(run.bot).await;
-    // A stop recorded the end while this failure was on its way: the run has
-    // nothing left to write and the record already says how it ended.
-    if !run_is_active(state, run.id)? {
-        return Ok(Vec::new());
-    }
-    let reply = Id::new();
-    let usage = known_usage(state, run.id);
-    let result = json!({
-        "run": run.id,
-        "message": run.message,
-        "status": RunStatus::Failed,
-        "reply": reply,
-        "text": text,
-        "usage": usage,
-        "error": error,
-    });
-    let drafts = vec![
-        MessageDraft::bot_reply(
-            run.bot,
-            run.acting,
-            run.chat,
-            reply,
-            text.to_owned(),
-            run.id,
-        )
-        .into_draft(),
-        EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(run.bot),
-            json!({
-                "run": run.id,
-                "status": RunStatus::Failed,
-                "reply": reply,
-                "usage": usage,
-                "error": error,
-            }),
-        )
-        .acting(run.acting),
-    ];
-    let appended = append(
-        store,
-        state,
-        Id::new(),
-        format!("run.fail:{}", run.id),
-        drafts,
-        None,
-        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
-    )
-    .await?;
-    for event in &appended.events {
-        let _ = events.send(event.clone());
-    }
-
-    Ok(appended.events)
-}
-
 /// Writes the wait one standing-aside run records.
 ///
 /// The event is the record's bookmark for the resume: it names the run and
@@ -1613,54 +1231,6 @@ pub(super) async fn finish_completion(
     .await?;
 
     Ok(Finished::Completed(completion.events))
-}
-
-/// Whether a run still holds its Bot, so its events may still be written.
-///
-/// A run whose end is recorded is finished or stopped: a late reply, failure,
-/// or end must not be written after that event.
-fn run_is_active(state: &Mutex<State>, run: Id) -> Result<bool, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-
-    Ok(state.runs.get(&run).is_some_and(|run| {
-        matches!(
-            run.status,
-            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-        )
-    }))
-}
-
-pub(crate) fn known_usage(state: &Mutex<State>, run: Id) -> neha::usage::Usage {
-    let Ok(state) = state.lock() else {
-        return neha::usage::Usage::default();
-    };
-    let Some(run) = state.runs.get(&run) else {
-        return neha::usage::Usage::default();
-    };
-
-    let completed: std::collections::HashSet<u32> = run
-        .steps
-        .iter()
-        .filter(|step| step.usage.is_some())
-        .map(|step| step.index)
-        .collect();
-    let mut total = run
-        .steps
-        .iter()
-        .filter_map(|step| step.usage)
-        .fold(neha::usage::Usage::default(), |total, usage| total + usage);
-    // A reply whose step never completed (the run waited, or failed before
-    // recording the step) still spent the Model's usage.
-    for reply in state.run_replies(run.id) {
-        if completed.contains(&reply.step) {
-            continue;
-        }
-        if let Some(usage) = reply.usage {
-            total += usage;
-        }
-    }
-
-    total
 }
 
 fn completion_drafts(
@@ -1802,53 +1372,6 @@ pub(super) fn bot_environment(
     }
 
     Ok(environment)
-}
-
-/// The access one started run's actions carry, fixed when the run started.
-///
-/// A record written before the access event existed has none pinned. It
-/// continues with the conservative granted access: no full access, no grants,
-/// and no writable directory, so an old record cannot widen what its run
-/// reaches.
-pub(super) fn pinned_access(run: &crate::state::RunView) -> crate::state::AccessView {
-    run.access
-        .clone()
-        .unwrap_or_else(|| crate::state::AccessView {
-            full_access: false,
-            grants: Vec::new(),
-            cwd_writable: false,
-        })
-}
-
-/// Returns the access a restored run continues with, or why it cannot.
-///
-/// A run that has not started takes the Bot's current access, because its
-/// start records that snapshot. A started run keeps the access it pinned. A
-/// record written before the directory marker existed cannot tell whether its
-/// directory was a write root the User named for that run, and the daemon has
-/// no way to treat a working directory as read-only: such a run fails with a
-/// message that asks the User to send it again instead of restoring a write
-/// root the old record never authorized.
-pub(super) fn resumed_access(
-    run: &crate::state::RunView,
-    bot: &BotView,
-) -> Result<crate::state::AccessView, ApiError> {
-    let access = if run.started.is_none() {
-        crate::state::AccessView {
-            full_access: bot.full_access,
-            grants: bot.grants.clone(),
-            cwd_writable: run.cwd_writable,
-        }
-    } else {
-        pinned_access(run)
-    };
-    if run.cwd.is_some() && !access.cwd_writable {
-        return Err(ApiError::conflict(
-            "this run was recorded before Neha marked its directory writable; send the message again",
-        ));
-    }
-
-    Ok(access)
 }
 
 /// The write access one run's actions carry to its Computer.

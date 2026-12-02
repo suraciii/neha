@@ -483,7 +483,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                 for event in events {
                     let _ = server.events.send(event);
                 }
-                server.runs.enqueue(&server, request.bot);
+                server.runs.enqueue_deps(&server.run_deps(), request.bot);
             }
         }
     }
@@ -523,7 +523,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                             for event in events {
                                 let _ = server.events.send(event);
                             }
-                            server.runs.enqueue(&server, bot);
+                            server.runs.enqueue_deps(&server.run_deps(), bot);
                         }
                         Ok(None) => {}
                         Err(error) => {

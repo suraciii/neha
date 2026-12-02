@@ -81,6 +81,13 @@ mod skill;
 mod vault;
 #[cfg(test)]
 use crate::plugins::PackageView;
+pub(crate) use crate::runs::known_usage;
+pub use crate::runs::{
+    ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
+    start_run,
+};
+#[cfg(test)]
+use crate::runs::{pinned_access, resumed_access};
 use accounts::{
     authenticator_confirm, authenticator_remove, authenticator_reset, authenticator_start,
     invitation_create, invitation_list, invitation_revoke, password_change, session_list,
@@ -160,13 +167,13 @@ use runs::finish_completion;
 #[cfg(test)]
 use runs::may_stop_run;
 use runs::offered_tools;
+pub(crate) use runs::prepare_recovery;
+#[cfg(test)]
+use runs::prepare_resume;
 pub(crate) use runs::stop_end_events;
 #[cfg(test)]
 use runs::{Compactor, PromptParts};
-pub use runs::{
-    ContinuePlan, Finished, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, finish_run,
-    resume_pending, resume_run, start_run,
-};
+pub use runs::{Finished, finish_run, resume_run};
 #[cfg(test)]
 use runs::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, MAX_TOOL_NAME_BYTES, declaration_carries,
@@ -188,8 +195,8 @@ use runs::{Scrubbed, redacted_result};
 use runs::{UnreadableSecret, VaultValueRef, secret_environment};
 #[cfg(test)]
 use runs::{
-    VaultRead, a_write_can_be_verified, allows_silent, append_replay, pinned_access,
-    read_selected_vault_value, read_selected_vault_value_bounded, recorded_pictures,
+    VaultRead, a_write_can_be_verified, allows_silent, append_replay, read_selected_vault_value,
+    read_selected_vault_value_bounded, recorded_pictures,
 };
 #[cfg(test)]
 use runs::{carries_credential, content_carries_vault, scrubbed_app_card, serialized_redacted};
@@ -197,13 +204,10 @@ use runs::{carries_credential, content_carries_vault, scrubbed_app_card, seriali
 use runs::{distinct_forms, percent_encoded, redaction_spans};
 #[cfg(test)]
 use runs::{history_messages, memory_prompt, system_prompt};
-pub(crate) use runs::{known_usage, prepare_recovery};
 #[cfg(test)]
 use runs::{lasting_rule_path_at, path_covers, persistable_grant};
 #[cfg(any(test, feature = "test-support"))]
 use runs::{load_resume_continuation, verify_recovered_action};
-#[cfg(test)]
-use runs::{prepare_resume, resumed_access};
 #[cfg(test)]
 use runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 use runs::{run_show, run_stop};
@@ -2342,7 +2346,7 @@ pub(crate) fn message_bot(
         .ok_or_else(|| ApiError::internal("the Chat has no Bot"))
 }
 
-fn preflight_bot(
+pub(crate) fn preflight_bot(
     state: &State,
     secrets: &Secrets,
     bot: BotView,

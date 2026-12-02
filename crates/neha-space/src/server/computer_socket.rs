@@ -373,7 +373,7 @@ async fn handle_computer_socket(
     // must stop: the Space already failed the old link's requests, and two
     // readers acting as one Computer would race each other.
     let mut closing = link.closed_signal();
-    server.runs.wake_all(&server);
+    server.runs.wake_all_deps(&server.run_deps());
     // The writer owns the sending half, so this reader never blocks on a
     // Computer that stopped reading. Every frame has a deadline; one that
     // misses it closes the link, which fails its request and wakes this loop.
@@ -540,7 +540,7 @@ async fn handle_computer_socket(
     }
 
     server.links.disconnect(&link);
-    server.runs.wake_all(&server);
+    server.runs.wake_all_deps(&server.run_deps());
     // The writer stops on the link's close signal; give it its deadline, then
     // abort it if the socket refuses to finish. A revoke may already have
     // aborted it, but this handler alone joins it and publishes completion.

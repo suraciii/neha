@@ -130,12 +130,12 @@ const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// A Space ready to answer clients.
 pub struct SpaceServer {
     pub(crate) home: Home,
-    /// The exclusive lock on this home. It is held for the server's lifetime;
-    /// dropping the server closes the handle and the OS releases the lock.
-    _home_lock: HomeLock,
-    pub(crate) store: Store,
+    /// The exclusive lock on this home. Run pumps share it so a dropped server
+    /// cannot release the home while a pump still writes to the record.
+    _home_lock: Arc<HomeLock>,
+    pub(crate) store: Arc<Store>,
     pub(crate) identity: Identity,
-    pub(crate) blobs: Blobs,
+    pub(crate) blobs: Arc<Blobs>,
     storage: Storage,
     invite: Mutex<Option<Invite>>,
     login: Mutex<LoginLimiter>,
@@ -145,11 +145,11 @@ pub struct SpaceServer {
     /// The passkey ceremonies, when the Space answers on a public HTTPS
     /// origin a browser will perform one on.
     passkeys: Option<crate::passkey::Passkeys>,
-    pub(crate) state: Mutex<SpaceState>,
-    pub(crate) secrets: Secrets,
+    pub(crate) state: Arc<Mutex<SpaceState>>,
+    pub(crate) secrets: Arc<Secrets>,
     /// The models.dev catalog and its cache.
     pub(crate) catalog: std::sync::Arc<CatalogStore>,
-    pub(crate) model: ModelClient,
+    pub(crate) model: Arc<ModelClient>,
     pub(crate) events: broadcast::Sender<neha::record::Event>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
     /// closes instead of acting on a dead session.
@@ -159,9 +159,9 @@ pub struct SpaceServer {
     stopping: broadcast::Sender<()>,
     pub(crate) tool_timeout: Duration,
     /// The live channel of each connected real Computer.
-    pub(crate) links: ComputerLinks,
+    pub(crate) links: Arc<ComputerLinks>,
     /// The screens clients are watching, by session.
-    pub(crate) screens: crate::screens::Screens,
+    pub(crate) screens: Arc<crate::screens::Screens>,
     /// Live desktop leases and session time zones.
     pub(crate) presence: crate::presence::Presence,
     /// Pairing attempts that are running or recently failed, per account.
@@ -169,7 +169,7 @@ pub struct SpaceServer {
     /// Serializes approval answers, rule changes, and memory writes: each
     /// reads the projection and then appends, so two writes that read one
     /// state must not both land.
-    pub(crate) approvals: tokio::sync::Mutex<()>,
+    pub(crate) approvals: Arc<tokio::sync::Mutex<()>>,
     /// Serializes Group membership and sends.
     pub(crate) groups: crate::commands::GroupLocks,
     /// Serializes Computer creation and Bot assignment, so an exclusive
@@ -180,7 +180,7 @@ pub struct SpaceServer {
     pub(crate) provider_writes: tokio::sync::Mutex<()>,
     /// Serializes a Provider commit with a queued Run's snapshot and recorded
     /// start. A Provider write holds it only for its append, not its HTTP read.
-    pub(crate) provider_commit: tokio::sync::Mutex<()>,
+    pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
     /// Serializes changes to the skills of both libraries.
     pub(crate) library: tokio::sync::Mutex<()>,
     /// Serializes role changes and the transfer (see the command context).
@@ -201,7 +201,7 @@ pub struct SpaceServer {
     /// The ticket file this start wrote for its Admin, with its digest.
     start_ticket: Mutex<Option<crate::ticket::StartTicket>>,
     /// Set once the Space stops: no command may then start new work.
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
     /// Connected browser WebSockets, for the metrics gauge.
     pub(crate) ws_clients: AtomicU64,
     /// Accepted sockets whose upgrade task has not finished, for the stop wait.
