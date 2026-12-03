@@ -1189,7 +1189,8 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
     );
     assert!(!unknown.status.success(), "{unknown:?}");
     assert!(
-        String::from_utf8_lossy(&unknown.stderr).contains("no Space with address missing"),
+        String::from_utf8_lossy(&unknown.stderr)
+            .contains("no Space with address or identifier missing"),
         "{unknown:?}"
     );
     assert_eq!(
