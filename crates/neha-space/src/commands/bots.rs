@@ -376,15 +376,24 @@ pub async fn ensure_primary_bot(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
-    // The assignment lock is the one every Bot create and Computer assignment
-    // takes, so a join or a connection that races another cannot make a second
-    // Space Computer or Bot.
+    // An explicit set or clear and a Bot delete hold the decisions lock, so
+    // the offer's read of the empty slot and its append cannot land on either
+    // side of a User's own choice. The assignment lock is the one every Bot
+    // create and Computer assignment takes, so a join or a connection that
+    // races another cannot make a second Space Computer or Bot.
+    let _decisions = context.approvals.lock().await;
     let _assignment = context.computer_assignments.lock().await;
     {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        // A sign-in can arrive before the join's `UserJoined` event is applied.
+        // The record refuses an event authored by a User it does not hold, so
+        // the join makes the offer once it lands.
+        if !state.users.contains_key(&account.id) {
+            return Ok(None);
+        }
         // The Space may have turned the first Bot off; a joining User then
         // starts from the ordinary first-run setup.
         if !state.welcome_bot() {
