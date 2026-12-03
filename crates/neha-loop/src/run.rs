@@ -27,11 +27,13 @@ use crate::tools::{self, SpaceCall};
 
 mod calls;
 mod projection;
+mod resume;
 
 pub use calls::call_id;
-use calls::{StepCall, model_calls, resumed_calls, screen_input, step_calls};
+use calls::{StepCall, model_calls, screen_input, step_calls};
 use projection::{Anchor, fingerprinted, may_compact, project, prompt_tokens, with_system};
 pub use projection::{chars_of, context_threshold, estimate_tokens, message_chars};
+use resume::{PreparedStep, prepare_resume};
 
 /// What the Model reads for a call the run did not execute because a User
 /// held the screen when it was about to run.
@@ -804,7 +806,7 @@ where
         if let Some(outcome) = budget_outcome(recorder, usage).await {
             return Ok(outcome);
         }
-        let (
+        let PreparedStep {
             calls,
             reply_usage,
             from,
@@ -813,66 +815,10 @@ where
             handoff,
             resumed_skips,
             replayed_observed,
-        ) = match resume.take() {
+        } = match resume.take() {
             // The reply was recorded before the run waited, so it is not
             // recorded again; its finished calls already have their results.
-            Some(resume) => {
-                let Resume {
-                    content,
-                    calls,
-                    from,
-                    approved_action,
-                    usage,
-                    recovered,
-                    handoff,
-                    skipped,
-                    observation_recorded,
-                    continuation: step_continuation,
-                    ..
-                } = resume;
-                continuation = step_continuation.or(continuation);
-                let calls = resumed_calls(calls, &tools)?;
-                let from = from.min(calls.len());
-                // The history ends with one result per call before `from`: a
-                // Computer action's recorded result, or a memory call's
-                // recorded answer. Neither runs again in a replay.
-                if messages.len() < from + 1 {
-                    return Err(LoopError::Resume(
-                        "the history is shorter than the results it gave back".to_owned(),
-                    ));
-                }
-                let mut rebuilt = messages.split_off(messages.len() - from).into_iter();
-                messages.push(Message::assistant_with_calls(content, model_calls(&calls)));
-                // A replayed successful screenshot of the built-in tool
-                // carries the picture it recorded: it is the observation the
-                // reply was waiting on only when the record says the picture
-                // was taken after the latest handoff resume. A picture from
-                // before that resume shows the screen the User changed, so the
-                // step may not refuse the Model's next decision as if it never
-                // looked.
-                let mut replayed_observed = false;
-                for call in calls.iter().take(from) {
-                    let result = rebuilt.next().ok_or_else(|| {
-                        LoopError::Resume("the record lost a replayed call's result".to_owned())
-                    })?;
-                    replayed_observed |= observation_recorded
-                        && call.recorded.server.is_none()
-                        && call.recorded.tool == tools::SCREENSHOT
-                        && result.picture.is_some();
-                    messages.push(result);
-                }
-                let all_done = recovered && from >= calls.len();
-                (
-                    calls,
-                    usage,
-                    from,
-                    approved_action,
-                    all_done,
-                    handoff,
-                    skipped,
-                    replayed_observed,
-                )
-            }
+            Some(resume) => prepare_resume(resume, &tools, &mut messages)?,
             None => {
                 // A Message that steered this Run joins the request at its
                 // step boundary, after the results of the step before it. The
@@ -1015,7 +961,16 @@ where
                     reply.content,
                     model_calls(&calls),
                 ));
-                (calls, reply.usage, 0, None, false, false, Vec::new(), false)
+                PreparedStep {
+                    calls,
+                    reply_usage: reply.usage,
+                    from: 0,
+                    approved: None,
+                    all_done: false,
+                    handoff: false,
+                    resumed_skips: Vec::new(),
+                    replayed_observed: false,
+                }
             }
         };
         let tool_calls = calls.len() as u32;
