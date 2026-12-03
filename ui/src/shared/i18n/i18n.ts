@@ -1486,7 +1486,7 @@ const en = {
   "host.space_members.remove": "Remove",
   "host.space_members.remove_aria": "Remove {email} from {name}",
   "host.space_members.remove_hint":
-    "This ends {email}'s access to {name} immediately. Their personal Bots, work, credentials, and Computers will be cleaned up. Shared Pages move to the Space Owner. This cannot be undone; they need a new invitation to return.",
+    "This ends {email}'s access to {name} immediately. Their personal Bots, work, credentials, and Computers will be cleaned up; their Account and other Spaces are unchanged. Shared Pages move to the Space Owner. This cannot be undone; they need a new invitation to return.",
   "host.space_members.remove_confirm": "Confirm remove",
   "host.space_members.remove_confirm_aria": "Confirm removing {email}",
   "host.space_members.removing": "Removing…",

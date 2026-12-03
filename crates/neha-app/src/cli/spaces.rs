@@ -336,7 +336,7 @@ fn confirm_space_member_remove(
     )?;
     writeln!(
         output,
-        "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Their Account and other Spaces are unchanged."
+        "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Their Account and other Spaces are unchanged. This cannot be undone; they need a new invitation to return."
     )?;
     write!(output, "Type the Member's email to confirm: ")?;
     output.flush()?;

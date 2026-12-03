@@ -129,6 +129,7 @@ The Space gives each of a Bot's Runs its own credential, which lets the Run act 
 
 ## What this does not do yet
 
+- A Local Space does not yet remove a User or demote one as removal; a multi-Space deployment removes Members as [Space](../space/product.md#gaps) describes.
 - Changing a forgotten password, or resetting another User's account.
 - Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - A multi-Space deployment does not yet change a Member's role, transfer a Space, change an Account's email or password, or recover an Account.
