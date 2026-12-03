@@ -114,12 +114,7 @@ pub(super) fn apply_updated(
         .get(&data.task)
         .cloned()
         .ok_or("an updated Task must exist")?;
-    if let Some(assignee) = data.assignee {
-        if !state.groups.contains_key(&view.group) {
-            return Err("a Task's Group exists".to_owned());
-        }
-        let _ = assignee;
-    }
+    let _ = data.assignee;
     if let Some(needs) = &data.needs {
         if needs.contains(&data.task) {
             return Err("a Task cannot need itself".to_owned());
@@ -197,7 +192,10 @@ pub(super) fn apply_state_changed(
     let allowed = matches!(
         (task.state, data.state),
         (TaskState::Waiting, TaskState::Ready | TaskState::Canceled)
-            | (TaskState::Ready, TaskState::Claimed | TaskState::Canceled)
+            | (
+                TaskState::Ready,
+                TaskState::Waiting | TaskState::Claimed | TaskState::Canceled
+            )
             | (
                 TaskState::Claimed,
                 TaskState::Blocked
@@ -215,16 +213,21 @@ pub(super) fn apply_state_changed(
                 TaskState::Ready | TaskState::Waiting
             )
     );
+    let allowed = allowed || task.state == TaskState::Ready && data.state == TaskState::Waiting;
     if !allowed {
-        return Err("a Task changes between allowed states".to_owned());
+        // A derived transition may have moved the Task between the command's
+        // read and this apply. Record the event without poisoning the record;
+        // the projection keeps the state its dependencies justify.
+        task.changed_seq = event.seq;
+        return Ok(());
     }
     if data.state == TaskState::Claimed && (data.run.is_none() || data.bot.is_none()) {
         return Err("a claimed Task names its Run and Bot".to_owned());
     }
-    task.state = if data.state == TaskState::Ready && !needs_complete {
-        TaskState::Waiting
-    } else {
-        data.state
+    task.state = match data.state {
+        TaskState::Ready if !needs_complete => TaskState::Waiting,
+        TaskState::Waiting if needs_complete => TaskState::Ready,
+        other => other,
     };
     task.changed_seq = event.seq;
     match data.state {

@@ -379,6 +379,11 @@ pub(super) async fn task_update(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = task(&state, task_id)?;
+        if !can_manage(&state, &view, account.id) {
+            return Err(ApiError::forbidden(
+                "only the Task owner or a Group manager changes it",
+            ));
+        }
         if !state.groups.contains_key(&view.group) {
             return Err(ApiError::not_found("no such Group"));
         }
@@ -642,7 +647,7 @@ pub(super) async fn task_cancel(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let (group, owner, run) = {
+    let group = {
         let state = context
             .state
             .lock()
@@ -653,95 +658,134 @@ pub(super) async fn task_cancel(
                 "only the Task owner or a Group manager changes it",
             ));
         }
-        (view.group, view.owner, view.active_run)
+        view.group
     };
     let _group_lock = context.groups.lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let Some(run_id) = run else {
-        return task_state(
-            context,
-            account,
+    loop {
+        let run_id = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let view = task(&state, task_id)?;
+            if !can_manage(&state, &view, account.id) {
+                return Err(ApiError::forbidden(
+                    "only the Task owner or a Group manager changes it",
+                ));
+            }
+            view.active_run
+        };
+        let Some(run_id) = run_id else {
+            return task_state(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                task_id,
+                TaskState::Canceled,
+            )
+            .await;
+        };
+        let run = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state
+                .runs
+                .get(&run_id)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("no such run"))?
+        };
+        let _gate = context.runs.gate(run.bot).await;
+        // The Run writer holds the same gate, so this second read is the one
+        // the append settles. A completion that won the race leaves nothing
+        // to cancel and must not leave a canceled Task with a live Run.
+        let (owner, still_bound) = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let view = task(&state, task_id)?;
+            if !can_manage(&state, &view, account.id) {
+                return Err(ApiError::forbidden(
+                    "only the Task owner or a Group manager changes it",
+                ));
+            }
+            let run = state
+                .runs
+                .get(&run_id)
+                .ok_or_else(|| ApiError::not_found("no such run"))?;
+            if !matches!(
+                run.status,
+                crate::state::RunStatus::Queued
+                    | crate::state::RunStatus::Running
+                    | crate::state::RunStatus::Waiting
+                    | crate::state::RunStatus::Cancelled
+            ) {
+                return Err(ApiError::invalid_argument(
+                    "the Task's Run already finished; reopen or inspect the Task",
+                ));
+            }
+            (view.owner, view.active_run == Some(run_id))
+        };
+        if !still_bound {
+            continue;
+        }
+        let result = json!({"task": task_id, "state": TaskState::Canceled});
+        let (mut drafts, confirmation) = if run.status == crate::state::RunStatus::Cancelled {
+            (Vec::new(), None)
+        } else {
+            let (drafts, confirmation) = super::runs::stop_end_events_without_task(context, &run)?;
+            (drafts, Some(confirmation))
+        };
+        drafts.insert(
+            0,
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::User(account.id),
+                serde_json::to_value(TaskStateChanged {
+                    task: task_id,
+                    state: TaskState::Canceled,
+                    run: None,
+                    bot: None,
+                    by: owner,
+                    reason: None,
+                })
+                .map_err(json_error)?,
+            ),
+        );
+        let appended = append(
+            context.store,
+            context.state,
             command_id,
             fingerprint,
-            task_id,
-            TaskState::Canceled,
+            drafts,
+            Some(result.clone()),
+            confirmation
+                .map(|confirmation| {
+                    crate::commands::maybe_settle_legacy_command(
+                        run.settles_command,
+                        run.command,
+                        confirmation,
+                    )
+                })
+                .unwrap_or(None),
         )
-        .await;
-    };
-    let run = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .runs
-            .get(&run_id)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such run"))?
-    };
-    if !matches!(
-        run.status,
-        crate::state::RunStatus::Queued
-            | crate::state::RunStatus::Running
-            | crate::state::RunStatus::Waiting
-            | crate::state::RunStatus::Cancelled
-    ) {
-        return Err(ApiError::invalid_argument(
-            "the Task's Run already finished; reopen or inspect the Task",
-        ));
+        .await?;
+        if appended.existing {
+            return recorded_outcome(context.store, command_id).await;
+        }
+        return Ok(Outcome {
+            committed: appended.events.last().map(|event| event.seq),
+            result,
+            queued: vec![run.bot],
+            events: appended.events,
+        });
     }
-    let result = json!({"task": task_id, "state": TaskState::Canceled});
-    let (mut drafts, confirmation) = if run.status == crate::state::RunStatus::Cancelled {
-        (Vec::new(), None)
-    } else {
-        let (drafts, confirmation) = super::runs::stop_end_events(context, &run)?;
-        (drafts, Some(confirmation))
-    };
-    drafts.insert(
-        0,
-        EventDraft::new(
-            EventKind::TaskStateChanged,
-            Author::User(account.id),
-            serde_json::to_value(TaskStateChanged {
-                task: task_id,
-                state: TaskState::Canceled,
-                run: None,
-                bot: None,
-                by: owner,
-                reason: None,
-            })
-            .map_err(json_error)?,
-        ),
-    );
-    let appended = append(
-        context.store,
-        context.state,
-        command_id,
-        fingerprint,
-        drafts,
-        Some(result.clone()),
-        confirmation
-            .map(|confirmation| {
-                crate::commands::maybe_settle_legacy_command(
-                    run.settles_command,
-                    run.command,
-                    confirmation,
-                )
-            })
-            .unwrap_or(None),
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: vec![run.bot],
-        events: appended.events,
-    })
 }
 
 pub(super) async fn task_reopen(

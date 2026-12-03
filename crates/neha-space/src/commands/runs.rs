@@ -187,10 +187,7 @@ pub(super) async fn run_stop(
             ApiError::invalid_argument("the run is queued; it has not started"),
         ),
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
-            let (mut drafts, confirmation) = stop_end_events(context, &target)?;
-            if let Some(task) = task_ready_draft(context.state, &target)? {
-                drafts.insert(0, task);
-            }
+            let (drafts, confirmation) = stop_end_events(context, &target)?;
             let appended = append(
                 context.store,
                 context.state,
@@ -229,6 +226,22 @@ pub(crate) fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
+    stop_end_events_with_task(context, run, true)
+}
+
+/// Stops a Run without writing its Task transition; the caller writes one.
+pub(crate) fn stop_end_events_without_task(
+    context: &CommandContext<'_>,
+    run: &crate::state::RunView,
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
+    stop_end_events_with_task(context, run, false)
+}
+
+fn stop_end_events_with_task(
+    context: &CommandContext<'_>,
+    run: &crate::state::RunView,
+    add_ready: bool,
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = known_usage(context.state, run.id);
     let mut drafts = {
         let state = context
@@ -264,6 +277,9 @@ pub(crate) fn stop_end_events(
             })
             .unwrap_or_default()
     };
+    if add_ready && let Some(task) = task_ready_draft(context.state, run)? {
+        drafts.push(task);
+    }
     drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
