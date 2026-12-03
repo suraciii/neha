@@ -456,6 +456,8 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 `neha email verify` sends a code to the signed-in deployment Account's email and verifies it. `neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the saved deployment and Space credentials because every Session ends.
 
+`neha space delete <address> --name <name>` deletes an owned Space after an exact-name check.
+
 `neha space invite <address>` prints a one-time Space invitation link. `neha space accept <link-or-token> [--name <local-name>]` shows the Space and inviter, accepts, and points to the deployment root where Your Spaces opens it. A name already used in the Space MUST be replaced with another local name.
 
 `neha space register <link-or-token> --email <email> --name <display-name>` creates an Account from a Space invitation, verifies its email when needed, and signs it in. Only the Space Owner MAY invite.

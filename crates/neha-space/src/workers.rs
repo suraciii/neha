@@ -159,6 +159,7 @@ impl SupervisorClient {
     fn new(config: &WorkerConfig) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "the worker Supervisor client cannot be built".to_owned())?;
 
@@ -237,6 +238,31 @@ impl SupervisorClient {
             .map_err(|error| supervisor_failure(action, &error))?;
         Ok(())
     }
+}
+
+/// Stops and removes every worker that belongs to one Space.
+pub(crate) async fn stop_space_workers(
+    config: &WorkerConfig,
+    space_id: &str,
+) -> Result<(), String> {
+    let space_id = space_id
+        .parse::<Id>()
+        .map_err(|_| "the Space is not an identifier".to_owned())?;
+    let client = SupervisorClient::new(config)?;
+    let response = client
+        .client
+        .delete(format!("{}/v1/spaces/{space_id}/workers", client.base))
+        .bearer_auth(&client.token)
+        .send()
+        .await
+        .map_err(|error| supervisor_failure("delete Space workers", &error))?;
+    if response.status() != reqwest::StatusCode::NO_CONTENT {
+        return Err(format!(
+            "the Supervisor delete Space workers request answered {}; an older Supervisor may not support it",
+            response.status()
+        ));
+    }
+    Ok(())
 }
 
 /// The lifecycle of a worker-backed Desktop as this Space knows it.
@@ -670,15 +696,19 @@ fn warn_once(warned: &mut HashSet<Id>, computer: Id, error: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU16, Ordering};
     use std::sync::{Arc, Mutex};
 
     use axum::Json;
     use axum::Router;
-    use axum::routing::post;
+    use axum::http::{HeaderMap, Uri};
+    use axum::routing::{delete, post};
     use neha::id::Id;
     use serde_json::{Value, json};
 
-    use super::{SupervisorClient, WorkerConfig, active_computers, workspace_path};
+    use super::{
+        SupervisorClient, WorkerConfig, active_computers, stop_space_workers, workspace_path,
+    };
     use crate::screens::Screens;
     use crate::state::State;
 
@@ -727,6 +757,55 @@ mod tests {
             calls[0]["workspace"],
             json!(format!("spaces/{space}/workspaces/{computer}"))
         );
+    }
+
+    #[tokio::test]
+    async fn deleting_space_workers_uses_the_batch_endpoint_and_requires_204() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let status = Arc::new(AtomicU16::new(404));
+        let answer = Arc::clone(&status);
+        let app = Router::new().route(
+            "/v1/spaces/{space_id}/workers",
+            delete(move |uri: Uri, headers: HeaderMap| {
+                let recorded = Arc::clone(&recorded);
+                let answer = Arc::clone(&answer);
+                async move {
+                    recorded.lock().unwrap().push((
+                        uri.path().to_owned(),
+                        headers
+                            .get(reqwest::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned),
+                    ));
+                    reqwest::StatusCode::from_u16(answer.load(Ordering::Relaxed)).unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        );
+        let space = "01a22190-0000-7000-8000-000000000000";
+
+        status.store(204, Ordering::Relaxed);
+        stop_space_workers(&config, space).await.unwrap();
+        status.store(404, Ordering::Relaxed);
+        assert!(stop_space_workers(&config, space).await.is_err());
+        status.store(502, Ordering::Relaxed);
+        assert!(stop_space_workers(&config, space).await.is_err());
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        for (path, authorization) in calls.iter() {
+            assert_eq!(path, &format!("/v1/spaces/{space}/workers"));
+            assert_eq!(authorization.as_deref(), Some("Bearer secret"));
+        }
     }
 
     #[test]

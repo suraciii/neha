@@ -85,6 +85,17 @@ def docker(method: str, path: str, payload: dict[str, Any] | None = None) -> Any
         connection.close()
 
 
+def docker_ignoring_missing(
+    method: str, path: str, payload: dict[str, Any] | None = None
+) -> Any:
+    try:
+        return docker(method, path, payload)
+    except DockerError as error:
+        if "HTTP 404" in str(error):
+            return None
+        raise
+
+
 def memory_bytes(value: str) -> int:
     units = {"k": 1024, "m": 1024**2, "g": 1024**3}
     text = value.strip().lower()
@@ -288,6 +299,28 @@ def action(computer: str, name: str, space_id: str | None = None) -> None:
     docker("POST", f"/containers/{urllib.parse.quote(container, safe='')}/{name}")
 
 
+def delete_space_workers(space_id: str) -> None:
+    if not isinstance(space_id, str) or not UUID.fullmatch(space_id):
+        raise ValueError("space is not an identifier")
+    filters = json.dumps(
+        {"label": ["neha.worker=1", f"neha.space_id={space_id}"]}
+    )
+    query = urllib.parse.urlencode({"filters": filters, "all": "1"})
+    containers = docker("GET", f"/containers/json?{query}")
+    if not isinstance(containers, list):
+        raise DockerError("Docker returned no container list")
+    for container in containers:
+        if (
+            not isinstance(container, dict)
+            or not isinstance(container.get("Id"), str)
+            or not container["Id"]
+        ):
+            raise DockerError("Docker returned no container id")
+        path = urllib.parse.quote(container["Id"], safe="")
+        docker_ignoring_missing("POST", f"/containers/{path}/stop")
+        docker_ignoring_missing("DELETE", f"/containers/{path}?force=1")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "neha-supervisor/0.1"
 
@@ -394,7 +427,14 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(401)
             return
         try:
-            _, parts = self.route()
+            path, parts = self.route()
+            if len(parts) == 4 and parts[:2] == ["v1", "spaces"] and parts[3] == "workers":
+                space_id = parts[2]
+                if path != f"/v1/spaces/{space_id}/workers" or not UUID.fullmatch(space_id):
+                    raise ValueError("space is not an identifier")
+                delete_space_workers(space_id)
+                self.reply(204)
+                return
             if len(parts) == 3 and parts[:2] == ["v1", "workers"]:
                 computer = parts[2]
                 if not UUID.match(computer):

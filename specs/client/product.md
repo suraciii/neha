@@ -44,6 +44,8 @@ A password-reset page sends a code to the email and sets a new password with it.
 
 The invitation page shows the quota change before accepting and says when no change is needed.
 
+A Space Owner can delete a Space after typing its name. The page says that service stops at once, the quota is released, data stays seven days, and the address is sealed.
+
 A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.
 
 Both confirm the Space and Member role, and join. A person who already belongs joins without using the link.

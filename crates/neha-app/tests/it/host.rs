@@ -2212,6 +2212,11 @@ fn saved_deployment_with_token(
         serde_json::from_slice(&std::fs::read(&host).expect("the saved deployment credential"))
             .expect("the saved deployment JSON");
     saved["token"] = json!(token);
+    saved["account"]["id"] = json!(if is_operator {
+        "owner-account"
+    } else {
+        "member-account"
+    });
     saved["account"]["is_operator"] = json!(is_operator);
     saved["account"]["email"] = json!(if is_operator {
         "owner@example.com"
@@ -3297,4 +3302,301 @@ async fn space_registration_cli_uses_a_saved_root_for_a_raw_token_and_reports_a_
             }),
         ]
     );
+}
+
+#[derive(Clone)]
+struct SpaceDeleteHost {
+    origin: String,
+    space_id: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    delete_status: StatusCode,
+}
+
+async fn space_delete_server(
+    delete_status: StatusCode,
+) -> (String, String, Arc<Mutex<Vec<Value>>>) {
+    let space_id = Id::new().to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Space-deletion listener");
+    let address = listener.local_addr().expect("an address");
+    let origin = format!("http://{address}");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(
+        axum::serve(
+            listener,
+            space_delete_router(SpaceDeleteHost {
+                origin: origin.clone(),
+                space_id: space_id.clone(),
+                requests: Arc::clone(&requests),
+                delete_status,
+            }),
+        )
+        .into_future(),
+    );
+    (origin, space_id, requests)
+}
+
+fn space_delete_router(host: SpaceDeleteHost) -> Router {
+    Router::new()
+        .route("/api/host/spaces", get(space_delete_spaces))
+        .route("/api/host/spaces/{id}/delete", post(space_delete))
+        .with_state(host)
+}
+
+async fn space_delete_spaces(
+    State(host): State<SpaceDeleteHost>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    host.record("GET", "/api/host/spaces", &headers, Value::Null)
+        .await;
+    Json(json!({
+        "spaces": [{
+            "id": host.space_id,
+            "address": "work",
+            "name": "Work",
+            "owner_account_id": "owner-account",
+            "status": "active",
+            "created_at": CREATED_AT,
+        }],
+    }))
+}
+
+async fn space_delete(
+    State(host): State<SpaceDeleteHost>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record(
+        "POST",
+        &format!("/api/host/spaces/{id}/delete"),
+        &headers,
+        body,
+    )
+    .await;
+    if headers.get(COOKIE).and_then(|value| value.to_str().ok()) != Some("neha_host=owner-token")
+        || headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str())
+    {
+        return host_refused();
+    }
+    if id != host.space_id {
+        return host_not_found("no such Space");
+    }
+    match host.delete_status {
+        StatusCode::NO_CONTENT => StatusCode::NO_CONTENT.into_response(),
+        StatusCode::BAD_REQUEST => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "confirmation_mismatch",
+                "message": "the Space name does not match",
+            })),
+        )
+            .into_response(),
+        _ => host_not_found("no such Space"),
+    }
+}
+
+impl SpaceDeleteHost {
+    async fn record(&self, method: &str, path: &str, headers: &HeaderMap, body: Value) {
+        self.requests.lock().await.push(json!({
+            "method": method,
+            "path": path,
+            "body": body,
+            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
+            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+        }));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_delete_cli_confirms_owned_spaces_and_reports_retention() {
+    let (server, space_id, requests) = space_delete_server(StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("an owner directory");
+    let owner = directory.path().join("owner.json");
+    saved_deployment_with_token(&owner, &server, "owner-token", true);
+
+    let missing = cli(
+        &owner,
+        &["space", "delete", "missing", "--name", "Work"],
+        None,
+    );
+    assert!(!missing.status.success(), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no Space named missing"),
+        "{missing:?}"
+    );
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![json!({
+            "method": "GET",
+            "path": "/api/host/spaces",
+            "body": null,
+            "origin": null,
+            "cookie": "neha_host=owner-token",
+        })]
+    );
+
+    for target in ["work", space_id.as_str()] {
+        let deleted = cli(&owner, &["space", "delete", target, "--name", "Work"], None);
+        assert!(
+            deleted.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&deleted.stdout),
+            String::from_utf8_lossy(&deleted.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&deleted.stdout);
+        assert!(stdout.contains("Deleted Work (work)."), "{stdout}");
+        assert!(stdout.contains("Space quota was released"), "{stdout}");
+        assert!(
+            stdout.contains("data will be permanently removed after 7 days"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("address work is permanently sealed and cannot be reused"),
+            "{stdout}"
+        );
+        for secret in ["owner-token", "host-token"] {
+            assert!(!stdout.contains(secret), "the token leaked: {stdout}");
+            assert!(
+                !String::from_utf8_lossy(&deleted.stderr).contains(secret),
+                "the token leaked: {:?}",
+                deleted.stderr
+            );
+        }
+        assert_eq!(
+            take_space_invitation_requests(&requests).await,
+            vec![
+                json!({
+                    "method": "GET",
+                    "path": "/api/host/spaces",
+                    "body": null,
+                    "origin": null,
+                    "cookie": "neha_host=owner-token",
+                }),
+                json!({
+                    "method": "POST",
+                    "path": format!("/api/host/spaces/{space_id}/delete"),
+                    "body": {"name": "Work"},
+                    "origin": server,
+                    "cookie": "neha_host=owner-token",
+                }),
+            ]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_delete_cli_refuses_a_member_without_a_delete_request() {
+    let (server, _, requests) = space_delete_server(StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("a member directory");
+    let member = directory.path().join("member.json");
+    saved_deployment_with_token(&member, &server, "member-token", false);
+
+    let refused = cli(
+        &member,
+        &["space", "delete", "work", "--name", "Work"],
+        None,
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("only the Owner can delete"), "{stderr}");
+    assert!(
+        !String::from_utf8_lossy(&refused.stdout).contains("Deleted"),
+        "{refused:?}"
+    );
+    let recorded = take_space_invitation_requests(&requests).await;
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0]["method"], json!("GET"));
+    assert_eq!(recorded[0]["path"], json!("/api/host/spaces"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_delete_cli_rejects_a_wrong_name_locally() {
+    let (server, _, requests) = space_delete_server(StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("an owner directory");
+    let owner = directory.path().join("owner.json");
+    saved_deployment_with_token(&owner, &server, "owner-token", true);
+
+    for name in ["work", " Work", "Work "] {
+        let refused = cli(&owner, &["space", "delete", "work", "--name", name], None);
+        assert!(!refused.status.success(), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("does not exactly match Work"), "{stderr}");
+        assert!(stderr.contains("the Space was not deleted"), "{stderr}");
+        assert_eq!(
+            take_space_invitation_requests(&requests).await,
+            vec![json!({
+                "method": "GET",
+                "path": "/api/host/spaces",
+                "body": null,
+                "origin": null,
+                "cookie": "neha_host=owner-token",
+            })],
+            "a wrong name must not send a deletion request"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_delete_cli_requires_a_name_when_stdin_is_not_a_terminal() {
+    let (server, _, requests) = space_delete_server(StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("an owner directory");
+    let owner = directory.path().join("owner.json");
+    saved_deployment_with_token(&owner, &server, "owner-token", true);
+
+    let refused = cli(&owner, &["space", "delete", "work"], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("stdin is not a terminal"), "{stderr}");
+    assert!(stderr.contains("--name <space-name>"), "{stderr}");
+    assert!(take_space_invitation_requests(&requests).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_delete_cli_preserves_server_confirmation_and_not_found_errors() {
+    for (status, code, message) in [
+        (
+            StatusCode::BAD_REQUEST,
+            "confirmation_mismatch",
+            "the Space name does not match",
+        ),
+        (StatusCode::NOT_FOUND, "not_found", "no such Space"),
+    ] {
+        let (server, space_id, requests) = space_delete_server(status).await;
+        let directory = tempfile::tempdir().expect("an owner directory");
+        let owner = directory.path().join("owner.json");
+        saved_deployment_with_token(&owner, &server, "owner-token", true);
+
+        let refused = cli(&owner, &["space", "delete", "work", "--name", "Work"], None);
+        assert!(!refused.status.success(), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(&format!("the deployment refused ({code}): {message}")),
+            "{stderr}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&refused.stdout).contains("Deleted"),
+            "{refused:?}"
+        );
+        assert_eq!(
+            take_space_invitation_requests(&requests).await,
+            vec![
+                json!({
+                    "method": "GET",
+                    "path": "/api/host/spaces",
+                    "body": null,
+                    "origin": null,
+                    "cookie": "neha_host=owner-token",
+                }),
+                json!({
+                    "method": "POST",
+                    "path": format!("/api/host/spaces/{space_id}/delete"),
+                    "body": {"name": "Work"},
+                    "origin": server,
+                    "cookie": "neha_host=owner-token",
+                }),
+            ]
+        );
+    }
 }

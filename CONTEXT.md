@@ -146,6 +146,9 @@ A one-time link an Operator makes to admit one Account to a multi-Space deployme
 **Space invitation**:
 A one-time link a Space Owner makes to admit one Account—existing or new—as a Member of a Space. It lasts seven days, is used once, and grants no Space quota. A person who already belongs joins without using it.
 
+**Deleted Space**:
+A Space its Owner removed. It stops serving at once, leaves every Space listing, releases its Owner's Space quota, and keeps its data for seven cold days. Its address stays sealed and is not reusable.
+
 **Invitation**:
 A link that admits exactly one new User to a Space. The Space prints the first one at start while it has no User, and the User who completes sign-up with it becomes Space Owner; the Space Owner or an Admin makes the rest for Members. The Space shows an Invitation an Admin made once and stores only a hash of its secret.
 _Avoid_: invite, invite link, referral

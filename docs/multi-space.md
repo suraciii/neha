@@ -115,7 +115,7 @@ NEHA_HOME/
 ```
 
 A deployment upgrading from the first multi-Space build migrates `host.db` from
-version 4 or 5 to 6 in place (and older versions to 6); an older binary refuses the newer database by design.
+version 4, 5, or 6 to 7 in place (and older versions to 7); an older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 
@@ -227,6 +227,18 @@ Space quota; the deployment's Space limit still applies to every Member.
 --email <email> --name <name> [--local-name <name>] [--code <code>]` creates
 one.
 
+## Deleting a Space
+
+A Space Owner may delete an owned Space from Your Spaces or with
+`neha space delete <address> --name <name>`. The Owner types the exact Space
+name; the deployment then stops serving it, removes it from every Space listing,
+and releases the Owner's Space quota at once. Its address stays sealed, so a
+new Space cannot reuse it.
+
+The data stays on disk for seven days and is then removed. There is no
+restore yet, self-service or Operator-assisted, and no Operator command to
+release a sealed address.
+
 ## Operator administration
 
 An Operator opens `/admin` for three metadata views: Invitations, Accounts, and
@@ -262,7 +274,10 @@ The commands are also available as `neha operator accounts`,
   single-Space deployment keeps both.
 - A Space invitation cannot yet be revoked; an unused link stays valid for
   seven days.
-- Deleting a Space and restoring one from backup arrive with later Slices.
+- A deleted Space's address stays sealed; an Operator cannot release it yet.
+- Self-service restore during the seven-day retention is not here yet.
+- Restoring a deleted Space during the seven-day retention and restoring one
+  from backup arrive with later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and
   per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.

@@ -101,6 +101,10 @@ function mockHostApi(options: {
   passwordRequestStatus?: number;
   accounts?: TestAdminAccount[];
   spaces?: TestAdminSpace[];
+  spaceDeleteStatus?: number;
+  spaceDeleteCode?: string;
+  spaceDeleteFailure?: Error;
+  spaceDeleteGate?: Promise<void>;
   spaceInvitationUrl?: string;
   spaceInviteLookupStatus?: number;
   spaceInviteLookup?: {
@@ -181,6 +185,21 @@ function mockHostApi(options: {
       });
     }
     if (path === "/api/host/spaces") return answer({ spaces });
+    if (path.startsWith("/api/host/spaces/") && path.endsWith("/delete")) {
+      if (options.spaceDeleteFailure) throw options.spaceDeleteFailure;
+      await options.spaceDeleteGate;
+      const status = options.spaceDeleteStatus ?? 204;
+      if (status === 204) {
+        const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/delete".length));
+        spaces = spaces.filter((entry) => entry.id !== id);
+        return new Response(null, { status: 204 });
+      }
+      return failure(
+        status,
+        status === 404 ? "the Space does not exist" : "the confirmation does not match",
+        options.spaceDeleteCode ?? (status === 404 ? "not_found" : "confirmation_mismatch"),
+      );
+    }
     if (path.startsWith("/api/host/spaces/") && path.endsWith("/invitations")) {
       return answer({
         url: options.spaceInvitationUrl ?? "http://localhost:3000/space-invite#space-secret",
@@ -648,6 +667,7 @@ describe("HostApp Space invitations", () => {
     expect(row.textContent).toContain("Member");
     expect(buttonByText(row, "Invite")).toBeUndefined();
     expect(buttonByText(row, "Rename")).toBeUndefined();
+    expect(buttonByText(row, "Delete Space")).toBeUndefined();
     expect(required(buttonByText(row, "Open"), "the Open action is missing").disabled).toBe(false);
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/invitations"))).toBe(false);
   });
@@ -682,6 +702,9 @@ describe("HostApp Space invitations", () => {
         true,
       );
     }
+    expect(
+      required(buttonByText(row, "Delete Space"), "the Delete Space action is missing").disabled,
+    ).toBe(false);
   });
 
   it("looks up a Space invitation and hands off after the signed-in Account joins", async () => {
@@ -1136,6 +1159,249 @@ describe("HostApp Space invitations", () => {
       expect(String(url)).not.toContain(token);
       expect(new URL(String(url), "http://localhost").search).toBe("");
     }
+  });
+});
+
+describe("HostApp Space deletion", () => {
+  const account: TestAccount = {
+    id: "account-1",
+    email: "owner@example.test",
+    email_verified: true,
+    display_name: "Owner",
+    is_operator: false,
+    space_quota: 2,
+  };
+  const space: TestAdminSpace = {
+    id: "space-1",
+    owner_account_id: account.id,
+    address: "work",
+    name: "Work",
+    owner_email: account.email,
+    status: "active",
+  };
+
+  function openDeleteDialog(container: HTMLElement) {
+    const trigger = required(
+      buttonByText(spaceRowByText(container, space.name), "Delete Space"),
+      "the Delete Space action is missing",
+    );
+    flush(() => fireEvent.click(trigger));
+    const dialog = required(
+      container.querySelector<HTMLElement>('[role="dialog"]'),
+      "the Space deletion dialog is missing",
+    );
+    return { trigger, dialog };
+  }
+
+  it("shows the Owner a named Delete Space action", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const remove = required(
+      buttonByText(spaceRowByText(view.container, space.name), "Delete Space"),
+      "the Delete Space action is missing",
+    );
+    expect(remove.getAttribute("aria-label")).toBe("Delete Space Work");
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("opens on the name field and returns focus after Cancel and Escape", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const first = openDeleteDialog(view.container);
+    expect(first.dialog.getAttribute("aria-modal")).toBe("true");
+    expect(first.dialog.textContent).toContain("Delete Work?");
+    expect(first.dialog.textContent).toContain("stops the Space immediately");
+    expect(first.dialog.textContent).toContain("frees one Space from your quota");
+    expect(first.dialog.textContent).toContain("address stays reserved");
+    expect(first.dialog.textContent).toContain("permanently deleted after 7 days");
+    const name = inputBySelector(first.dialog, "#host-space-delete-name");
+    await waitFor(() => expect(document.activeElement).toBe(name));
+
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(first.dialog, "Cancel"), "the Cancel action is missing"),
+      ),
+    );
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(first.trigger));
+
+    const second = openDeleteDialog(view.container);
+    flush(() =>
+      fireEvent.keyDown(inputBySelector(second.dialog, "#host-space-delete-name"), {
+        key: "Escape",
+      }),
+    );
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(second.trigger));
+  });
+
+  it("refuses a mismatched name without sending a request", async () => {
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = openDeleteDialog(view.container);
+    const name = inputBySelector(dialog, "#host-space-delete-name");
+    flush(() => fireEvent.input(name, { target: { value: "work" } }));
+    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
+
+    await waitFor(() =>
+      expect(dialog.textContent).toContain(
+        "The name does not match. Type Work exactly to confirm.",
+      ),
+    );
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(name);
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/delete"))).toHaveLength(0);
+    expect(view.container.textContent).toContain("1 of 2 Spaces");
+  });
+
+  it("deletes the exact named Space, updates quota, and prevents a double submit", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceDeleteGate: gate,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.container.textContent).toContain("1 of 2 Spaces"));
+    const { dialog } = openDeleteDialog(view.container);
+    const name = inputBySelector(dialog, "#host-space-delete-name");
+    flush(() => fireEvent.input(name, { target: { value: space.name } }));
+    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
+
+    const confirm = required(
+      buttonByText(dialog, "Deleting…"),
+      "the busy Delete Space action is missing",
+    );
+    await waitFor(() => expect(confirm.disabled).toBe(true));
+    expect(name.disabled).toBe(true);
+    release?.();
+
+    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    expect(
+      [...view.container.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
+        row.textContent?.includes(space.name),
+      ),
+    ).toBe(false);
+    expect(view.container.textContent).toContain("0 of 2 Spaces");
+    expect(view.container.textContent).toContain(
+      "Work was deleted. Its data will be permanently removed after 7 days.",
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("heading", { name: "Your Spaces" })),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/spaces/space-1/delete",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "content-type": "application/json",
+          Origin: window.location.origin,
+        },
+        body: JSON.stringify({ name: space.name }),
+      }),
+    );
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/delete"))).toHaveLength(1);
+  });
+
+  it("keeps the dialog and confirmation after a server name mismatch", async () => {
+    mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceDeleteStatus: 400,
+      spaceDeleteCode: "confirmation_mismatch",
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = openDeleteDialog(view.container);
+    const name = inputBySelector(dialog, "#host-space-delete-name");
+    flush(() => fireEvent.input(name, { target: { value: space.name } }));
+    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
+
+    await waitFor(() =>
+      expect(dialog.textContent).toContain(
+        "The name does not match. Type Work exactly to confirm.",
+      ),
+    );
+    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(name.value).toBe(space.name);
+    expect(document.activeElement).toBe(name);
+    expect(view.container.textContent).toContain("1 of 2 Spaces");
+    await waitFor(() =>
+      expect(
+        required(buttonByText(dialog, "Delete Space"), "the Delete Space action is missing")
+          .disabled,
+      ).toBe(false),
+    );
+  });
+
+  it("offers a refresh when the Space no longer exists", async () => {
+    mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceDeleteStatus: 404,
+      spaceDeleteCode: "not_found",
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = openDeleteDialog(view.container);
+    const name = inputBySelector(dialog, "#host-space-delete-name");
+    flush(() => fireEvent.input(name, { target: { value: space.name } }));
+    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
+
+    await waitFor(() =>
+      expect(dialog.textContent).toContain(
+        "This Space no longer exists. Refresh the page to see your current Spaces.",
+      ),
+    );
+    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(buttonByText(dialog, "Refresh")).toBeTruthy();
+    expect(buttonByText(dialog, "Delete Space")).toBeUndefined();
+    expect(view.container.textContent).toContain("1 of 2 Spaces");
+  });
+
+  it("keeps the dialog and confirmation after a network failure", async () => {
+    mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceDeleteFailure: new TypeError("Failed to fetch"),
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = openDeleteDialog(view.container);
+    const name = inputBySelector(dialog, "#host-space-delete-name");
+    flush(() => fireEvent.input(name, { target: { value: space.name } }));
+    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
+
+    await waitFor(() =>
+      expect(dialog.textContent).toContain("The Space could not be deleted. Try again."),
+    );
+    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(name.value).toBe(space.name);
+    expect(view.container.textContent).toContain("1 of 2 Spaces");
+    await waitFor(() =>
+      expect(
+        required(buttonByText(dialog, "Delete Space"), "the Delete Space action is missing")
+          .disabled,
+      ).toBe(false),
+    );
   });
 });
 

@@ -1,11 +1,12 @@
 //! The deployment's root domain and one Space, through the real listener.
 
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::routing::post;
+use axum::routing::{delete, post};
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
@@ -266,6 +267,48 @@ impl Fixture {
         created["space"].clone()
     }
 
+    async fn create_space_with_address(
+        &self,
+        root_cookie: &str,
+        name: &str,
+        address: &str,
+    ) -> reqwest::Response {
+        self.post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(root_cookie),
+            json!({"name": name, "address": address}),
+        )
+        .await
+    }
+
+    async fn delete_space(&self, root_cookie: &str, id: &str, name: &str) -> reqwest::Response {
+        self.post(
+            &format!("/api/host/spaces/{id}/delete"),
+            DOMAIN,
+            Some(root_cookie),
+            json!({"name": name}),
+        )
+        .await
+    }
+
+    async fn set_space_deleted_at(&self, id: &str, deleted_at: i64) {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self._directory.path().join("host/host.db"));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("the host database");
+        sqlx::query("UPDATE spaces SET deleted_at = ? WHERE id = ?")
+            .bind(deleted_at)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect("the aged deletion");
+        pool.close().await;
+    }
+
     async fn enter_space(&self, root_cookie: &str, id: &str, address: &str) -> (String, String) {
         let entered = self
             .post(
@@ -405,6 +448,50 @@ async fn next_space_frame(socket: &mut SpaceSocket) -> ServerFrame {
             continue;
         };
         return serde_json::from_str(text.as_str()).expect("a Space frame");
+    }
+}
+
+fn running_run(bot: Id, run_id: Id) -> crate::state::RunView {
+    crate::state::RunView {
+        id: run_id,
+        chat: Id::new(),
+        bot,
+        acting: Id::new(),
+        command: Id::new(),
+        settles_command: false,
+        allow_silent: false,
+        origin: neha::record::RunOrigin::User,
+        standing_work: None,
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone: None,
+        budget_deadline: None,
+        message: Id::new(),
+        seq: Seq::from_i64(1).expect("a run cursor"),
+        started: Some(Seq::from_i64(2).expect("a start cursor")),
+        started_at: Some(neha::time::Timestamp::now()),
+        status: crate::state::RunStatus::Running,
+        reply: None,
+        usage: None,
+        usage_seq: Seq::ZERO,
+        error: None,
+        approval: None,
+        vault_request: None,
+        question: None,
+        cwd: None,
+        cwd_writable: false,
+        once_grant: None,
+        computer: None,
+        access: None,
+        steps: Vec::new(),
+        actions: Vec::new(),
+        plan: Vec::new(),
+        waiting: None,
     }
 }
 
@@ -3935,16 +4022,34 @@ async fn the_space_invite_page_serves_the_host_client() {
 async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let recorded = Arc::clone(&calls);
-    let supervisor = Router::new().route(
-        "/v1/workers",
-        post(move |Json(body): Json<Value>| {
-            let recorded = Arc::clone(&recorded);
-            async move {
-                recorded.lock().unwrap().push(body);
-                Json(json!({"container": "fake-worker"}))
-            }
-        }),
-    );
+    let batch_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded_batches = Arc::clone(&batch_calls);
+    let batch_status = Arc::new(AtomicU16::new(204));
+    let answer = Arc::clone(&batch_status);
+    let supervisor = Router::new()
+        .route(
+            "/v1/workers",
+            post(move |Json(body): Json<Value>| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    recorded.lock().unwrap().push(body);
+                    Json(json!({"container": "fake-worker"}))
+                }
+            }),
+        )
+        .route(
+            "/v1/spaces/{space_id}/workers",
+            delete(
+                move |axum::extract::Path(space_id): axum::extract::Path<String>| {
+                    let recorded_batches = Arc::clone(&recorded_batches);
+                    let answer = Arc::clone(&answer);
+                    async move {
+                        recorded_batches.lock().unwrap().push(space_id);
+                        StatusCode::from_u16(answer.load(Ordering::Relaxed)).unwrap()
+                    }
+                },
+            ),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a Supervisor listener");
@@ -4028,16 +4133,47 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let calls = calls.lock().expect("calls lock");
-    let body = calls.first().expect("the worker was created");
-    assert_eq!(body["space_id"], json!(space.id.to_string()));
-    assert_eq!(
-        body["public_host"],
-        json!(format!("{}.{}", space.address, DOMAIN))
+    {
+        let calls = calls.lock().expect("calls lock");
+        let body = calls.first().expect("the worker was created");
+        assert_eq!(body["space_id"], json!(space.id.to_string()));
+        assert_eq!(
+            body["public_host"],
+            json!(format!("{}.{}", space.address, DOMAIN))
+        );
+        assert_eq!(
+            body["workspace"],
+            json!(format!("spaces/{}/workspaces/{computer}", space.id))
+        );
+    }
+
+    batch_status.store(502, Ordering::Relaxed);
+    let deleted = fixture
+        ._running
+        .hosting
+        .delete_space(&account, space.id, "Work")
+        .await
+        .expect("a worker cleanup failure does not undo the Space deletion");
+    assert_eq!(deleted.status, "deleted");
+    assert!(
+        batch_calls
+            .lock()
+            .expect("the batch calls")
+            .contains(&space.id.to_string()),
+        "deleting a Space asks the Supervisor to remove all of its workers"
     );
-    assert_eq!(
-        body["workspace"],
-        json!(format!("spaces/{}/workspaces/{computer}", space.id))
+
+    let failed_attempts = batch_calls.lock().expect("the batch calls").len();
+    batch_status.store(204, Ordering::Relaxed);
+    fixture
+        ._running
+        .hosting
+        .purge_expired_spaces()
+        .await
+        .expect("the worker cleanup retry");
+    assert!(
+        batch_calls.lock().expect("the batch calls").len() > failed_attempts,
+        "a sweep retries worker cleanup for a retained deleted Space"
     );
 }
 
@@ -4077,4 +4213,603 @@ async fn a_frozen_space_still_counts_against_its_owners_quota() {
         )
         .await;
     assert_eq!(second.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (owner, owner_cookie) = fixture.account_cookie("delete-owner@example.com", 1).await;
+    let (_other, other_cookie) = fixture.account_cookie("other@example.com", 1).await;
+    let space = fixture.create_space(&owner_cookie, "Delete Me").await;
+    let id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_id: Id = id.parse().expect("a Space identifier");
+    let (space_host, space_cookie) = fixture.enter_space(&owner_cookie, id, address).await;
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let path = fixture._running.hosting.space_path(space_id);
+    assert!(path.is_dir());
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .store()
+            .sealed_address(address)
+            .await
+            .expect("the address reservation")
+    );
+
+    let mismatch = fixture.delete_space(&owner_cookie, id, "delete me").await;
+    assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        mismatch
+            .json::<Value>()
+            .await
+            .expect("the confirmation error")["code"],
+        json!("confirmation_mismatch")
+    );
+    for name in ["", "   ", "  Delete Me  "] {
+        assert_eq!(
+            fixture.delete_space(&owner_cookie, id, name).await.status(),
+            StatusCode::BAD_REQUEST,
+            "the confirmation must match the name exactly"
+        );
+    }
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::OK,
+        "a wrong confirmation must leave the Space serving"
+    );
+    for cookie in [&root_cookie, &other_cookie] {
+        assert_eq!(
+            fixture.delete_space(cookie, id, "Delete Me").await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/spaces/{id}/delete"),
+                DOMAIN,
+                None,
+                json!({"name": "Delete Me"}),
+            )
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let deleted = fixture.delete_space(&owner_cookie, id, "Delete Me").await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space_id)
+            .is_none()
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .opening
+            .lock()
+            .await
+            .get(&space_id)
+            .is_none()
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/spaces/{id}/enter"),
+                DOMAIN,
+                Some(&owner_cookie),
+                json!({}),
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let listed = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&owner_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Owner's Spaces");
+    assert!(listed["spaces"].as_array().expect("Spaces").is_empty());
+    let admin_listed = fixture
+        .get("/api/host/admin/spaces", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("admin Spaces");
+    assert!(
+        admin_listed["spaces"]
+            .as_array()
+            .expect("Spaces")
+            .is_empty()
+    );
+    let stored = fixture
+        ._running
+        .hosting
+        .store()
+        .space(space_id)
+        .await
+        .expect("the deleted Space")
+        .expect("the retained row");
+    assert_eq!(stored.status, "deleted");
+    assert!(stored.deleted_at.is_some());
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .active_owned(owner.id)
+            .await
+            .expect("the Owner's usage"),
+        0
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .spaces_for_owner(owner.id)
+            .await
+            .expect("the Owner's Spaces")
+            .is_empty()
+    );
+    assert!(
+        path.is_dir(),
+        "deletion keeps the directory during cold retention"
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .sealed_address(address)
+            .await
+            .expect("the sealed address")
+    );
+    assert_eq!(
+        fixture
+            .delete_space(&owner_cookie, id, "Delete Me")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .patch(
+                &format!("/api/host/spaces/{id}"),
+                DOMAIN,
+                Some(&owner_cookie),
+                json!({"name": "Renamed"}),
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .patch(
+                &format!("/api/host/admin/spaces/{id}"),
+                DOMAIN,
+                Some(&root_cookie),
+                json!({"disabled": true}),
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .create_space_with_address(&owner_cookie, "Reused", address)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let second = fixture.create_space(&owner_cookie, "Second Space").await;
+    let second_id = second["id"].as_str().expect("the second Space id");
+    assert_eq!(
+        fixture
+            .patch(
+                &format!("/api/host/admin/spaces/{second_id}"),
+                DOMAIN,
+                Some(&root_cookie),
+                json!({"disabled": true}),
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture
+            .delete_space(&owner_cookie, second_id, "Second Space")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT,
+        "a disabled Space can still be deleted by its Owner"
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .active_owned(owner.id)
+            .await
+            .expect("the released quota"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Running Space").await;
+    let id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_id: Id = id.parse().expect("a Space identifier");
+    let (space_host, space_cookie) = fixture.enter_space(&root_cookie, id, address).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open Space");
+    let bot = Id::new();
+    let run_id = Id::new();
+    let run = running_run(bot, run_id);
+    runtime
+        .server
+        .state
+        .lock()
+        .expect("the Space state")
+        .runs
+        .insert(run_id, run);
+    let (reached, release) = crate::runs::pause_work_for_test(bot);
+    let reached = reached.notified();
+    runtime.server.runs.set_active(bot, run_id);
+    runtime
+        .server
+        .runs
+        .enqueue_deps(&runtime.server.run_deps(), bot);
+    tokio::time::timeout(Duration::from_secs(2), reached)
+        .await
+        .expect("the Run pump reaches its pause");
+    assert_eq!(runtime.server.runs.active_run(bot), Some(run_id));
+
+    assert_eq!(
+        fixture
+            .delete_space(&root_cookie, id, "running space")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        runtime.server.runs.active_run(bot),
+        Some(run_id),
+        "a wrong confirmation must not shut down the Run pump"
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::OK,
+        "a wrong confirmation must leave the Space socket serving"
+    );
+
+    assert_eq!(
+        fixture
+            .delete_space(&root_cookie, id, "Running Space")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        runtime.server.runs.active_run(bot),
+        None,
+        "deletion shuts down the pump instead of leaving an active Run behind"
+    );
+    release.notify_one();
+}
+
+#[tokio::test]
+async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
+    let fixture = Fixture::start().await;
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let account = hosting
+        .store
+        .create_account("open-delete@example.com", "Owner", "hash", false, 1)
+        .await
+        .expect("an account");
+    let space_id = Id::new();
+    let space = hosting
+        .store
+        .reserve_space(
+            space_id,
+            "open-delete",
+            "Opening Space",
+            account.id,
+            1,
+            None,
+        )
+        .await
+        .expect("a reserved Space");
+    hosting
+        .store
+        .activate_space(space_id)
+        .await
+        .expect("the active Space");
+    // Pause after space() has read the active row and created its OnceCell, then
+    // hold the serving map so deletion can commit before the runtime is published.
+    let (open_reached, open_release) = super::pause_open_for_test(space_id);
+    let open_reached = open_reached.notified();
+    let opening_hosting = Arc::clone(&hosting);
+    let address = space.address.clone();
+    let opening = tokio::spawn(async move { opening_hosting.space(&address).await });
+    tokio::time::timeout(Duration::from_secs(2), open_reached)
+        .await
+        .expect("space() reaches the open pause");
+    let cell = hosting
+        .opening
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the opening cell");
+    let spaces = hosting.spaces.lock().await;
+    open_release.notify_one();
+    let runtime = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match cell.get() {
+                Some(Ok(runtime)) => break Arc::clone(runtime),
+                Some(Err(error)) => panic!("the Space failed to open: {error}"),
+                None => tokio::task::yield_now().await,
+            }
+        }
+    })
+    .await
+    .expect("the Space opens");
+    let bot = Id::new();
+    let run_id = Id::new();
+    runtime
+        .server
+        .state
+        .lock()
+        .expect("the Space state")
+        .runs
+        .insert(run_id, running_run(bot, run_id));
+    let (reached, release) = crate::runs::pause_work_for_test(bot);
+    let reached = reached.notified();
+    runtime.server.runs.set_active(bot, run_id);
+    runtime
+        .server
+        .runs
+        .enqueue_deps(&runtime.server.run_deps(), bot);
+    tokio::time::timeout(Duration::from_secs(2), reached)
+        .await
+        .expect("the Run pump reaches its pause");
+
+    let deleting_hosting = Arc::clone(&hosting);
+    let deleting_account = account.clone();
+    let deleting = tokio::spawn(async move {
+        deleting_hosting
+            .delete_space(&deleting_account, space_id, "Opening Space")
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !hosting.opening.lock().await.contains_key(&space_id) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the deletion commits and starts stopping the runtime");
+    drop(spaces);
+
+    assert!(matches!(
+        opening.await.expect("the open task"),
+        Err(StatusCode::NOT_FOUND)
+    ));
+    let deleted = deleting
+        .await
+        .expect("the delete task")
+        .expect("the Space deletion");
+    assert_eq!(deleted.status, "deleted");
+    assert!(runtime.server.is_closed());
+    assert_eq!(runtime.server.runs.active_run(bot), None);
+    assert!(!hosting.spaces.lock().await.contains_key(&space_id));
+    assert!(!hosting.opening.lock().await.contains_key(&space_id));
+    release.notify_one();
+}
+
+#[tokio::test]
+async fn purging_a_deleted_space_removes_its_directory_but_keeps_its_address_sealed() {
+    let fixture = Fixture::start().await;
+    let (owner, owner_cookie) = fixture.account_cookie("purge-owner@example.com", 1).await;
+    let space = fixture.create_space(&owner_cookie, "Cold Space").await;
+    let id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_id: Id = id.parse().expect("a Space identifier");
+    assert_eq!(
+        fixture
+            .delete_space(&owner_cookie, id, "Cold Space")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let path = fixture._running.hosting.space_path(space_id);
+    assert!(path.is_dir());
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .expect("the immediate sweep")
+            .is_empty()
+    );
+    assert!(path.is_dir(), "a new deletion is retained for seven days");
+
+    let expired = neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000;
+    fixture.set_space_deleted_at(id, expired).await;
+
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .expect("the expired sweep"),
+        [(space_id, address.to_owned())]
+    );
+    assert!(!path.exists());
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the purged Space")
+            .is_none()
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .sealed_address(address)
+            .await
+            .expect("the permanent address reservation")
+    );
+    assert_eq!(
+        fixture
+            .create_space_with_address(&owner_cookie, "Reused", address)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .active_owned(owner.id)
+            .await
+            .expect("the unused quota"),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_purge_keeps_the_row_and_retries_after_the_path_is_repaired() {
+    let fixture = Fixture::start().await;
+    let (_owner, owner_cookie) = fixture.account_cookie("retry-owner@example.com", 1).await;
+    let space = fixture.create_space(&owner_cookie, "Retry Purge").await;
+    let id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_id: Id = id.parse().expect("a Space identifier");
+    assert_eq!(
+        fixture
+            .delete_space(&owner_cookie, id, "Retry Purge")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let expired = neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000;
+    fixture.set_space_deleted_at(id, expired).await;
+
+    let path = fixture._running.hosting.space_path(space_id);
+    let backup = path.with_extension("backup");
+    let outside = tempfile::tempdir().expect("an outside directory");
+    let marker = outside.path().join("keep");
+    std::fs::write(&marker, b"keep").expect("the outside marker");
+    std::fs::rename(&path, &backup).expect("move the cold directory aside");
+    std::os::unix::fs::symlink(outside.path(), &path).expect("the unsafe symlink");
+
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .expect("the refused sweep")
+            .is_empty()
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the retained Space")
+            .is_some(),
+        "a directory failure must not delete the row"
+    );
+    assert!(path.is_symlink());
+    assert!(marker.exists(), "the symlink target must not be removed");
+
+    std::fs::remove_file(&path).expect("remove the unsafe symlink");
+    std::fs::remove_dir_all(&backup).expect("remove the cold directory");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .expect("the retry"),
+        [(space_id, address.to_owned())]
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the purged Space")
+            .is_none()
+    );
+    assert!(marker.exists());
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .sealed_address(address)
+            .await
+            .expect("the permanent address reservation")
+    );
 }

@@ -1,11 +1,13 @@
 """Unit tests for the worker Supervisor's request construction."""
 
 import http.client
+import json
 import os
 import shutil
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -249,6 +251,131 @@ class DeleteWorkerTests(unittest.TestCase):
         with mock.patch.object(supervisor, "docker", side_effect=fake_docker):
             self.assertEqual(self.delete(), 204)
         self.assertEqual([method for method, _ in calls], ["GET", "DELETE"])
+
+
+class DeleteSpaceWorkersTests(unittest.TestCase):
+    space = "01a22190-0000-7000-8000-000000000000"
+
+    def setUp(self) -> None:
+        self.server = supervisor.ThreadingHTTPServer(
+            ("127.0.0.1", 0), supervisor.Handler
+        )
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def delete(self, path: str, authorized: bool = True) -> int:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_address[1], timeout=5
+        )
+        headers = {"Authorization": "Bearer test"} if authorized else {}
+        try:
+            connection.request("DELETE", path, headers=headers)
+            response = connection.getresponse()
+            response.read()
+            return response.status
+        finally:
+            connection.close()
+
+    def test_batch_delete_filters_labels_and_removes_every_worker(self) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def fake_docker(
+            method: str, path: str, payload: dict | None = None
+        ) -> dict | None:
+            calls.append((method, path))
+            if method == "GET":
+                return [{"Id": "worker-one"}, {"Id": "worker-two"}]
+            return None
+
+        with mock.patch.object(supervisor, "docker", side_effect=fake_docker):
+            self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers"), 204)
+
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(calls[0][1]).query)
+        self.assertEqual(query["all"], ["1"])
+        self.assertEqual(
+            json.loads(query["filters"][0]),
+            {
+                "label": [
+                    "neha.worker=1",
+                    f"neha.space_id={self.space}",
+                ]
+            },
+        )
+        self.assertEqual(
+            calls[1:],
+            [
+                ("POST", "/containers/worker-one/stop"),
+                ("DELETE", "/containers/worker-one?force=1"),
+                ("POST", "/containers/worker-two/stop"),
+                ("DELETE", "/containers/worker-two?force=1"),
+            ],
+        )
+
+    def test_batch_delete_is_idempotent_when_workers_disappear(self) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def fake_docker(
+            method: str, path: str, payload: dict | None = None
+        ) -> dict | None:
+            calls.append((method, path))
+            if method == "GET":
+                return [{"Id": "gone"}] if len(calls) == 1 else []
+            raise supervisor.DockerError(f"Docker {method} {path}: HTTP 404 not found")
+
+        with mock.patch.object(supervisor, "docker", side_effect=fake_docker):
+            self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers"), 204)
+            self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers"), 204)
+        self.assertEqual(
+            [method for method, _ in calls],
+            ["GET", "POST", "DELETE", "GET"],
+        )
+        self.assertEqual(
+            calls[1:3],
+            [
+                ("POST", "/containers/gone/stop"),
+                ("DELETE", "/containers/gone?force=1"),
+            ],
+        )
+
+    def test_batch_delete_reports_partial_failure_for_retry(self) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def fake_docker(
+            method: str, path: str, payload: dict | None = None
+        ) -> dict | None:
+            calls.append((method, path))
+            if method == "GET":
+                return [{"Id": "one"}, {"Id": "two"}]
+            if path == "/containers/two/stop":
+                raise supervisor.DockerError("Docker POST /containers/two/stop: HTTP 500")
+            return None
+
+        with mock.patch.object(supervisor, "docker", side_effect=fake_docker):
+            self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers"), 502)
+        self.assertEqual(
+            [method for method, _ in calls],
+            ["GET", "POST", "DELETE", "POST"],
+        )
+
+    def test_batch_delete_rejects_invalid_paths_and_requires_authorization(self) -> None:
+        invalid_paths = [
+            f"/v1/spaces/{self.space[:-1]}/workers",
+            f"/v1/spaces/{self.space.upper()}/workers",
+            "/v1/spaces/%2e%2e/workers",
+            f"/v1/spaces/{self.space}/workers/extra",
+        ]
+        with mock.patch.object(supervisor, "docker") as docker:
+            for path in invalid_paths:
+                with self.subTest(path=path):
+                    self.assertIn(self.delete(path), (400, 404))
+            self.assertEqual(self.delete(f"/v1/spaces/{self.space}/workers", False), 401)
+            docker.assert_not_called()
 
 
 if __name__ == "__main__":
