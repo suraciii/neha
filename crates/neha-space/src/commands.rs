@@ -72,6 +72,7 @@ mod bots;
 mod chats;
 mod computers;
 mod mcp;
+pub(crate) mod member_leave;
 mod memory;
 mod notifications;
 mod oauth_sign_in;

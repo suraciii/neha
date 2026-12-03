@@ -1498,6 +1498,10 @@ title: string,
  */
 access: PageAccess, 
 /**
+ * Whether ownership moved here after the previous owner left the Space.
+ */
+read_only: boolean, 
+/**
  * Its current content version.
  */
 current_version: number, 

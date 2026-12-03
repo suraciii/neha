@@ -42,6 +42,7 @@ use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerErr
 
 pub use store::{
     HostAccount, HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation, HostStore,
+    SpaceLeave,
 };
 
 use address::validate;
@@ -170,6 +171,7 @@ pub struct Hosting {
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
     shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    member_cleanups: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
@@ -371,6 +373,7 @@ impl Hosting {
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             code_requests: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
@@ -615,6 +618,63 @@ impl Hosting {
             );
         }
         Ok(deleted)
+    }
+
+    /// Lets a non-Owner Member leave one Space and disposes of that Space's
+    /// copy of the Member's resources. The root Account and its other Spaces
+    /// stay signed in.
+    pub async fn leave_space(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        id: Id,
+    ) -> Result<(), HostingError> {
+        let cleanup_lock = {
+            let mut cleanups = self.member_cleanups.lock().await;
+            Arc::clone(
+                cleanups
+                    .entry(id)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _cleanup = cleanup_lock.lock().await;
+        let leave: SpaceLeave = self.store.leave_space(id, account.id).await?;
+        if leave.cleaned {
+            return Ok(());
+        }
+        let runtime = if leave.space.status == "active" {
+            self.space(&leave.space.address).await.map_err(|status| {
+                if status == StatusCode::NOT_FOUND {
+                    HostingError::NotFound("no such Space")
+                } else {
+                    HostingError::Unavailable("the Space could not be opened".to_owned())
+                }
+            })?
+        } else {
+            self.open_space(&leave.space).await?
+        };
+        let subject = self.subject(id, account.id);
+        let local = runtime
+            .server
+            .identity
+            .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+            .await
+            .map_err(HostingError::Identity)?;
+        if let Some(local) = local {
+            runtime
+                .server
+                .end_delegated_sessions(local.id)
+                .await
+                .map_err(|error| HostingError::Unavailable(error.to_string()))?;
+            runtime
+                .server
+                .remove_delegated_member(&subject)
+                .await
+                .map_err(|error| HostingError::Unavailable(error.to_string()))?;
+        }
+        self.store
+            .complete_space_member_cleanup(id, account.id)
+            .await?;
+        Ok(())
     }
 
     /// Makes a one-time handoff URL for one Space.
@@ -2205,6 +2265,25 @@ impl DelegatedAuth for Hosting {
                 .session_active(session)
                 .await
                 .map_err(|error| error.to_string())
+        })
+    }
+
+    fn space_session_active<'a>(
+        &'a self,
+        space_id: &'a str,
+        subject: &'a str,
+        host_session_id: Id,
+    ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(false);
+            };
+            let account = self
+                .store
+                .space_session_account(space_id, host_session_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(account.is_some_and(|account| self.subject(space_id, account) == subject))
         })
     }
 

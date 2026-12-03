@@ -28,7 +28,7 @@ fn owned_page(
 ) -> Result<neha::surface::PageView, ApiError> {
     state
         .page(page)
-        .filter(|view| view.owner == account)
+        .filter(|view| view.owner == account && !view.read_only)
         .cloned()
         .ok_or_else(|| ApiError::not_found("no such Page"))
 }

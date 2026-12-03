@@ -1109,6 +1109,11 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"display_name": "Ada", "is_admin": true}),
             ),
+            EventKind::UserRemoved => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"user": user, "owner": Id::new()}),
+            ),
             EventKind::UserUpdated => EventDraft::new(
                 kind,
                 Author::User(user),
@@ -1500,6 +1505,11 @@ mod tests {
                 kind,
                 Author::User(user),
                 serde_json::json!({"page": Id::new(), "access": {"kind": "owner_only"}}),
+            ),
+            EventKind::PageTransferred => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"page": Id::new(), "from": user, "to": Id::new()}),
             ),
             EventKind::RunQueued => EventDraft::new(
                 kind,

@@ -227,6 +227,16 @@ Space quota; the deployment's Space limit still applies to every Member.
 --email <email> --name <name> [--local-name <name>] [--code <code>]` creates
 one.
 
+## Leaving a Space
+
+A Member may leave a joined Space from Your Spaces or with
+`neha space leave <address>`. Leaving ends access and every session in that
+Space at once; other Spaces keep their sessions. The Member's Bots, Standing
+Work, Vault entries, personal MCP credentials, and Computers are cleaned up.
+Shared Pages move to the Space Owner as read-only, private Pages are deleted,
+and Groups choose an in-Group successor. The Owner cannot leave. Returning
+requires a new invitation.
+
 ## Deleting a Space
 
 A Space Owner may delete an owned Space from Your Spaces or with

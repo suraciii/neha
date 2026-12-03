@@ -1348,6 +1348,13 @@ code,
   height: auto;
 }
 
+@media (min-width: 901px) {
+  .dialog.host__space-leave {
+    width: min(100%, 460px);
+    height: auto;
+  }
+}
+
 .confirm-dialog__body {
   display: grid;
   gap: var(--sp-4);
@@ -1367,12 +1374,14 @@ code,
   gap: var(--sp-2);
 }
 
-.host__space-delete-form {
+.host__space-delete-form,
+.host__space-leave-form {
   display: grid;
   gap: var(--sp-3);
 }
 
-.host__space-delete-actions {
+.host__space-delete-actions,
+.host__space-leave-actions {
   flex-wrap: wrap;
 }
 
@@ -6872,11 +6881,13 @@ html.spaces-page body {
     font-size: 16px;
   }
 
-  .host__space-delete .confirm-dialog__body {
+  .host__space-delete .confirm-dialog__body,
+  .host__space-leave .confirm-dialog__body {
     padding-bottom: calc(var(--sp-5) + var(--safe-bottom));
   }
 
-  .host__space-delete-actions .btn {
+  .host__space-delete-actions .btn,
+  .host__space-leave-actions .btn {
     flex: 1 1 140px;
   }
 

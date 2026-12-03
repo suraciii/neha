@@ -148,5 +148,7 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
 ## Gaps
 
-- Removing a User from a Space and leaving one are not yet specified.
+- A Member MAY leave a Space from Your Spaces or `neha space leave`. The Space Owner cannot leave.
+
+  Leaving ends the Member's access and sessions at once and disposes of their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers. Shared Pages move to the Space Owner as read-only; Groups choose an in-Group successor. Rejoining requires a new invitation.
 - A multi-Space deployment does not yet remove a Member, restore a deleted Space during its retention, or restore one from a backup.

@@ -3355,6 +3355,7 @@ impl Projection for State {
             .map_err(|error| error.to_string())?;
         match data {
             EventData::UserJoined(data) => users::apply_joined(self, event, data)?,
+            EventData::UserRemoved(data) => users::apply_removed(self, event, data)?,
             EventData::UserUpdated(data) => users::apply_updated(self, event, data)?,
             EventData::InvitationChanged(_) => users::apply_invitation_changed()?,
             EventData::SpaceUpdated(data) => users::apply_space_updated(self, event, data)?,
@@ -3451,6 +3452,7 @@ impl Projection for State {
             EventData::PageRenamed(data) => pages::apply_renamed(self, event, data)?,
             EventData::PageAccessChanged(data) => pages::apply_access_changed(self, event, data)?,
             EventData::PageDeleted(data) => pages::apply_deleted(self, event, data)?,
+            EventData::PageTransferred(data) => pages::apply_transferred(self, event, data)?,
             EventData::MessageAdded(data) => chats::apply_message_added(self, event, data)?,
             EventData::RunQueued(data) => runs::apply_queued(self, event, data)?,
             EventData::RunStarted(data) => runs::apply_started(self, event, data)?,

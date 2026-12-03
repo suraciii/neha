@@ -310,6 +310,22 @@ impl Push {
         Ok(())
     }
 
+    /// Removes every push device belonging to one Account.
+    pub(crate) fn remove_account(&self, account: Id) -> Result<(), SubscribeError> {
+        self.writable()?;
+        let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
+        let mut next = store.clone();
+        next.subscriptions
+            .retain(|subscription| subscription.account != account);
+        if next.subscriptions.len() == store.subscriptions.len() {
+            return Ok(());
+        }
+        self.save(&next).map_err(|_| SubscribeError::Store)?;
+        *store = next;
+
+        Ok(())
+    }
+
     fn writable(&self) -> Result<(), SubscribeError> {
         if self.storage_error.is_some() {
             return Err(SubscribeError::Store);

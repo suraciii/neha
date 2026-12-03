@@ -146,6 +146,9 @@ A one-time link an Operator makes to admit one Account to a multi-Space deployme
 **Space invitation**:
 A one-time link a Space Owner makes to admit one Account—existing or new—as a Member of a Space. It lasts seven days, is used once, and grants no Space quota. A person who already belongs joins without using it.
 
+**Member leave**:
+A Member ending their own Space Membership. It takes effect at once, keeps authored history, disposes of personal Space resources, and requires a new invitation to return. The Space Owner cannot leave.
+
 **Deleted Space**:
 A Space its Owner removed. It stops serving at once, leaves every Space listing, releases its Owner's Space quota, and keeps its data for seven cold days. Its address stays sealed and is not reusable.
 

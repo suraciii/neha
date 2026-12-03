@@ -541,6 +541,44 @@ pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> 
     Ok(())
 }
 
+/// Leaves one joined Space without ending the deployment Session.
+pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/spaces/{id}/leave", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Removes one saved Space credential and clears it when it was selected.
+pub fn forget_space_credential(id: &str) -> Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        anyhow::bail!("the Space identifier is not usable");
+    }
+    let state = client::host_path()?
+        .parent()
+        .context("the deployment state path has no parent")?
+        .to_path_buf();
+    if client::current_space_id()?.as_deref() == Some(id) {
+        return client::forget_current();
+    }
+    let path = state.join("spaces").join(format!("{id}.json"));
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
 /// Creates a one-time invitation to an existing deployment Account.
 pub async fn create_space_invitation(credential: &HostCredential, id: &str) -> Result<String> {
     let origin = origin(&credential.url)?;

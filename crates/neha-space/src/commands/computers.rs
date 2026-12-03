@@ -1325,6 +1325,50 @@ pub(super) async fn computer_delete(
     fingerprint: String,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
+    computer_delete_with_space(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        computer,
+        false,
+        false,
+    )
+    .await
+}
+
+/// Deletes an empty Computer during a Member's trusted Space leave. The
+/// ordinary command keeps the Space Computer undeletable; once its owner
+/// leaves and their Bots are gone, the leave path recycles it like any other
+/// Hosted Computer.
+pub(super) async fn computer_delete_for_member_leave(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+) -> Result<Outcome, ApiError> {
+    computer_delete_with_space(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        computer,
+        true,
+        true,
+    )
+    .await
+}
+
+async fn computer_delete_with_space(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    allow_space: bool,
+    remove_workspace_first: bool,
+) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {
@@ -1356,7 +1400,7 @@ pub(super) async fn computer_delete(
                 "only a Hosted Computer can be deleted",
             ));
         }
-        if view.space {
+        if view.space && !allow_space {
             return Err(ApiError::invalid_argument(
                 "the Space Computer cannot be deleted",
             ));
@@ -1371,6 +1415,13 @@ pub(super) async fn computer_delete(
     if let Some(worker) = context.worker {
         worker.delete(computer).await.map_err(|error| {
             ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
+        })?;
+    }
+    if remove_workspace_first {
+        remove_computer_workspace(&view.workspace).map_err(|error| {
+            ApiError::internal(format!(
+                "the departed Member's Computer Workspace could not be removed: {error}"
+            ))
         })?;
     }
     let draft = EventDraft::new(
@@ -1395,7 +1446,9 @@ pub(super) async fn computer_delete(
     // The worker is gone and the record no longer names the Desktop, so its
     // Workspace is a leftover. A failure to remove it leaves a directory but
     // must not undo the deletion.
-    let _ = std::fs::remove_dir_all(&view.workspace);
+    if !remove_workspace_first {
+        let _ = remove_computer_workspace(&view.workspace);
+    }
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1403,6 +1456,14 @@ pub(super) async fn computer_delete(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+fn remove_computer_workspace(path: &str) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Drops the in-memory reset mark after a command's effect finished or failed.

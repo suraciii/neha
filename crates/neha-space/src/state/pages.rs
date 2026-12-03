@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use neha::record::{
     Author, Event, PageAccess, PageAccessChanged, PageCreated, PageDeleted, PageRenamed, PageSaved,
+    PageTransferred,
 };
 
 use super::{PageRecord, PageVersionView, PageView, State};
@@ -57,6 +58,7 @@ pub(super) fn apply_created(
                 bot: data.bot,
                 title: data.title,
                 access,
+                read_only: false,
                 current_version: 0,
                 media_type: String::new(),
                 size: 0,
@@ -191,5 +193,40 @@ pub(super) fn apply_deleted(
         return Err("a Page deletion names its own Conversation".to_owned());
     }
     state.pages.remove(&data.page);
+    Ok(())
+}
+
+/// Transfers a departed User's shared Page to the Space Owner as a read-only
+/// archive. The previous audience does not keep access through the transfer.
+pub(super) fn apply_transferred(
+    state: &mut State,
+    event: &Event,
+    data: PageTransferred,
+) -> Result<(), String> {
+    let Author::User(from) = event.author else {
+        return Err("a Page transfer must be authored by a User".to_owned());
+    };
+    if from != data.from || !state.users.contains_key(&from) {
+        return Err("a Page transfer names its departing owner".to_owned());
+    }
+    if !state
+        .users
+        .get(&data.to)
+        .is_some_and(|user| user.role.owns())
+    {
+        return Err("a Page transfers only to the Space Owner".to_owned());
+    }
+    let page = state
+        .pages
+        .get_mut(&data.page)
+        .ok_or("a transferred Page must exist")?;
+    if page.view.owner != data.from || page.view.read_only {
+        return Err("only a departing owner's editable Page transfers".to_owned());
+    }
+    page.view.owner = data.to;
+    page.view.access = PageAccess::OwnerOnly;
+    page.view.read_only = true;
+    page.view.updated = event.at;
+    page.view.seq = event.seq;
     Ok(())
 }

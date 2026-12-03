@@ -22,7 +22,7 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// What can go wrong in the deployment database.
 #[derive(Debug, Error)]
@@ -45,6 +45,9 @@ pub enum HostError {
     /// The requested Space does not exist.
     #[error("no such Space")]
     SpaceNotFound,
+    /// The Space Owner cannot leave without an ownership transfer.
+    #[error("the Space Owner cannot leave")]
+    SpaceOwnerCannotLeave,
     /// The confirmation did not name the Space exactly.
     #[error("the Space name does not match")]
     ConfirmationMismatch,
@@ -246,6 +249,17 @@ pub struct SpaceSession {
     pub account_id: Id,
     /// The host session that admitted it.
     pub host_session_id: Id,
+}
+
+/// The authoritative result of one Member leaving a Space.
+#[derive(Clone, Debug)]
+pub struct SpaceLeave {
+    /// The Space the Member left.
+    pub space: HostSpace,
+    /// The root Sessions whose Space credentials were removed.
+    pub host_sessions: Vec<Id>,
+    /// Whether the Space-side cleanup had already completed.
+    pub cleaned: bool,
 }
 
 /// A handoff the root domain made for one Space.
@@ -1182,6 +1196,43 @@ impl HostStore {
         Ok(live.is_some())
     }
 
+    /// Returns the host Account one live Space credential admits.
+    ///
+    /// The Space session, its root Session, and the Membership must all be live.
+    /// This is the per-request check a delegated Space makes after its local
+    /// session lookup, so leaving one Space cannot leave an old cookie usable
+    /// there while the same root Session continues to work elsewhere.
+    pub async fn space_session_account(
+        &self,
+        space_id: Id,
+        host_session_id: Id,
+    ) -> Result<Option<Id>, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let account: Option<String> = sqlx::query_scalar(
+            "SELECT ss.account_id FROM space_sessions ss \
+             JOIN sessions s ON s.id = ss.host_session_id \
+             JOIN accounts a ON a.id = s.account_id \
+             JOIN spaces sp ON sp.id = ss.space_id \
+             JOIN space_members m ON m.space_id = ss.space_id AND m.account_id = ss.account_id \
+             WHERE ss.space_id = ? AND ss.host_session_id = ? \
+               AND ss.account_id = s.account_id \
+               AND m.left_at IS NULL AND sp.status = 'active' AND sp.deleted_at IS NULL \
+               AND s.last_seen > ? AND s.created_at > ? AND a.status = 'active'",
+        )
+        .bind(space_id.to_string())
+        .bind(host_session_id.to_string())
+        .bind(idle)
+        .bind(aged)
+        .fetch_optional(&self.pool)
+        .await?;
+        account
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+            })
+            .transpose()
+    }
+
     /// Ends one host session and every Space credential it issued.
     pub async fn revoke_session(&self, session: Id) -> Result<(), HostError> {
         sqlx::query("DELETE FROM sessions WHERE id = ?")
@@ -1291,8 +1342,8 @@ impl HostStore {
             "SELECT s.* FROM spaces s \
              WHERE s.deleted_at IS NULL AND s.status IN ('active', 'disabled') AND \
                    (s.owner_account_id = ? OR EXISTS (\
-                        SELECT 1 FROM space_members m \
-                        WHERE m.space_id = s.id AND m.account_id = ?)) \
+                         SELECT 1 FROM space_members m \
+                         WHERE m.space_id = s.id AND m.account_id = ? AND m.left_at IS NULL)) \
              ORDER BY s.created_at DESC, s.rowid DESC",
         )
         .bind(account.to_string())
@@ -1303,6 +1354,124 @@ impl HostStore {
             .map(HostSpace::from_row)
             .collect::<Result<_, _>>()
             .map_err(Into::into)
+    }
+
+    /// Marks a non-Owner Membership left and revokes only this Space's
+    /// credentials. The root Sessions stay live for every other Space.
+    ///
+    /// `BEGIN IMMEDIATE` makes the Owner check, the left marker, and the
+    /// credential deletion one decision. A concurrent second leave sees the
+    /// retained Membership and can finish the same idempotent cleanup.
+    pub async fn leave_space(&self, space_id: Id, account_id: Id) -> Result<SpaceLeave, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let connection = &mut *transaction;
+        let result = async {
+            let row = sqlx::query("SELECT * FROM spaces WHERE id = ?")
+                .bind(space_id.to_string())
+                .fetch_optional(&mut *connection)
+                .await?
+                .ok_or(HostError::SpaceNotFound)?;
+            let space = HostSpace::from_row(&row)?;
+            if space.deleted_at.is_some() || !matches!(space.status.as_str(), "active" | "disabled")
+            {
+                return Err(HostError::SpaceNotFound);
+            }
+            if space.owner_account_id == account_id {
+                return Err(HostError::SpaceOwnerCannotLeave);
+            }
+            let membership: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+                "SELECT left_at, cleanup_completed_at FROM space_members \
+                 WHERE space_id = ? AND account_id = ?",
+            )
+            .bind(space_id.to_string())
+            .bind(account_id.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            let Some((left_at, cleanup_completed_at)) = membership else {
+                return Err(HostError::SpaceNotFound);
+            };
+            if left_at.is_some() {
+                return Ok(SpaceLeave {
+                    space,
+                    host_sessions: Vec::new(),
+                    cleaned: cleanup_completed_at.is_some(),
+                });
+            }
+
+            let now = Timestamp::now().as_microseconds();
+            let rows = sqlx::query_scalar::<_, String>(
+                "SELECT host_session_id FROM space_sessions WHERE space_id = ? AND account_id = ?",
+            )
+            .bind(space_id.to_string())
+            .bind(account_id.to_string())
+            .fetch_all(&mut *connection)
+            .await?;
+            let mut host_sessions = Vec::with_capacity(rows.len());
+            for id in rows {
+                host_sessions.push(
+                    id.parse()
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+                );
+            }
+            sqlx::query(
+                "UPDATE space_members SET left_at = ? \
+                 WHERE space_id = ? AND account_id = ? AND left_at IS NULL",
+            )
+            .bind(now)
+            .bind(space_id.to_string())
+            .bind(account_id.to_string())
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query("DELETE FROM space_sessions WHERE space_id = ? AND account_id = ?")
+                .bind(space_id.to_string())
+                .bind(account_id.to_string())
+                .execute(&mut *connection)
+                .await?;
+            // A handoff made before the leave must not become usable again if
+            // the Account is invited back later.
+            sqlx::query("DELETE FROM handoffs WHERE space_id = ? AND account_id = ?")
+                .bind(space_id.to_string())
+                .bind(account_id.to_string())
+                .execute(&mut *connection)
+                .await?;
+            Ok(SpaceLeave {
+                space,
+                host_sessions,
+                cleaned: false,
+            })
+        }
+        .await;
+        match result {
+            Ok(leave) => {
+                transaction.commit().await?;
+                Ok(leave)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Marks the Space-side disposal for one left Membership complete.
+    pub async fn complete_space_member_cleanup(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<(), HostError> {
+        sqlx::query(
+            "UPDATE space_members SET cleanup_completed_at = ? \
+             WHERE space_id = ? AND account_id = ? AND left_at IS NOT NULL",
+        )
+        .bind(Timestamp::now().as_microseconds())
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Returns the Spaces one account owns, newest first.
@@ -1335,7 +1504,7 @@ impl HostStore {
     /// Owner fallback when no explicit Membership row exists yet.
     pub async fn space_member_accounts(&self, space_id: Id) -> Result<Vec<Id>, HostError> {
         let rows = sqlx::query_scalar::<_, String>(
-            "SELECT account_id FROM space_members WHERE space_id = ? \
+            "SELECT account_id FROM space_members WHERE space_id = ? AND left_at IS NULL \
              UNION \
              SELECT owner_account_id FROM spaces WHERE id = ?",
         )
@@ -1564,9 +1733,24 @@ impl HostStore {
             if member.is_some() {
                 return Ok((invitation, false));
             }
+            let previous: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+                "SELECT left_at, cleanup_completed_at FROM space_members \
+                 WHERE space_id = ? AND account_id = ?",
+            )
+            .bind(invitation.space_id.to_string())
+            .bind(account_id.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            if previous.is_some_and(|(left_at, cleaned)| left_at.is_some() && cleaned.is_none()) {
+                return Err(HostError::Invitation(
+                    "the previous Membership is still being cleaned up; try again",
+                ));
+            }
             sqlx::query(
                 "INSERT INTO space_members (space_id, account_id, role, created_at) \
-                 VALUES (?, ?, 'member', ?)",
+                 VALUES (?, ?, 'member', ?) \
+                 ON CONFLICT(space_id, account_id) DO UPDATE SET \
+                     role = 'member', left_at = NULL, cleanup_completed_at = NULL",
             )
             .bind(invitation.space_id.to_string())
             .bind(account_id.to_string())
@@ -2183,10 +2367,14 @@ impl HostStore {
         host_session: Id,
         expires_at: i64,
     ) -> Result<(), HostError> {
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO handoffs \
              (code_hash, space_id, account_id, host_session_id, created_at, expires_at) \
-             VALUES (?, ?, ?, ?, ?, ?)",
+             SELECT ?, ?, ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM space_members \
+                           WHERE space_id = ? AND account_id = ? AND left_at IS NULL) \
+               AND EXISTS (SELECT 1 FROM spaces \
+                           WHERE id = ? AND status = 'active' AND deleted_at IS NULL)",
         )
         .bind(code_hash.as_slice())
         .bind(space.to_string())
@@ -2194,8 +2382,14 @@ impl HostStore {
         .bind(host_session.to_string())
         .bind(Timestamp::now().as_microseconds())
         .bind(expires_at)
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(space.to_string())
         .execute(&self.pool)
         .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(HostError::SpaceNotFound);
+        }
         Ok(())
     }
 
@@ -2251,10 +2445,12 @@ impl HostStore {
     ) -> Result<String, HostError> {
         let token = random_token();
         let token_hash = hash_token(&token);
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO space_sessions \
              (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             SELECT ?, ?, ?, ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM space_members \
+                           WHERE space_id = ? AND account_id = ? AND left_at IS NULL)",
         )
         .bind(Id::new().to_string())
         .bind(token_hash.as_slice())
@@ -2263,8 +2459,13 @@ impl HostStore {
         .bind(host_session.to_string())
         .bind(Timestamp::now().as_microseconds())
         .bind(Timestamp::now().as_microseconds())
+        .bind(space.to_string())
+        .bind(account.to_string())
         .execute(&self.pool)
         .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(HostError::SpaceNotFound);
+        }
 
         Ok(token)
     }
@@ -2408,6 +2609,25 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
                     .await?;
             }
         }
+        if version < 8 {
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('space_members')")
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            if !columns.iter().any(|column| column == "left_at") {
+                sqlx::query("ALTER TABLE space_members ADD COLUMN left_at INTEGER")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            if !columns
+                .iter()
+                .any(|column| column == "cleanup_completed_at")
+            {
+                sqlx::query("ALTER TABLE space_members ADD COLUMN cleanup_completed_at INTEGER")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
@@ -2459,6 +2679,7 @@ const SCHEMA: [&str; 15] = [
          attempts INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS space_members (\
          space_id TEXT, account_id TEXT, role TEXT NOT NULL, created_at INTEGER, \
+         left_at INTEGER, cleanup_completed_at INTEGER, \
          PRIMARY KEY(space_id, account_id))",
     "CREATE TABLE IF NOT EXISTS space_invitations (\
          id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
@@ -2492,7 +2713,7 @@ async fn space_membership_in(
     let role: Option<String> = sqlx::query_scalar(
         "SELECT role FROM (\
              SELECT role, 0 AS membership_order FROM space_members \
-             WHERE space_id = ? AND account_id = ? \
+              WHERE space_id = ? AND account_id = ? AND left_at IS NULL \
              UNION ALL \
              SELECT 'owner', 1 FROM spaces WHERE id = ? AND owner_account_id = ?) \
          ORDER BY membership_order LIMIT 1",
@@ -2682,7 +2903,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 7);
+        assert_eq!(version, super::SCHEMA_VERSION);
         let account = store
             .account(id)
             .await
@@ -2772,7 +2993,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 7);
+        assert_eq!(version, super::SCHEMA_VERSION);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2860,7 +3081,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 7);
+        assert_eq!(version, super::SCHEMA_VERSION);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2953,7 +3174,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 7);
+        assert_eq!(version, super::SCHEMA_VERSION);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -3059,7 +3280,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 7);
+        assert_eq!(version, super::SCHEMA_VERSION);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -3208,7 +3429,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 7);
+        assert_eq!(version, super::SCHEMA_VERSION);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -3577,6 +3798,11 @@ mod tests {
             .await
             .expect("a root Session");
         let space = neha::id::Id::new();
+        store
+            .insert_space(space, "reset-space", "Reset", account.id)
+            .await
+            .expect("a Space");
+        store.activate_space(space).await.expect("the active Space");
         let _space_token = store
             .issue_space_session(space, account.id, session.id)
             .await

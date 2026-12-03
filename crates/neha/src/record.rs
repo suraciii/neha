@@ -93,7 +93,7 @@ mod page;
 pub use page::{
     MAX_PAGE_BYTES, MAX_PAGE_PEOPLE, MAX_PAGE_TITLE_BYTES, PAGE_CARD_KIND, PAGE_MEDIA_TYPE,
     PageAccess, PageAccessChanged, PageCardReference, PageCreated, PageDeleted, PageError,
-    PageRenamed, PageSaved, check_page_title,
+    PageRenamed, PageSaved, PageTransferred, check_page_title,
 };
 /// Who wrote an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -113,6 +113,9 @@ pub enum EventKind {
     /// A User joined the Space.
     #[serde(rename = "neha.user.joined")]
     UserJoined,
+    /// A User left the Space and its local resources were disposed.
+    #[serde(rename = "neha.user.removed")]
+    UserRemoved,
     /// A User's role changed.
     #[serde(rename = "neha.user.updated")]
     UserUpdated,
@@ -240,6 +243,9 @@ pub enum EventKind {
     /// A Page's owner deleted it.
     #[serde(rename = "neha.page.deleted")]
     PageDeleted,
+    /// A Page's ownership moved to the Space Owner as a read-only archive.
+    #[serde(rename = "neha.page.transferred")]
+    PageTransferred,
     /// A run entered its Bot's queue.
     #[serde(rename = "neha.run.queued")]
     RunQueued,
@@ -419,6 +425,7 @@ impl EventKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UserJoined => "neha.user.joined",
+            Self::UserRemoved => "neha.user.removed",
             Self::UserUpdated => "neha.user.updated",
             Self::UserTransferred => "neha.user.transferred",
             Self::InvitationChanged => "neha.invitation.changed",
@@ -461,6 +468,7 @@ impl EventKind {
             Self::PageRenamed => "neha.page.renamed",
             Self::PageAccessChanged => "neha.page.access.changed",
             Self::PageDeleted => "neha.page.deleted",
+            Self::PageTransferred => "neha.page.transferred",
             Self::RunQueued => "neha.run.queued",
             Self::RunStarted => "neha.run.started",
             Self::RunContext => "neha.run.context",
@@ -532,6 +540,7 @@ impl EventKind {
             | Self::PageRenamed
             | Self::PageAccessChanged
             | Self::PageDeleted
+            | Self::PageTransferred
             | Self::RunQueued
             | Self::RunStarted
             | Self::RunFinished => EventClass::Presentation,
@@ -617,6 +626,7 @@ impl EventKind {
             | Self::PluginEnabled
             | Self::PluginDisabled => EventClass::Authority,
             Self::UserJoined
+            | Self::UserRemoved
             | Self::UserUpdated
             | Self::UserTransferred
             | Self::SpaceUpdated
@@ -666,6 +676,7 @@ impl FromStr for EventKind {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
             "neha.user.joined" => Ok(Self::UserJoined),
+            "neha.user.removed" => Ok(Self::UserRemoved),
             "neha.user.updated" => Ok(Self::UserUpdated),
             "neha.user.transferred" => Ok(Self::UserTransferred),
             "neha.invitation.changed" => Ok(Self::InvitationChanged),
@@ -708,6 +719,7 @@ impl FromStr for EventKind {
             "neha.page.renamed" => Ok(Self::PageRenamed),
             "neha.page.access.changed" => Ok(Self::PageAccessChanged),
             "neha.page.deleted" => Ok(Self::PageDeleted),
+            "neha.page.transferred" => Ok(Self::PageTransferred),
             "neha.run.queued" => Ok(Self::RunQueued),
             "neha.run.started" => Ok(Self::RunStarted),
             "neha.run.context" => Ok(Self::RunContext),
@@ -912,6 +924,7 @@ mod tests {
     fn wire_names_round_trip() {
         let kinds = [
             EventKind::UserJoined,
+            EventKind::UserRemoved,
             EventKind::UserUpdated,
             EventKind::UserTransferred,
             EventKind::InvitationChanged,
@@ -973,6 +986,7 @@ mod tests {
             EventKind::RunWaiting,
             EventKind::RunResumed,
             EventKind::UserPrimaryBotSet,
+            EventKind::PageTransferred,
         ];
 
         for kind in kinds {
@@ -1000,6 +1014,7 @@ mod tests {
         assert_eq!(EventKind::BotAccessChanged.class(), EventClass::Authority);
         assert_eq!(EventKind::RunReply.class(), EventClass::Authority);
         assert_eq!(EventKind::UserJoined.class(), EventClass::Authority);
+        assert_eq!(EventKind::UserRemoved.class(), EventClass::Authority);
         assert_eq!(EventKind::UserUpdated.class(), EventClass::Authority);
         assert_eq!(EventKind::UserTransferred.class(), EventClass::Authority);
         assert_eq!(EventKind::SpaceUpdated.class(), EventClass::Authority);
@@ -3502,6 +3517,8 @@ mod tests {
 pub enum EventData {
     /// A User joined the Space.
     UserJoined(UserJoined),
+    /// A User left the Space.
+    UserRemoved(UserRemoved),
     /// A User's role changed.
     UserUpdated(UserUpdated),
     /// The Owner transferred the Space.
@@ -3586,6 +3603,8 @@ pub enum EventData {
     PageAccessChanged(PageAccessChanged),
     /// A Page's owner deleted it.
     PageDeleted(PageDeleted),
+    /// A Page became the Space Owner's read-only archive.
+    PageTransferred(PageTransferred),
     /// A run entered its Bot's queue.
     RunQueued(RunQueued),
     /// A run started.
@@ -3719,6 +3738,7 @@ impl EventKind {
     pub fn decode(self, data: &serde_json::Value) -> Result<EventData, EventDataError> {
         let decoded = match self {
             Self::UserJoined => EventData::UserJoined(decode(data)?),
+            Self::UserRemoved => EventData::UserRemoved(decode(data)?),
             Self::UserUpdated => {
                 let data: UserUpdated = decode(data)?;
                 data.validate()?;
@@ -3806,6 +3826,7 @@ impl EventKind {
                 data.validate()?;
                 EventData::PageDeleted(data)
             }
+            Self::PageTransferred => EventData::PageTransferred(decode(data)?),
             Self::RunQueued => EventData::RunQueued(decode(data)?),
             Self::RunStarted => EventData::RunStarted(decode(data)?),
             Self::RunContext => EventData::RunContext(decode(data)?),
@@ -3978,6 +3999,7 @@ impl EventKind {
     pub fn validate_author(self, author: Author, acting: Option<Id>) -> Result<(), EventDataError> {
         match self {
             Self::UserJoined
+            | Self::UserRemoved
             | Self::UserUpdated
             | Self::UserTransferred
             | Self::InvitationChanged
@@ -4073,7 +4095,10 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
-            Self::PageRenamed | Self::PageAccessChanged | Self::PageDeleted => {
+            Self::PageRenamed
+            | Self::PageAccessChanged
+            | Self::PageDeleted
+            | Self::PageTransferred => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -4202,9 +4227,21 @@ impl EventDraft {
                     return Err(EventDataError::Author);
                 }
             }
+            EventKind::UserRemoved => {
+                let data: UserRemoved = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
             EventKind::UserPrimaryBotSet => {
                 let data: UserPrimaryBotSet = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::PageTransferred => {
+                let data: PageTransferred = decode(&self.data)?;
+                if self.author != Author::User(data.from) {
                     return Err(EventDataError::Author);
                 }
             }
@@ -4238,6 +4275,17 @@ pub struct UserJoined {
     pub display_name: String,
     /// Whether the account is the Admin.
     pub is_admin: bool,
+}
+
+/// The data of `neha.user.removed`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct UserRemoved {
+    /// The User who left.
+    pub user: Id,
+    /// The Space Owner who receives shared Pages and succeeds to owned Groups.
+    pub owner: Id,
 }
 
 impl UserJoined {

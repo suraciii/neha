@@ -133,7 +133,7 @@ A Page survives the deletion of its source Conversation. Its Cards go with the C
 A Page follows its Bot and its Space membership:
 
 - deleting a Bot deletes the Pages in its Library and revokes their shares;
-- a Page owner who leaves the Space transfers the Page to a Space Admin.
+- a Page owner who leaves the Space transfers a shared Page to the Space Owner as read-only and deletes a private Page.
 
 ### CLI
 

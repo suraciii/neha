@@ -1,4 +1,4 @@
-//! The multi-Space deployment commands: list, create, use, invite, join, rename, delete, sign out.
+//! The multi-Space deployment commands: list, create, use, invite, join, rename, leave, delete, sign out.
 
 use std::io::{BufRead, IsTerminal as _, Write};
 
@@ -62,6 +62,14 @@ pub(super) enum SpaceCommand {
         /// The new name.
         name: String,
     },
+    /// Leave a Space you joined; the Space Owner cannot leave.
+    Leave {
+        /// The address or identifier from `neha space list`.
+        space: String,
+        /// Leave without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Delete a Space you own; its address stays permanently reserved.
     Delete {
         /// The address or identifier from `neha space list`.
@@ -101,6 +109,7 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
             .await
         }
         SpaceCommand::Rename { space, name } => rename(&space, &name).await,
+        SpaceCommand::Leave { space, yes } => leave(&space, yes).await,
         SpaceCommand::Delete { space, name } => delete(&space, name.as_deref()).await,
         SpaceCommand::Logout => logout().await,
     }
@@ -434,6 +443,82 @@ async fn rename(target: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+async fn leave(target: &str, yes: bool) -> Result<()> {
+    let interactive = std::io::stdin().is_terminal();
+    if !yes && !interactive {
+        bail!(
+            "Space leaving is not confirmed: stdin is not a terminal; pass --yes to leave without a prompt"
+        );
+    }
+    let credential = HostCredential::load()?;
+    let spaces = host::spaces(&credential).await?;
+    let space = pick(&spaces, target)?;
+    if space.owner_account_id == credential.account.id {
+        bail!(
+            "the Space Owner cannot leave {} ({})",
+            crate::cli::escape_text(&space.name),
+            crate::cli::escape_text(&space.address)
+        );
+    }
+    if !yes {
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock();
+        let stdout = std::io::stdout();
+        let mut output = stdout.lock();
+        confirm_space_leave(space, &mut input, &mut output)?;
+    }
+    host::leave_space(&credential, &space.id).await?;
+    host::forget_space_credential(&space.id)?;
+    println!(
+        "Left {} ({}).",
+        crate::cli::escape_text(&space.name),
+        crate::cli::escape_text(&space.address)
+    );
+    println!("Your access and sessions in that Space have ended; your other Spaces are unchanged.");
+    println!(
+        "Your Bots, Standing Work, Vault entries, personal MCP credentials, and Computers were cleaned up."
+    );
+    println!("Groups chose in-Group successors.");
+    println!("Shared Pages moved to the Space Owner as read-only; private Pages were deleted.");
+    println!("Returning requires a new invitation.");
+    println!("This machine no longer keeps a credential for that Space.");
+    Ok(())
+}
+
+/// Prints what leaving removes and accepts only an explicit confirmation.
+fn confirm_space_leave(
+    space: &HostSpace,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    writeln!(
+        output,
+        "Leave {} ({})?",
+        crate::cli::escape_text(&space.name),
+        crate::cli::escape_text(&space.address)
+    )?;
+    writeln!(
+        output,
+        "Your access and sessions end immediately. Your Bots, Standing Work, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
+    )?;
+    writeln!(
+        output,
+        "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Returning requires a new invitation."
+    )?;
+    write!(output, "Type the Space name or yes to confirm: ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+        bail!("Space leaving is not confirmed: no answer was entered");
+    }
+    let answer = answer.strip_suffix('\n').unwrap_or(&answer);
+    let answer = answer.strip_suffix('\r').unwrap_or(answer);
+    if answer != space.name && !answer.eq_ignore_ascii_case("yes") {
+        bail!("Space leaving is not confirmed: answer yes or type the exact Space name");
+    }
+    Ok(())
+}
+
 async fn delete(target: &str, name: Option<&str>) -> Result<()> {
     if name.is_none() && !std::io::stdin().is_terminal() {
         bail!(
@@ -574,7 +659,9 @@ fn has_userinfo(link: &str) -> bool {
 mod tests {
     use clap::Parser as _;
 
-    use super::{HostSpace, SpaceCommand, confirm_space_delete, invitation_token};
+    use super::{
+        HostSpace, SpaceCommand, confirm_space_delete, confirm_space_leave, invitation_token,
+    };
     use crate::cli::{Cli, Top};
 
     #[test]
@@ -623,6 +710,34 @@ mod tests {
             assert!(
                 confirm_space_delete(&space, &mut answer.as_bytes(), &mut Vec::new()).is_err(),
                 "{answer:?} must not confirm deletion"
+            );
+        }
+    }
+
+    #[test]
+    fn interactive_space_leave_requires_an_explicit_answer() {
+        let space = HostSpace {
+            id: "space-id".to_owned(),
+            address: "work".to_owned(),
+            name: "Work".to_owned(),
+            owner_account_id: "owner-account".to_owned(),
+            status: "active".to_owned(),
+        };
+        for answer in ["Work\n", "yes\n", "YES\r\n"] {
+            let mut output = Vec::new();
+            confirm_space_leave(&space, &mut answer.as_bytes(), &mut output).unwrap();
+            let prompted = String::from_utf8(output).unwrap();
+            assert!(
+                prompted.contains("Type the Space name or yes to confirm"),
+                "{prompted}"
+            );
+            assert!(prompted.contains("Shared Pages"), "{prompted}");
+            assert!(prompted.contains("new invitation"), "{prompted}");
+        }
+        for answer in ["work\n", " Work \n", "no\n", "\n", ""] {
+            assert!(
+                confirm_space_leave(&space, &mut answer.as_bytes(), &mut Vec::new()).is_err(),
+                "{answer:?} must not confirm leaving"
             );
         }
     }
