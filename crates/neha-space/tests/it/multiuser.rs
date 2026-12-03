@@ -3294,7 +3294,7 @@ async fn task_assignment_requires_group_post_and_creator_bot_access() {
             &mut fixture.member,
             CommandCall::TaskUpdate {
                 task,
-                clear_assignee: false,
+                clear_assignee: None,
                 assignee: Some(bot),
                 tags: None,
                 needs: None,
@@ -3436,7 +3436,7 @@ async fn a_task_reassignment_updates_the_projection_once() {
         &mut fixture.owner,
         CommandCall::TaskUpdate {
             task,
-            clear_assignee: false,
+            clear_assignee: None,
             assignee: Some(bot),
             tags: None,
             needs: None,
@@ -3458,7 +3458,7 @@ async fn a_task_reassignment_updates_the_projection_once() {
         &mut fixture.owner,
         CommandCall::TaskUpdate {
             task,
-            clear_assignee: false,
+            clear_assignee: None,
             assignee: None,
             tags: Some(vec!["urgent".to_owned()]),
             needs: None,
@@ -3481,7 +3481,7 @@ async fn a_task_reassignment_updates_the_projection_once() {
         &mut fixture.owner,
         CommandCall::TaskUpdate {
             task,
-            clear_assignee: true,
+            clear_assignee: Some(true),
             assignee: None,
             tags: None,
             needs: None,
@@ -3509,7 +3509,7 @@ async fn a_task_reassignment_updates_the_projection_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_reader_lists_and_shows_its_attached_board() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
     let created = command(
         &mut fixture.owner,
         CommandCall::BoardCreate {
@@ -3533,6 +3533,19 @@ async fn a_group_reader_lists_and_shows_its_attached_board() {
     assert_eq!(listed.as_array().unwrap().len(), 1);
     let shown = command(&mut fixture.member, CommandCall::BoardShow { board }).await;
     assert_eq!(shown["name"], json!("Launch"));
+    let outsider_list = try_command(&mut outsider, CommandCall::BoardList)
+        .await
+        .expect("a list is an empty answer, not a refusal");
+    assert!(
+        outsider_list.as_array().unwrap().is_empty(),
+        "a User outside the attached Group cannot list its Board"
+    );
+    assert!(
+        try_command(&mut outsider, CommandCall::BoardShow { board })
+            .await
+            .is_err(),
+        "a User outside the attached Group cannot show its Board"
+    );
     fixture.close().await;
 }
 

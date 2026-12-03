@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -250,6 +250,11 @@ const VERSION_THIRTY_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS accoun
         subject TEXT NOT NULL, created_at INTEGER NOT NULL, \
         UNIQUE(issuer, subject))"];
 
+/// Version 31 carries an explicit assignee-clear flag in the Task vocabulary.
+/// No table changes; a record that clears an assignee must not be read by a
+/// build that would silently ignore the flag.
+const VERSION_THIRTY_ONE_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -288,6 +293,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_TWENTY_EIGHT_STATEMENTS,
     &VERSION_TWENTY_NINE_STATEMENTS,
     &VERSION_THIRTY_STATEMENTS,
+    &VERSION_THIRTY_ONE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {

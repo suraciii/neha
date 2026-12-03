@@ -771,7 +771,7 @@ pub async fn execute(
                 command_id,
                 fingerprint,
                 task,
-                clear_assignee,
+                clear_assignee.unwrap_or(false),
                 assignee,
                 tags,
                 needs,

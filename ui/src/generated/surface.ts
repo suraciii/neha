@@ -432,7 +432,7 @@ task: string,
 /**
  * Whether to remove the current assignee.
  */
-clear_assignee: boolean, 
+clear_assignee?: boolean | null, 
 /**
  * A named Bot, when the change names one.
  */

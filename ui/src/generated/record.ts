@@ -2504,7 +2504,7 @@ assignee?: string,
 /**
  * Whether the change removes the current assignee.
  */
-clear_assignee: boolean, 
+clear_assignee?: boolean, 
 /**
  * The new labels, when the change replaces them.
  */

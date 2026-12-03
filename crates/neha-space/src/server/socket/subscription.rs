@@ -611,6 +611,9 @@ pub(crate) struct Visibility {
     pub(crate) readable_pages: HashSet<Id>,
     /// The Group that holds each Task.
     pub(crate) task_groups: HashMap<Id, Id>,
+    /// The Boards the account may read: its own, an admin's, or one attached
+    /// to a Group it can read.
+    pub(crate) readable_boards: HashSet<Id>,
     /// Whether `readable_chats` and `readable_runs` are the projection's answer
     /// rather than a test hook's role-only filter.
     pub(crate) readable_chats_known: bool,
@@ -690,6 +693,22 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .values()
                 .map(|task| (task.task, task.group))
                 .collect(),
+            readable_boards: state
+                .boards
+                .values()
+                .filter(|board| {
+                    board.owner == account
+                        || state
+                            .users
+                            .get(&account)
+                            .is_some_and(|user| user.role.administers())
+                        || state.groups.values().any(|group| {
+                            group.board_id == Some(board.board)
+                                && state.reads_group(group.id, account).is_some()
+                        })
+                })
+                .map(|board| board.board)
+                .collect(),
             readable_chats_known: true,
         },
         Err(_) => Visibility {
@@ -705,6 +724,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             run_conversations: HashMap::new(),
             readable_pages: HashSet::new(),
             task_groups: HashMap::new(),
+            readable_boards: HashSet::new(),
             readable_chats_known: false,
         },
     }
@@ -783,7 +803,12 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
         event.kind,
         EventKind::BoardCreated | EventKind::BoardUpdated | EventKind::BoardDeleted
     ) {
-        return true;
+        let board = event
+            .data
+            .get("board")
+            .and_then(Value::as_str)
+            .and_then(|board| board.parse::<Id>().ok());
+        return board.is_some_and(|board| view.readable_boards.contains(&board));
     }
     if matches!(
         event.kind,

@@ -508,7 +508,7 @@ pub(super) async fn task_update(
     };
     let data = TaskUpdated {
         task: task_id,
-        clear_assignee,
+        clear_assignee: clear_assignee.then_some(true),
         assignee,
         tags,
         needs,

@@ -196,7 +196,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 &credential,
                 CommandCall::TaskUpdate {
                     task,
-                    clear_assignee,
+                    clear_assignee: clear_assignee.then_some(true),
                     assignee,
                     tags,
                     needs,

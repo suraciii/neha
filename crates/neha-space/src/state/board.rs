@@ -145,7 +145,7 @@ pub(super) fn apply_updated(
         .tasks
         .get_mut(&data.task)
         .ok_or("an updated Task must exist")?;
-    if data.clear_assignee {
+    if data.clear_assignee.unwrap_or(false) {
         task.assignee = None;
     } else if let Some(assignee) = data.assignee {
         task.assignee = Some(assignee);

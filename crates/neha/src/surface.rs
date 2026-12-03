@@ -466,8 +466,8 @@ pub enum CommandCall {
         /// The Task.
         task: Id,
         /// Whether to remove the current assignee.
-        #[serde(default)]
-        clear_assignee: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_assignee: Option<bool>,
         /// A named Bot, when the change names one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assignee: Option<Id>,
