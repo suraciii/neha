@@ -15,7 +15,7 @@ type ChatOverlaysProps = Pick<
   | "onChangeMember"
   | "onChangeGrant"
   | "onChangeSubscription"
-  | "onSend"
+  | "onOpenThreads"
   | "onGroupAction"
 > & {
   membersOpen: boolean;
@@ -62,6 +62,7 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
             onChangeSubscription={(bot, subscription) =>
               props.onChangeSubscription?.(bot, subscription) ?? Promise.resolve(null)
             }
+            onOpenThreads={props.onOpenThreads ?? (() => {})}
             onClose={props.onCloseMembers}
           />
         )}

@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
+import type { Message } from "@/shared/api";
 import type { ChatViewProps } from "./props";
 import { type ChatRow, orderRows } from "./rows";
 import type { ChatStatusView } from "./status";
@@ -10,6 +11,7 @@ type MessageTimelineProps = Pick<
   | "activities"
   | "conversationId"
   | "conversationLoaded"
+  | "group"
   | "messages"
   | "status"
   | "focus"
@@ -20,7 +22,11 @@ type MessageTimelineProps = Pick<
   | "retiring"
   | "onRetired"
   | "stopped"
->;
+> & {
+  // A ThreadView reads one Thread through the same row and scroll controller.
+  // Absent in the Group Stream, which keeps roots and a locally pinned link.
+  thread?: string | null;
+};
 
 // The stream's row identity, scroll anchor, and waiting-card position. The
 // header can ask this controller to bring the live Card into view, while the
@@ -28,6 +34,8 @@ type MessageTimelineProps = Pick<
 export function createMessageTimeline(
   props: MessageTimelineProps,
   status: Pick<ChatStatusView, "approvalCards" | "waiting" | "takeover">,
+  messages: () => Message[] = () => props.messages,
+  focusMessage: () => string | null = () => props.focusMessage,
 ) {
   // The rows the stream renders. A row follows its Message object: a refresh
   // that answers with the same record keeps the object, so the row — and the
@@ -36,16 +44,37 @@ export function createMessageTimeline(
   // here until its app answers the host's teardown request (or the bounded wait
   // ends), hidden and in its place.
   const [rows, setRows] = createSignal<ChatRow[]>([]);
+  // A deep link may name a reply that the Group stream otherwise keeps inside
+  // its Thread. Keep that one Message in the stream after the route clears, so
+  // the focus effect can still land on it.
+  const [pinned, setPinned] = createSignal<string | null>(null);
+  createEffect(
+    () => focusMessage(),
+    (focus) => {
+      if (focus) setPinned(focus);
+    },
+  );
+  const visible = () =>
+    props.group
+      ? props.thread
+        ? messages().filter(
+            (message) => message.id === props.thread || message.thread_id === props.thread,
+          )
+        : messages().filter(
+            (message) =>
+              !message.thread_id || message.thread_id === message.id || message.id === pinned(),
+          )
+      : messages();
   // The Message ids the Chat holds now. A row whose id is gone is being retired:
   // its app is asked to tear down, and only its own answer lets the row leave.
-  const present = createMemo(() => new Set(props.messages.map((message) => message.id)));
+  const present = createMemo(() => new Set(visible().map((message) => message.id)));
   const retiringRow = (row: ChatRow) => row.app && !present().has(row.id);
 
   createEffect(
     // The compute phase reads the store's list inside tracking and hands the
     // effect phase plain values, so the row bookkeeping never touches a proxy.
     () =>
-      props.messages.map((message) => ({
+      visible().map((message) => ({
         message,
         id: message.id,
         app: message.card?.kind === "app",
@@ -82,7 +111,7 @@ export function createMessageTimeline(
     () => ({
       conversation: props.conversationId,
       ready: props.conversationLoaded,
-      count: props.messages.length,
+      count: visible().length,
       cards:
         status.approvalCards().length +
         props.credentials.length +
@@ -91,7 +120,7 @@ export function createMessageTimeline(
         (props.activity === null ? 0 : 1) +
         (props.stopped === null ? 0 : 1) +
         (props.activities?.length ?? 0),
-      focused: props.focus !== null || props.focusMessage !== null,
+      focused: props.focus !== null || focusMessage() !== null,
       anchored: anchored(),
     }),
     (state) => {
@@ -232,9 +261,9 @@ export function createMessageTimeline(
   // A notification that named a Message opens the Chat at that Message.
   createEffect(
     () => ({
-      message: props.focusMessage,
+      message: focusMessage(),
       ready: props.conversationLoaded,
-      count: props.messages.length,
+      count: visible().length,
     }),
     ({ message, ready }) => {
       if (!message || !ready) return;

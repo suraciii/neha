@@ -1405,6 +1405,65 @@ code,
   color: var(--ink-3);
 }
 
+.group-threads__body {
+  gap: var(--sp-2);
+}
+
+.group-threads__list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.group-threads__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 8px;
+  border-radius: var(--r-sm);
+  text-align: start;
+}
+
+.group-threads__row:hover {
+  background: var(--ink-hover-soft);
+}
+
+.group-threads__preview {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-threads__meta {
+  display: flex;
+  flex-wrap: wrap;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.group-threads__meta > span + span::before {
+  content: "·";
+  margin-inline: var(--sp-2);
+}
+
+.group-threads__empty {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+  margin: 0;
+  padding: var(--sp-3) var(--sp-2);
+  color: var(--ink-3);
+  font-size: var(--text-md);
+}
+
 .create-bot__title {
   margin: 0;
   color: var(--ink);

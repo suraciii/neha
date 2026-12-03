@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import { canPostGroup } from "../../model/groupAuthority";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
@@ -16,22 +17,14 @@ type ComposerProps = Pick<
   identity: ChatIdentity;
   status: ChatStatusView;
   composer: ComposerController;
+  placeholder?: string;
 };
 
 // The Chat's one Message composer: draft field, File attachment, Group mention
 // picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
 export default function Composer(props: ComposerProps) {
-  const canPost = () => {
-    const group = props.group;
-    if (!group) return true;
-    if (group.owner === props.account.id) return true;
-    const member = group.members.find(
-      (known) => known.member.kind === "user" && known.member.id === props.account.id,
-    );
-    if (member?.role === "post" || member?.role === "manage") return true;
-    return group.everyone === "post";
-  };
+  const canPost = () => !props.group || canPostGroup(props.group, props.account);
   const { composer, identity, status } = props;
 
   return (
@@ -142,13 +135,14 @@ export default function Composer(props: ComposerProps) {
             name="message"
             rows={1}
             placeholder={
-              props.group
-                ? t("group.composer.placeholder", { name: props.group.name })
+              props.placeholder ??
+              (props.group
+                ? t("group.composer.newThread")
                 : props.bot
                   ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", {
                       name: props.bot.name,
                     })
-                  : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty")
+                  : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty"))
             }
             value={props.draft}
             disabled={(!props.bot && !props.group) || !canPost()}

@@ -18,6 +18,211 @@
   min-height: 0;
 }
 
+/* The conversation keeps its own column while a wide viewport places the
+   Thread beside it. On a phone the same DOM becomes one pushed surface. */
+.chat__conversation,
+.chat__view {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.chat--thread {
+  flex-direction: row;
+}
+
+.chat__group-view {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 32px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--sunken);
+}
+
+.chat__group-view-button {
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1;
+  transition:
+    background-color 140ms var(--ease-soft),
+    color 140ms var(--ease-soft);
+}
+
+.chat__group-view-button:hover {
+  color: var(--ink);
+}
+
+.chat__group-view-button[aria-selected="true"] {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+/* A root keeps the ordinary Message row and adds the Space's Thread projection
+   beneath it. The latest reply never enters the Stream as a flattened turn. */
+.group-thread-root {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: min(100%, 520px);
+  margin-top: var(--sp-2);
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  text-align: start;
+  transition: background-color 140ms var(--ease-soft);
+}
+
+.group-thread-root:hover {
+  background: var(--ink-hover-soft);
+}
+
+.group-thread-root__latest {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.group-thread-root__latest > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-thread-root__author {
+  flex: none;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.group-thread-root__count {
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Threads is a main-area view, not a sheet over the Stream. */
+.group-threads {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.group-threads__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-2) var(--chat-gutter) var(--sp-4);
+}
+
+@media (max-width: 1280px) {
+  .chat--thread .chat__head--group {
+    flex-wrap: wrap;
+  }
+
+  .chat--thread .chat__group-view {
+    order: 10;
+    flex-basis: 100%;
+    justify-content: center;
+  }
+}
+
+.group-threads__list,
+.group-threads__empty {
+  width: min(100%, var(--chat-read));
+  margin-inline: auto;
+}
+
+.group-threads__latest {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.group-threads__latest > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-threads__latest-author {
+  flex: none;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+/* The wide Thread panel keeps the Chat's reading geometry and owns its scroll
+   and composer. Below the product's phone boundary it replaces the conversation
+   instead of opening a second overlay over it. */
+.thread-view {
+  --chat-read: 100%;
+  --chat-gutter: 16px;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: min(440px, 46vw);
+  min-width: 320px;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.thread-view__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  min-height: 52px;
+  padding: 7px 12px;
+}
+
+.thread-view__head h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-view__back {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+}
+
+.thread-view__back:hover {
+  background: var(--ink-hover-soft);
+  color: var(--ink);
+}
+
+.thread-view__status {
+  flex: none;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
 /* ---------------------------------------------------------------- head --- */
 
 /* The Chat's identity: one quiet line with a small picture and the Bot's name.
@@ -243,7 +448,8 @@
 
 /* Leave and Delete end a member's work, so they stay quiet until the header
    action is chosen; the confirmation dialog owns the destructive moment. */
-.chat__group-action {
+.chat__group-action,
+.chat__group-threads {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -259,7 +465,8 @@
   white-space: nowrap;
 }
 
-.chat__group-action:hover {
+.chat__group-action:hover,
+.chat__group-threads:hover {
   border-color: var(--line-strong);
   background: var(--ink-hover-soft);
 }
@@ -713,6 +920,10 @@
   margin: 0 auto 18px;
 }
 
+.thread-view .composer {
+  margin-bottom: max(12px, env(safe-area-inset-bottom));
+}
+
 .composer__queue,
 .composer__pending {
   margin: 0 6px 6px;
@@ -1011,6 +1222,51 @@
    stays exactly as it was; only this band changes. */
 
 @media (max-width: 900px) {
+  .chat__head--group {
+    flex-wrap: wrap;
+  }
+
+  .chat__group-view {
+    height: 36px;
+  }
+
+  .chat__group-view-button {
+    min-height: 30px;
+  }
+
+  .chat--thread {
+    flex-direction: column;
+  }
+
+  .chat--thread .chat__conversation {
+    display: none;
+  }
+
+  .thread-view {
+    flex: 1;
+    height: 100%;
+    max-height: 100%;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border-left: 0;
+  }
+
+  .thread-view__head {
+    min-height: 44px;
+    padding: 8px var(--chat-gutter) 6px;
+  }
+
+  .thread-view__back {
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink);
+  }
+
   /* No bar: the controls themselves are the floating white surfaces. */
   .chat__head {
     gap: 8px;
@@ -1091,6 +1347,7 @@
   .chat__state,
   .chat__stop,
   .chat__group-action,
+  .chat__group-threads,
   .chat__screen {
     flex: none;
     height: 40px;
@@ -1127,7 +1384,8 @@
 
   .chat__attention .icon,
   .chat__stop .icon,
-  .chat__group-action .icon {
+  .chat__group-action .icon,
+  .chat__group-threads .icon {
     width: 15px;
     height: 15px;
   }
@@ -1317,12 +1575,26 @@
 }
 
 @media (max-width: 560px) {
+  .chat__head--group .chat__identity {
+    flex: 1 1 120px;
+  }
+
+  /* The switch takes a quiet second row rather than squeezing the Busy header's
+     identity, state, Mute, Leave, and Stop controls at 320–360px. */
+  .chat__group-view {
+    order: 10;
+    flex-basis: 100%;
+    justify-content: center;
+    margin-top: 2px;
+  }
+
   /* A phone's header has room for the picture and the name, then glyph
      controls: the words stay on the controls' accessible names. */
   .chat__attention,
   .chat__state,
   .chat__stop,
   .chat__group-action,
+  .chat__group-threads,
   .chat__screen {
     width: 40px;
     min-width: 40px;

@@ -3,6 +3,7 @@ import { createEffect, createSignal, untrack } from "solid-js";
 import type {
   Account,
   Approval,
+  ApprovalAudienceView,
   Bot,
   BotCreateResult,
   BotPicture,
@@ -485,6 +486,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The Chat each Run this page heard about works in, from the events that name
   // both. A Run's end names no Chat, so the page remembers it here.
   const runChats = new Map<string, string>();
+  // The Thread root each Run belongs to. A Bot Message event may name only its
+  // Run, so the request that started the Run supplies the missing Thread id.
+  const runThreads = new Map<string, string>();
   // The Bot behind each Run, so a Group's parallel activity rows resolve their
   // own identity instead of borrowing one Group Bot.
   const runBots = new Map<string, string>();
@@ -689,6 +693,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (bot) runBots.set(run, bot);
   }
 
+  function noteThreads(messages: Message[]) {
+    for (const message of messages) {
+      const thread = message.thread_id ?? message.id;
+      for (const run of [message.run, ...(message.runs ?? [])]) {
+        if (run) runThreads.set(run, thread);
+      }
+    }
+  }
+
   // Counts what the live maps still keep, for the test hook below.
   function noteLiveRetention() {
     liveRetained.messages = liveMessages.size;
@@ -776,6 +789,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     for (const run of runs) {
       runChats.delete(run);
+      runThreads.delete(run);
       runBots.delete(run);
       settledRuns.delete(run);
       forgetPlan(run);
@@ -2047,6 +2061,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const shown = chat === activeId();
       const known = shown ? chatState.messages.find((message) => message.id === id) : undefined;
       const handoff = readHandoff(data.handoff);
+      const replyTo = typeof data.reply_to === "string" ? data.reply_to : null;
+      const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
+      const runMessage = run
+        ? chatState.messages.find(
+            (message) => message.run === run || (message.runs ?? []).includes(run),
+          )
+        : undefined;
+      const runThread = run
+        ? (runThreads.get(run) ?? runMessage?.thread_id ?? runMessage?.id)
+        : undefined;
+      const threadId =
+        typeof data.thread_id === "string"
+          ? data.thread_id
+          : typeof data.thread === "string"
+            ? data.thread
+            : (replied?.thread_id ?? replied?.id ?? runThread);
       if (shown && card && id && !known?.card) keepLiveCard(id, chat, card);
       // The read that follows may predate the record's write of this Message,
       // so the live event keeps the whole Message, not only its Card.
@@ -2065,7 +2095,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             ? data.mentions.filter((value): value is string => typeof value === "string")
             : [],
           all_bots: data.all_bots === true,
-          reply_to: typeof data.reply_to === "string" ? data.reply_to : null,
+          reply_to: replyTo,
+          ...(threadId ? { thread_id: threadId } : {}),
           ...(handoff ? { handoff } : {}),
           file: carried,
           ...(card ? { card } : {}),
@@ -2589,7 +2620,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   // Answers one approval. The card waits for the Space and keeps the verdict.
-  async function decideApproval(approval: Approval, allow: boolean, lasting: boolean) {
+  async function decideApproval(
+    approval: Approval | ApprovalAudienceView,
+    allow: boolean,
+    lasting: boolean,
+  ) {
     if (chatState.deciding) return;
     const generation = runGeneration;
     updateChat({ deciding: approval.approval });
@@ -2598,7 +2633,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const decision = await commands.command<Decision>("approval_decide", {
         approval: approval.approval,
         allow,
-        lasting: isGroupConversation(approval.chat) ? false : lasting,
+        lasting: isGroupConversation(approvalConversation(approval)) ? false : lasting,
       });
       if (generation !== runGeneration) return;
       if (decision.status === "expired") forgetAttention(setChatState, decision.approval);
@@ -2947,12 +2982,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const requested = query.get("chat");
       const requestedApproval = query.get("approval");
       const requestedMessage = query.get("message");
+      const requestedThread = query.get("thread");
       const requestedCredential = query.get("credential");
       const requestedQuestion = query.get("question");
       if (
         requested ||
         requestedApproval ||
         requestedMessage ||
+        requestedThread ||
         requestedCredential ||
         requestedQuestion
       ) {
@@ -2994,6 +3031,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           target,
           requestedQuestion ?? requestedApproval ?? requestedCredential,
           requestedMessage,
+          requestedThread,
         );
       }
       // Previews fill in behind the initial surface. A slow history read for
@@ -3094,6 +3132,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     conversation: Conversation,
     focus?: string | null,
     message?: string | null,
+    thread?: string | null,
   ) {
     // The Chat on screen keeps its view (and its apps' frames) until they close.
     handOffChat(conversation.id);
@@ -3179,6 +3218,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // about what that Chat does: the page takes it over the list's copy, so
       // the header, the badge and the composer all read the same projection.
       const shown = withCards(conversation.id, messages);
+      if (isGroup(answered)) noteThreads(shown);
+      const linked = message ? shown.find((known) => known.id === message) : undefined;
+      const deepThread = thread ?? (linked ? (linked.thread_id ?? linked.id) : null);
+      if (deepThread && isGroup(answered)) {
+        const state = {
+          ...(history.state ?? {}),
+          chat: answered.id,
+          nehaOverlay: { kind: "thread", thread: deepThread },
+        };
+        // The Group entry stays underneath the Thread on a phone, so one Back
+        // closes the Thread and returns to the Group instead of the roster.
+        if (isMobile()) history.pushState(state, "");
+        else history.replaceState(state, "");
+      }
       if (questions) adoptQuestions(questions);
       updateChat({
         ...(isGroup(answered) ? { activeGroup: answered } : { activeChat: answered }),
@@ -3433,6 +3486,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         applyRequestEvents();
       }
       const shown = withCards(chat.id, messages);
+      if (isGroup(chat)) noteThreads(shown);
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
       updateChat({
@@ -3470,6 +3524,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     file: File | null,
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
+    onSent?: (message: string) => void,
   ): Promise<SendOutcome> {
     const chat = activeConversation();
     if (!chat || chatState.submitting) return "failed";
@@ -3496,6 +3551,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       });
     }
 
+    const replyTo = route?.replyTo ?? null;
+    const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
+    const threadId = replied?.thread_id ?? replied?.id;
     const optimistic: Message = {
       id: `optimistic-${Date.now()}`,
       chat: chat.id,
@@ -3508,7 +3566,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       runs: [],
       mentions: route?.mentions ?? [],
       all_bots: route?.allBots === true,
-      reply_to: route?.replyTo ?? null,
+      reply_to: replyTo,
+      ...(threadId ? { thread_id: threadId } : {}),
       file: uploaded?.id ?? null,
     };
     setChatState((draft) => {
@@ -3528,11 +3587,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // The Space accepted the Message and named every Run it queued or
       // resumed. A queued target carries its place; a resumed Run continues.
       if (!isCurrentChat(chat, generation)) return "sent";
+      onSent?.(result.message);
       for (const target of result.targets) {
         // A receipt can arrive after the Run's end. That Run must not come back
         // into the active projection, and a projected step must not regress.
         if (settledRuns.has(target.run)) continue;
         noteRun(target.run, chat.id, target.bot);
+        if (isGroup(chat)) runThreads.set(target.run, threadId ?? result.message);
         // A steered Message joined a Run that was already working; it starts
         // no Run, so the follow state the Run already has stays as it is.
         if (target.kind !== "queued") continue;

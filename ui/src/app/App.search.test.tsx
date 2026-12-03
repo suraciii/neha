@@ -159,6 +159,79 @@ function rows(view: View): HTMLElement[] {
 }
 
 describe("the search surface", () => {
+  it("opens a Group Message result in its Thread", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-11-01T09:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const root: Message = {
+      ...messageOf("t1", "g1", "Search Thread"),
+      author: { kind: "user", id: "u1" },
+    };
+    const reply: Message = {
+      ...messageOf("r1", "g1", "Search reply"),
+      author: { kind: "bot", id: "b1" },
+      thread_id: "t1",
+    };
+    space.groups = [group];
+    space.groupMessages = [root, reply];
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 1,
+          latest: {
+            author: reply.author,
+            preview: reply.text,
+            at: reply.at,
+            seq: reply.seq,
+          },
+          participants: [root.author, reply.author],
+          last_activity: reply.at,
+          last_activity_seq: reply.seq,
+        },
+        status: "idle",
+      },
+    ];
+    space.searchAnswers.thread = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            {
+              id: "r1",
+              place: "g1",
+              message: "r1",
+              snippet: "Search reply",
+              author: reply.author,
+              acting: null,
+              at: reply.at,
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "thread");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() => expect(view.container.querySelector(".search")).toBeNull());
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    expect(view.container.querySelector('.thread-view [data-message="r1"]')).toBeTruthy();
+  });
+
   it("narrows by Group and opens a Group result", async () => {
     const group: Group = {
       id: "g1",

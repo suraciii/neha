@@ -1,6 +1,7 @@
 import type {
   Account,
   Approval,
+  ApprovalAudienceView,
   Bot,
   ChatStatus,
   Commands,
@@ -134,6 +135,7 @@ export interface ChatViewProps {
     file: File | null,
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
+    onSent?: (message: string) => void,
   ) => Promise<SendOutcome>;
   onChangeMember?: (
     member: Group["members"][number]["member"],
@@ -144,11 +146,12 @@ export interface ChatViewProps {
     bot: string,
     subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
+  onOpenThreads?: () => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
-  onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
+  onDecide: (approval: Approval | ApprovalAudienceView, allow: boolean, lasting: boolean) => void;
   onDecideQuestion: (question: QuestionView, decision: QuestionDecision) => void;
   // Saves the value the User typed for one request. The value leaves with the
   // command and is never kept on this page.

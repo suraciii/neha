@@ -11,6 +11,9 @@ interface QuestionCardProps {
   botName: string;
   botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
   viewer: string;
+  // Group Post/Manage readers may answer another member's Question. Chats keep
+  // the acting User as the only answerer.
+  canAnswer?: boolean;
   actingName: string;
   pending: boolean;
   closed?: boolean;
@@ -20,7 +23,7 @@ interface QuestionCardProps {
 export default function QuestionCard(props: QuestionCardProps) {
   const [option, setOption] = createSignal<number | null>(null);
   const [text, setText] = createSignal("");
-  const mine = () => props.question.acting === props.viewer;
+  const mine = () => props.canAnswer ?? props.question.acting === props.viewer;
   const answered = () =>
     props.question.expired !== true && props.question.decision?.kind === "answered";
   const skipped = () =>

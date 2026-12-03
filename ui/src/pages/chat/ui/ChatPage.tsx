@@ -8,6 +8,7 @@ import { For, Show } from "solid-js";
 import type {
   Account,
   Approval,
+  ApprovalAudienceView,
   Bot,
   ChatStatus,
   Commands,
@@ -91,6 +92,7 @@ export interface ChatPageProps {
     file: File | null,
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
+    onSent?: (message: string) => void,
   ) => Promise<SendOutcome>;
   changeGroupMember: (
     group: Group,
@@ -110,7 +112,11 @@ export interface ChatPageProps {
   leaveGroup: (group: Group) => Promise<string | null>;
   deleteGroup: (group: Group) => Promise<string | null>;
   stopRun: () => Promise<void>;
-  decideApproval: (approval: Approval, allow: boolean, lasting: boolean) => Promise<void>;
+  decideApproval: (
+    approval: Approval | ApprovalAudienceView,
+    allow: boolean,
+    lasting: boolean,
+  ) => Promise<void>;
   decideQuestion: (question: QuestionView, decision: QuestionDecision) => Promise<void>;
   saveCredential: (request: VaultRequest, value: string) => Promise<void>;
   declineCredential: (request: VaultRequest) => Promise<void>;
@@ -368,10 +374,10 @@ export default function ChatPage(props: ChatPageProps) {
                 onDraft={(text) => setDraft(setChat, pane.id, text)}
                 onEdit={(text) => setDraft(setChat, pane.id, text, true)}
                 inFlightMode={props.inFlightMode}
-                onSend={(text, file, route, inFlightMode) =>
+                onSend={(text, file, route, inFlightMode, onSent) =>
                   retiring()
                     ? Promise.resolve("failed")
-                    : sendMessage(text, file, route, inFlightMode)
+                    : sendMessage(text, file, route, inFlightMode, onSent)
                 }
                 onChangeMember={(member, add) => {
                   const shownGroup = group();

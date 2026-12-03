@@ -1,11 +1,12 @@
 import type { Accessor } from "solid-js";
-import { createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type {
   Approval,
   ApprovalAudienceView,
   GroupApproval,
   Message,
   QuestionView,
+  ThreadSummary,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
@@ -14,6 +15,7 @@ import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import { isAudienceApproval } from "../../model/approvals";
 import { cardFile } from "../../model/cards";
+import { canPostGroup } from "../../model/groupAuthority";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ApprovalCard from "../ApprovalCard";
@@ -65,6 +67,8 @@ type MessageTimelineProps = Pick<
   timeline: MessageTimelineController;
   onOpenPage: (page: string) => void;
   onReply: (message: Message) => void;
+  onOpenThread?: (thread: string) => void;
+  threadSummaries?: ThreadSummary[];
 };
 
 // The complete conversation stream: Message identity and grouping, inline
@@ -73,6 +77,9 @@ type MessageTimelineProps = Pick<
 // scroll bookkeeping shared with the header and composer.
 export default function MessageTimeline(props: MessageTimelineProps) {
   const { identity, status, timeline } = props;
+  const summaries = createMemo(
+    () => new Map((props.threadSummaries ?? []).map((summary) => [summary.thread.id, summary])),
+  );
 
   function endedApproval(approval: GroupApproval) {
     const bot = identity.botOf(approval.bot);
@@ -140,6 +147,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             position={timeline.position()}
             total={status.waiting().length}
             onNavigate={timeline.show}
+            canAnswer={card().can_answer && canPostGroup(props.group, props.account)}
+            pending={props.deciding === card().approval}
+            onDecide={(approval, allow) => props.onDecide(approval, allow, false)}
           />
         )}
       </Show>
@@ -273,6 +283,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user",
               ];
               if (props.group && startsRun()) parts.push("chat-row--author-change");
+              if (props.group && summaries().has(message.id)) parts.push("chat-row--root");
               if (hidden()) parts.push("chat-row--closing");
               return parts.join(" ");
             };
@@ -400,6 +411,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                   botName={identity.botOf(question().bot)?.name ?? status.botName()}
                                   botPicture={props.bot?.picture ?? undefined}
                                   viewer={props.account.id}
+                                  canAnswer={
+                                    props.group
+                                      ? canPostGroup(props.group, props.account)
+                                      : question().acting === props.account.id
+                                  }
                                   actingName={identity.userNameOf(question().acting)}
                                   pending={props.decidingQuestion === question().question}
                                   closed={question().closed === true}
@@ -412,6 +428,39 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       )}
                     </Show>
                   </div>
+                  <Show when={props.group ? summaries().get(message.id) : null}>
+                    {(summary) => (
+                      <button
+                        class="group-thread-root"
+                        type="button"
+                        aria-label={t("group.threads.openRow", {
+                          preview: summary().thread.preview,
+                        })}
+                        onClick={() => props.onOpenThread?.(message.id)}
+                      >
+                        <Show when={summary().thread.latest}>
+                          {(latest) => (
+                            <span class="group-thread-root__latest">
+                              <span class="group-thread-root__author">
+                                {latest().author.kind === "bot"
+                                  ? identity.botNameOf(latest().author.id)
+                                  : identity.userNameOf(latest().author.id)}
+                              </span>
+                              <span>{latest().preview}</span>
+                            </span>
+                          )}
+                        </Show>
+                        <span class="group-thread-root__count">
+                          {t(
+                            summary().thread.reply_count === 1
+                              ? "group.threads.reply.one"
+                              : "group.threads.reply.other",
+                            { count: summary().thread.reply_count },
+                          )}
+                        </span>
+                      </button>
+                    )}
+                  </Show>
                   <Show when={isBot() && startsRun() && message.acting === props.account.id}>
                     <span class="chat__acting">{t("chat.acting")}</span>
                   </Show>

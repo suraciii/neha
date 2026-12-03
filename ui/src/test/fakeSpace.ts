@@ -56,6 +56,7 @@ import type {
   StandingWorkView,
   SubscriptionHandlers,
   ThinkingLevel,
+  ThreadSummary,
   Usage,
   User,
 } from "@/shared/api";
@@ -715,6 +716,59 @@ function project(known: Chat): Chat {
         }),
   };
 }
+
+// Keeps the Thread list answer in step with a Message the fake Space accepted.
+// Tests that need a particular projection still set `space.groupThreads`
+// directly; ordinary sends exercise the same root/reply bookkeeping as a Space.
+function recordGroupThread(group: Group, message: Message): void {
+  const rootId = message.thread_id ?? message.id;
+  const root = space.groupMessages.find((known) => known.id === rootId);
+  if (!root) return;
+  const threadMessages = space.groupMessages.filter(
+    (known) => known.id === rootId || known.thread_id === rootId,
+  );
+  const latestMessage = threadMessages.at(-1);
+  const latest =
+    latestMessage && latestMessage.id !== rootId
+      ? {
+          author: latestMessage.author,
+          preview: latestMessage.text.split("\n")[0] ?? "",
+          card: latestMessage.card?.kind ?? null,
+          file: latestMessage.file,
+          at: latestMessage.at,
+          seq: latestMessage.seq,
+        }
+      : null;
+  const participants = threadMessages
+    .map((known) => known.author)
+    .filter(
+      (author, index, all) =>
+        all.findIndex((known) => known.kind === author.kind && known.id === author.id) === index,
+    );
+  const existing = space.groupThreads.find((summary) => summary.thread.id === rootId);
+  const summary: ThreadSummary = {
+    thread: {
+      id: rootId,
+      chat: group.id,
+      author: root.author,
+      preview: root.text.split("\n")[0] ?? "",
+      card: root.card?.kind ?? null,
+      file: root.file,
+      created: root.at,
+      created_seq: root.seq,
+      reply_count: Math.max(threadMessages.length - 1, 0),
+      latest,
+      participants,
+      last_activity: latestMessage?.at ?? root.at,
+      last_activity_seq: latestMessage?.seq ?? root.seq,
+    },
+    status: existing?.status ?? "idle",
+  };
+  space.groupThreads = [
+    summary,
+    ...space.groupThreads.filter((known) => known.thread.id !== rootId),
+  ];
+}
 // A send or a decision can be held open, so a test can act while the Space
 // has not answered yet.
 let sendGate: Promise<void> | null = null;
@@ -1008,6 +1062,8 @@ export const space = {
     subscription: "mentions" | "new_threads";
   }[],
   groupGrantRevokes: [] as { group: string; principal: GroupPrincipal }[],
+  groupThreads: [] as ThreadSummary[],
+  threadReadDelay: null as null | (() => Promise<void>),
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
   notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
@@ -1398,6 +1454,8 @@ export const space = {
     space.groupGrants = [];
     space.groupSubscriptions = [];
     space.groupGrantRevokes = [];
+    space.groupThreads = [];
+    space.threadReadDelay = null;
     space.groupLeaves = [];
     space.groupDeletes = [];
     space.notificationMutes = [];
@@ -2139,6 +2197,14 @@ export class FakeCommands {
         emit("neha.group.grant_revoked", { ...asked });
         return { group: known.id, principal: asked.principal, user: account.id } as T;
       }
+      case "group_threads_list": {
+        const asked = args as { group: string };
+        return JSON.parse(
+          JSON.stringify(
+            space.groupThreads.filter((summary) => summary.thread.chat === asked.group),
+          ),
+        ) as T;
+      }
       case "group_create": {
         const asked = args as { name: string; users?: string[]; bots?: string[]; public?: boolean };
         space.groupCreates.push(asked);
@@ -2248,15 +2314,15 @@ export class FakeCommands {
       }
       case "conversation_read": {
         const asked = args as { conversation: string; thread?: string };
-        return JSON.parse(
-          JSON.stringify(
-            space.groupMessages.filter(
-              (message) =>
-                message.chat === asked.conversation &&
-                (asked.thread === undefined || message.thread_id === asked.thread),
-            ),
-          ),
-        ) as T;
+        const snapshot = space.groupMessages.filter(
+          (message) =>
+            message.chat === asked.conversation &&
+            (asked.thread === undefined ||
+              message.thread_id === asked.thread ||
+              message.id === asked.thread),
+        );
+        if (asked.thread && space.threadReadDelay) await space.threadReadDelay();
+        return JSON.parse(JSON.stringify(snapshot)) as T;
       }
       case "search": {
         const asked = args as { query: string };
@@ -3162,9 +3228,17 @@ export class FakeCommands {
               mentions: sent.mentions ?? [],
               all_bots: sent.all_bots === true,
               reply_to: sent.reply_to ?? null,
+              ...(sent.reply_to
+                ? {
+                    thread_id:
+                      space.groupMessages.find((known) => known.id === sent.reply_to)?.thread_id ??
+                      sent.reply_to,
+                  }
+                : {}),
               file: sent.file ?? null,
             };
             space.groupMessages.push(message);
+            recordGroupThread(group, message);
             for (const queued of runs) {
               space.runs[queued.run] = { status: "queued", position: queued.position };
               space.runConversations[queued.run] = group.id;
@@ -3180,7 +3254,14 @@ export class FakeCommands {
               mentions: message.mentions,
               all_bots: message.all_bots,
               reply_to: message.reply_to,
+              thread_id: message.thread_id,
             });
+            if (sendAckGate) await sendAckGate;
+            if (sendAckLost !== null) {
+              const lost = sendAckLost;
+              sendAckLost = null;
+              throw lost;
+            }
             return {
               message: message.id,
               sender: account.id,
