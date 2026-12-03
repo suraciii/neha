@@ -88,7 +88,12 @@ interface RosterProps {
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat) => void;
   onGroup?: (group: Group) => void;
-  onCreateGroup?: (name: string, users: string[], bots: string[]) => Promise<string | null>;
+  onCreateGroup?: (
+    name: string,
+    users: string[],
+    bots: string[],
+    isPublic: boolean,
+  ) => Promise<string | null>;
   // Opens the Chat a Bot names when this page has not read it yet.
   onStart: (bot: Bot) => void;
   // Reads the Computers a new Bot may work on, before the form offers them.
@@ -980,8 +985,9 @@ export default function Roster(props: RosterProps) {
           account={props.account}
           users={props.users ?? []}
           bots={props.bots}
-          onCreate={(name, users, bots) =>
-            props.onCreateGroup?.(name, users, bots) ?? Promise.resolve(t("error.generic"))
+          onCreate={(name, users, bots, isPublic) =>
+            props.onCreateGroup?.(name, users, bots, isPublic) ??
+            Promise.resolve(t("error.generic"))
           }
           onClose={closeNewGroup}
         />

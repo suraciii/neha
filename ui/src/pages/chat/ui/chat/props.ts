@@ -8,6 +8,8 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
+  GroupPrincipal,
+  GroupRole,
   InFlightMode,
   Message,
   MessageRoute,
@@ -136,6 +138,11 @@ export interface ChatViewProps {
   onChangeMember?: (
     member: Group["members"][number]["member"],
     add: boolean,
+  ) => Promise<string | null>;
+  onChangeGrant?: (principal: GroupPrincipal, role: GroupRole | null) => Promise<string | null>;
+  onChangeSubscription?: (
+    bot: string,
+    subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;

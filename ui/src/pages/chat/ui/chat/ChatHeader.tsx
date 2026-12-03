@@ -137,30 +137,32 @@ export default function ChatHeader(props: ChatHeaderProps) {
       </Show>
       <Show when={props.group}>
         {(group) => (
-          <button
-            class={`chat__group-action${group().owner === props.account.id ? " chat__group-action--danger" : ""}`}
-            type="button"
-            aria-label={
-              group().owner === props.account.id
-                ? t("group.delete.aria", { name: group().name })
-                : t("group.leave.aria", { name: group().name })
-            }
-            title={
-              group().owner === props.account.id
-                ? t("group.delete.action")
-                : t("group.leave.action")
-            }
-            onClick={() =>
-              props.onGroupAction(group().owner === props.account.id ? "delete" : "leave")
-            }
-          >
-            <Icon name={group().owner === props.account.id ? "x" : "arrow-right"} size="sm" />
-            <span class="chat__group-action-long">
-              {group().owner === props.account.id
-                ? t("group.delete.action")
-                : t("group.leave.action")}
-            </span>
-          </button>
+          <Show when={group().owner === props.account.id || group().everyone === undefined}>
+            <button
+              class={`chat__group-action${group().owner === props.account.id ? " chat__group-action--danger" : ""}`}
+              type="button"
+              aria-label={
+                group().owner === props.account.id
+                  ? t("group.delete.aria", { name: group().name })
+                  : t("group.leave.aria", { name: group().name })
+              }
+              title={
+                group().owner === props.account.id
+                  ? t("group.delete.action")
+                  : t("group.leave.action")
+              }
+              onClick={() =>
+                props.onGroupAction(group().owner === props.account.id ? "delete" : "leave")
+              }
+            >
+              <Icon name={group().owner === props.account.id ? "x" : "arrow-right"} size="sm" />
+              <span class="chat__group-action-long">
+                {group().owner === props.account.id
+                  ? t("group.delete.action")
+                  : t("group.leave.action")}
+              </span>
+            </button>
+          </Show>
         )}
       </Show>
       <Show when={status.waitingForAnswer()}>

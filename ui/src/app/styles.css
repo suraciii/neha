@@ -1439,6 +1439,22 @@ code,
   min-width: 0;
 }
 
+.group-members__role-select {
+  width: auto;
+  min-width: 108px;
+  height: 40px;
+  font-size: var(--text-sm);
+}
+
+.group-members__everyone {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  color: var(--ink-3);
+}
+
 .create-bot__title {
   margin: 0;
   color: var(--ink);

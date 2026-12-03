@@ -11,7 +11,7 @@ import type { ComposerController } from "./useComposer";
 
 type ComposerProps = Pick<
   ChatViewProps,
-  "group" | "bot" | "submitting" | "draft" | "mobile" | "busy"
+  "account" | "group" | "bot" | "submitting" | "draft" | "mobile" | "busy"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -22,6 +22,16 @@ type ComposerProps = Pick<
 // picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
 export default function Composer(props: ComposerProps) {
+  const canPost = () => {
+    const group = props.group;
+    if (!group) return true;
+    if (group.owner === props.account.id) return true;
+    const member = group.members.find(
+      (known) => known.member.kind === "user" && known.member.id === props.account.id,
+    );
+    if (member?.role === "post" || member?.role === "manage") return true;
+    return group.everyone === "post";
+  };
   const { composer, identity, status } = props;
 
   return (
@@ -97,7 +107,7 @@ export default function Composer(props: ComposerProps) {
           type="button"
           aria-label={t("chat.attach")}
           title={t("chat.attach")}
-          disabled={(!props.bot && !props.group) || props.submitting}
+          disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
           onClick={composer.attach}
         >
           <Icon name="plus" size="sm" />
@@ -111,7 +121,7 @@ export default function Composer(props: ComposerProps) {
             aria-haspopup="listbox"
             aria-expanded={composer.mentionOpen() ? "true" : "false"}
             aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
-            disabled={props.submitting}
+            disabled={props.submitting || !canPost()}
             onClick={() => {
               composer.setMentionQuery("");
               composer.setMentionActive(0);
@@ -141,7 +151,7 @@ export default function Composer(props: ComposerProps) {
                   : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty")
             }
             value={props.draft}
-            disabled={!props.bot && !props.group}
+            disabled={(!props.bot && !props.group) || !canPost()}
             aria-describedby={composer.hintId}
             onInput={(event) => composer.edit(event.currentTarget.value)}
             onKeyDown={composer.onKeyDown}
@@ -155,7 +165,7 @@ export default function Composer(props: ComposerProps) {
             class="btn btn--primary btn--icon-only composer__send"
             type="submit"
             aria-label={t("chat.send")}
-            disabled={!composer.canSend()}
+            disabled={!composer.canSend() || !canPost()}
           >
             <Icon name="arrow-up" size="sm" />
           </button>
@@ -222,7 +232,7 @@ export default function Composer(props: ComposerProps) {
         ref={composer.setPicker}
         type="file"
         hidden
-        disabled={(!props.bot && !props.group) || props.submitting}
+        disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
         onChange={composer.pick}
       />
     </form>

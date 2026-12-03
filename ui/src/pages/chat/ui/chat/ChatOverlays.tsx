@@ -7,7 +7,16 @@ import type { ChatViewProps } from "./props";
 
 type ChatOverlaysProps = Pick<
   ChatViewProps,
-  "account" | "users" | "bots" | "group" | "onChangeMember" | "onGroupAction"
+  | "account"
+  | "users"
+  | "bots"
+  | "group"
+  | "commands"
+  | "onChangeMember"
+  | "onChangeGrant"
+  | "onChangeSubscription"
+  | "onSend"
+  | "onGroupAction"
 > & {
   membersOpen: boolean;
   groupAction: GroupAction | null;
@@ -43,10 +52,16 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
         {(group) => (
           <GroupMembers
             account={props.account}
-            group={group()}
             users={props.users}
             bots={props.bots ?? []}
+            group={group()}
             onChange={(member, add) => props.onChangeMember?.(member, add) ?? Promise.resolve(null)}
+            onChangeGrant={(principal, role) =>
+              props.onChangeGrant?.(principal, role) ?? Promise.resolve(null)
+            }
+            onChangeSubscription={(bot, subscription) =>
+              props.onChangeSubscription?.(bot, subscription) ?? Promise.resolve(null)
+            }
             onClose={props.onCloseMembers}
           />
         )}

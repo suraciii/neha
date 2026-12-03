@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { Account, Bot, Group, User } from "@/shared/api";
+import type { Account, Bot, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
@@ -13,12 +13,17 @@ interface GroupMembersProps {
   users: User[];
   bots: Bot[];
   onChange: (member: Group["members"][number]["member"], add: boolean) => Promise<string | null>;
+  onChangeGrant: (principal: GroupPrincipal, role: GroupRole | null) => Promise<string | null>;
+  onChangeSubscription: (
+    bot: string,
+    subscription: "mentions" | "new_threads",
+  ) => Promise<string | null>;
   onClose: () => void;
 }
 
 // The Group's membership sheet. Authority is shown by the controls offered:
-// the Owner manages Users, any member adds a Bot, and a Bot leaves only through
-// its owner, adder, or the Group Owner.
+// the Owner and User managers change roles, any member adds a Bot, and a Bot
+// leaves only through its owner, adder, or a Group manager.
 export default function GroupMembers(props: GroupMembersProps) {
   const [user, setUser] = createSignal("");
   const [bot, setBot] = createSignal("");
@@ -49,11 +54,25 @@ export default function GroupMembers(props: GroupMembersProps) {
   const availableUsers = () =>
     props.users.filter((known) => known.id !== props.account.id && !hasUser(known.id));
   const availableBots = () => props.bots.filter((known) => !hasBot(known.id));
-  const canRemoveUser = (id: string) =>
-    props.group.owner === props.account.id && id !== props.group.owner;
-  const canRemoveBot = (id: string) => {
-    if (props.group.owner === props.account.id || botOf(id)?.owner === props.account.id)
-      return true;
+  const canManage = () =>
+    props.group.owner === props.account.id ||
+    props.group.members.some(
+      (known) =>
+        known.member.kind === "user" &&
+        known.member.id === props.account.id &&
+        known.role === "manage",
+    );
+  const roleOf = (known: Group["members"][number]): GroupRole | null => {
+    if (known.member.kind === "user" && known.member.id === props.group.owner) return "manage";
+    return known.role ?? (known.member.kind === "bot" ? "post" : null);
+  };
+  const roleLabel = (role: GroupRole | null) => (role === null ? "—" : t(`group.role.${role}`));
+  const canRevokeUser = (id: string) =>
+    canManage() &&
+    id !== props.group.owner &&
+    !(id === props.account.id && props.group.everyone !== undefined);
+  const canRevokeBot = (id: string) => {
+    if (canManage() || botOf(id)?.owner === props.account.id) return true;
     return props.group.members.some(
       (known) =>
         known.member.kind === "bot" &&
@@ -78,6 +97,29 @@ export default function GroupMembers(props: GroupMembersProps) {
     setUser("");
     setBot("");
     return null;
+  }
+
+  async function grant(principal: GroupPrincipal, role: GroupRole | null): Promise<string | null> {
+    if (busy()) return null;
+    setBusy(true);
+    setError(null);
+    const refused = await props.onChangeGrant(principal, role);
+    setBusy(false);
+    if (refused) setError(refused);
+    return refused;
+  }
+
+  async function subscription(
+    bot: string,
+    value: "mentions" | "new_threads",
+  ): Promise<string | null> {
+    if (busy()) return null;
+    setBusy(true);
+    setError(null);
+    const refused = await props.onChangeSubscription(bot, value);
+    setBusy(false);
+    if (refused) setError(refused);
+    return refused;
   }
 
   return (
@@ -116,23 +158,44 @@ export default function GroupMembers(props: GroupMembersProps) {
                       <span class="group-members__note">{t("group.members.owner")}</span>
                     ) : null}
                   </span>
-                  <Show when={canRemoveUser(known.member.id)}>
+                  <Show
+                    when={canManage() && known.member.id !== props.group.owner}
+                    fallback={<span class="roster__badge">{roleLabel(roleOf(known))}</span>}
+                  >
+                    <select
+                      class="input group-members__role-select"
+                      aria-label={t("group.members.roleFor", { name: userName(known.member.id) })}
+                      value={known.role ?? ""}
+                      disabled={busy()}
+                      onChange={(event) => {
+                        const role = event.currentTarget.value;
+                        if (role === "read" || role === "post" || role === "manage") {
+                          void grant(known.member, role);
+                        }
+                      }}
+                    >
+                      <option value="read">{t("group.role.read")}</option>
+                      <option value="post">{t("group.role.post")}</option>
+                      <option value="manage">{t("group.role.manage")}</option>
+                    </select>
+                  </Show>
+                  <Show when={canRevokeUser(known.member.id)}>
                     <button
                       class="btn btn--quiet"
                       type="button"
                       disabled={busy()}
-                      aria-label={t("group.members.removeUser", {
+                      aria-label={t("group.members.revokeUser", {
                         name: userName(known.member.id),
                       })}
-                      onClick={() => void change(known.member, false)}
+                      onClick={() => void grant(known.member, null)}
                     >
-                      {t("common.remove")}
+                      {t("group.members.revoke")}
                     </button>
                   </Show>
                 </div>
               )}
             </For>
-            <Show when={props.group.owner === props.account.id && availableUsers().length > 0}>
+            <Show when={canManage() && availableUsers().length > 0}>
               <div class="group-members__add">
                 <select
                   class="input"
@@ -187,23 +250,62 @@ export default function GroupMembers(props: GroupMembersProps) {
                       )}
                     </Show>
                   </span>
-                  <Show when={canRemoveBot(known.member.id)}>
+                  <span class="roster__badge">{roleLabel(roleOf(known))}</span>
+                  <Show
+                    when={canManage()}
+                    fallback={
+                      <span class="roster__badge">
+                        {known.subscription === "new_threads"
+                          ? t("group.members.subscription.new")
+                          : t("group.members.subscription.mentions")}
+                      </span>
+                    }
+                  >
+                    <select
+                      class="input group-members__role-select"
+                      aria-label={t("group.members.subscriptionFor", {
+                        name: botOf(known.member.id)?.name ?? t("group.member"),
+                      })}
+                      value={known.subscription ?? "mentions"}
+                      disabled={busy()}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        if (value === "mentions" || value === "new_threads") {
+                          void subscription(known.member.id, value);
+                        }
+                      }}
+                    >
+                      <option value="mentions">{t("group.members.subscription.mentions")}</option>
+                      <option value="new_threads">{t("group.members.subscription.new")}</option>
+                    </select>
+                  </Show>
+                  <Show when={canRevokeBot(known.member.id)}>
                     <button
                       class="btn btn--quiet"
                       type="button"
                       disabled={busy()}
-                      aria-label={t("group.members.removeBot", {
-                        name: botOf(known.member.id)?.name ?? t("group.member"),
-                      })}
-                      onClick={() => void change(known.member, false)}
+                      aria-label={
+                        canManage()
+                          ? t("group.members.revokeBot", {
+                              name: botOf(known.member.id)?.name ?? t("group.member"),
+                            })
+                          : t("group.members.removeBot", {
+                              name: botOf(known.member.id)?.name ?? t("group.member"),
+                            })
+                      }
+                      onClick={() =>
+                        canManage()
+                          ? void grant(known.member, null)
+                          : void change(known.member, false)
+                      }
                     >
-                      {t("common.remove")}
+                      {canManage() ? t("group.members.revoke") : t("common.remove")}
                     </button>
                   </Show>
                 </div>
               )}
             </For>
-            <Show when={availableBots().length > 0}>
+            <Show when={canManage() && availableBots().length > 0}>
               <div class="group-members__add">
                 <select
                   class="input"
@@ -230,6 +332,64 @@ export default function GroupMembers(props: GroupMembersProps) {
               </div>
             </Show>
           </section>
+          <Show when={props.group.everyone}>
+            {(everyone) => (
+              <section class="group-members__section" aria-labelledby="group-members-everyone">
+                <h3 class="group-sheet__legend" id="group-members-everyone">
+                  {t("group.members.everyone")}
+                </h3>
+                <div class="group-members__row">
+                  <span class="group-members__everyone" aria-hidden="true">
+                    <Icon name="users" size="sm" />
+                  </span>
+                  <span class="group-members__name">{t("group.members.everyone")}</span>
+                  <Show
+                    when={canManage()}
+                    fallback={<span class="roster__badge">{roleLabel(everyone())}</span>}
+                  >
+                    <select
+                      class="input group-members__role-select"
+                      aria-label={t("group.members.roleFor", {
+                        name: t("group.members.everyone"),
+                      })}
+                      value={everyone()}
+                      disabled={busy()}
+                      onChange={(event) => {
+                        const role = event.currentTarget.value;
+                        if (role === "read" || role === "post") {
+                          void grant({ kind: "everyone" }, role);
+                        }
+                      }}
+                    >
+                      <option value="read">{t("group.role.read")}</option>
+                      <option value="post">{t("group.role.post")}</option>
+                    </select>
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={busy()}
+                      aria-label={t("group.members.revokeEveryone")}
+                      onClick={() => void grant({ kind: "everyone" }, null)}
+                    >
+                      {t("group.members.revoke")}
+                    </button>
+                  </Show>
+                </div>
+              </section>
+            )}
+          </Show>
+          <Show when={canManage() && !props.group.everyone}>
+            <section class="group-members__section">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={busy()}
+                onClick={() => void grant({ kind: "everyone" }, "read")}
+              >
+                {t("group.members.makePublic")}
+              </button>
+            </section>
+          </Show>
           <Show when={error()}>
             {(said) => (
               <p class="roster__form-error" role="alert">

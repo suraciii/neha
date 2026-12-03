@@ -185,6 +185,8 @@ export default function App() {
     chatStates,
     chatStatus,
     changeGroupMember,
+    changeGroupGrant,
+    changeGroupSubscription,
     closeBotPage,
     closeChat,
     connectVendor,
@@ -475,7 +477,9 @@ export default function App() {
                   });
                   void selectGroup(group);
                 }}
-                onCreateGroup={(name, users, bots) => createGroup(name, users, bots)}
+                onCreateGroup={(name, users, bots, isPublic) =>
+                  createGroup(name, users, bots, isPublic)
+                }
                 onStart={(bot) => void openBotChat(bot)}
                 onNameBot={() => void refreshComputers()}
                 onSearch={() => openSearch()}
@@ -620,6 +624,8 @@ export default function App() {
                   }
                   sendMessage={sendMessage}
                   changeGroupMember={changeGroupMember}
+                  changeGroupGrant={changeGroupGrant}
+                  changeGroupSubscription={changeGroupSubscription}
                   leaveGroup={leaveGroup}
                   deleteGroup={deleteGroup}
                   stopRun={stopRun}
