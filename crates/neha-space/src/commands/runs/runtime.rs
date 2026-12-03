@@ -1,0 +1,715 @@
+//! The Computer and Model adapter one Run works through.
+//!
+//! [`RedactingRuntime`] delivers each action's Vault entries, records the use,
+//! runs the action on its Computer, and scrubs the result with the run's
+//! [`super::redaction`] rule. It also serves the calls the Space answers itself
+//! and stands aside while a User holds the Bot's screen. The MCP answers it
+//! records live in [`super::mcp`].
+
+use std::sync::Mutex;
+
+use neha::id::Id;
+use neha::record::EventKind;
+use neha_computer::{Action, ActionResult, ComputerRuntime, ToolOutput};
+use neha_loop::{LoopError, SpaceCall, Yield};
+use serde_json::json;
+
+use crate::blobs::Blobs;
+use crate::home::Home;
+use crate::runs::{ActionScrubber, McpCatalog, RunActionRuntime, RunLog, RunRuntime};
+use crate::secrets::Secrets;
+use crate::state::State;
+use crate::store::Store;
+use crate::vault::{VaultSelection, VaultValueRef, open_stored_vault_value, secret_environment};
+
+#[cfg(any(test, feature = "test-support"))]
+use crate::commands::pause_after_screen_check;
+
+use super::redaction::{Scrubbed, redacted_result, withheld_vault_result};
+
+/// Wraps a run's runtime so the run token never reaches the Model or the
+/// record, even when a shell command prints its environment.
+///
+/// It also serves the tool calls the Space answers itself: a skill's body
+/// comes from the record, and a skill's script goes to the Computer as one
+/// delivered action.
+pub(crate) struct RedactingRuntime<'a> {
+    pub(crate) inner: RunRuntime,
+    pub(crate) secret: Option<String>,
+    /// The Space's own variables every action starts with. The Vault's are
+    /// resolved for each action, so an entry removed while the run works drops
+    /// out at the next one.
+    pub(crate) system_env: Vec<(String, String)>,
+    /// The Computer the run works on: its actions run there, and a User may
+    /// hold its screen.
+    pub(crate) computer: Id,
+    pub(crate) state: &'a Mutex<State>,
+    /// The record and its current Vault values.
+    pub(crate) store: &'a Store,
+    /// The Space's home, where a package's directory and data live.
+    pub(crate) home: &'a Home,
+    pub(crate) blobs: &'a Blobs,
+    pub(crate) bot: Id,
+    pub(crate) run: Id,
+    /// Whether this Space treats skills as instructions only.
+    pub(crate) instructions_only: bool,
+    /// The User the Bot acts for.
+    pub(crate) acting: Id,
+    /// The Vault, where an MCP server's credential lives.
+    pub(crate) secrets: Option<&'a Secrets>,
+    /// Where this run records the Files an MCP answer carries.
+    pub(crate) log: Option<RunLog<'a>>,
+    /// The MCP tools this run offers, by the name the Model sees.
+    pub(crate) mcp: McpCatalog,
+    /// The screens the Space relays, so a run stands aside while a User holds
+    /// its screen.
+    pub(crate) screens: &'a crate::screens::Screens,
+    /// Why a served call wants the run to wait, once.
+    pub(crate) standing_aside: Mutex<Option<Yield>>,
+}
+
+impl RedactingRuntime<'_> {
+    /// Returns this run's redaction rule for one action's Vault values.
+    pub(crate) fn scrubbed<'b>(&'b self, values: &'b [String]) -> Scrubbed<'b> {
+        Scrubbed {
+            token: self.secret.as_deref(),
+            values,
+        }
+    }
+
+    /// Resolves the Vault entries one action receives now.
+    ///
+    /// It reads the record and the sealed store each time, on purpose: the
+    /// Vault is the User's, and the User may remove an entry while the Bot
+    /// works. A value the Space cannot read is left out of the environment:
+    /// the action still runs with the other entries. A strict caller (an MCP
+    /// call, a recovered output) checks `unreadable` and refuses value-free
+    /// instead of acting on a partial selection.
+    pub(crate) async fn vault_selection(&self) -> Result<VaultSelection, String> {
+        let Some(secrets) = self.secrets else {
+            return Ok(VaultSelection {
+                environment: self.system_env.clone(),
+                ..VaultSelection::default()
+            });
+        };
+        let (environment, unreadable) =
+            secret_environment(self.store, self.state, secrets, self.acting, self.bot).await?;
+        let mut selection = VaultSelection {
+            environment: self.system_env.clone(),
+            entries: Vec::with_capacity(environment.len()),
+            values: Vec::with_capacity(environment.len()),
+            unreadable,
+        };
+        for secret in environment {
+            selection
+                .environment
+                .push((secret.variable, secret.value.clone()));
+            selection.entries.push(secret.entry);
+            selection.values.push(secret.value);
+        }
+
+        Ok(selection)
+    }
+
+    /// Returns a failed action with the run's secrets removed from the text.
+    ///
+    /// An MCP server's own error is server-supplied text: it can echo a Vault
+    /// value an earlier action gave the server, so it passes through the same
+    /// scrubber as an answer before it reaches the record and the Model.
+    pub(super) fn refused(&self, scrubbed: Scrubbed<'_>, detail: String) -> ActionResult {
+        ActionResult::failed(scrubbed.text(&detail))
+    }
+
+    /// Finalizes one Computer action's result: scrubs it or withholds it.
+    ///
+    /// The scrubber gets this action's delivered values plus every value the
+    /// acting Computer was exposed to before. A historical value is
+    /// redaction-only: opening it here never places it in the environment, the
+    /// audit, the log, or the record; it only lets the result lose a copy the
+    /// Computer's shared workspace may still hold, which a Bot that never
+    /// selected the entry could otherwise echo.
+    ///
+    /// A historical entry that cannot be read now already has a value on the
+    /// Computer that the Space cannot name, so the result is withheld whole
+    /// with the neutral note instead of being scrubbed. The same withholding
+    /// applies when the action's own selection named an entry this Computer was
+    /// delivered before and that entry cannot be read now: its earlier value is
+    /// unknown.
+    pub(crate) async fn finalize_result(
+        &self,
+        result: neha_computer::ActionResult,
+        selection: &VaultSelection,
+    ) -> neha_computer::ActionResult {
+        let Some(secrets) = self.secrets else {
+            // A runtime without the Vault has no historical values to open.
+            return redacted_result(result, self.scrubbed(&selection.values));
+        };
+        let previous = {
+            let Ok(state) = self.state.lock() else {
+                // A projection that cannot be read cannot vouch for this
+                // Computer's history: withholding is the safe answer.
+                return withheld_vault_result(result);
+            };
+            self.previously_exposed(&state, selection)
+        };
+        let Some(historical) = self.historical_values(secrets, previous).await else {
+            return withheld_vault_result(result);
+        };
+        let mut values = selection.values.clone();
+        values.extend(historical);
+        // One value carried by several entries is searched once.
+        values.sort_unstable();
+        values.dedup();
+
+        redacted_result(result, self.scrubbed(&values))
+    }
+
+    /// The entries of this run's User this Computer was exposed to before, with
+    /// the generation the record names now.
+    ///
+    /// An entry the record no longer holds, or one another User owns, is not
+    /// this run's secret to open: it is skipped, so its bytes never enter this
+    /// run's memory. An entry this action is delivering now is skipped too: the
+    /// scrubber already has its value from the selection. The caller holds the
+    /// state lock.
+    pub(super) fn previously_exposed(
+        &self,
+        state: &State,
+        selection: &VaultSelection,
+    ) -> Vec<VaultValueRef> {
+        state
+            .vault_uses_on(self.computer)
+            .into_iter()
+            .filter(|entry| !selection.entries.contains(entry))
+            .filter_map(|entry| {
+                let view = state.vault_entry(entry)?;
+                let strict = selection
+                    .unreadable
+                    .iter()
+                    .find(|secret| {
+                        secret.entry == entry && state.vault_use_seen(secret.entry, self.computer)
+                    })
+                    .map(|secret| secret.sealed);
+                (view.owner == self.acting).then_some(VaultValueRef {
+                    entry,
+                    owner: view.owner,
+                    sealed: view.sealed,
+                    strict,
+                })
+            })
+            .collect()
+    }
+
+    /// Opens the historical values this Computer may still hold.
+    ///
+    /// `None` means the output must be withheld: a batch query failed, or a
+    /// still-owned historical entry no longer opens or changed generation.
+    /// Entries deleted or owned by another User are skipped.
+    pub(crate) async fn historical_values(
+        &self,
+        secrets: &Secrets,
+        mut previous: Vec<VaultValueRef>,
+    ) -> Option<Vec<String>> {
+        if previous.is_empty() {
+            return Some(Vec::new());
+        }
+        let ids: Vec<Id> = previous.iter().map(|value| value.entry).collect();
+        let rows = self.store.vault_values_for(&ids).await.ok()?;
+        let mut values = Vec::with_capacity(previous.len());
+        for selected in previous.drain(..) {
+            let opened = open_stored_vault_value(
+                secrets,
+                selected.entry,
+                selected.owner,
+                selected.sealed,
+                &rows,
+            );
+            let current = {
+                let Ok(state) = self.state.lock() else {
+                    return None;
+                };
+                state
+                    .vault_entry(selected.entry)
+                    .filter(|view| view.owner == self.acting)
+                    .map(|view| VaultValueRef {
+                        entry: view.entry,
+                        owner: view.owner,
+                        sealed: view.sealed,
+                        strict: None,
+                    })
+            };
+            let Some(current) = current else {
+                // Deleted and foreign entries are not this run's history.
+                continue;
+            };
+            // An entry that was unreadable in the action's selection must keep
+            // the generation that selection named: a replacement makes the
+            // value the Computer already holds impossible to name.
+            if let Some(expected) = selected.strict
+                && current.sealed != expected
+            {
+                return None;
+            }
+            if current.owner != selected.owner || current.sealed != selected.sealed {
+                // A generation change makes the value the Computer may hold
+                // impossible to name; scrubbing the new value would not help.
+                return None;
+            }
+            values.push(opened.ok()?);
+        }
+
+        Some(values)
+    }
+
+    /// The values a recovered action's output is scrubbed with.
+    ///
+    /// A recovered action's output can repeat a Vault value an earlier action
+    /// received, so the selection must be readable before the output enters
+    /// the record. When it cannot be read the action records a value-free
+    /// failure instead of the unscrubbed output.
+    pub(crate) async fn recovered_action_values(&self) -> Result<Vec<String>, String> {
+        let selection = self.vault_selection().await?;
+        // A recovered output can repeat a value an earlier action received, so
+        // the selection must be whole: a partial scrubber would record the
+        // unreadable entry's value in plain text.
+        if let Some(unreadable) = selection.unreadable.first() {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.fail",
+                entry = %unreadable.entry,
+                name = %unreadable.name,
+                "an unreadable Vault entry stops a recovered action"
+            );
+            return Err(format!(
+                "I could not read the Vault entry \"{}\".",
+                unreadable.name
+            ));
+        }
+
+        Ok(selection.values)
+    }
+
+    /// Records one `neha.vault.used` per entry this action carries.
+    ///
+    /// The audit is written before the action runs: a use that cannot be
+    /// recorded stops the action, so a credential never runs unaudited. An
+    /// action whose selection is empty records nothing.
+    pub(super) async fn audit_vault_use(&self, entries: &[Id]) -> Result<(), LoopError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let Some(log) = &self.log else {
+            return Err(LoopError::Record(
+                "this runtime cannot record a Vault use".to_owned(),
+            ));
+        };
+        let drafts = entries
+            .iter()
+            .map(|entry| {
+                log.bot_draft(
+                    EventKind::VaultUsed,
+                    json!({"entry": entry, "bot": self.bot, "computer": self.computer}),
+                )
+            })
+            .collect();
+
+        log.append(drafts).await
+    }
+    /// Returns what the Model sees when it loads a skill.
+    pub(super) fn skill_body(&self, name: &str) -> Result<String, String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "the Space state is locked".to_owned())?;
+        let skill = state
+            .skill_named(self.bot, name)
+            .ok_or_else(|| format!("the Bot has no skill named {name:?}"))?;
+        Ok(format!(
+            "# {}\n\n{}\n\n{}",
+            skill.name, skill.description, skill.body
+        ))
+    }
+}
+
+impl RedactingRuntime<'_> {
+    /// Returns the script identity the action recorded when it started.
+    ///
+    /// The loop resolved it before the action started, so a name that changed
+    /// since cannot make the action run another script.
+    pub(super) fn dispatched_script(
+        &self,
+        action: Id,
+    ) -> Result<neha_loop::ScriptIdentity, String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "the Space state is locked".to_owned())?;
+        let run = state
+            .runs
+            .get(&self.run)
+            .ok_or_else(|| "the run is gone".to_owned())?;
+        let view = run
+            .actions
+            .iter()
+            .find(|view| view.id == action)
+            .ok_or_else(|| "the action is gone".to_owned())?;
+        match (view.skill, view.script.clone(), view.script_sha256.clone()) {
+            (Some(skill), Some(name), Some(sha256)) => Ok(neha_loop::ScriptIdentity {
+                skill,
+                name,
+                sha256,
+            }),
+            _ => Err("the action recorded no skill's script to run".to_owned()),
+        }
+    }
+
+    /// Checks the skill still holds the script the action recorded, and that
+    /// an answer covers exactly it.
+    ///
+    /// A card names the skill and the digest it was made for; a replacement
+    /// under the same names carries another digest, so the answer can never
+    /// run code the User did not see.
+    pub(super) fn script_still_answers(
+        &self,
+        action: Id,
+        identity: &neha_loop::ScriptIdentity,
+        call_skill: &str,
+        call_script: &str,
+    ) -> Result<(), String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "the Space state is locked".to_owned())?;
+        let live = state
+            .skills_of(self.bot)
+            .into_iter()
+            .find(|view| view.id == identity.skill)
+            .ok_or_else(|| format!("the skill {call_skill:?} is no longer enabled for this Bot"))?;
+        let digest = live
+            .scripts
+            .iter()
+            .find(|candidate| candidate.name == identity.name)
+            .map(|candidate| candidate.sha256.as_str())
+            .ok_or_else(|| {
+                format!("the skill {call_skill:?} no longer carries the script {call_script:?}")
+            })?;
+        if live.name != call_skill || digest != identity.sha256 {
+            return Err(
+                "the skill changed before the script ran, so the answer does not cover it"
+                    .to_owned(),
+            );
+        }
+        let answered = state.approvals.iter().find(|approval| {
+            approval.run == self.run
+                && approval.action == action
+                && approval.tool == neha_loop::tools::RUN_SKILL_SCRIPT
+        });
+        if let Some(answered) = answered {
+            let covered = answered.skill == Some(identity.skill)
+                && answered.script.as_deref() == Some(identity.name.as_str())
+                && answered.script_sha256.as_deref() == Some(identity.sha256.as_str());
+            if !covered {
+                return Err(
+                    "the skill changed before the script ran, so the answer does not cover it"
+                        .to_owned(),
+                );
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl RedactingRuntime<'_> {
+    /// Returns the screen generation one action's reply was decided from, when
+    /// the action changes a Bot's screen.
+    fn screen_input_generation(&self, action: &neha_computer::Action) -> Option<u64> {
+        let neha_computer::Action::Screen { command } = action else {
+            return None;
+        };
+        if !command.is_input() {
+            return None;
+        }
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.run_decision(self.run))
+    }
+
+    /// Returns whether one screen input must not run, reading the screen's
+    /// control guard.
+    ///
+    /// The final read happens under the guard, which every claim, release,
+    /// expiry, move, and restatement takes: a control change is ordered before
+    /// this check or after the whole dispatch. A run that already owes a fresh
+    /// screenshot refuses every input whatever the generation comparison says,
+    /// and a decision the screen moved past is refused too. The action then
+    /// carries the generation it was checked at, so the Computer refuses it if
+    /// a change lands in the moment before it executes.
+    pub(super) async fn screen_input_is_refused(&self, expected: Option<u64>) -> bool {
+        let _ordering = self.screens.lock_control(self.computer, self.bot).await;
+        let Ok(state) = self.state.lock() else {
+            return true;
+        };
+        if state.observation_required(self.run) {
+            return true;
+        }
+        expected
+            .is_some_and(|expected| state.screen_generation(self.computer, self.bot) != expected)
+    }
+
+    /// Records that one run owes a fresh screenshot after a refused input.
+    fn require_observation(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.require_observation(self.run);
+        }
+    }
+}
+
+impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
+    #[allow(clippy::manual_async_fn)]
+    fn execute(
+        &self,
+        action: neha_computer::Action,
+    ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
+        async move {
+            // The last word on a screen input belongs to the screen's guard: a
+            // handoff that landed after the loop's generation check means the
+            // action must not run, so it fails here instead of reaching the
+            // Computer with an old decision. The refusal leaves the run owing a
+            // fresh screenshot: asking the Model again is not a look at the
+            // screen. An action that never runs records no Vault use.
+            let screen_generation = self.screen_input_generation(&action);
+            let screen_input = matches!(
+                &action,
+                neha_computer::Action::Screen { command } if command.is_input()
+            );
+            if screen_input && self.screen_input_is_refused(screen_generation).await {
+                self.require_observation();
+                return neha_computer::ActionResult::failed(
+                    neha_computer::SCREEN_CHANGED_WHILE_READY,
+                );
+            }
+            // One selection decides the environment, the audit, and the
+            // scrubber of this action: the Vault may have changed since the
+            // one before it.
+            let selection = match self.vault_selection().await {
+                Ok(selection) => selection,
+                Err(error) => return neha_computer::ActionResult::failed(error),
+            };
+            self.inner.set_env(selection.environment.clone());
+            // A refused call never reaches here, so the audit marks only the
+            // actions that actually run.
+            if let Err(error) = self.audit_vault_use(&selection.entries).await {
+                return neha_computer::ActionResult::failed(format!(
+                    "the Vault's use could not be recorded: {error}"
+                ));
+            }
+            let result = self.inner.execute_screen(action, screen_generation).await;
+
+            self.finalize_result(result, &selection).await
+        }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn read_bytes(
+        &self,
+        path: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, neha_computer::ByteError>> + Send {
+        let path = path.to_owned();
+        async move { self.inner.read_bytes(&path).await }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn write_bytes(
+        &self,
+        path: &str,
+        bytes: Vec<u8>,
+    ) -> impl std::future::Future<Output = Result<(), neha_computer::ByteError>> + Send {
+        let path = path.to_owned();
+        async move { self.inner.write_bytes(&path, bytes).await }
+    }
+}
+
+impl neha_loop::run::Runtime for RedactingRuntime<'_> {
+    fn may_finish_silently(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.run_may_finish_silently(self.run))
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn serve(
+        &self,
+        action: Id,
+        call: SpaceCall,
+    ) -> impl std::future::Future<Output = Result<ActionResult, LoopError>> + Send {
+        async move {
+            match call {
+                SpaceCall::Skill { name } => Ok(match self.skill_body(&name) {
+                    Ok(body) => ActionResult::succeeded(ToolOutput::full(body)),
+                    Err(error) => ActionResult::failed(error),
+                }),
+                SpaceCall::Mcp { name, arguments } => {
+                    Ok(self.mcp_call(action, &name, &arguments).await)
+                }
+                SpaceCall::StandingWork(call) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Standing Work run is gone".to_owned(),
+                        ));
+                    };
+                    match crate::commands::standing::tool(log, action, call).await {
+                        Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                            serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
+                        ))),
+                        Err(error) => Ok(ActionResult::failed(error.to_string())),
+                    }
+                }
+                // Asking the User to take control records nothing here: the
+                // run ends standing aside and the wait is recorded once, with
+                // the step's other results, by the loop's end.
+                SpaceCall::Takeover { reason } => {
+                    if let Ok(mut aside) = self.standing_aside.lock() {
+                        *aside = Some(Yield::Takeover { reason });
+                    }
+                    Ok(ActionResult::succeeded(ToolOutput::full(
+                        "I asked the User to take control of the screen.",
+                    )))
+                }
+                SpaceCall::Script {
+                    skill,
+                    script,
+                    arguments,
+                } => {
+                    if self.instructions_only {
+                        return Ok(ActionResult::failed(
+                            "this Space treats skills as instructions only, so a skill's script never runs",
+                        ));
+                    }
+                    let identity = match self.dispatched_script(action) {
+                        Ok(identity) => identity,
+                        Err(error) => return Ok(ActionResult::failed(error)),
+                    };
+                    if let Err(error) =
+                        self.script_still_answers(action, &identity, &skill, &script)
+                    {
+                        return Ok(ActionResult::failed(error));
+                    }
+                    let content = match self.blobs.get(&identity.sha256).await {
+                        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Err(error) => {
+                            return Ok(ActionResult::failed(format!(
+                                "the script {script:?} of {skill:?} is missing: {error}"
+                            )));
+                        }
+                    };
+                    if crate::blobs::digest(content.as_bytes()) != identity.sha256 {
+                        return Ok(ActionResult::failed(
+                            "the script's bytes are not the ones the Space recorded",
+                        ));
+                    }
+                    // A script runs through the inner runtime, so its
+                    // environment, its use, and its scrubber are resolved here
+                    // before it starts.
+                    let selection = match self.vault_selection().await {
+                        Ok(selection) => selection,
+                        Err(error) => return Ok(ActionResult::failed(error)),
+                    };
+                    self.inner.set_env(selection.environment.clone());
+                    if let Err(error) = self.audit_vault_use(&selection.entries).await {
+                        return Ok(ActionResult::failed(format!(
+                            "the Vault's use could not be recorded: {error}"
+                        )));
+                    }
+                    let result = self
+                        .inner
+                        .execute(Action::RunScript {
+                            name: identity.name,
+                            content,
+                            arguments,
+                        })
+                        .await;
+
+                    Ok(self.finalize_result(result, &selection).await)
+                }
+            }
+        }
+    }
+
+    fn take_picture(&self) -> Option<neha_computer::Picture> {
+        self.inner.take_picture()
+    }
+
+    // The loop asks before a Model request: the reply it produces is bound to
+    // the picture the run holds now, so a screenshot inside that reply cannot
+    // count as the look the Model decided from.
+    fn begin_decision(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.begin_decision(self.run, self.computer, self.bot);
+        }
+    }
+
+    // The loop asks before an action would start: while a User holds the
+    // Bot's screen, nothing the Bot does may land on it, so the run stands
+    // aside and the action waits for the resume. A screen whose handoff
+    // generation moved since the run last looked is the same case for an input
+    // action: its coordinates came from a picture the User changed.
+    #[allow(clippy::manual_async_fn)]
+    fn yield_point(
+        &self,
+        screen_input: bool,
+    ) -> impl std::future::Future<Output = Option<Yield>> + Send {
+        let controlled = self.screens.controlled(self.computer, self.bot);
+        let stale = !controlled
+            && screen_input
+            && self
+                .state
+                .lock()
+                .is_ok_and(|state| state.screen_input_is_stale(self.run, self.computer, self.bot));
+        #[cfg(any(test, feature = "test-support"))]
+        let bot = self.bot;
+        async move {
+            // A test pauses here with the generation check already made, so a
+            // claim and a release can complete before the action's dispatch.
+            #[cfg(any(test, feature = "test-support"))]
+            if screen_input {
+                pause_after_screen_check(bot).await;
+            }
+            (controlled || stale).then_some(Yield::Control)
+        }
+    }
+
+    fn standing_aside(&self) -> Option<Yield> {
+        self.standing_aside
+            .lock()
+            .ok()
+            .and_then(|mut aside| aside.take())
+    }
+}
+
+impl RunActionRuntime for RedactingRuntime<'_> {
+    fn recovered_action_values(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send {
+        RedactingRuntime::recovered_action_values(self)
+    }
+
+    fn scrubbed<'a>(&'a self, values: &'a [String]) -> impl ActionScrubber + Send + 'a {
+        CommandScrubbed {
+            runtime: self,
+            values,
+        }
+    }
+}
+
+struct CommandScrubbed<'a> {
+    runtime: &'a RedactingRuntime<'a>,
+    values: &'a [String],
+}
+
+impl ActionScrubber for CommandScrubbed<'_> {
+    fn text(&self, text: &str) -> String {
+        RedactingRuntime::scrubbed(self.runtime, self.values).text(text)
+    }
+}
