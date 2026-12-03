@@ -432,6 +432,7 @@ describe("the mobile client", () => {
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
 
     // The identity pill carries the picture, the name, and the quiet details
     // chevron as one target; the controls float beside it.
@@ -525,6 +526,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(rosterRow(view, longName)).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, longName)));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(longName));
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
 
     const identity = element(view, ".chat__identity");
     expect(identity.querySelector(".chat__avatar")).toBeTruthy();

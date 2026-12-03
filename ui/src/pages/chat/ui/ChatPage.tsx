@@ -310,7 +310,7 @@ export default function ChatPage(props: ChatPageProps) {
             >
               <ChatView
                 conversationId={pane.id}
-                conversationLoaded={!retiring() && chat.conversationLoaded}
+                conversationLoaded={retiring() || chat.conversationLoaded}
                 account={account()}
                 users={props.users}
                 commands={commands}

@@ -401,7 +401,59 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // One authoritative read per Run at a time. Startup calibration can name the
   // same Run while the Conversation's first read is still in flight; a later
   // calibration may name another Run and must be able to start immediately.
-  const readingRuns = new Set<string>();
+  const runReads = new Map<
+    string,
+    {
+      promise: Promise<RunView>;
+      planRead: PlanRead;
+      owner: "restore" | "reconcile";
+    }
+  >();
+  const runChangeListeners = new Set<() => void>();
+  function readRun(key: string, run: string, owner: "restore" | "reconcile") {
+    const existing = runReads.get(key);
+    if (existing) return owner === "restore" ? existing : null;
+    const planRead = beginPlanRead(run);
+    const promise = commands.command<RunView>("run_show", { run }, 10_000);
+    const entry = { promise, planRead, owner };
+    runReads.set(key, entry);
+    // Remove the settled read before its awaiters continue. A terminal
+    // restoreRun may immediately refresh the Chat, whose reconciliation must
+    // be free to start a fresh read rather than await its own completed one.
+    void promise.then(
+      () => {
+        if (runReads.get(key) === entry) runReads.delete(key);
+      },
+      () => {
+        if (runReads.get(key) === entry) runReads.delete(key);
+      },
+    );
+    return entry;
+  }
+
+  async function settleCurrentRun(generation: number) {
+    while (true) {
+      const current = activeConversation();
+      if (!current || !isCurrentChat(current, generation)) return;
+      const run = expectedRun;
+      if (run === null) return;
+      const version = followVersion;
+      const pending = runReads.get(`${generation}:${version}:${run}`);
+      if (!pending) return;
+      let supersede!: () => void;
+      const changed = new Promise<"superseded">((resolve) => {
+        supersede = () => resolve("superseded");
+      });
+      const listener = () => supersede();
+      runChangeListeners.add(listener);
+      try {
+        await Promise.race([pending.promise.catch(() => undefined), changed]);
+      } finally {
+        runChangeListeners.delete(listener);
+      }
+      if (expectedRun === run && followVersion === version) return;
+    }
+  }
   // Quiet Watcher checks named by RunQueued or RunView. Their later started,
   // Message, and finished events stay out of Chat state and unread marks.
   const quietRuns = new Set<string>();
@@ -1167,6 +1219,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (expectedRun === run) return;
     expectedRun = run;
     followVersion += 1;
+    for (const listener of runChangeListeners) listener();
   }
 
   // The Space names a Run other than the one the page follows: the page follows
@@ -1764,7 +1817,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.provider.added" ||
       event.kind === "neha.provider.removed"
     ) {
-      void loadWorkspace();
+      void loadWorkspace(false);
       // A Computer another client paired or created is one the Settings
       // surface lists.
       if (event.kind === "neha.computer.created") {
@@ -2831,7 +2884,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the shell selects is a step of its own, so the history gets an entry for
   // it: the system Back then leaves the library for the surface before it
   // rather than skipping it.
-  async function loadWorkspace() {
+  async function loadWorkspace(selectTarget = true) {
     updateShell({ busy: true });
     updateShell({ error: null });
     try {
@@ -2852,6 +2905,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
         users,
       });
+      if (!selectTarget) {
+        void loadPreviews([...chats, ...groups]);
+        return;
+      }
       const query = new URLSearchParams(location.search);
       const requested = query.get("chat");
       const requestedApproval = query.get("approval");
@@ -3096,7 +3153,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           : [],
         activeBot: bot?.bot ?? null,
         activeComputer: bot?.computer ?? null,
-        conversationLoaded: true,
       });
       applyApprovalEvents();
       applyRequestEvents();
@@ -3150,9 +3206,29 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         }
       }
       mergeFiles(setChatState, files);
-      await restoreRun(answered, shown, generation);
+      try {
+        const restored = await restoreRun(answered, shown, generation);
+        if (!restored && isCurrentChat(conversation, generation)) {
+          // The Space named another Run while the first answer was in flight.
+          // Read the current projection instead of revealing a stream whose
+          // Activity was cleared or still belongs to the superseded Run.
+          const current = activeConversation();
+          if (current) await refreshActive(current, generation);
+          await settleCurrentRun(generation);
+        }
+      } finally {
+        if (isCurrentChat(conversation, generation)) {
+          // The Run card can arrive after the Message read. Publish the stream
+          // only when that first layout is complete, so its one landing does
+          // not need a second correction when the card appears.
+          updateChat({ conversationLoaded: true });
+        }
+      }
     } catch (reason) {
-      if (isCurrentChat(conversation, generation)) updateShell({ error: reason });
+      if (isCurrentChat(conversation, generation)) {
+        updateChat({ conversationLoaded: true });
+        updateShell({ error: reason });
+      }
     }
   }
 
@@ -3200,7 +3276,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
               () => chatState.activeGroup !== null,
             )
           : null);
-    if (!run || !isCurrentChat(chat, generation)) return;
+    if (!run || !isCurrentChat(chat, generation)) return true;
     // Only a Run the Space named may write the Chat's state back.
     const holds = named !== null;
     // The page expects the Run it is about to read, so an answer about a Run
@@ -3209,32 +3285,44 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // moved on from does not.
     expectRun(run);
     const sent = followVersion;
-    const readingKey = `${generation}:${sent}:${run}`;
-    if (readingRuns.has(readingKey)) return;
-    readingRuns.add(readingKey);
-    const planRead = beginPlanRead(run);
+    const read = readRun(`${generation}:${sent}:${run}`, run, "restore");
+    if (!read) return false;
+    const { promise, planRead } = read;
+    let supersede!: () => void;
+    const changed = new Promise<"superseded">((resolve) => {
+      supersede = () => resolve("superseded");
+    });
+    const listener = () => supersede();
+    runChangeListeners.add(listener);
     try {
-      const view = await commands.command<RunView>("run_show", { run }, 10_000);
-      if (!isCurrentChat(chat, generation)) return;
+      const answer = await Promise.race([
+        promise.then((view) => ({ kind: "view" as const, view })),
+        changed.then(() => ({ kind: "superseded" as const })),
+      ]);
+      if (answer.kind === "superseded") return false;
+      const view = answer.view;
+      if (!isCurrentChat(chat, generation)) return false;
       // The page moved on to another Run while the answer was on its way.
-      if (followVersion !== sent) return;
-      if (expectedRun !== run) return;
-      if (followed && followed.run !== run) return;
+      if (followVersion !== sent) return false;
+      if (expectedRun !== run) return false;
+      if (followed && followed.run !== run) return false;
       if (view.quiet) {
         quietRuns.add(run);
         if (expectedRun === run) expectRun(null);
         forgetPlan(run);
-        return;
+        return true;
       }
       if (holds) applyRunView(view, planRead);
       else restoreActivity(view, view.status === "failed" ? (view.error ?? null) : null, planRead);
       // A Run that answered is over: the Chat reads the record again for the
       // reply and the Files it produced.
       if (!isUnfinished(view.status)) await refreshActive(chat, generation);
+      return true;
     } catch {
       // A Run that is already gone leaves the recorded Messages in place.
+      return true;
     } finally {
-      readingRuns.delete(readingKey);
+      runChangeListeners.delete(listener);
     }
   }
 
@@ -3261,12 +3349,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // The page expects the Run it is about to read.
     expectRun(run);
     const sent = followVersion;
-    const readingKey = `${generation}:${sent}:${run}`;
-    if (readingRuns.has(readingKey)) return;
-    readingRuns.add(readingKey);
-    const planRead = beginPlanRead(run);
+    const read = readRun(`${generation}:${sent}:${run}`, run, "reconcile");
+    if (!read) return;
+    const { promise, planRead } = read;
     try {
-      const view = await commands.command<RunView>("run_show", { run }, 10_000);
+      const view = await promise;
       if (!isCurrentChat(chat, generation)) return;
       // The page moved on to another Run while the answer was on its way.
       if (followVersion !== sent) return;
@@ -3277,8 +3364,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A late answer for a Chat the reader left must not touch the new one.
       if (!isCurrentChat(chat, generation)) return;
       if (isFollowing(run)) clearFollowed();
-    } finally {
-      readingRuns.delete(readingKey);
     }
   }
 
@@ -4160,7 +4245,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     followed = null;
     expectedRun = null;
     followVersion = 0;
-    readingRuns.clear();
+    runReads.clear();
+    runChangeListeners.clear();
     calibrateEvents = null;
     vendorsRead = false;
     setVendors([]);
@@ -4184,7 +4270,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function dispose(): void {
     presence.stop();
-    readingRuns.clear();
+    runReads.clear();
+    runChangeListeners.clear();
     commands.onConnectionChange = null;
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer);

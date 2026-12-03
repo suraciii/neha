@@ -108,6 +108,7 @@ const secondUse: Approval = {
 
 interface Overrides {
   conversationId?: string;
+  conversationLoaded?: boolean | Accessor<boolean>;
   focus?: string | null | Accessor<string | null>;
   onFocused?: () => void;
   account?: Account;
@@ -190,6 +191,11 @@ function view(overrides: Overrides = {}) {
   const Harness = () => (
     <ChatView
       {...base}
+      conversationLoaded={
+        typeof overrides.conversationLoaded === "function"
+          ? overrides.conversationLoaded()
+          : (overrides.conversationLoaded ?? true)
+      }
       approvals={
         typeof overrides.approvals === "function"
           ? overrides.approvals()
@@ -1042,5 +1048,25 @@ describe("ChatView", () => {
     Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
     await waitFor(() => expect(focus()).toBeNull());
     await waitFor(() => expect(stream.scrollTop).toBe(1000));
+  });
+
+  it("waits for the first Run card before landing the stream", async () => {
+    const [ready, setReady] = createSignal(false);
+    const screen = view({
+      conversationLoaded: ready,
+      messages: [message("first", "user", "2026-01-01T00:00:00.000Z", "m1")],
+    });
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
+    expect(element(screen.container, ".chat__loading")).toBeTruthy();
+    expect(stream.classList.contains("chat__stream--loading")).toBe(true);
+    expect(screen.container.querySelector(".chat-row")).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(stream.scrollTop).toBe(0);
+
+    setReady(true);
+    await waitFor(() => expect(screen.container.querySelector(".chat-row")).toBeTruthy());
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+    expect(screen.container.querySelector(".chat__loading")).toBeNull();
   });
 });

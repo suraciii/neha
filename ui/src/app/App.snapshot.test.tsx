@@ -6,7 +6,16 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { drain, element, openChat, record, rosterRow, useView, type View } from "@/test/view";
+import {
+  drain,
+  element,
+  openChat,
+  record,
+  renderApp,
+  rosterRow,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -544,7 +553,7 @@ describe("App with a Chat the Space already knows", () => {
     };
     space.runs["r2"] = { status: "running", steps: [] };
     space.holdRunShow("r1");
-    const view = await openChat();
+    const view = await openChat({ settled: false });
     await waitFor(() => expect(space.runShows).toContain("r1"));
     const initialReads = space.runShows.length;
 
@@ -559,8 +568,10 @@ describe("App with a Chat the Space already knows", () => {
     // Both answers land: the late one about r1 does not fill the card, and the
     // Run it described does not become the one the page follows.
     space.releaseRunShow("r1");
-    space.releaseRunShow("r2");
     await drain();
+    expect(view.container.querySelector(".chat__loading")).toBeTruthy();
+    space.releaseRunShow("r2");
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
     expect(view.container.textContent).not.toContain("write_file");
     expect(element(view, ".activity__tools").textContent).not.toContain("write_file");
   });
@@ -572,7 +583,7 @@ describe("App with a Chat the Space already knows", () => {
     space.activeRuns.h1 = "r1";
     space.runs.r1 = { status: "running", steps: [] };
     space.holdRunShow("r1");
-    const view = await openChat();
+    const view = await openChat({ settled: false });
     await waitFor(() => expect(space.runShows).toEqual(["r1"]));
 
     flush(() => fireEvent.click(rosterRow(view, "Quill")));
@@ -582,6 +593,104 @@ describe("App with a Chat the Space already knows", () => {
 
     space.releaseRunShow("r1");
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+  });
+
+  it("does not wait for a superseded Run before revealing the current one", async () => {
+    space.messages.push(request("m1", "r1", "first ask"));
+    space.messages.push(request("m2", "r2", "second ask"));
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r1";
+    space.runs.r1 = { status: "running", steps: [] };
+    space.runs.r2 = { status: "running", steps: [] };
+    space.holdRunShow("r1");
+    space.holdRunShow("r2");
+    const view = await openChat({ settled: false });
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+
+    space.activeRuns.h1 = "r2";
+    space.resume([]);
+    await waitFor(() => expect(space.runShows).toContain("r2"));
+    space.releaseRunShow("r2");
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    expect(view.container.querySelector(".activity")).toBeTruthy();
+
+    space.releaseRunShow("r1");
+    await drain();
+    expect(view.container.querySelector(".activity")).toBeTruthy();
+  });
+
+  it("stops waiting for a pending Run when a newer Run starts", async () => {
+    space.messages.push(request("m1", "r1", "first ask"));
+    space.messages.push(request("m2", "r2", "second ask"));
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r1";
+    space.runs.r1 = { status: "running", steps: [] };
+    space.runs.r2 = { status: "running", steps: [] };
+    space.holdRunShow("r1");
+    space.holdRunShow("r2");
+    const view = await openChat({ settled: false });
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+
+    space.activeRuns.h1 = "r2";
+    space.resume([]);
+    await waitFor(() => expect(space.runShows).toContain("r2"));
+    space.runs.r3 = { status: "running", steps: [] };
+    record("neha.run.started", { chat: "h1", run: "r3", bot: "b1", command: "c3", message: "m3" });
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    expect(view.container.querySelector(".activity")).toBeTruthy();
+
+    space.releaseRunShow("r1");
+    space.releaseRunShow("r2");
+    await drain();
+    expect(view.container.querySelector(".activity")).toBeTruthy();
+  });
+
+  it("keeps a reply read while the first Run answer was still in flight", async () => {
+    space.messages.push(request("m1", "r1", "please work"));
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r1";
+    space.runs.r1 = { status: "succeeded", steps: [] };
+    space.holdRunShow("r1");
+    const view = await openChat({ settled: false });
+    await waitFor(() => expect(space.runShows).toEqual(["r1"]));
+
+    space.messages.push({
+      id: "m2",
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "The reply that landed while the Run read was pending.",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: "2",
+      run: "r1",
+      file: null,
+    });
+    space.releaseRunShow("r1");
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    expect(view.container.querySelector(".chat__stream")?.textContent).toContain(
+      "The reply that landed while the Run read was pending.",
+    );
+  });
+
+  it("waits for a calibration's Run read before revealing the first stream", async () => {
+    space.messages.push(request("m1", "r1", "please work"));
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r1";
+    space.runs.r1 = { status: "running", steps: [] };
+    space.holdBotShow();
+    space.holdRunShow("r1");
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector(".chat")).toBeTruthy());
+
+    space.resume([]);
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+    space.releaseBotShow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(view.container.querySelector(".chat__loading")).toBeTruthy();
+
+    space.releaseRunShow("r1");
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    expect(view.container.querySelector(".activity")).toBeTruthy();
   });
 
   it("opens the composer when an idle snapshot lands while a queued Run's read is in flight", async () => {

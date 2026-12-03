@@ -76,6 +76,7 @@ async function openGroup(messages: Message[] = [], group = groupFixture()): Prom
   const view = await openChat();
   flush(() => fireEvent.click(rosterRow(view, "Launch")));
   await waitFor(() => expect(element(view, ".chat__name--group").textContent).toContain("Launch"));
+  await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
   await drain();
   return view;
 }

@@ -33,6 +33,7 @@ import type { MessageTimelineController } from "./useMessageTimeline";
 type MessageTimelineProps = Pick<
   ChatViewProps,
   | "account"
+  | "conversationLoaded"
   | "bot"
   | "group"
   | "bots"
@@ -146,7 +147,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
 
   return (
-    <div class="chat__stream" ref={timeline.setStream} onScroll={timeline.onScroll}>
+    <div
+      class={`chat__stream${props.conversationLoaded ? "" : " chat__stream--loading"}`}
+      ref={timeline.setStream}
+      onScroll={timeline.onScroll}
+    >
+      <Show when={!props.conversationLoaded}>
+        <div class="chat__loading" role="status">
+          {t("chat.loading")}
+        </div>
+      </Show>
       <Show
         // A retired Card's hidden row is still a row: the stream stays while
         // the app answers the host's teardown request.
