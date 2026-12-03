@@ -16,7 +16,7 @@ import type {
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { orderBots } from "@/shared/lib/botOrder";
+import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 
 // How often the page asks what became of a started browser sign-in, and how

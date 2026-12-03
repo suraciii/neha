@@ -1,0 +1,558 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import type {
+  Account,
+  BoardView,
+  Bot,
+  Commands,
+  Group,
+  TaskView,
+  ThreadSummary,
+  User,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { canManageGroup, taskTags } from "@/shared/lib/domain";
+import { messageFor } from "@/shared/lib/errors";
+import { holdFocusIn } from "@/shared/lib/focusTrap";
+import Icon from "@/shared/ui/Icon";
+import TaskList from "@/shared/ui/TaskList";
+import "./BoardsPage.css";
+
+export type BoardSection = "boards" | "all-tasks";
+
+interface BoardsPageProps {
+  section: () => BoardSection | null;
+  account: () => Account;
+  commands: Commands;
+  groups: () => Group[];
+  bots: () => Bot[];
+  users: () => User[];
+  events: () => number;
+  openings: () => number;
+  onNavigate: (next: "chats" | BoardSection) => void;
+  onOpenTask: (task: TaskView) => void;
+}
+
+interface BoardFormResult {
+  board: string;
+}
+
+function BoardFormSheet(props: {
+  board?: BoardView;
+  bots: Bot[];
+  commands: Commands;
+  onClose: () => void;
+  onSaved: (result: BoardFormResult) => void;
+}) {
+  const [name, setName] = createSignal(props.board?.name ?? "");
+  const [claimants, setClaimants] = createSignal<string[]>(props.board?.claimants ?? []);
+  const [tags, setTags] = createSignal(props.board?.tags.join(", ") ?? "");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  let input: HTMLInputElement | undefined;
+  let panel: HTMLElement | undefined;
+  onSettled(() => input?.focus());
+  onCleanup(holdFocusIn({ panel: () => panel, fallback: () => input }));
+
+  function toggleClaimant(bot: string) {
+    setClaimants((chosen) =>
+      chosen.includes(bot) ? chosen.filter((id) => id !== bot) : [...chosen, bot],
+    );
+  }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy() || name().trim() === "") return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = props.board
+        ? await props.commands.command<{ board: string }>("board_update", {
+            board: props.board.board,
+            name: name().trim(),
+            claimants: claimants(),
+            tags: taskTags(tags()),
+          })
+        : await props.commands.command<{ board: string }>("board_create", {
+            name: name().trim(),
+            claimants: claimants(),
+            tags: taskTags(tags()),
+          });
+      props.onSaved({ board: result.board });
+    } catch (reason) {
+      setError(messageFor(reason));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div class="dialog-layer">
+      <section
+        class="dialog board-form"
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.board ? t("boards.edit") : t("boards.new")}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !busy()) props.onClose();
+        }}
+      >
+        <header class="dialog__head">
+          <h2 class="dialog__title">{props.board ? t("boards.edit") : t("boards.new")}</h2>
+          <button
+            class="dialog__close"
+            type="button"
+            aria-label={t("boards.close")}
+            disabled={busy()}
+            onClick={props.onClose}
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </header>
+        <form class="board-form__body" onSubmit={submit}>
+          <label class="field">
+            <span class="field__label">{t("boards.name")}</span>
+            <input
+              class="input"
+              ref={input}
+              type="text"
+              value={name()}
+              onInput={(event) => setName(event.currentTarget.value)}
+            />
+          </label>
+          <fieldset class="board-form__choices">
+            <legend class="field__label">{t("boards.claimants")}</legend>
+            <For each={props.bots}>
+              {(bot) => (
+                <label class="board-form__choice">
+                  <input
+                    type="checkbox"
+                    checked={claimants().includes(bot.id)}
+                    onChange={() => toggleClaimant(bot.id)}
+                  />
+                  <span>{bot.name}</span>
+                </label>
+              )}
+            </For>
+          </fieldset>
+          <label class="field">
+            <span class="field__label">{t("boards.tags")}</span>
+            <input
+              class="input"
+              type="text"
+              value={tags()}
+              placeholder={t("boards.tagsHint")}
+              onInput={(event) => setTags(event.currentTarget.value)}
+            />
+            <span class="field__hint">{t("boards.tagsHint")}</span>
+          </label>
+          <Show when={error()}>
+            {(said) => (
+              <p class="field__error" role="alert">
+                {said()}
+              </p>
+            )}
+          </Show>
+          <div class="board-form__actions">
+            <button class="btn btn--quiet" type="button" disabled={busy()} onClick={props.onClose}>
+              {t("common.cancel")}
+            </button>
+            <button class="btn btn--primary" type="submit" disabled={busy()}>
+              {busy() ? t("boards.saving") : props.board ? t("boards.save") : t("boards.create")}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+// The roster's Boards and All Tasks surfaces. Boards owns management and the
+// attached Group's one-Board rule; All Tasks reads every Task the Space says
+// this User can read. Both open the same Group ThreadView.
+export default function BoardsPage(props: BoardsPageProps) {
+  const [boards, setBoards] = createSignal<BoardView[]>([]);
+  const [tasks, setTasks] = createSignal<TaskView[]>([]);
+  const [selectedBoard, setSelectedBoard] = createSignal<string | null>(null);
+  const [titles, setTitles] = createSignal<Record<string, string>>({});
+  const [loading, setLoading] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [actionBusy, setActionBusy] = createSignal(false);
+  const [form, setForm] = createSignal<{ board?: BoardView } | null>(null);
+  const [confirmDelete, setConfirmDelete] = createSignal<string | null>(null);
+  let boardGeneration = 0;
+  let taskGeneration = 0;
+
+  const groupNames = createMemo(() =>
+    Object.fromEntries(props.groups().map((group) => [group.id, group.name])),
+  );
+  const currentBoard = createMemo(
+    () => boards().find((board) => board.board === selectedBoard()) ?? null,
+  );
+  const attachedGroups = createMemo(() =>
+    props.groups().filter((group) => group.board_id === selectedBoard()),
+  );
+  const attachableGroups = createMemo(() =>
+    props
+      .groups()
+      .filter(
+        (group) => canManageGroup(group, props.account()) && group.board_id !== selectedBoard(),
+      ),
+  );
+  const botName = (id: string) => props.bots().find((bot) => bot.id === id)?.name ?? id;
+
+  async function readTitles(read: TaskView[]) {
+    const ids = [...new Set(read.map((task) => task.group))];
+    const answers = await Promise.all(
+      ids.map(async (group) => {
+        try {
+          const rows = await props.commands.command<ThreadSummary[]>("group_threads_list", {
+            group,
+          });
+          return rows.map((summary) => [summary.thread.id, summary.thread.preview] as const);
+        } catch {
+          return [] as readonly (readonly [string, string])[];
+        }
+      }),
+    );
+    setTitles(Object.fromEntries(answers.flat()));
+  }
+
+  async function loadTasks(scope: { board?: string }) {
+    const current = ++taskGeneration;
+    setLoading(true);
+    setError(null);
+    try {
+      const answer = await props.commands.command<TaskView[]>("task_list", scope);
+      if (current !== taskGeneration) return;
+      const rows = Array.isArray(answer) ? answer : [];
+      setTasks(rows);
+      await readTitles(rows);
+      if (current !== taskGeneration) return;
+    } catch (reason) {
+      if (current !== taskGeneration) return;
+      setError(messageFor(reason));
+    } finally {
+      if (current === taskGeneration) setLoading(false);
+    }
+  }
+
+  async function loadBoards() {
+    const current = ++boardGeneration;
+    setLoading(true);
+    setError(null);
+    try {
+      const answer = await props.commands.command<BoardView[]>("board_list");
+      if (current !== boardGeneration) return;
+      const rows = Array.isArray(answer) ? answer : [];
+      setBoards(rows);
+      setSelectedBoard((chosen) =>
+        chosen !== null && rows.some((board) => board.board === chosen)
+          ? chosen
+          : (rows[0]?.board ?? null),
+      );
+      if (rows.length === 0) {
+        taskGeneration += 1;
+        setTasks([]);
+        setError(null);
+      }
+    } catch (reason) {
+      if (current !== boardGeneration) return;
+      setError(messageFor(reason));
+    } finally {
+      if (current === boardGeneration) setLoading(false);
+    }
+  }
+
+  createEffect(
+    () => [props.section(), props.events(), props.openings()] as const,
+    ([section]) => {
+      setActionError(null);
+      setConfirmDelete(null);
+      if (section === "all-tasks") void loadTasks({});
+      else if (section === "boards") void loadBoards();
+    },
+  );
+  createEffect(
+    () => [props.section(), selectedBoard(), props.events(), boards()] as const,
+    ([section, board, , listed]) => {
+      if (section !== "boards") return;
+      if (board === null) {
+        if (listed.length > 0) setSelectedBoard(listed[0]?.board ?? null);
+        return;
+      }
+      if (!listed.some((known) => known.board === board)) {
+        taskGeneration += 1;
+        setSelectedBoard(listed[0]?.board ?? null);
+        setTasks([]);
+        setError(null);
+        return;
+      }
+      void loadTasks({ board });
+    },
+  );
+
+  async function attach(group: string, board: string | null) {
+    if (actionBusy()) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("group_board_set", { group, board });
+    } catch (reason) {
+      setActionError(messageFor(reason));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function removeBoard(board: string) {
+    if (actionBusy()) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("board_delete", { board });
+      setConfirmDelete(null);
+      await loadBoards();
+    } catch (reason) {
+      setActionError(messageFor(reason));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  function savedBoard(result: BoardFormResult) {
+    setForm(null);
+    setSelectedBoard(result.board);
+    void loadBoards();
+  }
+
+  return (
+    <Show when={props.section() !== null}>
+      <section
+        class="boards-page"
+        aria-label={props.section() === "boards" ? t("boards.title") : t("all.title")}
+      >
+        <header class="boards-page__head">
+          <button
+            class="btn btn--quiet"
+            type="button"
+            aria-label={t("chat.back")}
+            onClick={() => props.onNavigate("chats")}
+          >
+            <Icon name="chevron-left" size="sm" />
+          </button>
+          <h1>{props.section() === "boards" ? t("boards.title") : t("all.title")}</h1>
+          <Show when={props.section() === "boards"}>
+            <button class="btn btn--primary" type="button" onClick={() => setForm({})}>
+              {t("boards.new")}
+            </button>
+          </Show>
+        </header>
+        <div class="boards-page__body">
+          <Show when={error()}>
+            {(said) => (
+              <div class="boards-page__empty">
+                <p role="alert">{said()}</p>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  onClick={() =>
+                    props.section() === "boards" ? void loadBoards() : void loadTasks({})
+                  }
+                >
+                  {t("group.threads.retry")}
+                </button>
+              </div>
+            )}
+          </Show>
+          <Show when={!error() && loading()}>
+            <p class="boards-page__empty" role="status">
+              {t("common.loading")}
+            </p>
+          </Show>
+          <Show when={props.section() === "all-tasks" && !error() && !loading()}>
+            <Show
+              when={tasks().length > 0}
+              fallback={<p class="boards-page__empty">{t("all.empty")}</p>}
+            >
+              <TaskList
+                tasks={tasks()}
+                titles={titles()}
+                groupNames={groupNames()}
+                users={props.users()}
+                bots={props.bots()}
+                onOpen={props.onOpenTask}
+              />
+            </Show>
+          </Show>
+          <Show when={props.section() === "boards" && !error() && !loading()}>
+            <Show
+              when={boards().length > 0}
+              fallback={
+                <div class="boards-page__empty">
+                  <h2>{t("boards.empty")}</h2>
+                  <p>{t("boards.empty.text")}</p>
+                  <button class="btn btn--primary" type="button" onClick={() => setForm({})}>
+                    {t("boards.new")}
+                  </button>
+                </div>
+              }
+            >
+              <div class="boards-page__layout">
+                <nav class="boards-page__list" aria-label={t("boards.title")}>
+                  <For each={boards()}>
+                    {(board) => (
+                      <button
+                        class={`boards-page__board-row${selectedBoard() === board.board ? " is-active" : ""}`}
+                        type="button"
+                        aria-pressed={selectedBoard() === board.board ? "true" : "false"}
+                        onClick={() => setSelectedBoard(board.board)}
+                      >
+                        <span>{board.name}</span>
+                        <small>
+                          {board.tags.length > 0
+                            ? board.tags.join(" · ")
+                            : t("task.filter.allTags")}
+                        </small>
+                      </button>
+                    )}
+                  </For>
+                </nav>
+                <Show when={currentBoard()}>
+                  {(board) => (
+                    <div class="boards-page__detail">
+                      <header class="boards-page__detail-head">
+                        <div>
+                          <h2>{board().name}</h2>
+                          <p>
+                            {t("boards.claimants")}:{" "}
+                            {board().claimants.map(botName).join(", ") || t("task.unassigned")}
+                          </p>
+                        </div>
+                        <Show when={board().owner === props.account().id}>
+                          <div class="boards-page__detail-actions">
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              onClick={() => setForm({ board: board() })}
+                            >
+                              {t("boards.edit")}
+                            </button>
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              onClick={() => setConfirmDelete(board().board)}
+                            >
+                              {t("boards.delete")}
+                            </button>
+                          </div>
+                        </Show>
+                      </header>
+                      <Show when={confirmDelete() === board().board}>
+                        <div class="boards-page__confirm" role="alert">
+                          <span>{t("boards.deleteConfirm", { name: board().name })}</span>
+                          <button
+                            class="btn btn--quiet"
+                            type="button"
+                            disabled={actionBusy()}
+                            onClick={() => setConfirmDelete(null)}
+                          >
+                            {t("common.cancel")}
+                          </button>
+                          <button
+                            class="btn btn--danger"
+                            type="button"
+                            disabled={actionBusy()}
+                            onClick={() => void removeBoard(board().board)}
+                          >
+                            {t("boards.delete")}
+                          </button>
+                        </div>
+                      </Show>
+                      <Show when={actionError()}>
+                        {(said) => (
+                          <p class="field__error" role="alert">
+                            {said()}
+                          </p>
+                        )}
+                      </Show>
+                      <section class="boards-page__groups">
+                        <h3>{t("boards.attached")}</h3>
+                        <Show when={attachedGroups().length === 0}>
+                          <p class="field__hint">{t("task.group.noBoard.text")}</p>
+                        </Show>
+                        <For each={attachedGroups()}>
+                          {(group) => (
+                            <div class="boards-page__group-row">
+                              <span>{group.name}</span>
+                              <Show when={canManageGroup(group, props.account())}>
+                                <button
+                                  class="btn btn--quiet"
+                                  type="button"
+                                  disabled={actionBusy()}
+                                  onClick={() => void attach(group.id, null)}
+                                >
+                                  {t("boards.detach")}
+                                </button>
+                              </Show>
+                            </div>
+                          )}
+                        </For>
+                        <Show when={attachableGroups().length > 0}>
+                          <label class="boards-page__attach">
+                            <span>{t("boards.attach")}</span>
+                            <select
+                              class="input"
+                              value=""
+                              disabled={actionBusy()}
+                              onChange={(event) => {
+                                const group = event.currentTarget.value;
+                                if (group !== "") void attach(group, board().board);
+                              }}
+                            >
+                              <option value="">{t("boards.attach")}</option>
+                              <For each={attachableGroups()}>
+                                {(group) => <option value={group.id}>{group.name}</option>}
+                              </For>
+                            </select>
+                          </label>
+                        </Show>
+                      </section>
+                      <section class="boards-page__tasks">
+                        <h3>{t("boards.tasks")}</h3>
+                        <Show
+                          when={tasks().length > 0}
+                          fallback={<p class="field__hint">{t("task.group.empty")}</p>}
+                        >
+                          <TaskList
+                            tasks={tasks()}
+                            titles={titles()}
+                            groupNames={groupNames()}
+                            users={props.users()}
+                            bots={props.bots()}
+                            onOpen={props.onOpenTask}
+                          />
+                        </Show>
+                      </section>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            </Show>
+          </Show>
+        </div>
+        <Show when={form()}>
+          {(form) => (
+            <BoardFormSheet
+              board={form().board}
+              bots={props.bots()}
+              commands={props.commands}
+              onClose={() => setForm(null)}
+              onSaved={savedBoard}
+            />
+          )}
+        </Show>
+      </section>
+    </Show>
+  );
+}

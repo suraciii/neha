@@ -139,6 +139,17 @@ export default function ChatHeader(props: ChatHeaderProps) {
           >
             {t("group.view.threads")}
           </button>
+          <button
+            id="group-view-board"
+            class="chat__group-view-button"
+            type="button"
+            role="tab"
+            aria-selected={props.groupView === "board" ? "true" : "false"}
+            aria-controls="group-board-panel"
+            onClick={() => props.onGroupView("board")}
+          >
+            {t("group.view.board")}
+          </button>
         </div>
       </Show>
       <Show when={props.group}>

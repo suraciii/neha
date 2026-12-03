@@ -10,6 +10,7 @@ export interface ChatShellDeps {
   chat: Pick<ChatState, "bots" | "chats" | "groups" | "activeChat" | "activeGroup">;
   view: Accessor<ShellView>;
   libraryView: Accessor<boolean>;
+  boardView: Accessor<boolean>;
 }
 
 export interface ChatShell {
@@ -20,7 +21,7 @@ export interface ChatShell {
   shellClass: Accessor<string>;
 }
 
-export function createChatShell({ chat, view, libraryView }: ChatShellDeps): ChatShell {
+export function createChatShell({ chat, view, libraryView, boardView }: ChatShellDeps): ChatShell {
   // A Space with a Chat keeps it even when its last Provider goes: the Chat is
   // where the refusal that follows is shown, not a first-run setup. A Group is
   // a conversation in its own right, so a Space with only Groups is not a
@@ -33,12 +34,12 @@ export function createChatShell({ chat, view, libraryView }: ChatShellDeps): Cha
   // screen it was opened from. The panel is the surface while the view is the
   // Bot's, its own read or not: a phone shows it alone, loading state included.
   const showManage = () => view() === "bots";
-  const showDetail = () => showManage() || showChat();
+  const showDetail = () => showManage() || showChat() || boardView();
   // The setup view fills the main area too, so the roster is the one hidden.
-  const showSetup = () => needsSetup() && !showManage();
+  const showSetup = () => needsSetup() && !showManage() && !boardView();
   // The conversation and its wide Computer panel belong to the Chat surface.
   // A Bot's details panel and the libraries take the main area instead.
-  const chatSurface = () => showChat() && !showManage() && !libraryView();
+  const chatSurface = () => showChat() && !showManage() && !libraryView() && !boardView();
   // The shell's classes: the detail and setup surfaces main's layout gives the
   // main area, plus the library shell a narrow viewport fills with the view and
   // the Chat's own row the Computer panel joins.

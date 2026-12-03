@@ -1,0 +1,147 @@
+.task-card {
+  display: grid;
+  gap: var(--sp-3);
+  width: min(100%, 520px);
+  margin-top: var(--sp-2);
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--raised);
+}
+
+.task-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.task-card__state {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.task-card__state--completed {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.task-card__state--failed {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.task-card__state--canceled {
+  color: var(--ink-4);
+}
+
+.task-card__title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.task-card__title:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.task-card__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  margin: 0;
+}
+
+.task-card__facts > div {
+  display: flex;
+  gap: var(--sp-1);
+  min-width: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.task-card__facts dt {
+  color: var(--ink-4);
+}
+
+.task-card__facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-card__labels {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.task-card__label {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: var(--sp-2);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.task-card__label-title {
+  color: var(--ink-4);
+}
+
+.task-card__tags,
+.task-card__needs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.task-card__tag {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.task-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding-top: var(--sp-1);
+}
+
+.task-card__cancel {
+  color: var(--danger);
+}
+
+.task-card__error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+@media (max-width: 560px) {
+  .task-card__facts {
+    display: grid;
+  }
+
+  .task-card__label {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}

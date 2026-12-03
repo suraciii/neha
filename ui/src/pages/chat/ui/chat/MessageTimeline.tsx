@@ -6,6 +6,7 @@ import type {
   GroupApproval,
   Message,
   QuestionView,
+  TaskView,
   ThreadSummary,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
@@ -13,6 +14,7 @@ import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
+import TaskCard from "@/shared/ui/TaskCard";
 import { isAudienceApproval } from "../../model/approvals";
 import { cardFile } from "../../model/cards";
 import { canPostGroup } from "../../model/groupAuthority";
@@ -69,6 +71,12 @@ type MessageTimelineProps = Pick<
   onReply: (message: Message) => void;
   onOpenThread?: (thread: string) => void;
   threadSummaries?: ThreadSummary[];
+  tasks?: TaskView[];
+  titles?: Record<string, string>;
+  onCreateTask?: (root: Message) => void;
+  onPromoteTask?: (root: Message) => void;
+  onEditTask?: (task: TaskView) => void;
+  onTaskChanged?: () => void;
 };
 
 // The complete conversation stream: Message identity and grouping, inline
@@ -247,6 +255,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               return !before || startsTimeGroup(before, message, locale());
             };
             const isBot = () => message.author.kind === "bot";
+            const isRoot = () => !message.thread_id || message.thread_id === message.id;
+            const rootTask = () =>
+              props.group && isRoot()
+                ? (props.tasks ?? []).find((task) => task.root_message === message.id)
+                : undefined;
             const isOwnUser = () =>
               message.author.kind === "user" && message.author.id === props.account.id;
             const author = () => identity.authorName(message);
@@ -379,6 +392,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               onOpen={props.onOpenPage}
                             />
                           </Match>
+                          <Match when={card().kind === "task"}>{null}</Match>
                           <Match
                             when={card().kind === "question" ? (card().question ?? null) : null}
                           >
@@ -428,6 +442,52 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       )}
                     </Show>
                   </div>
+                  <Show when={rootTask()}>
+                    {(task) => (
+                      <TaskCard
+                        task={task()}
+                        group={props.group!}
+                        account={props.account}
+                        users={props.users ?? []}
+                        bots={props.bots ?? []}
+                        tasks={props.tasks ?? []}
+                        titles={props.titles}
+                        commands={props.commands}
+                        onEdit={(changed) => props.onEditTask?.(changed)}
+                        onChanged={() => props.onTaskChanged?.()}
+                        onOpen={
+                          props.onOpenThread
+                            ? (opened) => props.onOpenThread?.(opened.thread)
+                            : undefined
+                        }
+                      />
+                    )}
+                  </Show>
+                  <Show
+                    when={
+                      props.group &&
+                      isRoot() &&
+                      rootTask() === undefined &&
+                      canPostGroup(props.group, props.account)
+                    }
+                  >
+                    <div class="group-thread-root__task-actions">
+                      <button
+                        class="btn btn--quiet"
+                        type="button"
+                        onClick={() => props.onCreateTask?.(message)}
+                      >
+                        {t("task.create")}
+                      </button>
+                      <button
+                        class="btn btn--quiet"
+                        type="button"
+                        onClick={() => props.onPromoteTask?.(message)}
+                      >
+                        {t("task.promote")}
+                      </button>
+                    </div>
+                  </Show>
                   <Show when={props.group ? summaries().get(message.id) : null}>
                     {(summary) => (
                       <button

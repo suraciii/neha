@@ -46,6 +46,8 @@ export interface ChatPageProps {
   // Moves when the record reports a Page change, so Page Cards and an open
   // Page viewer read their Page again.
   pageEvents: number;
+  taskEvents: number;
+  threadRequest: { group: string; thread: string; request: number } | null;
   // The chat page's own state and setter; the page writes through them.
   chat: ChatState;
   group: Group | null;
@@ -56,6 +58,7 @@ export interface ChatPageProps {
   // What the app shell's route says about the surface on screen.
   showManage: Accessor<boolean>;
   libraryView: Accessor<boolean>;
+  boardView: Accessor<boolean>;
   showChat: Accessor<boolean>;
   chatSurface: Accessor<boolean>;
   needsSetup: Accessor<boolean>;
@@ -128,6 +131,7 @@ export interface ChatPageProps {
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  onOpenBoards: () => void;
 }
 
 export default function ChatPage(props: ChatPageProps) {
@@ -184,7 +188,7 @@ export default function ChatPage(props: ChatPageProps) {
   } = props;
 
   return (
-    <Show when={!showManage() && !libraryView()}>
+    <Show when={!showManage() && !libraryView() && !props.boardView()}>
       <For each={panes()}>
         {(pane) => {
           // The values a view renders while it is leaving. The page's
@@ -335,6 +339,9 @@ export default function ChatPage(props: ChatPageProps) {
                 users={props.users}
                 commands={commands}
                 pageEvents={props.pageEvents}
+                taskEvents={props.taskEvents}
+                threadRequest={props.threadRequest}
+                onOpenBoards={props.onOpenBoards}
                 bot={bot()}
                 group={group()}
                 bots={chat.bots}

@@ -7,6 +7,7 @@ import type {
   MessageRoute,
   QuestionView,
   RunActivity,
+  TaskView,
   ThreadSummary,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -24,6 +25,12 @@ type ThreadViewProps = ChatViewProps & {
   group: Group;
   thread: string;
   summaries: ThreadSummary[];
+  tasks: TaskView[];
+  titles?: Record<string, string>;
+  onCreateTask: (root: Message) => void;
+  onPromoteTask: (root: Message) => void;
+  onEditTask: (task: TaskView) => void;
+  onTaskChanged: () => void;
   onClose: () => void;
   onOpenPage: (page: string) => void;
 };
@@ -372,6 +379,12 @@ export default function ThreadView(props: ThreadViewProps) {
         identity={identity}
         status={status}
         timeline={timeline}
+        tasks={props.tasks}
+        titles={props.titles}
+        onCreateTask={props.onCreateTask}
+        onPromoteTask={props.onPromoteTask}
+        onEditTask={props.onEditTask}
+        onTaskChanged={props.onTaskChanged}
         onOpenPage={props.onOpenPage}
         onReply={composer.replyTo}
       />

@@ -53,6 +53,8 @@ Deleting a Bot removes it from the Group, but its Messages stay. The stream show
 
 A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
 
+The Group header switches between **Stream**, **Threads**, and **Board**. The browser remembers the choice for each Group. **Board** shows the attached Board's Tasks; [Boards and Tasks](boards.md) covers creating, attaching, filtering, and working on them.
+
 ## Files and search
 
 The Group composer accepts a File. Every current member can download it, `neha chat files --group "$GROUP_ID"` lists the Group's Files, and Search finds them by name. A File from another Conversation cannot be sent into the Group.

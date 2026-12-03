@@ -67,14 +67,22 @@ describe("the mobile client", () => {
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.container.querySelector(".roster .notify")).toBeNull();
-    expect(element(view, ".roster__foot").textContent?.trim()).toBe("Plugins");
+    expect(
+      [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
+        known.textContent?.trim(),
+      ),
+    ).toEqual(["Boards", "All Tasks", "Plugins"]);
 
     // The wide roster keeps the same reduced footer.
     setViewWidth(1024);
     flush();
     expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.container.querySelector(".roster .notify")).toBeNull();
-    expect(element(view, ".roster__foot").textContent?.trim()).toBe("Plugins");
+    expect(
+      [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
+        known.textContent?.trim(),
+      ),
+    ).toEqual(["Boards", "All Tasks", "Plugins"]);
   });
 
   it("opens the New Bot keyboard shortcut on the roster from a narrow Chat", async () => {

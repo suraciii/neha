@@ -43,6 +43,9 @@ export interface ChatViewProps {
   // Moves when the record reports a Page change. Every Page Card, and the Page
   // viewer while it is open, reads its Page again when it moves.
   pageEvents: number;
+  // Moves when a Task, Board, or Group Board attachment changes.
+  taskEvents?: number;
+  threadRequest?: { group: string; thread: string; request: number } | null;
   bot: Bot | null;
   group?: Group | null;
   bots?: Bot[];
@@ -147,6 +150,7 @@ export interface ChatViewProps {
     subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
   onOpenThreads?: () => void;
+  onOpenBoards?: () => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;

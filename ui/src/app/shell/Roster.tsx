@@ -32,7 +32,7 @@ import { GroupRow, NewGroupSheet } from "./Groups";
 // What the main area shows beside the roster: the Chats, a Bot's details panel,
 // or one of the two libraries the Plugins row reaches. The Settings dialog is a
 // surface of its own rather than a view the shell selects.
-export type ShellView = "chats" | "bots" | "integrations" | "skills";
+export type ShellView = "chats" | "bots" | "integrations" | "skills" | "boards" | "all-tasks";
 
 // What one roster row says about its Chat, from the record and this page's own
 // memory of it. Waiting comes before Working, and Working before Unread.
@@ -70,6 +70,8 @@ interface RosterProps {
   attention: AttentionEntry[];
   // The Plugins row reads as the one open while a library view is on screen.
   libraryOpen: boolean;
+  boardsOpen?: boolean;
+  allTasksOpen?: boolean;
   // The Computers a new Bot may work on.
   computers: Computer[];
   // Whether the Space has a Provider to work with: the client creates no Bot
@@ -104,6 +106,8 @@ interface RosterProps {
   // the form, so the shortcut only counts requests.
   newBotRequest: number;
   onPlugins: () => void;
+  onBoards?: () => void;
+  onAllTasks?: () => void;
   onSettings: () => void;
   onSignOut: () => void;
   notificationBusy: (scope: NotificationScope) => boolean;
@@ -954,6 +958,26 @@ export default function Roster(props: RosterProps) {
       </nav>
 
       <footer class="roster__foot">
+        <button
+          class={`roster__work${props.boardsOpen ? " is-active" : ""}`}
+          type="button"
+          aria-current={props.boardsOpen ? "page" : undefined}
+          disabled={!props.onBoards}
+          onClick={props.onBoards}
+        >
+          <Icon name="server" size="sm" />
+          {t("boards.title")}
+        </button>
+        <button
+          class={`roster__work${props.allTasksOpen ? " is-active" : ""}`}
+          type="button"
+          aria-current={props.allTasksOpen ? "page" : undefined}
+          disabled={!props.onAllTasks}
+          onClick={props.onAllTasks}
+        >
+          <Icon name="check" size="sm" />
+          {t("all.title")}
+        </button>
         <button
           class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
           type="button"

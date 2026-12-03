@@ -69,7 +69,7 @@ import {
   ProtocolError,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { orderBots } from "@/shared/lib/botOrder";
+import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
@@ -172,7 +172,7 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 // The shell views the chat's route callbacks name.
-export type ChatView = "chats" | "bots" | "integrations" | "skills";
+export type ChatView = "chats" | "bots" | "integrations" | "skills" | "boards" | "all-tasks";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.
@@ -206,6 +206,7 @@ export interface ChatRuntimeDeps {
   setPeopleEvents: Setter<number>;
   setProviderEvents: Setter<number>;
   setComputerEvents: Setter<number>;
+  setTaskEvents: Setter<number>;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
@@ -240,6 +241,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setPeopleEvents,
     setProviderEvents,
     setComputerEvents,
+    setTaskEvents,
     setView,
     settingsOpen,
     searchOpen,
@@ -1710,6 +1712,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (chatState.activeGroup?.id === id) backToList();
       return true;
     }
+    if (event.kind === "neha.group.board_set") {
+      const current = chatState.groups.find((group) => group.id === id);
+      if (!current) {
+        void refreshGroups();
+        return true;
+      }
+      const group = { ...current };
+      if (typeof data.board === "string") group.board_id = data.board;
+      else delete group.board_id;
+      updateChat({
+        groups: chatState.groups.map((known) => (known.id === id ? group : known)),
+        ...(chatState.activeGroup?.id === id ? { activeGroup: group } : {}),
+      });
+      return true;
+    }
     if (event.kind === "neha.group.created") {
       const owner = typeof data.owner === "string" ? data.owner : null;
       const group: Group = {
@@ -1806,6 +1823,33 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     const chat = typeof data.chat === "string" ? data.chat : null;
+    if (
+      event.kind.startsWith("neha.task.") ||
+      event.kind.startsWith("neha.board.") ||
+      event.kind === "neha.group.board_set"
+    ) {
+      setTaskEvents((count) => count + 1);
+      if (event.kind === "neha.group.board_set") applyGroupEvent(event);
+      if (event.kind === "neha.board.deleted" && typeof data.board === "string") {
+        const board = data.board;
+        const groups = chatState.groups.map((group) => {
+          if (group.board_id !== board) return group;
+          const next = { ...group };
+          delete next.board_id;
+          return next;
+        });
+        updateChat({
+          groups,
+          ...(chatState.activeGroup &&
+          groups.find((group) => group.id === chatState.activeGroup?.id)
+            ? {
+                activeGroup: groups.find((group) => group.id === chatState.activeGroup?.id) ?? null,
+              }
+            : {}),
+        });
+      }
+      return;
+    }
     if (event.kind === "neha.group.state_changed") {
       if (typeof data.group === "string") {
         void refreshGroups();
