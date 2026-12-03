@@ -2284,13 +2284,10 @@ async fn space_invitation_cli_invites_looks_up_and_accepts_without_opening_the_s
     assert!(stdout.contains("Inviter: Owner"), "{stdout}");
     assert!(stdout.contains("Role: member"), "{stdout}");
     assert!(
-        stdout.contains("Open this invitation page in your browser"),
+        stdout.contains(&format!("Open {server} and choose Open for")),
         "{stdout}"
     );
-    assert!(
-        stdout.contains(&format!("{server}/space-invite#space-token")),
-        "{stdout}"
-    );
+    assert!(!stdout.contains("__auth?code"), "{stdout}");
     assert_eq!(
         take_space_invitation_requests(&requests).await,
         vec![
@@ -2346,7 +2343,7 @@ async fn space_invitation_cli_handles_name_conflicts_and_validates_local_names()
     assert!(!conflict.status.success(), "{conflict:?}");
     let stderr = String::from_utf8_lossy(&conflict.stderr);
     assert!(
-        stderr.contains("这个 Space 已有同名成员；用 --name 换一个名字"),
+        stderr.contains("this Space already has a Member with that name; retry with --name"),
         "{stderr}"
     );
     let stdout = String::from_utf8_lossy(&conflict.stdout);
@@ -2391,7 +2388,7 @@ async fn space_invitation_cli_handles_name_conflicts_and_validates_local_names()
         let stdout = String::from_utf8_lossy(&accepted.stdout);
         assert!(stdout.contains("Accepted."), "{stdout}");
         assert!(
-            stdout.contains(&format!("{server}/space-invite#conflict-token")),
+            stdout.contains(&format!("Open {server} and choose Open for")),
             "{stdout}"
         );
         assert_eq!(

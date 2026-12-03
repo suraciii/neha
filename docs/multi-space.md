@@ -115,7 +115,7 @@ NEHA_HOME/
 ```
 
 A deployment upgrading from the first multi-Space build migrates `host.db` from
-version 5 to 6 in place (and older versions to 6); an older binary refuses the newer database by design.
+version 4 or 5 to 6 in place (and older versions to 6); an older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 

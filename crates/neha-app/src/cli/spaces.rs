@@ -136,14 +136,14 @@ async fn accept(link_or_token: &str, name: Option<&str>) -> Result<()> {
         .await
         .map_err(|error| match error.downcast_ref::<host::HostRefusal>() {
             Some(refusal) if refusal.is_space_name_taken() => {
-                anyhow::anyhow!("这个 Space 已有同名成员；用 --name 换一个名字")
+                anyhow::anyhow!("this Space already has a Member with that name; retry with --name")
             }
             _ => error,
         })?;
-    println!("Accepted. Open this invitation page in your browser to enter the Space:");
     println!(
-        "{}/space-invite#{token}",
-        credential.url.trim_end_matches('/')
+        "Accepted. Open {} and choose Open for {} in Your Spaces.",
+        credential.url.trim_end_matches('/'),
+        crate::cli::escape_text(&invitation.space_name)
     );
     Ok(())
 }
