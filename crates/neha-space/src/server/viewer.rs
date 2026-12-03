@@ -327,10 +327,23 @@ async fn serve_viewer(
                     }
                 }
                 Some(Ok(Message::Text(text))) => {
-                    match serde_json::from_str::<crate::screens::ViewerFrame>(text.as_str()) {
-                        Ok(crate::screens::ViewerFrame::Control {
+                    let Ok(frame) =
+                        serde_json::from_str::<crate::screens::ViewerFrame>(text.as_str())
+                    else {
+                        continue;
+                    };
+                    // A Session can reach its absolute end between heartbeats.
+                    // Check without extending it before any frame can change
+                    // control or reach the Computer.
+                    if !viewer_session_alive(&server, account, login).await {
+                        refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
+                            .await;
+                        break;
+                    }
+                    match frame {
+                        crate::screens::ViewerFrame::Control {
                             action: crate::screens::ViewerAction::Claim,
-                        }) => {
+                        } => {
                             #[cfg(any(test, feature = "test-support"))]
                             let outcome = claim_control_with_pause(
                                 &server,
@@ -370,9 +383,9 @@ async fn serve_viewer(
                                 }
                             }
                         }
-                        Ok(crate::screens::ViewerFrame::Control {
+                        crate::screens::ViewerFrame::Control {
                             action: crate::screens::ViewerAction::Release,
-                        }) => {
+                        } => {
                             // A position the viewer moved to but did not send
                             // before leaving control is not theirs to move.
                             pointer.reset();
@@ -396,19 +409,7 @@ async fn serve_viewer(
                                 }
                             }
                         }
-                        Ok(crate::screens::ViewerFrame::Input { event }) => {
-                            // The Session may have reached its absolute end
-                            // since the heartbeat. Check without extending it
-                            // before any input can reach the Computer.
-                            if !viewer_session_alive(&server, account, login).await {
-                                refuse_viewer(
-                                    &mut sink,
-                                    "this session was removed",
-                                    Some("unauthorized"),
-                                )
-                                .await;
-                                break;
-                            }
+                        crate::screens::ViewerFrame::Input { event } => {
                             // A viewer without control moves nothing: its
                             // input is dropped silently.
                             if server.screens.controls(&session) {
@@ -523,9 +524,6 @@ async fn serve_viewer(
                                 }
                             }
                         }
-                        // A text frame that is not part of the control
-                        // protocol is not part of the picture either.
-                        Err(_) => {}
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => break,
