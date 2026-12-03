@@ -222,7 +222,7 @@ A new build of the client takes effect the next time the client opens.
 
 A new Space has no Provider and no Bot. The main area then shows two steps.
 
-A User who joins a Space that already has a default Model receives My Bot, and the client opens its Chat on a wide viewport. The two steps belong to a User who has no Chat yet.
+A User who joins a Space that already has a default Model receives Neha, and the client opens its Chat on a wide viewport. The two steps belong to a User who has no Chat yet.
 
 The shell remains during first run. On a viewport 900 CSS pixels or narrower, the steps fill the main area.
 
@@ -611,7 +611,7 @@ The Members section lists the Space's Users and each User's role for every signe
 
 The Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
-The Space Owner or an Admin also sets First Bot there, which decides whether a joining User receives My Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
+The Space Owner or an Admin also sets First Bot there, which decides whether a User receives the initial Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
 
 The Space Owner or an Admin also pauses or resumes all Standing Work there. Every User reads the pause state, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
 

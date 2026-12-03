@@ -1141,7 +1141,7 @@ export const space = {
   users: defaultUsers() as User[],
   invitations: [] as Invitation[],
   invitationSeq: 0,
-  // Whether a joining User receives My Bot, like `space_settings` answers.
+  // Whether a User receives the initial Bot, like `space_settings` answers.
   welcomeBot: true,
   // Whether an Admin paused all Standing Work, like `space_settings` answers.
   standingWorkPaused: false,

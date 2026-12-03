@@ -309,7 +309,7 @@ pub(super) async fn login(
         .await
     {
         Ok(Login::Session { account, token }) => {
-            Ok(session_answer(&server, account, token, browser))
+            Ok(session_answer(&server, account, token, browser).await)
         }
         Ok(Login::CodeRequired {
             account,
@@ -572,12 +572,7 @@ pub(super) async fn passkey_login_finish(
         "a User signed in with a passkey"
     );
 
-    Ok(session_answer(
-        &server,
-        account,
-        token,
-        browser_request(&server, &headers),
-    ))
+    Ok(session_answer(&server, account, token, browser_request(&server, &headers)).await)
 }
 
 /// Returns the account and the passkeys it holds, or `None` for a name the
@@ -723,12 +718,24 @@ fn sign_in_failed(server: &SpaceServer, display_name: &str, source: IpAddr) -> A
 
 /// Answers a sign-in the way the client carries its session: a cookie for the
 /// Space's own pages, the token for every other client.
-fn session_answer(
+///
+/// A successful sign-in is enough for the initial-Bot offer: a client that
+/// never opens a socket, and a User who signs in after an upgrade, receive the
+/// same Bot a join or a connection does.
+async fn session_answer(
     server: &SpaceServer,
     account: Account,
     token: String,
     browser: bool,
 ) -> Response {
+    match commands::ensure_primary_bot(&server.command_context(), &account).await {
+        Ok(Some(outcome)) => broadcast(server, &outcome.events),
+        Ok(None) => {}
+        Err(error) => eprintln!(
+            "neha: cannot offer a Bot to {} after sign-in: {error}",
+            account.id
+        ),
+    }
     let cookie = browser.then(|| server.session_headers(&token));
     let response = if browser {
         Json(account).into_response()
@@ -843,7 +850,7 @@ async fn finish_login(
         account = %account.id,
         "a User signed in with an Authenticator code"
     );
-    Ok(session_answer(server, account, token, browser))
+    Ok(session_answer(server, account, token, browser).await)
 }
 
 #[derive(Deserialize, Default)]

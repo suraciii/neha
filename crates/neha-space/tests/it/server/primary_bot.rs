@@ -71,7 +71,7 @@ async fn a_default_model_offers_the_owner_neha_as_primary() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cleared_or_deleted_primary_bot_is_never_offered_again() {
+async fn a_cleared_slot_is_never_offered_again() {
     let (_dir, running, invite) = running().await;
     let (mut owner, token) = admin(&running, &invite).await;
     command(
@@ -93,14 +93,36 @@ async fn a_cleared_or_deleted_primary_bot_is_never_offered_again() {
     assert_eq!(cleared["primary_bot"], json!(null));
     assert_eq!(bots(&mut owner).await[0]["primary"], false);
 
+    // The User had the offer and cleared it; a reconnect adds nothing.
     let mut again = open_socket(&running, &token).await;
-    assert_eq!(bots(&mut again).await.len(), 1, "no second offer");
+    let known = bots(&mut again).await;
+    assert_eq!(known.len(), 1, "no second offer");
+    assert_eq!(known[0]["id"], json!(bot));
+    assert_eq!(known[0]["primary"], false);
     again.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_primary_bot_is_never_offered_again() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, token) = admin(&running, &invite).await;
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+    let known = bots(&mut owner).await;
+    let bot: Id = serde_json::from_value(known[0]["id"].clone()).unwrap();
+    assert_eq!(known[0]["primary"], true);
+
+    // Deleting the Bot while it is still the slot exercises the ordering the
+    // pointer has to survive.
     command(&mut owner, Id::new(), CommandCall::BotDelete { bot }).await;
     assert!(bots(&mut owner).await.is_empty());
 
-    // The User had the offer and removed it; a reconnect still adds nothing.
     let mut again = open_socket(&running, &token).await;
     assert!(
         bots(&mut again).await.is_empty(),
@@ -108,7 +130,17 @@ async fn a_cleared_or_deleted_primary_bot_is_never_offered_again() {
     );
     again.close(None).await.unwrap();
     owner.close(None).await.unwrap();
+
+    let home = running.test_fields().home.clone();
     running.shutdown().await;
+    let restarted = crate::start(home, 0).await.expect("the record replays");
+    let mut after = open_socket(&restarted, &token).await;
+    assert!(
+        bots(&mut after).await.is_empty(),
+        "the deleted Bot is not offered after a restart"
+    );
+    after.close(None).await.unwrap();
+    restarted.shutdown().await;
 }
 
 /// A pointer whose Bot a delete removed first must not fail the replay.
@@ -200,6 +232,98 @@ async fn turning_first_bot_off_offers_nothing() {
     assert!(bots(&mut member).await.is_empty());
 
     member.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_write_reports_its_own_committed_cursor() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    let id = Id::new();
+
+    // The first write also records the offer, whose events are another
+    // command's. The committed cursor still names this command's last event,
+    // so a retry answers the same cursor.
+    let (first, _) = try_command(
+        &mut owner,
+        id,
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await
+    .unwrap();
+    let (retry, _) = try_command(
+        &mut owner,
+        id,
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first, retry, "a retry answers the same committed cursor");
+    assert_eq!(bots(&mut owner).await.len(), 1, "the offer still happened");
+
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_offers_the_initial_bot_without_a_socket() {
+    let (_dir, running, invite) = running().await;
+    let mut owner = admin_socket(&running, &invite).await;
+    let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
+    let secret = created["secret"].as_str().unwrap();
+    let session = join(
+        &running,
+        &format!("http://x#{secret}"),
+        "Eve",
+        "correct horse battery",
+    )
+    .await;
+    let member: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    assert!(
+        !running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .bots
+            .values()
+            .any(|bot| bot.owner == member),
+        "the Space could not run a Bot at the join"
+    );
+
+    // The Provider write makes the Space able to run one; the Owner's offer
+    // must not hide the Member's.
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+    let signed_in = login_client(&running, "Eve", "cli", "no-socket").await;
+    assert!(
+        signed_in["token"].is_string(),
+        "the password sign-in succeeds"
+    );
+
+    // The sign-in answer carries the offer; no socket was opened.
+    let (name, bot, primary) = {
+        let state = running.test_fields().state.lock().unwrap();
+        let offered: Vec<_> = state
+            .bots
+            .values()
+            .filter(|bot| bot.owner == member)
+            .collect();
+        assert_eq!(offered.len(), 1);
+        (
+            offered[0].name.clone(),
+            offered[0].id,
+            state.primary_bot(member),
+        )
+    };
+    assert_eq!(name, "Neha");
+    assert_eq!(primary, Some(bot));
+
     owner.close(None).await.unwrap();
     running.shutdown().await;
 }

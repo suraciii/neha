@@ -117,10 +117,11 @@ A new Bot gets its own Chat and starts on your Space Computer. That is the Hoste
 ```bash
 target/debug/neha bot create Scout
 BOT_ID=$(target/debug/neha bot list | awk '$2 == "Scout" {print $1; exit}')
-CHAT_ID=$(target/debug/neha chat list | awk '{print $1; exit}')
+target/debug/neha bot primary set "$BOT_ID"
+CHAT_ID=$(target/debug/neha bot show "$BOT_ID" | awk '/^  Chat: / {print $2; exit}')
 ```
 
-`neha bot list` prints each Bot's id, name, its sharing, and the Chat you have with it, or `-` when you have none; `neha chat list` prints each Chat's id and Bot. The two lines above keep the ids in the shell for the rest of this guide.
+`neha bot list` prints each Bot's id, name, its sharing, and the Chat you have with it, or `-` when you have none. `neha bot show` prints that Chat too. The commands above keep the ids in the shell for the rest of this guide, and make Scout your Primary Bot.
 
 A Bot uses the Space's default Model and thinking level. Choose its own with `--model <model-id>` and `--thinking off|minimal|low|medium|high|max`; `neha bot show` prints them when set. `neha bot set <bot> --model <model-id> --thinking <level>` changes them later.
 
@@ -132,7 +133,7 @@ target/debug/neha bot show "$BOT_ID"
 
 For a Hosted Computer, `neha bot show` prints the Workspace root, and the Bot works in a directory of its own inside it: `$NEHA_HOME/workspaces/<computer-id>/<bot-id>`.
 
-Send a Message and wait for the Bot's reply, including any steps it took on its Computer. Without `--bot` or `--chat`, the command uses your Primary Bot; the first Bot the Space gives you fills that slot:
+Send a Message and wait for the Bot's reply, including any steps it took on its Computer. Without `--bot` or `--chat`, the command uses your Primary Bot, which is Scout here:
 
 ```bash
 target/debug/neha bot primary

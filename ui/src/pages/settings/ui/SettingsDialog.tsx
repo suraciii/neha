@@ -134,7 +134,7 @@ interface SettingsDialogProps {
   // read the invitations.
   users: User[];
   invitations: Invitation[];
-  // Whether a User who joins receives My Bot. Every User reads it; only the
+  // Whether a User receives the initial Bot. Every User reads it; only the
   // Space Owner and the Admins change it.
   welcomeBot: boolean;
   // Whether an Admin paused all Standing Work. Every User reads it; only the

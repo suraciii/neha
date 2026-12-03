@@ -2352,6 +2352,23 @@ display_name: string,
 is_admin: boolean, };
 
 /**
+ * The data of `neha.user.primary_bot_set`.
+ *
+ * The pointer is the User's own: it can name only a Bot the User owns, and a
+ * Space that already ran its first-Bot offer keeps the event even after the
+ * Bot is gone. That is what stops a deleted Bot from coming back.
+ */
+export type UserPrimaryBotSet = { 
+/**
+ * The User whose entry point changed.
+ */
+user: string, 
+/**
+ * The Bot the User chose, or none.
+ */
+bot: string | null, };
+
+/**
  * The data of `neha.user.transferred`.
  */
 export type UserTransferred = { 

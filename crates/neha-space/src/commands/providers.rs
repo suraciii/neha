@@ -407,7 +407,9 @@ async fn with_primary_bot_offer(
 ) -> Result<Outcome, ApiError> {
     match ensure_primary_bot(context, account).await {
         Ok(Some(offer)) => {
-            outcome.committed = offer.committed.or(outcome.committed);
+            // The offer is its own command. This command's committed cursor
+            // stays its last own event, exactly as a retry answers it; the
+            // offer's events still reach subscribers beside it.
             outcome.events.extend(offer.events);
         }
         Ok(None) => {}
