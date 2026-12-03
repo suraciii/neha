@@ -5647,6 +5647,13 @@ pub struct BoardUpdated {
 pub struct BoardDeleted {
     /// The Board.
     pub board: Id,
+    /// The Board's owner, for the deletion's audience.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub owner: Option<Id>,
+    /// The Groups the Board was attached to, for the deletion's audience.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Id>,
 }
 
 /// The data of `neha.group.board_set`.

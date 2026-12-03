@@ -1004,7 +1004,7 @@ pub(super) async fn board_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    {
+    let (owner, groups) = {
         let state = context
             .state
             .lock()
@@ -1016,18 +1016,43 @@ pub(super) async fn board_delete(
         if view.owner != account.id {
             return Err(ApiError::forbidden("only the Board owner deletes it"));
         }
-    }
+        let groups = state
+            .groups
+            .values()
+            .filter(|group| group.board_id == Some(board))
+            .map(|group| group.id)
+            .collect::<Vec<_>>();
+        (view.owner, groups)
+    };
     let result = json!({"board": board});
+    let mut drafts = Vec::new();
+    for group in &groups {
+        drafts.push(EventDraft::new(
+            EventKind::GroupBoardSet,
+            Author::User(account.id),
+            serde_json::to_value(GroupBoardSet {
+                group: *group,
+                board: None,
+            })
+            .map_err(json_error)?,
+        ));
+    }
+    drafts.push(EventDraft::new(
+        EventKind::BoardDeleted,
+        Author::User(account.id),
+        serde_json::to_value(BoardDeleted {
+            board,
+            owner: Some(owner),
+            groups,
+        })
+        .map_err(json_error)?,
+    ));
     let appended = append(
         context.store,
         context.state,
         command_id,
         fingerprint,
-        vec![EventDraft::new(
-            EventKind::BoardDeleted,
-            Author::User(account.id),
-            serde_json::to_value(BoardDeleted { board }).map_err(json_error)?,
-        )],
+        drafts,
         Some(result.clone()),
         None,
     )

@@ -396,7 +396,15 @@ export type BoardDeleted = {
 /**
  * The Board.
  */
-board: string, };
+board: string, 
+/**
+ * The Board's owner, for the deletion's audience.
+ */
+owner?: string, 
+/**
+ * The Groups the Board was attached to, for the deletion's audience.
+ */
+groups?: Array<string>, };
 
 /**
  * The data of `neha.board.updated`.

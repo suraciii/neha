@@ -808,6 +808,30 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
             .get("board")
             .and_then(Value::as_str)
             .and_then(|board| board.parse::<Id>().ok());
+        if event.kind == EventKind::BoardDeleted {
+            // The projection removes the Board before subscribers filter the
+            // event, so the deletion carries the audience it had when it was
+            // committed. A record from before that audience existed was
+            // readable by every account, and a deletion names no new content.
+            let Some(owner) = event.data.get("owner").and_then(Value::as_str) else {
+                return true;
+            };
+            if owner == account.to_string() || view.administers {
+                return true;
+            }
+            return event
+                .data
+                .get("groups")
+                .and_then(Value::as_array)
+                .is_some_and(|groups| {
+                    groups.iter().any(|group| {
+                        group
+                            .as_str()
+                            .and_then(|group| group.parse::<Id>().ok())
+                            .is_some_and(|group| view.readable_groups.contains(&group))
+                    })
+                });
+        }
         return board.is_some_and(|board| view.readable_boards.contains(&board));
     }
     if matches!(
