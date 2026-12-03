@@ -107,13 +107,15 @@ Space it opened loses access.
 ```text
 NEHA_HOME/
 ├── host/
-│   ├── host.db        Accounts, Sessions, and the Space directory
+│   ├── host.db        Accounts, Sessions, invitations, and the Space directory
 │   ├── host.key       The pairwise subject key
 │   └── operator-token The one-time setup token, until used
 └── spaces/
     └── <space-id>/    One Space home: record, secrets, and workspaces
 ```
 
+A deployment upgrading from the first multi-Space build migrates `host.db` from
+version 1 to 2 in place; an older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 
@@ -154,11 +156,28 @@ must mount `data/spaces` at `/spaces` read-only and set
 Supervisor is trusted deployment infrastructure: its read-only mount can see
 each Space home, and it mounts exactly one verified Workspace into a worker.
 
+## Account invitations
+
+An Operator makes an Account invitation from the Operator panel on the root
+page or with `neha operator invite`. The invitation carries a Space quota and
+opens at `/invite#<token>`. It lasts seven days and may be revoked until used.
+
+A new Account redeems the invitation at that page: it chooses an email,
+display name, and password, and the Account, its quota, the invitation use, and
+its first root Session commit together. An existing Account signs in at the
+same page and accepts the invitation to raise its quota; if its quota already
+meets the invitation, the invitation is not used and remains valid.
+
+The page stores only a hash of the token, and the link is shown once. An
+Operator quota invitation does not make its holder an Operator.
+
 ## What is not here yet
 
 - A Space has one Account: its Owner. Inviting a Member, removing one, and
   leaving a Space arrive with the next Slice.
-- Operator account and Space invitations, plus quota changes, are not here yet.
+- Space invitations on a multi-Space deployment are not here yet.
+- Email verification, password reset, Account or Space freeze, and the full
+  `/admin` three-tab view are not here yet.
 - Deleting a Space, restoring one from backup, and the operator CLI arrive with
   later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
