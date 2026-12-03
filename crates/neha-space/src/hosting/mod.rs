@@ -103,6 +103,8 @@ pub struct Hosting {
     key: [u8; 32],
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
+    /// Serializes opening, freezing, and restoring any Space.
+    space_admin: tokio::sync::Mutex<()>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
     password_work: Arc<tokio::sync::Semaphore>,
@@ -239,6 +241,7 @@ impl Hosting {
             key,
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
+            space_admin: tokio::sync::Mutex::new(()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -514,6 +517,7 @@ impl Hosting {
 
     /// Returns the running Space for one address, opening it when needed.
     async fn space(self: &Arc<Self>, address: &str) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        let _admin = self.space_admin.lock().await;
         let space = self
             .store
             .space_by_address(address)
@@ -804,7 +808,8 @@ impl Hosting {
     }
 
     /// Stops every Hosted Computer worker before a Space stops serving.
-    async fn park_workers(runtime: &SpaceRuntime) {
+    async fn park_workers(runtime: &SpaceRuntime) -> Result<(), HostingError> {
+        runtime.server.close();
         let computers: Vec<Id> = runtime
             .server
             .state
@@ -819,18 +824,20 @@ impl Hosting {
             })
             .unwrap_or_default();
         let Some(workers) = runtime.server.worker_runtime.clone() else {
-            return;
+            return Ok(());
         };
         for computer in computers {
-            if let Err(error) = workers.stop(computer).await {
+            workers.stop(computer).await.map_err(|error| {
                 tracing::warn!(
                     target: "neha::hosting",
                     computer = %computer,
                     error = %error,
                     "a Hosted Computer worker did not stop for a frozen Space"
                 );
-            }
+                HostingError::Unavailable("a Hosted Computer worker could not stop".to_owned())
+            })?;
         }
+        Ok(())
     }
 
     /// Disables or restores one Space for an Operator.
@@ -841,6 +848,7 @@ impl Hosting {
         disabled: bool,
     ) -> Result<HostSpace, HostingError> {
         Self::require_operator(operator, "only an Operator can administer Spaces")?;
+        let _admin = self.space_admin.lock().await;
         let mut space = self
             .store
             .space(id)
@@ -853,14 +861,18 @@ impl Hosting {
         }
         if disabled {
             if space.status == "active" {
+                self.opening.lock().await.remove(&id);
+                let runtime = self.spaces.lock().await.remove(&id);
+                if let Some(runtime) = runtime {
+                    if let Err(error) = Self::park_workers(&runtime).await {
+                        drop(runtime);
+                        return Err(error);
+                    }
+                    drop(runtime);
+                }
                 if !self.store.set_space_status(id, "disabled").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
-                self.opening.lock().await.remove(&id);
-                if let Some(runtime) = self.spaces.lock().await.get(&id).cloned() {
-                    Self::park_workers(&runtime).await;
-                }
-                drop(self.spaces.lock().await.remove(&id));
                 space.status = "disabled".to_owned();
             }
         } else {
@@ -869,10 +881,9 @@ impl Hosting {
                     return Err(HostingError::NotFound("no such Space"));
                 }
                 self.opening.lock().await.remove(&id);
-                let runtime = match self.space(&space.address).await {
+                let runtime = match self.open_space(&space).await {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        self.opening.lock().await.remove(&id);
                         if let Err(restore_error) =
                             self.store.set_space_status(id, "disabled").await
                         {
@@ -883,10 +894,10 @@ impl Hosting {
                                 "a Space could not stay disabled after a failed restore"
                             );
                         }
-                        return Err(HostingError::Unavailable(error.to_string()));
+                        return Err(error);
                     }
                 };
-                drop(runtime);
+                self.spaces.lock().await.insert(id, runtime);
                 space.status = "active".to_owned();
             }
         }
