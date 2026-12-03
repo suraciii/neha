@@ -1003,6 +1003,11 @@ export const space = {
   groupMemberAdds: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupGrants: [] as { group: string; principal: GroupPrincipal; role: GroupRole }[],
+  groupSubscriptions: [] as {
+    group: string;
+    bot: string;
+    subscription: "mentions" | "new_threads";
+  }[],
   groupGrantRevokes: [] as { group: string; principal: GroupPrincipal }[],
   groupThreads: [] as ThreadSummary[],
   groupLeaves: [] as string[],
@@ -1388,6 +1393,7 @@ export const space = {
     space.groupMemberAdds = [];
     space.groupMemberRemoves = [];
     space.groupGrants = [];
+    space.groupSubscriptions = [];
     space.groupGrantRevokes = [];
     space.groupThreads = [];
     space.groupLeaves = [];
@@ -2096,6 +2102,22 @@ export class FakeCommands {
         }
         emit("neha.group.grant_set", { ...asked });
         return { ...asked, group: known.id, user: account.id } as T;
+      }
+      case "group_bot_subscribe": {
+        const asked = args as {
+          group: string;
+          bot: string;
+          subscription: "mentions" | "new_threads";
+        };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        const member = known.members.find(
+          (entry) => entry.member.kind === "bot" && entry.member.id === asked.bot,
+        );
+        if (!member) throw refuseCommand("not_found", "no such Bot");
+        space.groupSubscriptions.push(asked);
+        member.subscription = asked.subscription;
+        return {} as T;
       }
       case "group_grant_revoke": {
         const asked = args as { group: string; principal: GroupPrincipal };
@@ -3997,7 +4019,6 @@ export class FakeCommands {
           | "group_threads_list"
           | "computer_add"
           | "conversation_list"
-          | "group_bot_subscribe"
           | "mcp_sign_in_finish"
           | "plugin_install_pinned"
           | "plugin_preview"

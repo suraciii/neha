@@ -37,13 +37,21 @@ export function createMessageTimeline(
   // here until its app answers the host's teardown request (or the bounded wait
   // ends), hidden and in its place.
   const [rows, setRows] = createSignal<ChatRow[]>([]);
+  // A deep link may name a reply that the Group stream otherwise keeps inside
+  // its Thread. Keep that one Message in the stream after the route clears, so
+  // the focus effect can still land on it.
+  const [pinned, setPinned] = createSignal<string | null>(null);
+  createEffect(
+    () => props.focusMessage,
+    (focus) => {
+      if (focus) setPinned(focus);
+    },
+  );
   const visible = () =>
     props.group
       ? props.messages.filter(
           (message) =>
-            !message.thread_id ||
-            message.thread_id === message.id ||
-            message.id === props.focusMessage,
+            !message.thread_id || message.thread_id === message.id || message.id === pinned(),
         )
       : props.messages;
   // The Message ids the Chat holds now. A row whose id is gone is being retired:

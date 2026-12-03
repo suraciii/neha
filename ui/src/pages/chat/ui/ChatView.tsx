@@ -205,7 +205,6 @@ export default function ChatView(props: ChatViewProps) {
     if (props.mobile && recordedOverlay(props.conversationId) !== null) {
       history.replaceState({ ...(history.state ?? {}), nehaOverlay: { kind: "threads" } }, "");
     }
-    overlayClosers.push(closeThreadsLayer);
     showOverlay({ kind: "threads" });
   }
 
