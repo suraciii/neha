@@ -429,6 +429,29 @@ describe("the theme's palette", () => {
     }
   });
 
+  it("keeps the QR optics fixed in both themes", () => {
+    // A QR code is optical data: a scanner needs the same dark modules on a
+    // white ground in either palette, including the quiet zone.
+    const qrTokens = Object.keys(light)
+      .filter((name) => name.startsWith("--qr-"))
+      .sort();
+    expect(qrTokens).toEqual(["--qr-ground", "--qr-modules"]);
+    expect(
+      Object.keys(dark)
+        .filter((name) => name.startsWith("--qr-"))
+        .sort(),
+    ).toEqual(qrTokens);
+    const QR: Record<string, string> = {
+      "--qr-ground": "#fff",
+      "--qr-modules": "#0a0a0a",
+    };
+    for (const [name, palette] of palettes) {
+      for (const [token, value] of Object.entries(QR)) {
+        expect(palette[token], `${name}: ${token}`).toBe(value);
+      }
+    }
+  });
+
   it("keeps the light chrome white-neutral and the dark chrome neutral", () => {
     // The light ground is white, so every light chrome role is a neutral grey:
     // its three channels match within the one level browser antialiasing can

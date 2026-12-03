@@ -317,6 +317,39 @@ describe("App Vault entry management", () => {
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Value replaced"));
   });
 
+  it("keeps a refused replacement's value and error when removal is cancelled", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    space.refuse.vault_replace = new ProtocolError(
+      "invalid_argument",
+      "the value is already in use",
+    );
+    const view = await openVault();
+
+    await openEditor(view, "replace");
+    typed(view, "vault_value", "first-try");
+    flush(() => fireEvent.click(button(view, "Replace")));
+    await waitFor(() =>
+      expect(element(view, ".row__editor .form__error").textContent).toBe(
+        "There is a problem with that value.",
+      ),
+    );
+
+    flush(() => fireEvent.click(button(view, "Remove")));
+    await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
+    expect(element(view, ".row__editor .form__error").textContent).toBe(
+      "There is a problem with that value.",
+    );
+    expect(field(view, "vault_value").value).toBe("first-try");
+
+    flush(() => fireEvent.click(element(view, ".inline-confirm .btn--quiet")));
+    await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
+    expect(element(view, ".row__editor .form__error").textContent).toBe(
+      "There is a problem with that value.",
+    );
+    expect(field(view, "vault_value").value).toBe("first-try");
+    expect(space.vaultRemoves).toEqual([]);
+  });
+
   it("sends only the fields the User changed when the record keeps spaces", async () => {
     threeBots();
     // The record's own values may keep surrounding spaces; they are not a
@@ -373,11 +406,27 @@ describe("App Vault entry management", () => {
     await openEditor(view, "edit");
     // The first press only arms the removal; the editor does not remove it.
     flush(() => fireEvent.click(button(view, "Remove")));
-    await waitFor(() => expect(button(view, "Press again to remove")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
     expect(space.vaultRemoves).toEqual([]);
-    flush(() => fireEvent.click(button(view, "Press again to remove")));
+    flush(() => fireEvent.click(button(view, "Remove entry?")));
     await waitFor(() => expect(space.vaultRemoves).toEqual(["e1"]));
     await waitFor(() => expect(view.container.querySelectorAll(".rows .row")).toHaveLength(0));
+  });
+
+  it("keeps a refused removal armed for another confirmation", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    space.refuse.vault_remove = new ProtocolError("internal", "the Space refused the removal");
+    const view = await openVault();
+    flush(() => fireEvent.click(button(view, "Remove")));
+    await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Remove entry?")));
+    await waitFor(() => expect(element(view, ".dialog__error")).toBeTruthy());
+    expect(button(view, "Remove entry?")).toBeTruthy();
+    await waitFor(() => expect(button(view, "Remove entry?").disabled).toBe(false));
+
+    space.refuse.vault_remove = undefined;
+    flush(() => fireEvent.click(button(view, "Remove entry?")));
+    await waitFor(() => expect(space.vaultRemoves).toEqual(["e1"]));
   });
 
   it("says the actions and fields in the reader's language", async () => {

@@ -3,6 +3,7 @@ import type { Bot, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import type { AdminComputer, DesktopCapability } from "../../model/store";
+import InlineConfirm from "../InlineConfirm";
 import type { SectionProps } from "./SectionProps";
 import type { createComputersSectionState } from "./sectionState";
 
@@ -57,6 +58,8 @@ export default function ComputersSection(
     setArmedReset,
     armedDesktopDelete,
     setArmedDesktopDelete,
+    armedDesktopStop,
+    setArmedDesktopStop,
     renaming,
     setRenaming,
     renameDraft,
@@ -192,15 +195,11 @@ export default function ComputersSection(
     return t("computer.state.awake");
   }
 
-  async function stopAdminComputer(computer: AdminComputer) {
+  async function stopAdminComputer(computer: string) {
     if (props.busy) return;
-    if (armedAdminStop() !== computer.id) {
-      setArmedAdminStop(computer.id);
-      return;
-    }
-    setArmedAdminStop(null);
     props.onNote(null);
-    if (await props.onStopAdminComputer(computer.id)) {
+    if (await props.onStopAdminComputer(computer)) {
+      setArmedAdminStop(null);
       props.onNote("settings.computers.admin.stop.done");
     }
   }
@@ -225,36 +224,33 @@ export default function ComputersSection(
 
   async function revokeComputer(computer: string) {
     if (props.busy) return;
-    if (armedComputerRevoke() !== computer) {
-      setArmedComputerRevoke(computer);
-      return;
-    }
-    setArmedComputerRevoke(null);
     props.onNote(null);
-    if (await props.onRevoke(computer)) props.onNote("settings.computers.revoke.done");
+    if (await props.onRevoke(computer)) {
+      setArmedComputerRevoke(null);
+      props.onNote("settings.computers.revoke.done");
+    }
   }
 
   async function reset(computer: string) {
     if (props.busy) return;
-    if (armedReset() !== computer) {
-      setArmedReset(computer);
-      return;
+    if (await props.onReset(computer)) {
+      setArmedReset(null);
+      props.onNote("settings.computers.reset.done");
     }
-    setArmedReset(null);
-    if (await props.onReset(computer)) props.onNote("settings.computers.reset.done");
   }
 
   async function deleteDesktop(computer: string) {
     if (props.busy) return;
-    if (armedDesktopDelete() !== computer) {
-      setArmedDesktopDelete(computer);
-      return;
-    }
-    setArmedDesktopDelete(null);
     props.onNote(null);
     if (await props.onDelete(computer)) {
+      setArmedDesktopDelete(null);
       props.onNote("settings.computers.desktop.delete.done");
     }
+  }
+
+  async function stopDesktop(computer: string) {
+    if (props.busy) return;
+    if (await props.onStop(computer)) setArmedDesktopStop(null);
   }
 
   return (
@@ -397,22 +393,18 @@ export default function ComputersSection(
                   {/* Revoking access disconnects a machine; only a
                       Local Computer holds a credential to revoke. */}
                   <Show when={computer.kind === "local"}>
-                    <button
-                      class={`btn ${
-                        armedComputerRevoke() === computer.id ? "btn--danger" : "btn--quiet"
-                      }`}
-                      type="button"
+                    <InlineConfirm
+                      armed={armedComputerRevoke() === computer.id}
+                      label={t("settings.computers.revoke")}
+                      confirmLabel={t("settings.computers.revoke.armed", {
+                        name: computer.name,
+                      })}
+                      hint={t("settings.computers.revoke.hint")}
                       disabled={props.busy}
-                      onClick={() => void revokeComputer(computer.id)}
-                    >
-                      <Icon name="x" size="sm" />
-                      {armedComputerRevoke() === computer.id
-                        ? t("settings.computers.revoke.armed", { name: computer.name })
-                        : t("settings.computers.revoke")}
-                    </button>
-                    <Show when={armedComputerRevoke() === computer.id}>
-                      <span class="field__hint">{t("settings.computers.revoke.hint")}</span>
-                    </Show>
+                      onArm={() => setArmedComputerRevoke(computer.id)}
+                      onCancel={() => setArmedComputerRevoke(null)}
+                      onConfirm={() => revokeComputer(computer.id)}
+                    />
                   </Show>
                   {/* A Desktop wakes and sleeps explicitly; a Computer
                       without a screen has no worker to wake. */}
@@ -429,18 +421,23 @@ export default function ComputersSection(
                   <Show
                     when={
                       computer.screen &&
+                      !computer.asleep &&
                       (computer.online || computer.starting) &&
                       !props.computersCapability.always_on
                     }
                   >
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
+                    <InlineConfirm
+                      armed={armedDesktopStop() === computer.id}
+                      label={t("settings.computers.desktop.stop")}
+                      confirmLabel={t("settings.computers.desktop.stop.confirm", {
+                        name: computer.name,
+                      })}
+                      hint={t("settings.computers.desktop.stop.hint")}
                       disabled={props.busy}
-                      onClick={() => void props.onStop(computer.id)}
-                    >
-                      {t("settings.computers.desktop.stop")}
-                    </button>
+                      onArm={() => setArmedDesktopStop(computer.id)}
+                      onCancel={() => setArmedDesktopStop(null)}
+                      onConfirm={() => stopDesktop(computer.id)}
+                    />
                   </Show>
                   {/* Deleting is allowed only for a Hosted Computer
                       with no Bot; the server checks the same rule. */}
@@ -449,39 +446,34 @@ export default function ComputersSection(
                       computer.kind === "hosted" && !computer.space && botsOn(computer).length === 0
                     }
                   >
-                    <button
-                      class={`btn ${
-                        armedDesktopDelete() === computer.id ? "btn--danger" : "btn--quiet"
-                      }`}
-                      type="button"
+                    <InlineConfirm
+                      armed={armedDesktopDelete() === computer.id}
+                      label={t("settings.computers.desktop.delete")}
+                      confirmLabel={t("settings.computers.desktop.delete.armed", {
+                        name: computer.name,
+                      })}
+                      hint={t("settings.computers.desktop.delete.hint")}
                       disabled={props.busy}
-                      onClick={() => void deleteDesktop(computer.id)}
-                    >
-                      <Icon name="trash" size="sm" />
-                      {armedDesktopDelete() === computer.id
-                        ? t("settings.computers.desktop.delete.armed", {
-                            name: computer.name,
-                          })
-                        : t("settings.computers.desktop.delete")}
-                    </button>
-                    <Show when={armedDesktopDelete() === computer.id}>
-                      <span class="field__hint">{t("settings.computers.desktop.delete.hint")}</span>
-                    </Show>
+                      onArm={() => setArmedDesktopDelete(computer.id)}
+                      onCancel={() => setArmedDesktopDelete(null)}
+                      onConfirm={() => deleteDesktop(computer.id)}
+                    />
                   </Show>
                   {/* A reset clears a Hosted Workspace's files, and only a
                       Hosted Computer can be reset. */}
                   <Show when={computer.kind === "hosted"}>
-                    <button
-                      class={`btn ${armedReset() === computer.id ? "btn--danger" : "btn--quiet"}`}
-                      type="button"
+                    <InlineConfirm
+                      armed={armedReset() === computer.id}
+                      label={t("bot.computer.reset")}
+                      confirmLabel={t("settings.computers.reset.confirm", {
+                        name: computer.name,
+                      })}
+                      hint={t("settings.computers.reset.hint")}
                       disabled={props.busy}
-                      onClick={() => void reset(computer.id)}
-                    >
-                      <Icon name="repeat" size="sm" />
-                      {armedReset() === computer.id
-                        ? t("bot.computer.reset.armed")
-                        : t("bot.computer.reset")}
-                    </button>
+                      onArm={() => setArmedReset(computer.id)}
+                      onCancel={() => setArmedReset(null)}
+                      onConfirm={() => reset(computer.id)}
+                    />
                   </Show>
                 </div>
               )}
@@ -665,16 +657,16 @@ export default function ComputersSection(
                             (computer.online || computer.starting)
                           }
                         >
-                          <button
-                            class="btn"
-                            type="button"
+                          <InlineConfirm
+                            armed={armedAdminStop() === computer.id}
+                            label={t("settings.computers.admin.stop")}
+                            confirmLabel={t("settings.computers.admin.stopArmed")}
+                            hint={t("settings.computers.admin.stop.hint")}
                             disabled={props.busy}
-                            onClick={() => void stopAdminComputer(computer)}
-                          >
-                            {armedAdminStop() === computer.id
-                              ? t("settings.computers.admin.stopArmed")
-                              : t("settings.computers.admin.stop")}
-                          </button>
+                            onArm={() => setArmedAdminStop(computer.id)}
+                            onCancel={() => setArmedAdminStop(null)}
+                            onConfirm={() => stopAdminComputer(computer.id)}
+                          />
                         </Show>
                       </div>
                     </div>

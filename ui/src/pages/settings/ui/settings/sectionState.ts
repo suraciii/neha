@@ -11,6 +11,7 @@ export interface VaultEditor {
 
 export function createAccountSectionState() {
   const [armedSignOutEverywhere, setArmedSignOutEverywhere] = createSignal(false);
+  const [armedPasskeyRemove, setArmedPasskeyRemove] = createSignal<string | null>(null);
   const [currentPassword, setCurrentPassword] = createSignal("");
   const [newPassword, setNewPassword] = createSignal("");
   const [againPassword, setAgainPassword] = createSignal("");
@@ -19,6 +20,8 @@ export function createAccountSectionState() {
   return {
     armedSignOutEverywhere,
     setArmedSignOutEverywhere,
+    armedPasskeyRemove,
+    setArmedPasskeyRemove,
     currentPassword,
     setCurrentPassword,
     newPassword,
@@ -32,9 +35,15 @@ export function createAccountSectionState() {
   };
 }
 
+export function createModelSectionState() {
+  const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
+  return { armedRemove, setArmedRemove };
+}
+
 export function createComputersSectionState() {
   const [armedReset, setArmedReset] = createSignal<string | null>(null);
   const [armedDesktopDelete, setArmedDesktopDelete] = createSignal<string | null>(null);
+  const [armedDesktopStop, setArmedDesktopStop] = createSignal<string | null>(null);
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
   const [editingQuotas, setEditingQuotas] = createSignal(false);
@@ -50,6 +59,8 @@ export function createComputersSectionState() {
     setArmedReset,
     armedDesktopDelete,
     setArmedDesktopDelete,
+    armedDesktopStop,
+    setArmedDesktopStop,
     renaming,
     setRenaming,
     renameDraft,
@@ -119,10 +130,26 @@ export function createVaultSectionState() {
 export function createSettingsSectionState() {
   return {
     account: createAccountSectionState(),
+    models: createModelSectionState(),
     computers: createComputersSectionState(),
     invitations: createInvitationsSectionState(),
     members: createMembersSectionState(),
     notifications: createNotificationsSectionState(),
     vault: createVaultSectionState(),
   };
+}
+
+export function disarmSettingsConfirmations(state: ReturnType<typeof createSettingsSectionState>) {
+  state.account.setArmedSignOutEverywhere(false);
+  state.account.setArmedPasskeyRemove(null);
+  state.models.setArmedRemove(null);
+  state.computers.setArmedReset(null);
+  state.computers.setArmedDesktopDelete(null);
+  state.computers.setArmedDesktopStop(null);
+  state.computers.setArmedAdminStop(null);
+  state.computers.setArmedComputerRevoke(null);
+  state.invitations.setArmedRevoke(null);
+  state.members.setArmedTransfer(null);
+  state.members.setArmedAuthenticatorReset(null);
+  state.vault.setArmedRemove(null);
 }

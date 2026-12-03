@@ -219,10 +219,12 @@ describe("App Vault settings", () => {
     await waitFor(() => expect(button(view, "Remove").disabled).toBe(false));
     flush(() => fireEvent.click(button(view, "Remove")));
     expect(space.vaultRemoves).toEqual([]);
-    await waitFor(() => expect(button(view, "Press again to remove")).toBeTruthy());
-    expect(button(view, "Press again to remove").className).toContain("btn--danger");
+    await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
+    expect(element(view, ".inline-confirm__hint").textContent).toBe(
+      "This removes the entry and its saved value. Bots can no longer use it.",
+    );
 
-    flush(() => fireEvent.click(button(view, "Press again to remove")));
+    flush(() => fireEvent.click(button(view, "Remove entry?")));
     await waitFor(() => expect(space.vaultRemoves).toEqual(["e1"]));
     await waitFor(() => expect(view.container.querySelectorAll(".rows .row")).toHaveLength(0));
     expect(panelText(view, "Vault")).toContain("No Vault entries");

@@ -262,6 +262,18 @@ describe("SettingsDialog section boundaries", () => {
     expect(() => button(view.container, "Refresh catalog")).toThrow();
   });
 
+  it("disarms destructive actions when the section changes", () => {
+    const view = renderDialog("account");
+    fireEvent.click(button(view.container, "Sign out everywhere"));
+    flush();
+    expect(button(view.container, "Sign out everywhere?")).toBeTruthy();
+
+    view.open("vault");
+    view.open("account");
+    expect(button(view.container, "Sign out everywhere")).toBeTruthy();
+    expect(() => button(view.container, "Sign out everywhere?")).toThrow();
+  });
+
   it("keeps section state across navigation but remounts rows as before", () => {
     const view = renderDialog("account");
     type(field(view.container, "current_password"), "draft");

@@ -67,6 +67,77 @@ describe("i18n", () => {
     expect(t("settings.account.sessions")).toBe("会话");
   });
 
+  it("names high-risk Settings confirmations and their consequences", () => {
+    expect(t("settings.account.signOut.everywhere.hint")).toBe(
+      "This signs out every client, including this one.",
+    );
+    expect(t("settings.account.passkeys.remove.confirm")).toBe("Remove passkey?");
+    expect(t("settings.account.passkeys.remove.hint")).toBe(
+      "This ends the sessions that signed in with this passkey, which may include this client. Your password still works.",
+    );
+    expect(t("settings.people.transfer.hint", { name: "Nova" })).toBe(
+      "This makes Nova the Space Owner. You become an Admin and keep access.",
+    );
+    expect(t("settings.people.revoke.hint")).toBe(
+      "This cancels the invitation. The link no longer admits anyone.",
+    );
+    expect(t("settings.members.authenticator.reset.hint", { name: "Nova" })).toBe(
+      "This removes Nova's Authenticator. They can add one again from Account.",
+    );
+    expect(t("settings.computers.reset.confirm", { name: "Build" })).toBe("Reset Build?");
+    expect(t("settings.computers.reset.hint")).toBe(
+      "This clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and Chats.",
+    );
+    expect(t("settings.computers.desktop.stop.confirm", { name: "Build" })).toBe("Stop Build?");
+    expect(t("settings.computers.desktop.stop.hint")).toBe(
+      "Stops this Desktop only when no run is active and no one is viewing its screen. Its files and Workspace stay saved.",
+    );
+    expect(t("settings.computers.admin.stop.hint")).toBe(
+      "This stops the Desktop and its running work. Its files and Workspace stay saved.",
+    );
+    expect(t("settings.vault.remove.confirm")).toBe("Remove entry?");
+    expect(t("settings.vault.remove.hint")).toBe(
+      "This removes the entry and its saved value. Bots can no longer use it.",
+    );
+
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.account.signOut.everywhere.hint")).toBe(
+      "这会结束所有客户端的会话，包括当前客户端。",
+    );
+    expect(t("settings.account.passkeys.remove.confirm")).toBe("移除通行密钥？");
+    expect(t("settings.account.passkeys.remove.hint")).toBe(
+      "这会结束用此通行密钥登录的会话，其中可能包括当前客户端。你仍然可以用密码登录。",
+    );
+    expect(t("settings.people.transfer.hint", { name: "Nova" })).toBe(
+      "这会让 Nova 成为 Space 所有者。你会成为管理员，并保留访问权限。",
+    );
+    expect(t("settings.people.revoke.hint")).toBe("这会撤销邀请。此链接将不能再让任何人加入。");
+    expect(t("settings.members.authenticator.reset.hint", { name: "Nova" })).toBe(
+      "这会移除 Nova 的验证器。他们可以在账户中重新添加。",
+    );
+    expect(t("settings.computers.reset.confirm", { name: "Build" })).toBe("重置 Build？");
+    expect(t("settings.computers.reset.hint")).toBe(
+      "这会清空这个计算机的 Workspace 中所有 Bot 的目录。每个 Bot 的记忆和聊天会保留。",
+    );
+    expect(t("settings.computers.desktop.stop.confirm", { name: "Build" })).toBe("停止 Build？");
+    expect(t("settings.computers.desktop.stop.hint")).toBe(
+      "桌面没有运行中的任务且无人观看屏幕时才能停止。文件和 Workspace 会保留。",
+    );
+    expect(t("settings.computers.admin.stop.hint")).toBe(
+      "这会停止桌面及其正在运行的工作。文件和 Workspace 会保留。",
+    );
+    expect(t("settings.vault.remove.confirm")).toBe("移除条目？");
+    expect(t("settings.vault.remove.hint")).toBe("这会移除条目及其保存的值。Bot 将无法再使用它。");
+  });
+
+  it("keeps implementation-only worker and daemon terms out of Settings copy", () => {
+    for (const catalog of Object.values(catalogs)) {
+      for (const [key, value] of Object.entries(catalog)) {
+        if (key.startsWith("settings.")) expect(value).not.toMatch(/\b(?:worker|daemon)s?\b/i);
+      }
+    }
+  });
+
   it("names what search covers in both locales", () => {
     expect(t("search.placeholder")).toBe("Search Messages, Files, Bots, and Groups");
     expect(t("search.kind.message")).toBe("Messages");

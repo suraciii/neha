@@ -4,6 +4,7 @@ import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
 import { sameVaultBots } from "../../model/vault";
+import InlineConfirm from "../InlineConfirm";
 import type { SectionProps } from "./SectionProps";
 import type { createVaultSectionState, VaultEditor } from "./sectionState";
 
@@ -49,7 +50,9 @@ function VaultRow(props: {
   error: string | null;
   onOpen: (form: VaultEditor["form"]) => void;
   onClose: () => void;
-  onRemove: () => void;
+  onArm: () => void;
+  onCancel: () => void;
+  onRemove: () => Promise<void>;
   onUpdate: (input: VaultUpdate) => Promise<boolean>;
   onReplace: (entry: string, value: string) => Promise<boolean>;
   onDone: (note: MessageKey) => void;
@@ -202,15 +205,16 @@ function VaultRow(props: {
           <Icon name="key" size="sm" />
           {t("settings.vault.replace")}
         </button>
-        <button
-          class={`btn ${props.armed ? "btn--danger" : "btn--quiet"}`}
-          type="button"
+        <InlineConfirm
+          armed={props.armed}
+          label={t("common.remove")}
+          confirmLabel={t("settings.vault.remove.confirm")}
+          hint={t("settings.vault.remove.hint")}
           disabled={props.busy}
-          onClick={props.onRemove}
-        >
-          <Icon name="trash" size="sm" />
-          {props.armed ? t("settings.vault.remove.armed") : t("common.remove")}
-        </button>
+          onArm={props.onArm}
+          onCancel={props.onCancel}
+          onConfirm={props.onRemove}
+        />
       </div>
       <Show when={form() === "edit"}>
         <form
@@ -361,13 +365,11 @@ export default function VaultSection(
   // value the Bot may use, so it asks twice.
   async function remove(entry: string) {
     if (props.busy) return;
-    if (armedRemove() !== entry) {
-      setArmedRemove(entry);
-      return;
-    }
-    setArmedRemove(null);
     props.onNote(null);
-    if (await props.onVaultRemove(entry)) props.onNote("settings.vault.remove.done");
+    if (await props.onVaultRemove(entry)) {
+      setArmedRemove(null);
+      props.onNote("settings.vault.remove.done");
+    }
   }
 
   // Opens one entry's editor, closing whatever editor was open. The removal a
@@ -417,7 +419,9 @@ export default function VaultSection(
                   error={props.error}
                   onOpen={(form) => openEditor(entry().entry, form)}
                   onClose={closeEditor}
-                  onRemove={() => void remove(entry().entry)}
+                  onArm={() => setArmedRemove(entry().entry)}
+                  onCancel={() => setArmedRemove(null)}
+                  onRemove={() => remove(entry().entry)}
                   onUpdate={(input) => props.onVaultUpdate(input)}
                   onReplace={(target, value) => props.onVaultReplace(target, value)}
                   onDone={noteWrite}

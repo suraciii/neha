@@ -3,11 +3,16 @@ import type { ApiError } from "@/shared/api";
 import { ApiError as ApiFailure, api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
+import InlineConfirm from "./InlineConfirm";
+import type { createAccountSectionState } from "./settings/sectionState";
 
 // The Account section's passkeys. A Space that answers on no public HTTPS
 // origin offers none, and the list answers empty; the button then explains
 // why instead of asking the browser for a ceremony it cannot run.
-export default function AccountPasskeys() {
+export default function AccountPasskeys(props: {
+  state: ReturnType<typeof createAccountSectionState>;
+}) {
+  const { armedPasskeyRemove, setArmedPasskeyRemove } = props.state;
   const [keys, setKeys] = createSignal<Awaited<ReturnType<typeof api.passkeys>> | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -61,6 +66,7 @@ export default function AccountPasskeys() {
     setStatus(null);
     try {
       await api.removePasskey(id);
+      setArmedPasskeyRemove(null);
       setStatus(t("settings.account.passkeys.removed"));
       await load();
     } catch (reason) {
@@ -111,14 +117,16 @@ export default function AccountPasskeys() {
                         })}
                       </span>
                     </span>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
+                    <InlineConfirm
+                      armed={armedPasskeyRemove() === key.id}
+                      label={t("settings.account.passkeys.remove")}
+                      confirmLabel={t("settings.account.passkeys.remove.confirm")}
+                      hint={t("settings.account.passkeys.remove.hint")}
                       disabled={busy()}
-                      onClick={() => remove(key.id)}
-                    >
-                      {t("settings.account.passkeys.remove")}
-                    </button>
+                      onArm={() => setArmedPasskeyRemove(key.id)}
+                      onCancel={() => setArmedPasskeyRemove(null)}
+                      onConfirm={() => remove(key.id)}
+                    />
                   </div>
                 )}
               </For>

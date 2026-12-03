@@ -4,6 +4,7 @@ import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
 import { reachesOnlyLocally } from "../../model/reach";
+import InlineConfirm from "../InlineConfirm";
 import QrCode from "../QrCode";
 import type { SectionProps } from "./SectionProps";
 import type { createInvitationsSectionState } from "./sectionState";
@@ -80,13 +81,11 @@ export default function InvitationsSection(
 
   async function revoke(invitation: string) {
     if (props.busy) return;
-    if (armedRevoke() !== invitation) {
-      setArmedRevoke(invitation);
-      return;
-    }
-    setArmedRevoke(null);
     props.onNote(null);
-    if (await props.onRevokeInvitation(invitation)) props.onNote("settings.people.revoke.done");
+    if (await props.onRevokeInvitation(invitation)) {
+      setArmedRevoke(null);
+      props.onNote("settings.people.revoke.done");
+    }
   }
 
   return (
@@ -105,17 +104,16 @@ export default function InvitationsSection(
                   })}
                 </span>
               </span>
-              <button
-                class={`btn ${armedRevoke() === invitation.id ? "btn--danger" : "btn--quiet"}`}
-                type="button"
+              <InlineConfirm
+                armed={armedRevoke() === invitation.id}
+                label={t("settings.people.revoke")}
+                confirmLabel={t("settings.people.revoke.armed")}
+                hint={t("settings.people.revoke.hint")}
                 disabled={props.busy}
-                onClick={() => void revoke(invitation.id)}
-              >
-                <Icon name="trash" size="sm" />
-                {armedRevoke() === invitation.id
-                  ? t("settings.people.revoke.armed")
-                  : t("settings.people.revoke")}
-              </button>
+                onArm={() => setArmedRevoke(invitation.id)}
+                onCancel={() => setArmedRevoke(null)}
+                onConfirm={() => revoke(invitation.id)}
+              />
             </div>
           )}
         </For>

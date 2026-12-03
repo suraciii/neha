@@ -33,7 +33,7 @@ import InvitationsSection from "./settings/InvitationsSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
 import PreferencesSection from "./settings/PreferencesSection";
-import { createSettingsSectionState } from "./settings/sectionState";
+import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
 import VaultSection from "./settings/VaultSection";
 
 // The glyph each section's row shows.
@@ -278,6 +278,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // sits in the fixed head, so it stays in place while the section scrolls; it
   // returns the keyboard to the row that opened the section.
   function openSection(section: SettingsSection) {
+    disarmSettingsConfirmations(sections);
     props.onSection(section);
     if (props.mobile) {
       queueMicrotask(() => panel?.querySelector<HTMLElement>(".settings__back")?.focus());
@@ -286,6 +287,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
   function backToSections() {
     const section = shown();
+    disarmSettingsConfirmations(sections);
     props.onSection(null);
     queueMicrotask(() =>
       panel?.querySelector<HTMLElement>(`.settings__item[data-section="${section}"]`)?.focus(),
@@ -383,6 +385,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
               <Show when={shown() === "models"}>
                 <ModelSection
+                  state={sections.models}
                   providers={props.providers}
                   models={props.models}
                   vendors={props.vendors}
