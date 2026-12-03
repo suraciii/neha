@@ -103,6 +103,16 @@ export function createRoute(deps: RouteDeps) {
   // sessions: the page's effects compare against the previous value, so a new
   // page never reads on its first run.
   const [libraryOpenings, setLibraryOpenings] = createSignal(0);
+  // Task and Board reads follow the record, and a repeated roster selection
+  // asks the open surface to read again.
+  const [taskEvents, setTaskEvents] = createSignal(0);
+  const [boardOpenings, setBoardOpenings] = createSignal(0);
+  const [threadRequest, setThreadRequest] = createSignal<{
+    group: string;
+    thread: string;
+    request: number;
+  } | null>(null);
+  let threadRequests = 0;
   // The shell raises these when the record says the Space's people, a
   // provider's Models, or a Computer changed, so the settings page reads what
   // it shows.
@@ -136,6 +146,9 @@ export function createRoute(deps: RouteDeps) {
     setView(next);
     if (next === "integrations" || next === "skills") {
       setLibraryOpenings((count) => count + 1);
+    }
+    if (next === "boards" || next === "all-tasks") {
+      setBoardOpenings((count) => count + 1);
     }
   }
 
@@ -193,7 +206,11 @@ export function createRoute(deps: RouteDeps) {
     const surface =
       view === "bots" && bot === null
         ? "chats"
-        : view === "bots" || view === "integrations" || view === "skills"
+        : view === "bots" ||
+            view === "integrations" ||
+            view === "skills" ||
+            view === "boards" ||
+            view === "all-tasks"
           ? view
           : "chats";
     return {
@@ -223,7 +240,14 @@ export function createRoute(deps: RouteDeps) {
   // surface opened leaves no step for it, and the trail does the work instead.
   function onPhoneStep(): boolean {
     const entry = screenOf(history.state);
-    return (entry.view === "bots" || entry.settings || entry.search) && sameScreen(entry, screen());
+    return (
+      (entry.view === "bots" ||
+        entry.view === "boards" ||
+        entry.view === "all-tasks" ||
+        entry.settings ||
+        entry.search) &&
+      sameScreen(entry, screen())
+    );
   }
 
   // Gives the phone's history one entry for the screen. A step the User takes
@@ -312,6 +336,12 @@ export function createRoute(deps: RouteDeps) {
       section: settingsSection(),
       bot: chat().pageBotId(),
     });
+  }
+
+  // A Task chosen outside its Group first opens the Group, then asks the
+  // mounted ChatView to open the same ThreadView every other surface uses.
+  function openGroupThread(group: string, thread: string) {
+    setThreadRequest({ group, thread, request: ++threadRequests });
   }
 
   // Closes the Settings dialog and gives focus back to the account menu that
@@ -643,6 +673,13 @@ export function createRoute(deps: RouteDeps) {
     setLibraryEvents,
     libraryOpenings,
     setLibraryOpenings,
+    taskEvents,
+    setTaskEvents,
+    boardOpenings,
+    setBoardOpenings,
+    threadRequest,
+    setThreadRequest,
+    openGroupThread,
     peopleEvents,
     setPeopleEvents,
     providerEvents,

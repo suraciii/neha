@@ -34,6 +34,22 @@ fn group_post(state: &crate::state::State, group: Id, account: Id) -> Result<(),
     Ok(())
 }
 
+fn group_assignee(
+    state: &crate::state::State,
+    group: Id,
+    account: Id,
+    assignee: Id,
+) -> Result<(), ApiError> {
+    state
+        .bot_role(group, assignee)
+        .filter(|role| role.includes(neha::record::GroupRole::Post))
+        .ok_or_else(|| ApiError::invalid_argument("the assignee cannot post in the Group"))?;
+    state
+        .can_use_bot(assignee, account)
+        .map(|_| ())
+        .ok_or_else(|| ApiError::invalid_argument("the User cannot use the assignee"))
+}
+
 fn task(state: &crate::state::State, task: Id) -> Result<crate::state::TaskView, ApiError> {
     state
         .tasks
@@ -126,12 +142,7 @@ pub(super) async fn task_create(
             .map_err(|_| ApiError::internal("state lock"))?;
         group_post(&state, group, account.id)?;
         if let Some(assignee) = assignee {
-            state
-                .bot_role(group, assignee)
-                .filter(|role| role.includes(neha::record::GroupRole::Post))
-                .ok_or_else(|| {
-                    ApiError::invalid_argument("the assignee cannot post in the Group")
-                })?;
+            group_assignee(&state, group, account.id, assignee)?;
         }
         for need in &needs {
             let need = state
@@ -227,17 +238,21 @@ pub(super) async fn task_create(
     Ok(outcome)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn task_promote(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     message: Id,
+    assignee: Option<Id>,
+    tags: Vec<String>,
+    needs: Vec<Id>,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let (group, task_id, exists) = {
+    let group = {
         let state = context
             .state
             .lock()
@@ -255,51 +270,104 @@ pub(super) async fn task_promote(
         if !state.groups.contains_key(&message.chat) {
             return Err(ApiError::invalid_argument("a Task belongs to a Group"));
         }
-        group_post(&state, message.chat, account.id)?;
-        let group = message.chat;
-        if let Some(task) = state
-            .tasks
-            .values()
-            .find(|task| task.root_message == message.id)
-        {
-            (group, task.task, true)
-        } else {
-            (group, Id::new(), false)
-        }
+        message.chat
     };
-    if exists {
+    let _group_lock = context.groups.lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let (task_id, state, data) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        return Ok(Outcome {
-            committed: None,
-            result: task_result(&task(&state, task_id)?),
-            queued: Vec::new(),
-            events: Vec::new(),
-        });
-    }
-    let result = json!({"task": task_id, "message": message, "state": "ready"});
-    let data = TaskCreated {
-        task: task_id,
-        group,
-        root_message: message,
-        owner: account.id,
-        assignee: None,
-        tags: Vec::new(),
-        needs: Vec::new(),
-        state: TaskState::Ready,
+        let root = state
+            .messages
+            .iter()
+            .find(|view| view.id == message && view.chat == group)
+            .ok_or_else(|| ApiError::not_found("no such Message"))?;
+        if root.reply_to.is_some() {
+            return Err(ApiError::invalid_argument(
+                "only a root Message becomes a Task",
+            ));
+        }
+        group_post(&state, group, account.id)?;
+        if let Some(assignee) = assignee {
+            group_assignee(&state, group, account.id, assignee)?;
+        }
+        for need in &needs {
+            let need = state
+                .tasks
+                .get(need)
+                .filter(|task| task.group == group)
+                .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
+            if need.state == TaskState::Canceled {
+                return Err(ApiError::invalid_argument(
+                    "a canceled Task cannot be a need",
+                ));
+            }
+        }
+        if let Some(existing) = state
+            .tasks
+            .values()
+            .find(|task| task.root_message == message)
+        {
+            return Ok(Outcome {
+                committed: None,
+                result: task_result(existing),
+                queued: Vec::new(),
+                events: Vec::new(),
+            });
+        }
+        let task_id = Id::new();
+        let state = if needs.iter().all(|need| {
+            state
+                .tasks
+                .get(need)
+                .is_some_and(|task| task.state == TaskState::Completed)
+        }) {
+            TaskState::Ready
+        } else {
+            TaskState::Waiting
+        };
+        let data = TaskCreated {
+            task: task_id,
+            group,
+            root_message: message,
+            owner: account.id,
+            assignee,
+            tags,
+            needs,
+            state,
+        };
+        (task_id, state, data)
     };
+    let result = json!({"task": task_id, "message": message, "state": state});
+    let mut drafts = vec![EventDraft::new(
+        EventKind::TaskCreated,
+        Author::User(account.id),
+        serde_json::to_value(data).map_err(json_error)?,
+    )];
+    if let Some(assignee) = assignee {
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(account.id),
+            json!({
+                "message": Id::new(),
+                "chat": group,
+                "text": "Assigned to the Bot.",
+                "mentions": [assignee],
+                "all_bots": false,
+                "reply_to": message,
+            }),
+        ));
+    }
     let appended = append(
         context.store,
         context.state,
         command_id,
         fingerprint,
-        vec![EventDraft::new(
-            EventKind::TaskCreated,
-            Author::User(account.id),
-            serde_json::to_value(data).map_err(json_error)?,
-        )],
+        drafts,
         Some(result.clone()),
         None,
     )
@@ -313,7 +381,9 @@ pub(super) async fn task_promote(
         queued: Vec::new(),
         events: appended.events,
     };
-    outcome.queued = schedule_ready(context, group).await?;
+    outcome.queued =
+        schedule_group_locked(context.store, context.state, context.runs, group).await?;
+    drop(_group_lock);
     Ok(outcome)
 }
 
@@ -343,12 +413,7 @@ pub(super) async fn task_update(
             ));
         }
         if let Some(assignee) = assignee {
-            state
-                .bot_role(view.group, assignee)
-                .filter(|role| role.includes(neha::record::GroupRole::Post))
-                .ok_or_else(|| {
-                    ApiError::invalid_argument("the assignee cannot post in the Group")
-                })?;
+            group_assignee(&state, view.group, account.id, assignee)?;
         }
         if let Some(needs) = &needs {
             for need in needs {
@@ -388,12 +453,7 @@ pub(super) async fn task_update(
             return Err(ApiError::not_found("no such Group"));
         }
         if let Some(assignee) = assignee {
-            state
-                .bot_role(view.group, assignee)
-                .filter(|role| role.includes(neha::record::GroupRole::Post))
-                .ok_or_else(|| {
-                    ApiError::invalid_argument("the assignee cannot post in the Group")
-                })?;
+            group_assignee(&state, view.group, account.id, assignee)?;
         }
         if let Some(needs) = &needs {
             for need in needs {
@@ -1090,6 +1150,16 @@ pub(crate) async fn schedule_group(
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     let _group_lock = groups.lock_many(&[group]).await;
+    schedule_group_locked(store, state, runs, group).await
+}
+
+/// Claims ready Tasks while the caller already holds the Group lock.
+async fn schedule_group_locked(
+    store: &crate::store::Store,
+    state: &std::sync::Mutex<crate::state::State>,
+    runs: &crate::runs::RunQueue,
+    group: Id,
+) -> Result<Vec<Id>, ApiError> {
     let mut queued = Vec::new();
     loop {
         let (task_id, bot) = {

@@ -140,8 +140,11 @@ describe("App roster", () => {
   it("keeps language and device push controls out of the roster", async () => {
     const view = await openChat();
     const foot = element(view, ".roster__foot");
-    expect(foot.querySelectorAll("button")).toHaveLength(1);
-    expect(foot.textContent?.trim()).toBe("Plugins");
+    expect([...foot.querySelectorAll("button")].map((known) => known.textContent?.trim())).toEqual([
+      "Boards",
+      "All Tasks",
+      "Plugins",
+    ]);
     expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.container.querySelector(".roster .notify")).toBeNull();
     expect(foot.querySelector('button[aria-label="Notifications"]')).toBeNull();

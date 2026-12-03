@@ -111,6 +111,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.group-thread-root__task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
 /* Threads is a main-area view, not a sheet over the Stream. */
 .group-threads {
   display: flex;

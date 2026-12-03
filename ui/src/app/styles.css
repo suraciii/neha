@@ -240,6 +240,7 @@
 .link-btn,
 .roster__row,
 .roster__plugins,
+.roster__work,
 .roster__new,
 .roster__account,
 .roster__menu-item,
@@ -1100,7 +1101,8 @@ code,
   padding: 2px 10px 10px;
 }
 
-.roster__plugins {
+.roster__plugins,
+.roster__work {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -1118,17 +1120,26 @@ code,
     color 140ms var(--ease-soft);
 }
 
-.roster__plugins .icon {
+/* The Plugins row keeps its own stable rule for the roster's foot contract. */
+.roster__plugins {
+  width: 100%;
+  color: var(--ink-2);
+}
+
+.roster__plugins .icon,
+.roster__work .icon {
   flex: none;
   color: var(--ink-3);
 }
 
-.roster__plugins:hover {
+.roster__plugins:hover,
+.roster__work:hover {
   background: var(--ink-hover-soft);
   color: var(--ink);
 }
 
-.roster__plugins.is-active {
+.roster__plugins.is-active,
+.roster__work.is-active {
   background: var(--accent-soft);
   color: var(--ink);
 }
@@ -4908,6 +4919,7 @@ textarea.library__script__content {
   }
   .roster__row,
   .roster__plugins,
+  .roster__work,
   .roster__new,
   .roster__search,
   .roster__account,
@@ -5069,7 +5081,8 @@ textarea.library__script__content {
   .roster__row.is-active .bav {
     --bav-ground: var(--accent-soft);
   }
-  .roster__plugins {
+  .roster__plugins,
+  .roster__work {
     padding: 9px 12px;
     border-radius: var(--r-lg);
   }
@@ -5996,6 +6009,7 @@ html.spaces-page body {
 .roster__row:active,
 .roster__new:active,
 .roster__plugins:active,
+.roster__work:active,
 .roster__account:active,
 .roster__menu-item:active,
 .page__back:active,

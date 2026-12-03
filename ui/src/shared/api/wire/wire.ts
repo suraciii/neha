@@ -41,6 +41,7 @@ import type {
   StandingTrigger,
   StandingWorkUpdate,
   TakeoverAnswer,
+  TaskState,
   VaultBots,
   VaultKind,
   ApprovalReason as WireApprovalReason,
@@ -168,6 +169,7 @@ export type {
   StandingWorkView,
   StepView as RunStepView,
   TakeoverAnswer,
+  TaskState,
   ThinkingLevel,
   ThreadSummary,
   Usage,
@@ -326,6 +328,35 @@ export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots" | "hand
   handoff?: Handoff;
 };
 export type Card = CardData;
+
+// The Space's Task and Board projections. These shapes live in
+// `crates/neha-space/src/state.rs`; until that crate exports them with ts-rs,
+// the client states the exact wire fields here rather than guessing new ones.
+export interface TaskView {
+  task: string;
+  group: string;
+  root_message: string;
+  thread: string;
+  owner: string;
+  assignee: string | null;
+  tags: string[];
+  needs: string[];
+  state: TaskState;
+  active_run: string | null;
+  claimed_by: string | null;
+  created: string;
+  changed_seq: string;
+}
+
+export interface BoardView {
+  board: string;
+  owner: string;
+  name: string;
+  claimants: string[];
+  tags: string[];
+  created: string;
+}
+
 export type QuestionView = WireQuestionView & { closed?: boolean };
 
 // Chat and Group are distinct Conversation kinds. The tag is optional because

@@ -19,7 +19,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 17;
+pub const PROTOCOL_VERSION: u16 = 18;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -451,6 +451,15 @@ pub enum CommandCall {
     TaskPromote {
         /// The root Message.
         message: Id,
+        /// A named Bot, when the Task names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignee: Option<Id>,
+        /// The labels a Board matches.
+        #[serde(default)]
+        tags: Vec<String>,
+        /// Tasks that must complete first.
+        #[serde(default)]
+        needs: Vec<Id>,
     },
     /// Changes a Task's assignee, labels, or dependencies.
     TaskUpdate {

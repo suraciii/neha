@@ -412,7 +412,19 @@ needs: Array<string>, } } | { "name": "task_promote", "args": {
 /**
  * The root Message.
  */
-message: string, } } | { "name": "task_update", "args": { 
+message: string, 
+/**
+ * A named Bot, when the Task names one.
+ */
+assignee?: string | null, 
+/**
+ * The labels a Board matches.
+ */
+tags: Array<string>, 
+/**
+ * Tasks that must complete first.
+ */
+needs: Array<string>, } } | { "name": "task_update", "args": { 
 /**
  * The Task.
  */
@@ -1905,4 +1917,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 17;
+export const PROTOCOL_VERSION = 18;

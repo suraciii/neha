@@ -1,4 +1,4 @@
-export type GroupView = "stream" | "threads";
+export type GroupView = "stream" | "threads" | "board";
 
 // The browser origin already separates Spaces, so the Group id is the only
 // per-Space key this preference needs. Storage is optional: a blocked or full
@@ -9,7 +9,8 @@ function keyFor(group: string): string {
 
 export function readGroupView(group: string): GroupView {
   try {
-    return localStorage.getItem(keyFor(group)) === "threads" ? "threads" : "stream";
+    const stored = localStorage.getItem(keyFor(group));
+    return stored === "threads" || stored === "board" ? stored : "stream";
   } catch {
     return "stream";
   }

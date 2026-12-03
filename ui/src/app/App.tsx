@@ -7,6 +7,7 @@ import Boot from "@/app/shell/Boot";
 import Offline from "@/app/shell/Offline";
 import Roster from "@/app/shell/Roster";
 import AuthView from "@/pages/auth";
+import { type BoardSection, BoardsPage } from "@/pages/boards";
 import {
   BotPanel,
   ChatPage,
@@ -23,7 +24,7 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
-import { ApiError, api, Commands, type InFlightMode } from "@/shared/api";
+import { ApiError, api, Commands, type InFlightMode, type TaskView } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 
 export default function App() {
@@ -117,6 +118,10 @@ export default function App() {
     newBotRequest,
     libraryEvents,
     libraryOpenings,
+    taskEvents,
+    boardOpenings,
+    threadRequest,
+    openGroupThread,
     peopleEvents,
     providerEvents,
     computerEvents,
@@ -138,10 +143,14 @@ export default function App() {
   // The library route is cross-page state; the Chat shell derives what that
   // view means for setup, the conversation, the Bot panel and the frame classes.
   const libraryView = () => view() === "integrations" || view() === "skills";
+  const boardView = () => view() === "boards" || view() === "all-tasks";
+  const boardSection = (): BoardSection | null =>
+    view() === "boards" ? "boards" : view() === "all-tasks" ? "all-tasks" : null;
   const { needsSetup, showChat, showManage, chatSurface, shellClass } = createChatShell({
     chat: chatState,
     view,
     libraryView,
+    boardView,
   });
 
   // The chat runtime: the stores, the route it records into and the shell's
@@ -165,6 +174,7 @@ export default function App() {
     setPeopleEvents: route.setPeopleEvents,
     setProviderEvents: route.setProviderEvents,
     setComputerEvents: route.setComputerEvents,
+    setTaskEvents: route.setTaskEvents,
     account: () => shellState.account,
     providers: () => shellState.providers,
     adoptVaultEntries: (entries) => {
@@ -407,6 +417,21 @@ export default function App() {
   // with, and the client creates no Bot before one exists.
   const canCreateBot = () =>
     shellState.providers.length > 0 && shellState.models.some((model) => model.is_default);
+  async function openTask(task: TaskView) {
+    const group = chatState.groups.find((known) => known.id === task.group);
+    if (!group) return;
+    setView("chats");
+    remember({
+      chat: group.id,
+      view: "chats",
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+    });
+    await selectGroup(group);
+    openGroupThread(group.id, task.thread);
+  }
   // The shell's route carries the library section the page renders.
   const librarySection = (): "integrations" | "skills" | null =>
     view() === "integrations" ? "integrations" : view() === "skills" ? "skills" : null;
@@ -446,6 +471,8 @@ export default function App() {
                 unread={chatState.unread}
                 attention={attentionEntries()}
                 libraryOpen={libraryView()}
+                boardsOpen={view() === "boards"}
+                allTasksOpen={view() === "all-tasks"}
                 computers={chatState.computers}
                 canCreateBot={canCreateBot()}
                 onCreateBot={(name, computer, picture) => createBot(name, computer, picture)}
@@ -486,6 +513,8 @@ export default function App() {
                 searchOpen={searchOpen()}
                 newBotRequest={newBotRequest()}
                 onPlugins={() => selectView("integrations")}
+                onBoards={() => selectView("boards")}
+                onAllTasks={() => selectView("all-tasks")}
                 onSettings={() => openSettings()}
                 onSignOut={() => signOut()}
                 notificationMuted={notificationMuted}
@@ -493,6 +522,18 @@ export default function App() {
                 onNotificationMute={setNotificationMuted}
               />
               <main class="main">
+                <BoardsPage
+                  section={boardSection}
+                  account={account}
+                  commands={commands}
+                  groups={() => chatState.groups}
+                  bots={() => chatState.bots}
+                  users={() => chatState.users}
+                  events={taskEvents}
+                  openings={boardOpenings}
+                  onNavigate={selectView}
+                  onOpenTask={(task) => void openTask(task)}
+                />
                 <LibraryPage
                   commands={commands}
                   section={librarySection}
@@ -569,8 +610,11 @@ export default function App() {
                   users={chatState.users}
                   commands={commands}
                   pageEvents={pageEvents()}
+                  taskEvents={taskEvents()}
+                  threadRequest={threadRequest()}
                   showManage={showManage}
                   libraryView={libraryView}
+                  boardView={boardView}
                   panes={panes}
                   leavingChat={leavingChat}
                   chat={chatState}
@@ -640,6 +684,8 @@ export default function App() {
                   notificationMuted={notificationMuted}
                   notificationBusy={notificationBusy}
                   onNotificationMute={setNotificationMuted}
+                  onOpenBoards={() => selectView("boards")}
+                  onOpenTask={(task) => void openTask(task)}
                 />
               </main>
               <SearchPage

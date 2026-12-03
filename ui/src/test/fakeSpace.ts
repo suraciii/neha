@@ -5,6 +5,7 @@ import { vi } from "vitest";
 import type {
   Account,
   Approval,
+  BoardView,
   Bot,
   BotAccess,
   Card,
@@ -55,6 +56,7 @@ import type {
   StandingWorkUpdate,
   StandingWorkView,
   SubscriptionHandlers,
+  TaskView,
   ThinkingLevel,
   ThreadSummary,
   Usage,
@@ -769,6 +771,91 @@ function recordGroupThread(group: Group, message: Message): void {
     ...space.groupThreads.filter((known) => known.thread.id !== rootId),
   ];
 }
+
+function readsGroup(group: Group): boolean {
+  return (
+    group.everyone !== undefined ||
+    group.members.some((member) => member.member.kind === "user" && member.member.id === account.id)
+  );
+}
+
+function groupRole(group: Group): GroupRole | null {
+  if (group.owner === account.id) return "manage";
+  const member = group.members.find(
+    (known) => known.member.kind === "user" && known.member.id === account.id,
+  );
+  return member?.role ?? group.everyone ?? null;
+}
+
+function requireGroupPost(group: Group): void {
+  if (!readsGroup(group)) throw refuseCommand("not_found", "no such Group");
+  const role = groupRole(group);
+  if (role !== "post" && role !== "manage") {
+    throw refuseCommand("forbidden", "the User cannot post in the Group");
+  }
+}
+
+function requireTask(task: TaskView): TaskView {
+  const group = space.groups.find((known) => known.id === task.group);
+  if (!group || !readsGroup(group)) throw refuseCommand("not_found", "no such Task");
+  return task;
+}
+
+function requireTaskManager(task: TaskView): void {
+  requireTask(task);
+  const group = space.groups.find((known) => known.id === task.group);
+  if (task.owner !== account.id && (group ? groupRole(group) : null) !== "manage") {
+    throw refuseCommand("forbidden", "only the Task owner or a Group manager changes it");
+  }
+}
+
+function nextTaskId(): string {
+  let index = space.tasks.length + 1;
+  while (space.tasks.some((task) => task.task === `t${index}`)) index += 1;
+  return `t${index}`;
+}
+
+function nextBoardId(): string {
+  let index = space.boards.length + 1;
+  while (space.boards.some((board) => board.board === `board${index}`)) index += 1;
+  return `board${index}`;
+}
+
+function addTaskMessage(group: Group, text: string, replyTo?: string): Message {
+  const message: Message = {
+    id: `gm${space.groupMessages.length + 1}`,
+    chat: group.id,
+    author: { kind: "user", id: account.id },
+    acting: null,
+    text,
+    at: "2026-01-01T00:00:00.000Z",
+    seq: String(space.seq + 1),
+    run: null,
+    file: null,
+    ...(replyTo ? { reply_to: replyTo, thread_id: replyTo } : {}),
+  };
+  space.groupMessages.push(message);
+  recordGroupThread(group, message);
+  emit("neha.message.added", {
+    chat: group.id,
+    message: message.id,
+    text,
+    file: null,
+    run: null,
+    ...(replyTo ? { reply_to: replyTo, thread_id: replyTo } : {}),
+  });
+  return message;
+}
+
+function taskState(task: TaskView): TaskView["state"] {
+  if (task.state !== "waiting" && task.state !== "ready") return task.state;
+  return task.needs.every((need) =>
+    space.tasks.some((known) => known.task === need && known.state === "completed"),
+  )
+    ? "ready"
+    : "waiting";
+}
+
 // A send or a decision can be held open, so a test can act while the Space
 // has not answered yet.
 let sendGate: Promise<void> | null = null;
@@ -1050,6 +1137,8 @@ export const space = {
   hostedComputer,
   chat,
   groups: [] as Group[],
+  boards: [] as BoardView[],
+  tasks: [] as TaskView[],
   groupMessages: [] as Message[],
   groupApprovals: [] as GroupApproval[],
   groupCreates: [] as { name: string; users?: string[]; bots?: string[]; public?: boolean }[],
@@ -1066,6 +1155,36 @@ export const space = {
   threadReadDelay: null as null | (() => Promise<void>),
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
+  boardCreates: [] as { name: string; claimants: string[]; tags: string[] }[],
+  boardUpdates: [] as {
+    board: string;
+    name?: string | null;
+    claimants?: string[] | null;
+    tags?: string[] | null;
+  }[],
+  boardDeletes: [] as string[],
+  groupBoardSets: [] as { group: string; board?: string | null }[],
+  taskCreates: [] as {
+    group: string;
+    text: string;
+    assignee?: string | null;
+    tags: string[];
+    needs: string[];
+  }[],
+  taskPromotes: [] as {
+    message: string;
+    assignee?: string | null;
+    tags: string[];
+    needs: string[];
+  }[],
+  taskUpdates: [] as {
+    task: string;
+    assignee?: string | null;
+    tags?: string[] | null;
+    needs?: string[] | null;
+  }[],
+  taskCancels: [] as string[],
+  taskReopens: [] as string[],
   notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
   // The signed-in User's sending preference, and the mode each send named.
   inFlightMode: "steer" as InFlightMode,
@@ -1446,6 +1565,8 @@ export const space = {
     space.searchDelay = null;
     space.chats = [chat];
     space.groups = [];
+    space.boards = [];
+    space.tasks = [];
     space.groupMessages = [];
     space.groupApprovals = [];
     space.groupCreates = [];
@@ -1458,6 +1579,15 @@ export const space = {
     space.threadReadDelay = null;
     space.groupLeaves = [];
     space.groupDeletes = [];
+    space.boardCreates = [];
+    space.boardUpdates = [];
+    space.boardDeletes = [];
+    space.groupBoardSets = [];
+    space.taskCreates = [];
+    space.taskPromotes = [];
+    space.taskUpdates = [];
+    space.taskCancels = [];
+    space.taskReopens = [];
     space.notificationMutes = [];
     space.storedNotificationMutes = [];
     space.presenceReports = [];
@@ -2196,6 +2326,390 @@ export class FakeCommands {
         }
         emit("neha.group.grant_revoked", { ...asked });
         return { group: known.id, principal: asked.principal, user: account.id } as T;
+      }
+      case "board_create": {
+        const asked = args as { name: string; claimants: string[]; tags: string[] };
+        if (asked.name.trim() === "")
+          throw refuseCommand("invalid_argument", "a Board needs a name");
+        space.boardCreates.push(asked);
+        const board: BoardView = {
+          board: nextBoardId(),
+          owner: account.id,
+          name: asked.name.trim(),
+          claimants: [...asked.claimants],
+          tags: [...asked.tags],
+          created: "2026-01-01T00:00:00.000Z",
+        };
+        space.boards = [...space.boards, board];
+        emit("neha.board.created", {
+          board: board.board,
+          owner: board.owner,
+          name: board.name,
+          claimants: board.claimants,
+          tags: board.tags,
+        });
+        return { board: board.board } as T;
+      }
+      case "board_update": {
+        const asked = args as {
+          board: string;
+          name?: string | null;
+          claimants?: string[] | null;
+          tags?: string[] | null;
+        };
+        const known = space.boards.find((board) => board.board === asked.board);
+        if (!known) throw refuseCommand("not_found", "no such Board");
+        if (known.owner !== account.id) {
+          throw refuseCommand("forbidden", "only the Board owner changes it");
+        }
+        space.boardUpdates.push(asked);
+        const next: BoardView = {
+          ...known,
+          ...(asked.name !== undefined && asked.name !== null ? { name: asked.name } : {}),
+          ...(asked.claimants !== undefined && asked.claimants !== null
+            ? { claimants: [...asked.claimants] }
+            : {}),
+          ...(asked.tags !== undefined && asked.tags !== null ? { tags: [...asked.tags] } : {}),
+        };
+        space.boards = space.boards.map((board) => (board.board === next.board ? next : board));
+        emit("neha.board.updated", {
+          board: next.board,
+          ...(asked.name !== undefined && asked.name !== null ? { name: next.name } : {}),
+          ...(asked.claimants !== undefined && asked.claimants !== null
+            ? { claimants: next.claimants }
+            : {}),
+          ...(asked.tags !== undefined && asked.tags !== null ? { tags: next.tags } : {}),
+        });
+        return { board: next.board } as T;
+      }
+      case "board_delete": {
+        const asked = args as { board: string };
+        const known = space.boards.find((board) => board.board === asked.board);
+        if (!known) throw refuseCommand("not_found", "no such Board");
+        if (known.owner !== account.id) {
+          throw refuseCommand("forbidden", "only the Board owner deletes it");
+        }
+        space.boardDeletes.push(asked.board);
+        space.boards = space.boards.filter((board) => board.board !== asked.board);
+        for (const group of space.groups) {
+          if (group.board_id === asked.board) delete group.board_id;
+        }
+        emit("neha.board.deleted", { board: asked.board });
+        return { board: asked.board } as T;
+      }
+      case "board_list":
+        return JSON.parse(
+          JSON.stringify(
+            space.boards.filter((board) => board.owner === account.id || account.is_admin),
+          ),
+        ) as T;
+      case "board_show": {
+        const asked = args as { board: string };
+        const known = space.boards.find((board) => board.board === asked.board);
+        if (!known || (known.owner !== account.id && !account.is_admin)) {
+          throw refuseCommand("not_found", "no such Board");
+        }
+        return JSON.parse(JSON.stringify(known)) as T;
+      }
+      case "group_board_set": {
+        const asked = args as { group: string; board?: string | null };
+        const group = space.groups.find((known) => known.id === asked.group);
+        if (!group) throw refuseCommand("not_found", "no such Group");
+        if (groupRole(group) !== "manage") {
+          throw refuseCommand("forbidden", "only a Group manager attaches a Board");
+        }
+        if (asked.board && !space.boards.some((board) => board.board === asked.board)) {
+          throw refuseCommand("not_found", "no such Board");
+        }
+        space.groupBoardSets.push(asked);
+        if (asked.board) group.board_id = asked.board;
+        else delete group.board_id;
+        emit("neha.group.board_set", {
+          group: group.id,
+          ...(asked.board ? { board: asked.board } : {}),
+        });
+        return { group: group.id, board: asked.board ?? null } as T;
+      }
+      case "task_create": {
+        const asked = args as {
+          group: string;
+          text: string;
+          assignee?: string | null;
+          tags: string[];
+          needs: string[];
+        };
+        const group = space.groups.find((known) => known.id === asked.group);
+        if (!group) throw refuseCommand("not_found", "no such Group");
+        requireGroupPost(group);
+        if (asked.assignee) {
+          const member = group.members.find(
+            (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
+          );
+          if (member?.role !== "post") {
+            throw refuseCommand("invalid_argument", "the assignee cannot post in the Group");
+          }
+          if (!canUseBot(botFor(asked.assignee))) {
+            throw refuseCommand("invalid_argument", "the User cannot use the assignee");
+          }
+        }
+        for (const need of asked.needs) {
+          const known = space.tasks.find((task) => task.task === need);
+          if (!known || known.group !== group.id || known.state === "canceled") {
+            throw refuseCommand("invalid_argument", "a need is a Task in the Group");
+          }
+        }
+        space.taskCreates.push(asked);
+        const root = addTaskMessage(group, asked.text);
+        const task: TaskView = {
+          task: nextTaskId(),
+          group: group.id,
+          root_message: root.id,
+          thread: root.id,
+          owner: account.id,
+          assignee: asked.assignee ?? null,
+          tags: [...asked.tags],
+          needs: [...asked.needs],
+          state: asked.needs.every((need) =>
+            space.tasks.some((known) => known.task === need && known.state === "completed"),
+          )
+            ? "ready"
+            : "waiting",
+          active_run: null,
+          claimed_by: null,
+          created: root.at,
+          changed_seq: root.seq,
+        };
+        space.tasks = [...space.tasks, task];
+        emit("neha.task.created", {
+          task: task.task,
+          group: task.group,
+          root_message: task.root_message,
+          owner: task.owner,
+          ...(task.assignee ? { assignee: task.assignee } : {}),
+          tags: task.tags,
+          needs: task.needs,
+          state: task.state,
+        });
+        if (task.assignee) {
+          addTaskMessage(group, "Assigned to the Bot.", root.id);
+        }
+        return { task: task.task, message: root.id, state: task.state } as T;
+      }
+      case "task_promote": {
+        const asked = args as {
+          message: string;
+          assignee?: string | null;
+          tags: string[];
+          needs: string[];
+        };
+        const root = space.groupMessages.find((message) => message.id === asked.message);
+        if (!root) throw refuseCommand("not_found", "no such Message");
+        if (root.reply_to)
+          throw refuseCommand("invalid_argument", "only a root Message becomes a Task");
+        const group = space.groups.find((known) => known.id === root.chat);
+        if (!group) throw refuseCommand("invalid_argument", "a Task belongs to a Group");
+        requireGroupPost(group);
+        if (asked.assignee) {
+          const member = group.members.find(
+            (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
+          );
+          if (member?.role !== "post") {
+            throw refuseCommand("invalid_argument", "the assignee cannot post in the Group");
+          }
+          if (!canUseBot(botFor(asked.assignee))) {
+            throw refuseCommand("invalid_argument", "the User cannot use the assignee");
+          }
+        }
+        for (const need of asked.needs) {
+          const known = space.tasks.find((task) => task.task === need);
+          if (!known || known.group !== group.id || known.state === "canceled") {
+            throw refuseCommand("invalid_argument", "a need is a Task in the Group");
+          }
+        }
+        space.taskPromotes.push(asked);
+        const existing = space.tasks.find((task) => task.root_message === root.id);
+        if (existing) return JSON.parse(JSON.stringify(requireTask(existing))) as T;
+        const task: TaskView = {
+          task: nextTaskId(),
+          group: group.id,
+          root_message: root.id,
+          thread: root.thread_id ?? root.id,
+          owner: account.id,
+          assignee: asked.assignee ?? null,
+          tags: [...asked.tags],
+          needs: [...asked.needs],
+          state: asked.needs.every((need) =>
+            space.tasks.some((known) => known.task === need && known.state === "completed"),
+          )
+            ? "ready"
+            : "waiting",
+          active_run: null,
+          claimed_by: null,
+          created: root.at,
+          changed_seq: root.seq,
+        };
+        space.tasks = [...space.tasks, task];
+        emit("neha.task.created", {
+          task: task.task,
+          group: task.group,
+          root_message: task.root_message,
+          owner: task.owner,
+          ...(task.assignee ? { assignee: task.assignee } : {}),
+          tags: task.tags,
+          needs: task.needs,
+          state: task.state,
+        });
+        if (task.assignee) {
+          addTaskMessage(group, "Assigned to the Bot.", root.id);
+        }
+        return { task: task.task, message: root.id, state: task.state } as T;
+      }
+      case "task_update": {
+        const asked = args as {
+          task: string;
+          assignee?: string | null;
+          tags?: string[] | null;
+          needs?: string[] | null;
+        };
+        const known = space.tasks.find((task) => task.task === asked.task);
+        if (!known) throw refuseCommand("not_found", "no such Task");
+        requireTaskManager(known);
+        const group = space.groups.find((candidate) => candidate.id === known.group);
+        if (!group) throw refuseCommand("not_found", "no such Group");
+        if (asked.assignee) {
+          const member = group.members.find(
+            (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
+          );
+          if (member?.role !== "post") {
+            throw refuseCommand("invalid_argument", "the assignee cannot post in the Group");
+          }
+          if (!canUseBot(botFor(asked.assignee))) {
+            throw refuseCommand("invalid_argument", "the User cannot use the assignee");
+          }
+        }
+        if (asked.needs?.includes(asked.task)) {
+          throw refuseCommand("invalid_argument", "a Task cannot need itself");
+        }
+        for (const need of asked.needs ?? []) {
+          if (!space.tasks.some((task) => task.task === need && task.group === group.id)) {
+            throw refuseCommand("invalid_argument", "a need is a Task in the Group");
+          }
+        }
+        space.taskUpdates.push(asked);
+        const next: TaskView = {
+          ...known,
+          ...(asked.assignee ? { assignee: asked.assignee } : {}),
+          ...(asked.tags !== undefined && asked.tags !== null ? { tags: [...asked.tags] } : {}),
+          ...(asked.needs !== undefined && asked.needs !== null ? { needs: [...asked.needs] } : {}),
+          changed_seq: String(space.seq + 1),
+        };
+        next.state = taskState(next);
+        space.tasks = space.tasks.map((task) => (task.task === next.task ? next : task));
+        emit("neha.task.updated", {
+          task: next.task,
+          ...(asked.assignee ? { assignee: asked.assignee } : {}),
+          ...(asked.tags !== undefined && asked.tags !== null ? { tags: next.tags } : {}),
+          ...(asked.needs !== undefined && asked.needs !== null ? { needs: next.needs } : {}),
+        });
+        if (next.state !== known.state) {
+          emit("neha.task.state_changed", {
+            task: next.task,
+            state: next.state,
+            by: next.owner,
+          });
+        }
+        if (asked.assignee) addTaskMessage(group, "Assigned to the Bot.", next.root_message);
+        return { task: next.task } as T;
+      }
+      case "task_list": {
+        const asked = (args ?? {}) as { group?: string | null; board?: string | null };
+        if (asked.group) {
+          const group = space.groups.find((known) => known.id === asked.group);
+          if (!group || !readsGroup(group)) throw refuseCommand("not_found", "no such Group");
+        }
+        let tasks = space.tasks.filter((task) => {
+          const group = space.groups.find((known) => known.id === task.group);
+          return group !== undefined && readsGroup(group);
+        });
+        if (asked.group) tasks = tasks.filter((task) => task.group === asked.group);
+        else if (asked.board) {
+          const board = space.boards.find((known) => known.board === asked.board);
+          if (!board) throw refuseCommand("not_found", "no such Board");
+          tasks = tasks.filter(
+            (task) =>
+              space.groups.some(
+                (group) => group.id === task.group && group.board_id === board.board,
+              ) &&
+              (board.tags.length === 0 || task.tags.some((tag) => board.tags.includes(tag))),
+          );
+        }
+        tasks = [...tasks].sort((left, right) =>
+          `${left.created}:${left.task}`.localeCompare(`${right.created}:${right.task}`),
+        );
+        return JSON.parse(JSON.stringify(tasks)) as T;
+      }
+      case "task_show": {
+        const asked = args as { task: string };
+        const known = space.tasks.find((task) => task.task === asked.task);
+        if (!known) throw refuseCommand("not_found", "no such Task");
+        return JSON.parse(JSON.stringify(requireTask(known))) as T;
+      }
+      case "task_cancel": {
+        const asked = args as { task: string };
+        const known = space.tasks.find((task) => task.task === asked.task);
+        if (!known) throw refuseCommand("not_found", "no such Task");
+        requireTaskManager(known);
+        if (["completed", "failed", "canceled"].includes(known.state)) {
+          throw refuseCommand(
+            "invalid_argument",
+            "a finished or canceled Task cannot be canceled again",
+          );
+        }
+        space.taskCancels.push(asked.task);
+        const next: TaskView = {
+          ...known,
+          state: "canceled",
+          active_run: null,
+          claimed_by: null,
+          changed_seq: String(space.seq + 1),
+        };
+        space.tasks = space.tasks.map((task) => (task.task === next.task ? next : task));
+        emit("neha.task.state_changed", {
+          task: next.task,
+          state: next.state,
+          by: account.id,
+        });
+        return { task: next.task, state: next.state } as T;
+      }
+      case "task_reopen": {
+        const asked = args as { task: string };
+        const known = space.tasks.find((task) => task.task === asked.task);
+        if (!known) throw refuseCommand("not_found", "no such Task");
+        requireTask(known);
+        if (known.owner !== account.id) {
+          throw refuseCommand("forbidden", "only the Task owner reopens it");
+        }
+        if (known.state !== "completed" && known.state !== "failed") {
+          throw refuseCommand(
+            "invalid_argument",
+            "only a completed or failed Task can be reopened",
+          );
+        }
+        space.taskReopens.push(asked.task);
+        const next: TaskView = {
+          ...known,
+          state: "ready",
+          active_run: null,
+          claimed_by: null,
+          changed_seq: String(space.seq + 1),
+        };
+        space.tasks = space.tasks.map((task) => (task.task === next.task ? next : task));
+        emit("neha.task.state_changed", {
+          task: next.task,
+          state: next.state,
+          by: account.id,
+        });
+        return { task: next.task, state: next.state } as T;
       }
       case "group_threads_list": {
         const asked = args as { group: string };
@@ -4098,19 +4612,6 @@ export class FakeCommands {
         // the assignment below fails to compile until the test either handles
         // it or names it explicitly here.
         type UnsupportedCommandName =
-          | "task_create"
-          | "task_promote"
-          | "task_update"
-          | "task_list"
-          | "task_show"
-          | "task_cancel"
-          | "task_reopen"
-          | "board_create"
-          | "board_update"
-          | "board_delete"
-          | "board_list"
-          | "board_show"
-          | "group_board_set"
           | "group_threads_list"
           | "computer_add"
           | "conversation_list"
