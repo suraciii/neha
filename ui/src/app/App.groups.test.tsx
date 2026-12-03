@@ -572,6 +572,27 @@ describe("App Groups", () => {
     expect(element<HTMLButtonElement>(view, ".composer__mention").disabled).toBe(true);
   });
 
+  it("offers no self-revoke to a manager in a public Group", async () => {
+    const group: Group = {
+      ...groupFixture(),
+      owner: "u3",
+      everyone: "read",
+      members: [
+        { member: { kind: "user", id: "u3" }, role: "manage" },
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+      ],
+    };
+    const view = await openGroup([], group);
+    flush(() => fireEvent.click(element(view, ".chat__name--group")));
+    const sheet = element<HTMLElement>(view, ".group-sheet");
+    const self = [...sheet.querySelectorAll<HTMLElement>(".group-members__row")].find((row) =>
+      row.textContent?.includes("Ada"),
+    );
+    if (!self) throw new Error("no current User row");
+    expect(self.textContent).toContain("Manage");
+    expect(self.querySelector("button")).toBeNull();
+  });
+
   it("lets a manager add a User and make a private Group public", async () => {
     const group: Group = {
       ...groupFixture(),

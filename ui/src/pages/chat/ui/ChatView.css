@@ -243,8 +243,7 @@
 
 /* Leave and Delete end a member's work, so they stay quiet until the header
    action is chosen; the confirmation dialog owns the destructive moment. */
-.chat__group-action,
-.chat__group-threads {
+.chat__group-action {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -260,8 +259,7 @@
   white-space: nowrap;
 }
 
-.chat__group-action:hover,
-.chat__group-threads:hover {
+.chat__group-action:hover {
   border-color: var(--line-strong);
   background: var(--ink-hover-soft);
 }
@@ -1093,7 +1091,6 @@
   .chat__state,
   .chat__stop,
   .chat__group-action,
-  .chat__group-threads,
   .chat__screen {
     flex: none;
     height: 40px;
@@ -1130,8 +1127,7 @@
 
   .chat__attention .icon,
   .chat__stop .icon,
-  .chat__group-action .icon,
-  .chat__group-threads .icon {
+  .chat__group-action .icon {
     width: 15px;
     height: 15px;
   }
@@ -1327,7 +1323,6 @@
   .chat__state,
   .chat__stop,
   .chat__group-action,
-  .chat__group-threads,
   .chat__screen {
     width: 40px;
     min-width: 40px;
