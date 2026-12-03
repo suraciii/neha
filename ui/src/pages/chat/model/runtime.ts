@@ -86,6 +86,8 @@ import {
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { isRequestAnswered, vaultRequested } from "./credentials";
+import type { GroupEventHost } from "./groupEvents";
+import { applyGroupBoardEvent } from "./groupEvents";
 import { preserveMessages, previewOf, readHandoff } from "./messages";
 import { createNotificationMutes } from "./notifications";
 import { isPageEvent } from "./pages";
@@ -1692,96 +1694,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (questions) adoptQuestions(questions);
   }
 
-  // Membership events are authority events. The owner is implicit in created;
-  // every later member names whether it is a User or a Bot and who added it.
-  function applyGroupEvent(event: RecordEvent): boolean {
-    const data = event.data;
-    const id = typeof data.group === "string" ? data.group : null;
-    if (!id) return false;
-    if (
-      event.kind === "neha.group.grant_set" ||
-      event.kind === "neha.group.grant_revoked" ||
-      event.kind === "neha.group.bot_subscription_set"
-    ) {
-      // Grants and subscriptions are authority events: re-read the roster and
-      // the active Group so a lost Read closes it and a new Grant appears.
-      void refreshGroups();
-      return true;
-    }
-    if (event.kind === "neha.group.deleted") {
-      forgetGroup(id);
-      if (chatState.activeGroup?.id === id) backToList();
-      return true;
-    }
-    if (event.kind === "neha.group.board_set") {
-      const current = chatState.groups.find((group) => group.id === id);
-      if (!current) {
-        void refreshGroups();
-        return true;
-      }
-      const group = { ...current };
-      if (typeof data.board === "string") group.board_id = data.board;
-      else delete group.board_id;
-      updateChat({
-        groups: chatState.groups.map((known) => (known.id === id ? group : known)),
-        ...(chatState.activeGroup?.id === id ? { activeGroup: group } : {}),
-      });
-      return true;
-    }
-    if (event.kind === "neha.group.created") {
-      const owner = typeof data.owner === "string" ? data.owner : null;
-      const group: Group = {
-        id,
-        owner: owner ?? "",
-        name: typeof data.name === "string" ? data.name : "",
-        created: event.at,
-        members: owner ? [{ member: { kind: "user", id: owner } }] : [],
-        status: "idle",
-        active_runs: [],
-      };
-      updateChat({ groups: [...chatState.groups.filter((known) => known.id !== id), group] });
-      void refreshGroups();
-      return true;
-    }
-    const current = chatState.groups.find((group) => group.id === id);
-    if (!current) {
-      void refreshGroups();
-      return true;
-    }
-    const raw = data.member;
-    const member =
-      typeof raw === "object" && raw !== null ? (raw as { kind?: unknown; id?: unknown }) : null;
-    if (
-      !member ||
-      (member.kind !== "user" && member.kind !== "bot") ||
-      typeof member.id !== "string"
-    )
-      return true;
-    const added = event.kind === "neha.group.member_added";
-    const members = current.members.filter(
-      (known) => !(known.member.kind === member.kind && known.member.id === member.id),
-    );
-    if (added) {
-      members.push({
-        member: { kind: member.kind, id: member.id },
-        ...(member.kind === "bot" && typeof data.added_by === "string"
-          ? { added_by: data.added_by }
-          : {}),
-      });
-    }
-    const group = { ...current, members };
-    updateChat({
-      groups: chatState.groups.map((known) => (known.id === id ? group : known)),
-      ...(chatState.activeGroup?.id === id ? { activeGroup: group } : {}),
-    });
-    if (!added && member.kind === "user" && member.id === account()?.id) {
-      forgetGroup(id);
-      if (chatState.activeGroup?.id === id) backToList();
-    }
-    void refreshGroups();
-    return true;
-  }
-
   function showGroupApproval(card: GroupApproval) {
     const conversation = approvalConversation(card);
     setChatState((draft) => {
@@ -1807,6 +1719,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
   }
 
+  const groupEvents: GroupEventHost = {
+    read: () => ({ groups: chatState.groups, activeGroup: chatState.activeGroup }),
+    write: (groups, activeGroup) => updateChat({ groups, ...(activeGroup ? { activeGroup } : {}) }),
+    refreshGroups: () => void refreshGroups(),
+    forgetGroup,
+    backToList,
+    accountId: () => account()?.id ?? null,
+    taskChanged: () => setTaskEvents((count) => count + 1),
+  };
+
   function handleRecordEvent(event: RecordEvent) {
     // A calibration read in flight answers about the record as it was when the
     // read was sent, so what lands now is replayed over that answer later.
@@ -1824,33 +1746,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     const chat = typeof data.chat === "string" ? data.chat : null;
-    if (
-      event.kind.startsWith("neha.task.") ||
-      event.kind.startsWith("neha.board.") ||
-      event.kind === "neha.group.board_set"
-    ) {
-      setTaskEvents((count) => count + 1);
-      if (event.kind === "neha.group.board_set") applyGroupEvent(event);
-      if (event.kind === "neha.board.deleted" && typeof data.board === "string") {
-        const board = data.board;
-        const groups = chatState.groups.map((group) => {
-          if (group.board_id !== board) return group;
-          const next = { ...group };
-          delete next.board_id;
-          return next;
-        });
-        updateChat({
-          groups,
-          ...(chatState.activeGroup &&
-          groups.find((group) => group.id === chatState.activeGroup?.id)
-            ? {
-                activeGroup: groups.find((group) => group.id === chatState.activeGroup?.id) ?? null,
-              }
-            : {}),
-        });
-      }
-      return;
-    }
+    if (applyGroupBoardEvent(groupEvents, event)) return;
     if (event.kind === "neha.group.state_changed") {
       if (typeof data.group === "string") {
         void refreshGroups();
@@ -1869,25 +1765,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const run = typeof data.run === "string" ? data.run : null;
       const owner = chat ?? (run ? runChats.get(run) : null);
       if (owner && isGroupConversation(owner)) void refreshGroups();
-    }
-    if (
-      event.kind === "neha.group.created" ||
-      event.kind === "neha.group.member_added" ||
-      event.kind === "neha.group.member_removed" ||
-      event.kind === "neha.group.grant_set" ||
-      event.kind === "neha.group.grant_revoked" ||
-      event.kind === "neha.group.bot_subscription_set" ||
-      event.kind === "neha.group.deleted"
-    ) {
-      if (
-        event.kind === "neha.group.grant_set" ||
-        event.kind === "neha.group.grant_revoked" ||
-        event.kind === "neha.group.deleted"
-      ) {
-        setTaskEvents((count) => count + 1);
-      }
-      applyGroupEvent(event);
-      return;
     }
     if (
       event.kind === "neha.bot.created" ||
