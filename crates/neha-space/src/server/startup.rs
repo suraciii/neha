@@ -315,44 +315,55 @@ impl SpaceServer {
         };
 
         Ok(Self {
-            home,
-            auth_mode,
             _home_lock: Arc::new(home_lock),
-            store: Arc::new(store),
-            identity,
-            blobs: Arc::new(blobs),
+            plane: Arc::new(crate::commands::plane::CommandPlane {
+                home,
+                store: Arc::new(store),
+                identity,
+                blobs: Arc::new(blobs),
+                authenticators: crate::authenticator::Challenges::default(),
+                state: Arc::new(Mutex::new(state)),
+                secrets: Arc::new(secrets),
+                catalog,
+                events,
+                revocations,
+                links: Arc::new(if worker_runtime.is_some() {
+                    ComputerLinks::with_hosted_workers()
+                } else {
+                    ComputerLinks::new()
+                }),
+                screens: Arc::new(crate::screens::Screens::default()),
+                presence: crate::presence::Presence::with_clock(presence_clock),
+                pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
+                approvals: Arc::new(tokio::sync::Mutex::new(())),
+                groups: Arc::new(crate::commands::GroupLocks::default()),
+                computer_assignments: tokio::sync::Mutex::new(()),
+                worker_runtime,
+                provider_writes: tokio::sync::Mutex::new(()),
+                provider_commit: Arc::new(tokio::sync::Mutex::new(())),
+                library: tokio::sync::Mutex::new(()),
+                roles: tokio::sync::Mutex::new(()),
+                runs: Arc::new(RunQueue::new()),
+                expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),
+                standing: std::sync::Arc::new(crate::standing::StandingControl::new(config.limits)),
+                plugins,
+                package_indexes: crate::package_index::PackageIndexCache::default(),
+                signins: tokio::sync::Mutex::new(HashMap::new()),
+                signin_start: tokio::sync::Mutex::new(()),
+                oauth: crate::oauth::OAuthClient::new(),
+                auth_mode,
+                browser_host,
+                public_url,
+            }),
             storage,
             invite: Mutex::new(invite),
             login: Mutex::new(LoginLimiter::default()),
             joins: Mutex::new(LoginLimiter::default()),
-            authenticators: crate::authenticator::Challenges::default(),
             passkeys: None,
-            state: Arc::new(Mutex::new(state)),
-            secrets: Arc::new(secrets),
-            catalog,
             model: Arc::new(model),
-            events,
-            revocations,
             stopping,
             tool_timeout,
-            links: Arc::new(if worker_runtime.is_some() {
-                ComputerLinks::with_hosted_workers()
-            } else {
-                ComputerLinks::new()
-            }),
-            screens: Arc::new(crate::screens::Screens::default()),
-            presence: crate::presence::Presence::with_clock(presence_clock),
-            pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
-            approvals: Arc::new(tokio::sync::Mutex::new(())),
-            groups: Arc::new(crate::commands::GroupLocks::default()),
-            computer_assignments: tokio::sync::Mutex::new(()),
-            provider_writes: tokio::sync::Mutex::new(()),
-            provider_commit: Arc::new(tokio::sync::Mutex::new(())),
-            library: tokio::sync::Mutex::new(()),
-            roles: tokio::sync::Mutex::new(()),
             instructions_only,
-            plugins,
-            package_indexes: crate::package_index::PackageIndexCache::default(),
             pairs: Mutex::new(PairLimiter::default()),
             device_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
@@ -361,45 +372,13 @@ impl SpaceServer {
             ws_clients: AtomicU64::new(0),
             live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
-            worker_runtime,
-            runs: Arc::new(RunQueue::new()),
-            expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),
-            standing: std::sync::Arc::new(crate::standing::StandingControl::new(config.limits)),
             uploads: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
-            browser_host,
             browser_authority: Mutex::new(None),
-            public_url,
             trusted_proxies: None,
             push,
-            signins: tokio::sync::Mutex::new(HashMap::new()),
-            signin_start: tokio::sync::Mutex::new(()),
-            oauth: crate::oauth::OAuthClient::new(),
         })
-    }
-
-    /// Returns the origin the browser client uses for this Space.
-    ///
-    /// A trusted TLS proxy's origin when configured, otherwise the Space's
-    /// stable browser hostname on the loopback port it bound. An authorization
-    /// server sends the browser to exactly this origin, so it must be the one
-    /// the Host guard and the session cookie name.
-    pub(crate) fn browser_origin(&self) -> String {
-        if let Some(public_url) = &self.public_url {
-            return public_url.clone();
-        }
-        let port = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|state| state.url.clone())
-            .and_then(|url| reqwest::Url::parse(&url).ok())
-            .and_then(|url| url.port());
-        match port {
-            Some(port) => format!("http://{}:{port}", self.browser_host),
-            None => format!("http://{}", self.browser_host),
-        }
     }
 
     /// Returns the lock that serializes uploads in one Chat.
@@ -441,6 +420,7 @@ impl SpaceServer {
             runs: Arc::clone(&self.runs),
             expiry: self.expiry.clone(),
             standing: Arc::clone(&self.standing),
+            plane: Arc::clone(&self.plane),
             closed: Arc::clone(&self.closed),
         }
     }

@@ -309,6 +309,10 @@ owner: string,
  */
 access: BotAccess, 
 /**
+ * Whether its owner lets it manage the owner's Bots and Groups.
+ */
+manage_bots: boolean, 
+/**
  * Its name.
  */
 name: string, 

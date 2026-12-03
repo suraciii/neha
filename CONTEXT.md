@@ -157,6 +157,10 @@ _Avoid_: TOTP, MFA, second factor, 2FA, one-time password
 Neha's own agent: a persistent identity with memory and a Computer that takes work and returns results. The vision calls it a teammate.
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant
 
+**Space management**:
+An owner-controlled Bot capability to inspect metadata and manage the owner's Bots and Groups. It applies only while the Bot acts for its owner, and a Skill adds none of this authority.
+_Avoid_: admin Bot, chief Bot, autonomous Bot
+
 **Primary Bot**:
 The Bot a User opens first: a choice among the Bots the User owns, which no one else reads. It pins that Bot first in the roster, opens its Chat, and stands in for `--bot` when a CLI command names none.
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot

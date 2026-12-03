@@ -51,6 +51,9 @@ pub const THINKING_CAPABILITY: &str = "thinking";
 /// The recorded event keeps it either way.
 pub const BOT_PICTURE_CAPABILITY: &str = "bot_picture";
 pub const BOT_RESPONSE_CAPABILITY: &str = "bot_response";
+/// The capability a caller names to read a Bot's Space management flag in
+/// Bot event payloads.
+pub const BOT_MANAGEMENT_CAPABILITY: &str = "bot_management";
 /// The capability a caller names to receive the Vault event kinds.
 pub const VAULT_CAPABILITY: &str = "vault";
 
@@ -1637,6 +1640,12 @@ pub struct BotUpdate {
     /// The Group response mode; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mode: Option<BotResponseMode>,
+    /// Whether the Bot may manage its owner's Bots and Groups.
+    ///
+    /// Only the owner changes this capability. A Bot's Space management tools
+    /// never carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_bots: Option<bool>,
 }
 
 /// How a Bot answers unaddressed Group Messages.
@@ -2283,6 +2292,7 @@ mod tests {
             model: Some(model),
             thinking: Some(ThinkingLevel::Low),
             response_mode: None,
+            manage_bots: None,
         });
         let text = serde_json::to_string(&update).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
@@ -2305,6 +2315,7 @@ mod tests {
                 model: None,
                 thinking: None,
                 response_mode: None,
+                manage_bots: None,
             })
         );
     }
@@ -2325,6 +2336,7 @@ mod tests {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         });
         let text = serde_json::to_string(&reset).unwrap();
         assert!(text.contains("\"reset_model\":true"), "{text}");
@@ -2361,6 +2373,7 @@ mod tests {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         });
         let text = serde_json::to_string(&named).unwrap();
         assert!(text.contains("\"name\":\"Scout\""), "{text}");
@@ -2387,6 +2400,7 @@ mod tests {
                 model: None,
                 thinking: None,
                 response_mode: None,
+                manage_bots: None,
             })
         );
     }

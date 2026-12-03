@@ -36,6 +36,40 @@ Deleting the Primary Bot clears the slot, and the Space chooses no other. The Sp
 
 The roster pins the Primary Bot first, the client opens its Chat when it has no other target, and a CLI command that names no Bot uses it. [Client](../client/product.md#the-chat-list) and [CLI](../cli/product.md#chat) cover each surface.
 
+## Managing Bots and Groups
+
+A Bot has a `manage_bots` capability. It is off by default, the initial Neha Bot starts with it on, and a Bot created by a management tool starts with it off. Only the Bot's owner MAY change it with `neha bot set <bot> --manage-bots on|off`.
+
+The capability applies only when the Run's Acting User is the Bot's owner. A shared Bot exposes no management tool when it works for another User. A Skill adds no authority and cannot turn this capability on.
+
+The Space offers these tools only for a Run that passes both conditions:
+
+| Tool | Kind | What it exposes or changes |
+| --- | --- | --- |
+| `space_list_bots` | Read | Metadata for the owner's Bots: identity, name, owner, Primary and management flags, Computer and online state, Model, thinking, access, owner rules, enabled Skills and MCP servers, and Run status |
+| `space_list_computers` | Read | The owner's Computers and their online state |
+| `space_list_groups` | Read | Groups the owner MAY read, with members, roles, and Bot subscriptions |
+| `space_list_capabilities` | Read | Available Models, enabled Skills, MCP servers, and installed packages |
+| `space_create_bot` | Write | Creates an owned Bot on the owner's Space Computer with `manage_bots` off |
+| `space_update_bot` | Write | Changes an owned Bot's name, Model, or thinking level |
+| `space_delete_bot` | Write | Deletes an owned Bot other than the Bot running the call |
+| `space_create_group` | Write | Creates a Group with initial Users and Bots |
+| `space_add_group_member` | Write | Adds a User or Bot to a Group the owner manages |
+| `space_remove_group_member` | Write | Removes a User or Bot from a Group the owner manages |
+| `space_set_group_grant` | Write | Sets a User, Bot, or Everyone role in a Group the owner manages |
+| `space_revoke_group_grant` | Write | Revokes a User, Bot, or Everyone role in a Group the owner manages |
+| `space_subscribe_group_bot` | Write | Sets a Group Bot's `mentions` or `new_threads` subscription |
+
+The read tools need no Approval. They return metadata only: they never return another Bot's private Chat Messages, `note` Memory, or another User's `user` Memory. Owner-scoped `rule` Memory, including the Bot's job, is part of the permitted Bot metadata.
+
+Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot or Group and the intended change. Deny ends the Run and writes no management event.
+
+Deleting a Bot and changing its Model or thinking level always require one Allow. The Space refuses a lasting answer for these actions. Other writes MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting rule.
+
+No management tool changes `manage_bots`, sharing, file access, a Computer, enabled Skills, or MCP servers. The owner changes those settings directly. This boundary prevents a Bot from granting itself or a new Bot management authority.
+
+The system prompt adds a short management guide only when the Run offers these tools. It states that writes ask for Approval and that the tools expose no private Chat or Memory content.
+
 ## The Bot's picture
 
 A Bot's picture is chosen when the User creates it: one of its eleven named die colors and a d20 result from 1 through 20. The create page rolls the result and keeps it with the Bot. The catalogue's shape values remain for old pictures and are not offered on the create page; the dice silhouette does not use them.

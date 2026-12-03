@@ -168,6 +168,9 @@ const FILE_SKILL_PROMPT: &str = "\n\n         Files: the Conversation's Files ar
 /// The Page skill the system prompt carries.
 const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML report for the User. Write the document to a Workspace file, then run `neha page save --file <path> --title <title>` in the shell; the first save posts a Page Card in the Conversation. Update the same Page with `--page <id>`. Keep CSS and scripts inline and load nothing from the network: a Page runs sandboxed with no network.";
 
+/// The management guidance added only when this Run offers the Space tools.
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can inspect and help the acting User manage their Bots and Groups with the `space_*` tools. Use them only for the User's intent; a write asks for Approval. These tools expose metadata, never another Bot's private Chats or Memory, and they do not grant a role or management capability.";
+
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
 const TOKEN_SECRET_PROMPT: &str = " These commands already have NEHA_BOT_TOKEN, NEHA_SPACE_URL, and NEHA_CHAT; never print the token or put it in a file.";
@@ -561,9 +564,14 @@ pub(crate) fn build_history(
 pub(crate) fn run_tools_and_skills(
     state: &Mutex<State>,
     bot: Id,
+    acting: Id,
     instructions_only: bool,
     screens: bool,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
+    let manages_space = state
+        .lock()
+        .map(|state| state.manages_space(bot, acting))
+        .unwrap_or(false);
     let skills = state
         .lock()
         .map(|state| {
@@ -581,6 +589,9 @@ pub(crate) fn run_tools_and_skills(
         })
         .unwrap_or_default();
     let mut tools = neha_loop::tools::specs();
+    if manages_space {
+        tools.extend(neha_loop::tools::space_management_specs());
+    }
     if screens {
         tools.extend(neha_loop::tools::screen_specs());
         // A screen a User may take is also a screen the Bot may ask them to
@@ -593,15 +604,21 @@ pub(crate) fn run_tools_and_skills(
         neha_loop::tools::RUN_SKILL_SCRIPT => has_scripts && !instructions_only,
         _ => true,
     });
-    if skills.is_empty() {
+    if skills.is_empty() && !manages_space {
         return (tools, String::new());
     }
-    let mut text = String::from("\n\nSkills you have:\n");
-    for (name, description, _) in &skills {
-        text.push_str(&format!("- {name}: {description}\n"));
+    let mut text = String::new();
+    if !skills.is_empty() {
+        text.push_str("\n\nSkills you have:\n");
+        for (name, description, _) in &skills {
+            text.push_str(&format!("- {name}: {description}\n"));
+        }
+        text.push_str(
+            "Use the `skill` tool with a skill's name to read its body before you follow it.",
+        );
     }
-    text.push_str(
-        "Use the `skill` tool with a skill's name to read its body before you follow it.",
-    );
+    if manages_space {
+        text.push_str(SPACE_MANAGEMENT_PROMPT);
+    }
     (tools, text)
 }

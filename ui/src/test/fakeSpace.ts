@@ -184,6 +184,7 @@ const bot: Bot = {
   chat: "h1",
   created: "2026-01-01T00:00:00.000Z",
   access: { kind: "owner_only" },
+  manage_bots: false,
   full_access: false,
   grants: [] as string[],
   // The Space holds these as absent until a Bot names one, and a test may give
@@ -204,6 +205,7 @@ const otherBot: Bot = {
   chat: "h2",
   created: "2026-01-01T00:00:01.000Z",
   access: { kind: "owner_only" },
+  manage_bots: false,
   full_access: false,
   grants: [] as string[],
   thinking: null,
@@ -221,6 +223,7 @@ const thirdBot: Bot = {
   chat: "h3",
   created: "2026-01-01T00:00:02.000Z",
   access: { kind: "owner_only" },
+  manage_bots: false,
   full_access: false,
   grants: [] as string[],
   thinking: null,
@@ -241,6 +244,7 @@ const sharedBot: Bot = {
   chat: "h4",
   created: "2026-01-01T00:00:03.000Z",
   access: { kind: "named", users: ["u1"] },
+  manage_bots: false,
   full_access: false,
   grants: [],
   thinking: null,
@@ -2505,6 +2509,7 @@ export class FakeCommands {
           chat: chatId,
           created: new Date().toISOString(),
           access: { kind: "owner_only" },
+          manage_bots: false,
           full_access: false,
           grants: [],
           picture: asked.picture ?? null,
@@ -2528,6 +2533,7 @@ export class FakeCommands {
           computer: target.id,
           chat: chatId,
           picture: asked.picture,
+          manage_bots: false,
         });
         emit("neha.chat.created", { chat: chatId, owner: "u1", bot: id });
         return {
@@ -2589,6 +2595,10 @@ export class FakeCommands {
         if (asked.response_mode === "mentions" || asked.response_mode === "all") {
           known.response_mode = asked.response_mode;
           changed.response_mode = asked.response_mode;
+        }
+        if (typeof asked.manage_bots === "boolean") {
+          known.manage_bots = asked.manage_bots;
+          changed.manage_bots = known.manage_bots;
         }
         if (Object.keys(changed).length > 0) {
           emit("neha.bot.updated", { bot: known.id, ...changed });

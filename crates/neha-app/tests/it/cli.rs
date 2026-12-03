@@ -7745,6 +7745,55 @@ fn a_bot_owner_chooses_the_primary_bot_from_the_cli() {
     );
 }
 
+#[test]
+fn a_bot_owner_turns_space_management_on_and_off_from_the_cli() {
+    let directory = tempfile::tempdir().unwrap();
+    let (server, url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let bot = first_word(&field(
+        &run(&home, &credential, &["bot", "create", "Scout"]),
+        "Created Bot ",
+    ));
+
+    let on = run(
+        &home,
+        &credential,
+        &["bot", "set", &bot, "--manage-bots", "on"],
+    );
+    assert!(on.contains("manage Bots and Groups: on"), "{on}");
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(shown.contains("manage Bots and Groups: on"), "{shown}");
+    let listed = run(&home, &credential, &["bot", "list"]);
+    let line = listed
+        .lines()
+        .find(|line| line.contains("Scout"))
+        .expect("Scout is listed");
+    assert!(line.ends_with("manage"), "{line}");
+
+    // The capability is projected from the record after a restart.
+    let port = space_port(&url);
+    drop(server);
+    let (_server, _url, _invite) = serve_on(&home, port);
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(shown.contains("manage Bots and Groups: on"), "{shown}");
+
+    let off = run(
+        &home,
+        &credential,
+        &["bot", "set", &bot, "--manage-bots", "off"],
+    );
+    assert!(off.contains("manage Bots and Groups: off"), "{off}");
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(shown.contains("manage Bots and Groups: off"), "{shown}");
+    let listed = run(&home, &credential, &["bot", "list"]);
+    let line = listed
+        .lines()
+        .find(|line| line.contains("Scout"))
+        .expect("Scout is listed");
+    assert!(!line.ends_with("manage"), "{line}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn chat_send_uses_the_primary_bot_when_a_space_has_several_chats() {
     let directory = tempfile::tempdir().unwrap();

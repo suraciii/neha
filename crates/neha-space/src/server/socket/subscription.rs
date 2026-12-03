@@ -8,8 +8,8 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::EventKind;
 use neha::surface::{
-    BOT_PICTURE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES, ServerFrame,
-    THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES,
+    ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
@@ -273,6 +273,11 @@ pub(crate) fn project_event(
         && !capabilities.contains(BOT_RESPONSE_CAPABILITY)
     {
         data.remove("response_mode");
+    }
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_MANAGEMENT_CAPABILITY)
+    {
+        data.remove("manage_bots");
     }
     if capabilities.contains(THINKING_CAPABILITY) {
         return event;

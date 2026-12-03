@@ -296,7 +296,7 @@ pub(super) async fn bot_create(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions"}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -307,6 +307,7 @@ pub(super) async fn bot_create(
             "id": bot,
             "owner": account.id,
             "access": {"kind": "owner_only"},
+            "manage_bots": false,
             "name": name,
             "computer": computer,
             "chat": chat,
@@ -424,7 +425,7 @@ pub async fn ensure_primary_bot(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null, "picture": picture}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null, "picture": picture, "manage_bots": true}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -441,6 +442,7 @@ pub async fn ensure_primary_bot(
             "id": bot,
             "owner": account.id,
             "access": {"kind": "owner_only"},
+            "manage_bots": true,
             "name": name,
             "computer": computer.id,
             "chat": chat,
@@ -1017,11 +1019,13 @@ pub(super) async fn bot_update(
         || update.thinking.is_some()
         || update.reset_model
         || update.reset_thinking;
+    let management_change = update.manage_bots.is_some();
     let response_change = update.response_mode.is_some();
     let name_change = name.is_some();
     if update.full_access.is_none()
         && grant_changes == 0
         && !selection_change
+        && !management_change
         && !response_change
         && !name_change
     {
@@ -1096,6 +1100,7 @@ pub(super) async fn bot_update(
         || add.is_some()
         || remove.is_some()
         || selection_change
+        || management_change
         || response_change;
     let (renamed, data, result) = {
         let state = context
@@ -1219,6 +1224,10 @@ pub(super) async fn bot_update(
         if let Some(response_mode) = update.response_mode {
             bot.response_mode = response_mode;
             data["response_mode"] = json!(response_mode);
+        }
+        if let Some(manage_bots) = update.manage_bots {
+            bot.manage_bots = manage_bots;
+            data["manage_bots"] = json!(manage_bots);
         }
         let mut renamed = None;
         if let Some(name) = name {
