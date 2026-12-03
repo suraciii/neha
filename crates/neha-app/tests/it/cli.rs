@@ -1925,6 +1925,7 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
         neha::surface::CommandCall::ConversationRead {
             conversation: group.parse().unwrap(),
             from: None,
+            thread: None,
         },
     )
     .await
@@ -2041,8 +2042,12 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
     assert!(found.contains(&format!("(File {group_file})")), "{found}");
     assert!(!found.contains(&format!("(File {chat_file})")), "{found}");
 
-    let listening = run(&home, &credential, &["bot", "response", &scout, "all"]);
-    assert!(listening.contains("response mode: all"), "{listening}");
+    let listening = run(
+        &home,
+        &credential,
+        &["group", "bot", "subscribe", &group, &scout, "new_threads"],
+    );
+    assert!(listening.contains("answers new_threads"), "{listening}");
     script.say("Listening reply.");
     let heard = run(
         &home,
@@ -2059,8 +2064,12 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
     );
     assert!(silent.contains("(succeeded)"), "{silent}");
     assert!(!silent.contains("Bot:"), "{silent}");
-    let mentions = run(&home, &credential, &["bot", "response", &scout, "mentions"]);
-    assert!(mentions.contains("response mode: mentions"), "{mentions}");
+    let mentions = run(
+        &home,
+        &credential,
+        &["group", "bot", "subscribe", &group, &scout, "mentions"],
+    );
+    assert!(mentions.contains("answers mentions"), "{mentions}");
     let requests = script.requests();
     let ignored = run(
         &home,

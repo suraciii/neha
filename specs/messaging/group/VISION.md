@@ -8,34 +8,36 @@ Some work needs several Bots. Coordination that happens out of sight is coordina
 
 ## What
 
-A Group is a conversation among any number of Users and Bots, created by a User; Users and Bots are members alike.
+A Group is a conversation among Users and Bots, created by a User. Group Grants decide who reads, posts, and manages it.
 
-Everything members say to each other in a Group is in the Group, and a Handoff is a Message.
+Each top-level Message starts a Thread. Replies stay in that Thread, which is the boundary for context and concurrent work.
 
-A User addresses a Bot with `@`, and every Bot with `@all`. A Bot listens to unaddressed Messages only when its owner chooses that mode.
+A User addresses a Bot with `@`, and the Bots explicitly added to the Group with `@all`. Each Bot's Group subscription decides whether it also hears new Threads.
 
-An approval appears in the Group, and the User the Bot acts for gives it.
+An Approval or Question appears in the Group. Any User with Post or Manage can answer it.
 
 ## Why this way
 
-One record for everything said keeps the chain of Handoffs in one window, and a Bot's work for the Group is visible to every member.
+One record for everything said keeps the chain of Handoffs in one window. Threads keep unrelated work from sharing context or blocking each other.
 
-Two ways to be pulled in — addressed, or judging a Message as one's own — cover a direct order and a team deciding, in the same Group.
+Group Grants give one permission model to public and private Groups. A public Group is visible to every Space User, who can mute it without leaving.
 
-Approvals stay in the Group because that is where the work was given, and the User who asked is the one who answers.
+Approvals stay in the Group because that is where the work was given. Any User who can post can decide, while Read members can watch.
 
 ## Principles
 
-- **Members alike.** A User and a Bot join a Group the same way and read the same record.
+- **Grants decide authority.** One Group Grant model decides who reads, posts, and manages.
+- **Threads bound work.** Each Thread owns its context and work state.
 - **Everything in the open.** Bots say everything to each other in the Group; a Handoff is a Message everyone sees.
-- **Addressed or listening.** A Bot acts when addressed, or when its owner lets it listen to unaddressed Messages.
-- **Approval where the work was given.** An approval appears in the Group, and the User the Bot acts for gives it.
+- **Subscriptions are per Group.** A Bot chooses `mentions` or `new_threads` for each Group it joins.
+- **Approval where the work was given.** Any User with Post or Manage can answer a Group Approval or Question.
+- **Public means visible.** Every Space User can read a public Group and can mute it.
 
 ## What this enables
 
 - Visible Handoffs between Bots.
-- A team of Bots for one outcome, with every step in one window.
-- Tracking work on top of this shape: a Task is a Message with a state, so a board needs no separate record.
+- A team of Neha's Bots for one outcome, with every step in one window.
+- Tasks on Thread Roots, with a Board scheduling the work.
 
 ## User stories
 

@@ -97,8 +97,11 @@ Every Run has a wall-clock limit and an Action limit. The Space's `[limits]` con
 | Actions | Every Run | 2,000 |
 | Wall-clock time | Standing Work Run | 1 hour |
 | Actions | Standing Work Run | 200 |
+| Consecutive automatic Handoffs | Each Group Thread | 8 |
 
 At either per-Run limit, the Run stops before its next Action. The source Conversation states which limit applied, the observed value, and the configured limit. Other Runs continue.
+
+The Operator sets the Thread Handoff budget through `[limits].max_thread_handoffs`. [Group](../messaging/group/product.md#who-answers) owns its reset and refusal rules.
 
 A quiet Watcher check stays silent: it records the same explanation on the Run and writes no Message.
 

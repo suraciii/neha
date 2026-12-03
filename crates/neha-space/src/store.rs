@@ -1276,6 +1276,32 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"group": Id::new()}),
             ),
+            EventKind::GroupGrantSet => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "group": Id::new(),
+                    "principal": {"kind": "user", "id": Id::new()},
+                    "role": "post",
+                }),
+            ),
+            EventKind::GroupGrantRevoked => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "group": Id::new(),
+                    "principal": {"kind": "user", "id": Id::new()},
+                }),
+            ),
+            EventKind::GroupBotSubscriptionSet => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "group": Id::new(),
+                    "bot": Id::new(),
+                    "subscription": "mentions",
+                }),
+            ),
             EventKind::StandingWorkAdded => {
                 let bot = Id::new();
                 EventDraft::new(

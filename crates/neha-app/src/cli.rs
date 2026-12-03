@@ -2341,7 +2341,9 @@ mod tests {
             "group", "create", "Project", "--user", "Eve", "--bot", "Scout",
         ]);
         let Top::Group {
-            command: GroupCommand::Create { name, users, bots },
+            command: GroupCommand::Create {
+                name, users, bots, ..
+            },
         } = command
         else {
             panic!("expected group create");
@@ -2392,30 +2394,9 @@ mod tests {
     }
 
     #[test]
-    fn group_files_response_and_end_commands_parse() {
+    fn group_files_and_end_commands_parse() {
         let group = Id::new();
-        let bot = Id::new();
         let group_text = group.to_string();
-        let bot_text = bot.to_string();
-        for (mode, expected) in [
-            ("mentions", neha::surface::BotResponseMode::Mentions),
-            ("all", neha::surface::BotResponseMode::All),
-        ] {
-            let command = parse(&["bot", "response", &bot_text, mode]);
-            let Top::Bot {
-                command:
-                    super::bot::BotCommand::Response {
-                        bot: shown,
-                        response_mode,
-                    },
-            } = command
-            else {
-                panic!("expected bot response");
-            };
-            assert_eq!(shown, bot);
-            assert_eq!(response_mode, expected);
-        }
-        assert!(Cli::try_parse_from(["neha", "bot", "response", &bot_text, "sometimes"]).is_err());
 
         let command = parse(&["chat", "files", "--group", &group_text]);
         let Top::Chat {

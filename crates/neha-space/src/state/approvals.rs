@@ -164,7 +164,15 @@ pub(super) fn apply_decided(
     if state.approvals[position].run != data.run {
         return Err("a decided approval must name its run".to_owned());
     }
-    if state.approvals[position].acting != data.user
+    let chat = state.approvals[position].chat;
+    let answered = if state.groups.contains_key(&chat) {
+        state
+            .group_role(chat, data.user)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+    } else {
+        state.approvals[position].acting == data.user
+    };
+    if !answered
         || event.acting != Some(data.user)
         || !matches!(event.author, Author::User(author) if author == data.user)
     {

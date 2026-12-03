@@ -50,7 +50,7 @@ A subscription the push service reports as gone is removed. The Space sends Web 
 
 The service worker shows the Notification, localizing only the body. The payload names what happened and who caused it: Bot work names the Bot, and `@` addressing names the sender. It carries no token or work content.
 
-The payload carries a same-origin URL with the Chat or Group and the reply Message or request Card. A Question Notification names its Question Card.
+The payload carries a same-origin URL with the Chat or Group, the reply Message or request Card, and the Thread for a Group. A Question Notification names its Question Card.
 
 A Notification click focuses an existing client and navigates it to that URL; with no client it opens one.
 
@@ -132,11 +132,15 @@ The client does not insert Page HTML with `innerHTML` or `srcdoc`. A failed or u
 
 ## Library
 
-The Library tab reads one Bot's Pages and delivered Files through `page_library`. The Space applies Page access and Chat access before it answers, so the client never filters an unreadable item out of a response.
+The Library tab reads one Bot's Pages and delivered Files through `page_library`. The Space applies Page access and source Conversation access before it answers, so the client never filters an unreadable item out of a response.
 
 A Page row opens the Page viewer at the current version. A File row links to the File's authorized download route and keeps no bytes in the client's state.
 
 The Library holds no new record. Its pins are a client preference keyed by account and Bot, and they send no command.
+
+## Group view preference
+
+The client stores each Group's selected `Stream`, `Threads`, or `Board` view in localStorage, keyed by Space and Group. The default is `Stream`. The preference sends no command and creates no Record.
 
 ## Limits
 

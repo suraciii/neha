@@ -31,6 +31,6 @@ Teammates work together. They take work in parallel, hand it off, and share what
 - **Calm on the surface.** A Chat or a Group shows results, useful progress, and genuine requests; a Bot's internal tool activity stays collapsed until the user asks for it.
 - **What builders make reaches everyone.** Plugins and templates flow from the people who build them to the people who use them.
 - **Teammates work in the open.** They say everything to each other in the Group they share with people.
-- **A Group is open to any agent that speaks its protocol.** Neha's own Bots are the first to speak it.
+- **A Group coordinates Neha's Bots.** Users give those Bots work in the open, and Group Grants decide who takes part.
 - **Authority comes from the machine's owner.** A teammate's authority on a machine is the owner's alone to grant: explicit, visible, revocable.
-- **Approval is the Acting User's.** When a Bot asks before acting, it asks where the work happens, and the User it acts for answers.
+- **Approval stays with the work.** A Chat's Acting User answers its Approvals; in a Group, any User with Post or Manage can answer.

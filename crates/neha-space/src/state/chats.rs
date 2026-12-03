@@ -19,7 +19,7 @@ use neha::seq::Seq;
 
 use super::{
     ChatStatus, ChatView, CompactionView, FileView, GroupRunSummary, MessageView, PlanProgress,
-    RunStatus, State,
+    RunStatus, State, ThreadReplyView, ThreadView,
 };
 
 /// The runs one Chat follows, for the state the projection shows.
@@ -233,6 +233,29 @@ pub(super) fn apply_message_added(
             return Err("a Page Card must name a saved Page version".to_owned());
         }
     }
+    let thread_id = if state.chats.contains_key(&data.chat) {
+        None
+    } else {
+        Some(match data.reply_to {
+            None => data
+                .run
+                .and_then(|run| state.runs.get(&run))
+                .and_then(|run| {
+                    state
+                        .messages
+                        .iter()
+                        .find(|message| message.id == run.message)
+                })
+                .and_then(|source| source.thread_id)
+                .unwrap_or(data.message),
+            Some(parent) => state
+                .messages
+                .iter()
+                .find(|message| message.id == parent && message.chat == data.chat)
+                .and_then(|message| message.thread_id)
+                .unwrap_or(parent),
+        })
+    };
     state.messages.push(MessageView {
         id: data.message,
         chat: data.chat,
@@ -247,12 +270,85 @@ pub(super) fn apply_message_added(
         runs: data.runs,
         mentions: data.mentions,
         all_bots: data.all_bots,
+        thread_id,
         reply_to: data.reply_to,
         handoff: data.handoff,
         compacted: Some(false),
         compacted_summary: None,
     });
+    let recorded = state
+        .messages
+        .last()
+        .expect("the Message was pushed above")
+        .clone();
+    apply_thread_message(state, &recorded);
     Ok(())
+}
+
+/// Records a Group Message in its Thread's summary.
+pub(super) fn apply_thread_message(state: &mut State, message: &MessageView) {
+    let Some(thread) = message.thread_id else {
+        return;
+    };
+    let preview = preview_line(&message.text);
+    let card = message.card.as_ref().map(|card| card.kind.clone());
+    if message.id == thread {
+        state.group_threads.entry(message.chat).or_default().insert(
+            thread,
+            ThreadView {
+                id: thread,
+                chat: message.chat,
+                author: message.author,
+                preview,
+                card,
+                file: message.file,
+                created: message.at,
+                created_seq: message.seq,
+                reply_count: 0,
+                latest: None,
+                participants: vec![message.author],
+                last_activity: message.at,
+                last_activity_seq: message.seq,
+            },
+        );
+        return;
+    }
+    let Some(view) = state
+        .group_threads
+        .get_mut(&message.chat)
+        .and_then(|threads| threads.get_mut(&thread))
+    else {
+        return;
+    };
+    view.reply_count = view.reply_count.saturating_add(1);
+    if !view.participants.contains(&message.author) {
+        view.participants.push(message.author);
+    }
+    view.latest = Some(ThreadReplyView {
+        author: message.author,
+        preview,
+        card,
+        file: message.file,
+        at: message.at,
+        seq: message.seq,
+    });
+    view.last_activity = message.at;
+    view.last_activity_seq = message.seq;
+}
+
+/// The first line of a Message, bounded for a Thread's list row.
+fn preview_line(text: &str) -> String {
+    const MAX_PREVIEW_BYTES: usize = 240;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let mut end = line.len().min(MAX_PREVIEW_BYTES);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_owned()
 }
 
 /// Moves a compaction boundary forward over one of the Chat's Messages.

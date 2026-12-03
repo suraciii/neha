@@ -30,11 +30,17 @@ A tool of an MCP server is an action the Space runs: it calls the server and rec
 
 A Bot moves Files with its CLI, not with a tool: its shell can run `neha file get` and `neha chat send --file` with the run token in its environment. The system prompt carries this built-in skill and tells the Bot never to print the run token.
 
+A Bot sends Group Handoffs through the built-in `thread_reply` tool. It uses the same Message endpoint and routing boundary, and its path follows [Group](../messaging/group/design.md#address-and-route).
+
+The built-in loop offers `task_create`, `task_list`, `task_release`, and `task_fail`. They are Record operations governed by [Board](../board/design.md), and they expose no claim or renew operation.
+
 A Bot authors Pages with its CLI too: `neha page save` reads the run token, records the Page and its Card, and needs no loop tool.
 
-A run token answers for one run, its Chat, and the User it acts for. Each attempt of the run holds one, and a run token lapses an hour after the last request it authenticated, so an attempt that keeps reaching the Space keeps its run credential.
+A run token answers for one run, its Conversation, its Group Thread when present, and the User it acts for. Each attempt of the run holds one, and a run token lapses an hour after the last request it authenticated, so an attempt that keeps reaching the Space keeps its run credential.
 
 An outside harness is a loop that runs on the Bot's Computer. Its work lands in the record as any Bot's work does.
+
+Board dispatch admits only Bots on Neha's built-in loop. An external Agent has no Board admission path.
 
 The Bot's Computer can change, and a move changes only where its actions run.
 
@@ -42,9 +48,9 @@ The Bot's Computer can change, and a move changes only where its actions run.
 
 The record holds a run: its requests, its steps, the actions the Bot took, and what the Bot saw. A demonstration holds what the User did and saw while in control, and never holds a credential.
 
-The Bot record stores `response_mode` as `mentions` or `all`, defaulting to `mentions` for old records. Only the Owner changes it, and the update is idempotent like the Bot's other settings.
+The record stores one subscription per `(Group, Bot)` as `mentions` or `new_threads`, defaulting to `mentions`. A User with Group `Manage` changes it, and the update is idempotent like the Bot's other settings.
 
-Group routing reads the mode after membership and Access rechecks. A silent success is a succeeded Run with no reply; it writes no Message and therefore no unread or Notification projection.
+Group routing reads the subscription after Group Grant rechecks. Old `BotResponseMode` values remain readable for replay and never drive routing. A silent success is a succeeded Run with no reply; it writes no Message and therefore no unread or Notification projection.
 
 A picture an action makes is a Blob in the record, named by the action that made it. The loop sends that picture to the Model as an image beside the action's result.
 
@@ -246,7 +252,9 @@ The approval records the Computer when the action runs on one, otherwise the MCP
 
 A Deny fails the run, and the Bot says why.
 
-A Run that waits for an approval keeps no place in the Bot's queue, so Runs already queued behind it go on. A Message sent while it waits queues a new Run without ending the waiting Run. A Space restart keeps an undecided approval waiting, resumes an allowed one, and fails a denied one.
+A Run that waits for an approval keeps no place in the Bot's queue, so Runs already queued behind it go on. A Message sent while it waits queues a new Run without ending the waiting Run, unless an authorized Group User answers it.
+
+A Space restart keeps an undecided approval waiting, resumes an allowed one, and fails a denied one.
 
 An unattended Approval's expiry is recorded with `expired` as the call's result. A replay returns that result, and the Run continues.
 
@@ -299,9 +307,12 @@ The byte limit of each kind, the refusal of a write that passes it, and the all-
 A `remember` result names the entry's id, kind, and scope, and the capacity left for that kind. A `forget` result names the entries it removed.
 
 The system prompt is rebuilt for every request from the entries that apply to the Acting User and the conversation. The same record and request give the same prompt.
-A Group request injects no owner job and no owner, User, or Group memory.
 
-The prompt states the Bot's job first when it has one, then the other `rule` entries, then the `note` entries under a label that marks them as data, then the skills, then the tool instructions, then the current Plan. A Chat where the owner's entries do not apply, and a Group, get no job section.
+A Group request injects the Bot's own job, Group memory, skills, and File and Page instructions. It excludes private Chat history and `user` Memory.
+
+The prompt states the Bot's job first when it has one, then the other `rule` entries, then the `note` entries under a label that marks them as data, then the skills, then the tool instructions, then the current Plan. A Chat receives only entries scoped to that Chat.
+
+A Group Run replays only its Thread's Root and Replies. Other Threads and private Chat history do not enter its Model context.
 
 Before each ordinary run step request, the loop prunes a copy of the request, including its current and replayed tool results. Compaction changes only the projection the Model sees, and the record keeps every original Message. The projection prunes and compacts, and neither writes a Message.
 
@@ -335,11 +346,11 @@ A conversation with no such cut, or one whose Bot has not replied since the prev
 
 Before its first ordinary run step request, a run checks the threshold, and the threshold check and the recovery from a too-long error use the same eligible cut.
 
-A run compacts its starting history before that request when the estimate reaches the threshold. The compaction state belongs to one Chat or Group and one Bot.
+A run compacts its starting history before that request when the estimate reaches the threshold. The compaction state belongs to one Chat or one Group Thread and one Bot.
 
 The summary is one separate request to the same Model, with a prompt that asks for the facts the next Model needs to continue the work and adds no instruction to it, and an output cap of 8192 tokens.
 
-The summary becomes the record Event `neha.chat.compacted`, whose data [Space](../space/design.md#chat-events) owns. It is no Message in the conversation, and the Model sees it and the original text after the cut.
+The summary becomes the record Event `neha.chat.compacted`, whose data [Space](../space/design.md#chat-events) owns. Its optional `thread` is absent for a Chat and names the Root for a Group. It is no Message in the conversation, and the Model sees it and the original text after the cut.
 
 ## Credentials
 
@@ -365,7 +376,7 @@ The loop writes `neha.vault.requested` to ask and `neha.vault.answered` with a t
 
 ## Authority for an action
 
-On a Computer, a Bot does what that Computer's owner granted. The User a Bot acts for approves each action that needs an approval.
+On a Computer, a Bot does what that Computer's owner granted. In a Chat, the User a Bot acts for approves each action that needs an approval. In a Group, any User with `Post` or `Manage` can approve.
 
 An approval covers one action of one run, and Neha checks it again when the action runs. It ends when that User leaves the conversation, when the Computer is revoked, or when the run is cancelled. An unattended Approval also ends at its recorded expiry.
 
@@ -377,7 +388,7 @@ A Bot executes one run at a time.
 
 A Message sent while its Run works joins it as a steer, unless the User's mode or the send's override is `queue`; a Message sent while the Run waits queues. Either way the Message MUST NOT stop an existing Run. Runs start in the order the Space recorded them.
 
-A Message from the User the Bot acts for that answers the Run's open Question answers it instead of queuing a new Run.
+A Message from the User the Bot acts for that answers the Run's open Question answers it instead of queuing a new Run. In a Group, a Message from any User with `Post` or `Manage` also answers it.
 
 Runs of different Bots run in parallel.
 

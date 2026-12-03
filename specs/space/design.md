@@ -243,7 +243,7 @@ The record holds this kind for a compacted conversation:
 
 | Kind | What it records |
 | --- | --- |
-| `neha.chat.compacted` | The Chat or Group, `up_to_seq`, the summary text, and the Bot that wrote it |
+| `neha.chat.compacted` | The Chat or Group, optional Thread Root, `up_to_seq`, the summary text, and the Bot that wrote it |
 
 It is a Presentation Event: a reader that does not know the kind skips it and asks for no upgrade.
 
@@ -251,11 +251,11 @@ The Event is authored by the Bot with the Acting User.
 
 The Event marks the span up to `up_to_seq` as compacted, where `up_to_seq` is the sequence of the last Message the summary includes. The record keeps every original Message.
 
-A Chat's read still returns an array of Messages. The Message at `up_to_seq` carries an optional `compacted` field that defaults to false and is true only there.
+A Chat or Thread read still returns an array of Messages. The Message at `up_to_seq` carries an optional `compacted` field that defaults to false and is true only there.
 
 That Message also carries `compacted_summary`, the summary text the Model reads in place of the span. A reader that knows neither field ignores them and still reads every original Message; no extra read command is needed.
 
-Each Chat or Group and Bot has zero or one current boundary. A new boundary's `up_to_seq` is greater than the current one's, the projection uses the latest boundary, and the record keeps every compaction Event.
+Each Chat or Group Thread and Bot has zero or one current boundary. A new boundary's `up_to_seq` is greater than the current one's, the projection uses the latest boundary, and the record keeps every compaction Event.
 
 A full read, a reload, and a live update show the one mark after the current boundary Message. A read that starts after `up_to_seq` has no boundary Message in its page, so the page carries no mark.
 
@@ -264,10 +264,16 @@ A full read, a reload, and a live update show the one mark after the current bou
 | Kind | What it records |
 | --- | --- |
 | `neha.group.created` | The Group, its Group Owner, and its name |
+| `neha.group.grant_set` | The Group, principal, and role |
+| `neha.group.grant_revoked` | The Group and principal |
+| `neha.group.bot_subscription_set` | The Group, Bot, and subscription |
 | `neha.group.member_added` | A User or Bot member and the User who added it |
 | `neha.group.member_removed` | A User or Bot member and the User who removed it |
+| `neha.group.deleted` | The Group, deleting owner, former member ids, and `was_public` |
 
-Each is an Authority Event because it changes who MAY read or act. A Group is rebuilt from these Events and holds no second authoritative membership table.
+Each is an Authority Event because it changes who MAY read or act. A Group is rebuilt from its Grant Events and holds no second authoritative membership table.
+
+Replay treats `neha.group.member_added` and `neha.group.member_removed` as historical Post Grant changes. New writes use Grant Events.
 
 ## Message admission
 
@@ -275,9 +281,11 @@ A send writes the new Message and its Run places in one transaction. It records 
 
 The send takes the Bot's gate and reads the active Runs before it records the new place. Existing Runs continue their own work.
 
-A User's preference, or the send's own override, chooses how the Message behaves while its Bot's Run works. In `steer`, the default, the Message joins the Bot's one working Run for the same Conversation and Acting User at its next step.
+A User's preference, or the send's own override, chooses how the Message behaves while its Bot's Run works. In `steer`, the default, the Message joins the Bot's one working Run for the same Conversation, Thread, and Acting User at its next step.
 
-A Run whose approval was allowed while another Run works is `Running` without being the working Run, so the pump's own working-Run marker, not the status alone, names the steer target. A Message that finds no such target queues a Run behind the Bot's active Runs. A Working Directory, another Conversation, another Acting User, or a Waiting Run queues too.
+A Run whose approval was allowed while another Run works is `Running` without being the working Run, so the pump's own working-Run marker, not the status alone, names the steer target. A Message that finds no such target queues a Run behind the Bot's active Runs.
+
+A Working Directory, another Conversation, another Thread, another Acting User, or a Waiting Run queues too.
 
 A quiet Watcher check posts nothing and takes no steer: a Message in its Conversation queues instead.
 
@@ -285,15 +293,17 @@ A quiet Watcher check posts nothing and takes no steer: a Message in its Convers
 
 Realtime Events and snapshots go only to the User whose account is the Event's author or Acting User. Space-level Events (`neha.user.joined`, `neha.user.updated`, `neha.user.transferred`, `neha.provider.added`, `neha.provider.models_updated`) go to every account, because each one's data is already readable through the user list, `provider list`, or `model list`.
 
-Group Messages, Files, and Approval projections go to current Group members. Group membership Events also reach the member they add or remove, so that client can read full history or clear the Group.
+Group Messages, Files, and Approval projections go to Users with effective Group `Read`. Group Grant Events also reach the User they affect, so that client can read full history or clear the Group.
 
-Run and Action Events keep the acting-User boundary. A Group member receives no Run diagnostics, Action output, screenshot, or Action image for another User's Run.
+Run and Action Events keep the acting-User boundary. A Group reader receives no Run diagnostics, Action output, screenshot, or Action image for another User's Run.
 
-An Approval projection for a Group member who is not the Acting User contains only the Approval id, Conversation, Bot, tool, cautions, waiting User, and state. The record keeps the complete Approval for the Acting User.
+Every Group reader receives the same complete Approval projection. The record and projection carry no Vault value.
+
+A public `neha.group.deleted` reaches every signed-in User when `was_public` is true. A private deletion reaches only the former members named by the Event.
 
 A `neha.invitation.changed` Event goes only to the Space Owner and the Admins, the accounts that can read the pending invitation. An Event the account cannot see still advances its cursor.
 
-A `neha.chat.compacted` frame goes to every User who reads its Chat, because the compacted span belongs to the Chat.
+A `neha.chat.compacted` frame goes to every User who reads its Chat or Group Thread, because the compacted span belongs to that Conversation.
 
 ## Projections
 

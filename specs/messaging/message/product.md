@@ -20,10 +20,13 @@ A Message carries text, and it can carry a File or a Card.
 | Text with a File | The text and the file | The text and the File's id, name, type, and size |
 | Card | A rendered card | The Card's data, valid against its schema |
 | `question` Card | A rendered Question Card | The Bot-owned question, optional options, and optional supporting text |
+| `task` Card | A Task on a Group Thread Root | The Task named by the Card |
 
 A Card has a kind. [Messaging](../product.md#cards) states the kinds Neha provides and who owns each, and a Plugin can add more.
 
 The Bot owns a `question` Card's data. [Bot product](../../bot/product.md#questions) owns its behavior.
+
+A `task` Card names a Task on a Group Thread Root. [Board](../../board/product.md) owns its state and scheduling.
 
 A `question` Card shows its answered, skipped, expired, or cancelled state from the Record. An expired or cancelled Card takes no answer.
 
@@ -57,7 +60,7 @@ The client words that range in the reader's language. The recorded prefix, path,
 
 It offers Allow once, Always allow, and Deny. The first use of a Local Computer shows no Always allow.
 
-An Approval in a Group offers Allow once and Deny. Other members see only the Bot, tool, cautions, and the User the Approval waits for; they receive no arguments, summary, directory, working directory, or lasting scope.
+An Approval in a Group offers Allow once and Deny to every User with `Post` or `Manage`. Every Group reader sees the same action details; Read-only Users receive no answer controls.
 
 A card that the User answered shows its outcome in place of its actions: Action approved or Action denied. A card whose offer ended without an answer shows Approval expired and takes no answer.
 
@@ -75,7 +78,7 @@ An ambiguous form still offers Always allow when the action can make a lasting r
 
 A request that names a working directory carries the write authorization for it. A request that names a directory without that authorization is refused before it joins a queue, and it records no Message and no run.
 
-A Message's recipients are member ids chosen when it is sent. A Reply supplies a recipient only when the Message has no explicit recipient and the Message it answers belongs to a Bot.
+A Message's recipients are principal ids chosen when it is sent. A Reply supplies a recipient only when the Message has no explicit recipient and the Message it answers belongs to a Bot.
 
 The Space fixes a Message's route when it records the Message. An edit changes its text and keeps its earlier text in the record; it does not resolve recipients again or start a Run. A deletion hides the content and does not cancel a Run.
 
@@ -103,11 +106,11 @@ A File is at most 32 MiB. The Space refuses a larger file, tells the sender, and
 
 ## Threads
 
-A reply points at the root of its Thread. The Message it answers is noted beside the root.
+A Group's top-level Message is a Thread Root, and the Root's id names the Thread. A Reply keeps the Message it answers and belongs to that Root's Thread.
 
-A Thread has one level: a reply to a reply points at the root.
+A Reply to a Reply points at the same Root, so a Thread has one level. A Thread is the Group's context and concurrency boundary.
 
-Under a Task, the Thread is the work log.
+A Chat has no Threads. Under a Task, the Group Thread is the work log.
 
 ## Edits and deletion
 

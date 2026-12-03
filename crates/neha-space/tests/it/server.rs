@@ -4274,6 +4274,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             name: "Empty".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),
+            public: false,
         }),
     )
     .await;
@@ -42350,6 +42351,7 @@ async fn a_steer_from_another_conversation_or_user_queues() {
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![bot],
+                public: false,
             }),
         )
         .await["group"]

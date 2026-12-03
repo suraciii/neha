@@ -95,7 +95,14 @@ pub(super) fn apply_decided(
     if question.run != data.run {
         return Err("a decided Question must name its run".to_owned());
     }
-    if question.acting != data.user
+    let answered = if state.groups.contains_key(&question.chat) {
+        state
+            .group_role(question.chat, data.user)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+    } else {
+        question.acting == data.user
+    };
+    if !answered
         || event.acting != Some(data.user)
         || !matches!(event.author, Author::User(user) if user == data.user)
     {

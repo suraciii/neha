@@ -32,7 +32,7 @@ The new Run MAY wait in the queue for the stopped request's in-flight Model answ
 
 A Message that arrives while earlier requests wait in the queue joins the queue behind them.
 
-A Thread opens under the Message it replies to, and closes again.
+A Chat keeps its Messages in one stream. It has no Threads, Tasks, or Boards.
 
 ## State
 

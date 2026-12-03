@@ -868,15 +868,17 @@ fn mentions(event: &Event, state: &State) -> Vec<Notice> {
     let Some(group) = state.groups.get(&data.chat) else {
         return Vec::new();
     };
-    let mut users = Vec::new();
-    for member in &group.members {
-        let neha::record::GroupMemberRef::User { id: user } = member.member else {
-            continue;
-        };
-        if data.mentions.contains(&user) {
-            users.push(user);
-        }
-    }
+    let public = group.public();
+    let mut users = data
+        .mentions
+        .iter()
+        .filter(|user| {
+            group.members.iter().any(
+                |member| matches!(member.member, neha::record::GroupMemberRef::User { id } if id == **user),
+            ) || (public && state.users.contains_key(user))
+        })
+        .copied()
+        .collect::<Vec<_>>();
     users.sort_unstable();
     users.dedup();
     let title = group.name.clone();
@@ -1760,7 +1762,10 @@ mod tests {
                 members: vec![crate::state::GroupMemberView {
                     member: neha::record::GroupMemberRef::User { id: user },
                     added_by: None,
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
                 }],
+                everyone: None,
                 status: crate::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
@@ -1925,16 +1930,23 @@ mod tests {
                     crate::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::User { id: owner },
                         added_by: None,
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
                     },
                     crate::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::User { id: other },
                         added_by: None,
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
                     },
                     crate::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::Bot { id: bot },
                         added_by: Some(owner),
+                        role: neha::record::GroupRole::Post,
+                        subscription: Some(neha::record::GroupBotSubscription::Mentions),
                     },
                 ],
+                everyone: None,
                 status: crate::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
@@ -1956,6 +1968,7 @@ mod tests {
             runs: Vec::new(),
             mentions: vec![bot],
             all_bots: false,
+            thread_id: None,
             reply_to: None,
             handoff: None,
             compacted: Some(false),

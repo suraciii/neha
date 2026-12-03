@@ -445,6 +445,8 @@ pub(crate) async fn catch_up(
                     | neha::record::EventKind::GroupCreated
                     | neha::record::EventKind::GroupMemberAdded
                     | neha::record::EventKind::GroupMemberRemoved
+                    | neha::record::EventKind::GroupGrantSet
+                    | neha::record::EventKind::GroupGrantRevoked
                     | neha::record::EventKind::GroupDeleted
                     | neha::record::EventKind::BotDeleted
                     | neha::record::EventKind::PageAccessChanged
@@ -703,6 +705,14 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
         return false;
     }
     if event.kind == EventKind::GroupDeleted {
+        if event
+            .data
+            .get("was_public")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return true;
+        }
         return event
             .data
             .get("members")
@@ -713,6 +723,38 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
                     .filter_map(Value::as_str)
                     .any(|member| member.parse::<Id>().ok() == Some(account))
             });
+    }
+    if matches!(
+        event.kind,
+        EventKind::GroupGrantSet | EventKind::GroupGrantRevoked
+    ) {
+        let Some(group) = event
+            .data
+            .get("group")
+            .and_then(Value::as_str)
+            .and_then(|group| group.parse::<Id>().ok())
+        else {
+            return false;
+        };
+        let principal = event.data.get("principal").and_then(|principal| {
+            serde_json::from_value::<neha::record::GroupPrincipal>(principal.clone()).ok()
+        });
+        return match principal {
+            Some(neha::record::GroupPrincipal::Everyone) => true,
+            Some(neha::record::GroupPrincipal::User { id }) if id == account => true,
+            _ => view.readable_groups.contains(&group),
+        };
+    }
+    if event.kind == EventKind::GroupBotSubscriptionSet {
+        let Some(group) = event
+            .data
+            .get("group")
+            .and_then(Value::as_str)
+            .and_then(|group| group.parse::<Id>().ok())
+        else {
+            return false;
+        };
+        return view.readable_groups.contains(&group);
     }
     if matches!(
         event.kind,

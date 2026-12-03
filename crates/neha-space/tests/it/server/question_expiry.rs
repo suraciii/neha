@@ -232,6 +232,7 @@ async fn group_with_two_bots(fixture: &mut Fixture) -> (Id, Id) {
                 name: "Team".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.local.bot, second],
+                public: false,
             }),
         )
         .await["group"]
@@ -933,6 +934,7 @@ async fn start_handoff_on(
                 name: "Handoff".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.local.bot, target],
+                public: false,
             }),
         )
         .await["group"]
@@ -1385,20 +1387,11 @@ async fn an_unaddressed_group_message_answers_even_when_another_bot_is_all() {
     command(
         &mut fixture.local.socket,
         Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
+        CommandCall::GroupBotSubscribe {
+            group,
             bot: second,
-            name: None,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            response_mode: Some(neha::surface::BotResponseMode::All),
-        }),
+            subscription: neha::record::GroupBotSubscription::NewThreads,
+        },
     )
     .await;
     let (mut member, _) = group_member(&mut fixture, group, "Bob").await;
@@ -1425,7 +1418,7 @@ async fn an_unaddressed_group_message_answers_even_when_another_bot_is_all() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn group_spectators_read_question_answers_and_skips_but_not_run_details() {
+async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
     let mut fixture = fixture(vec![
         tool("ask_user", json!({"text": "First?"})),
         text("First done."),
@@ -1451,12 +1444,15 @@ async fn group_spectators_read_question_answers_and_skips_but_not_run_details() 
     let (mut spectator, _) = group_member(&mut fixture, group, "Bob").await;
     subscribe(&mut spectator).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
-    decide_question(
-        &mut fixture,
-        question,
-        QuestionDecision::Answered {
-            text: "Yes".to_owned(),
-            option: None,
+    command(
+        &mut spectator,
+        Id::new(),
+        CommandCall::QuestionDecide {
+            question,
+            decision: QuestionDecision::Answered {
+                text: "Yes".to_owned(),
+                option: None,
+            },
         },
     )
     .await;

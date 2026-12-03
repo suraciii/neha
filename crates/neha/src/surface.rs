@@ -10,15 +10,16 @@ use ts_rs::TS;
 use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::record::{
-    Author, BotAccess, ComputerSharing, Event, GroupMemberRef, InFlightMode, PageAccess,
-    QuestionDecision, RuleEffect, SkillLibrary,
+    Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef,
+    GroupPrincipal, GroupRole, InFlightMode, PageAccess, QuestionDecision, RuleEffect,
+    SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = 14;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -364,6 +365,36 @@ pub enum CommandCall {
         /// The Group.
         group: Id,
     },
+    /// Sets one principal's role in a Group.
+    GroupGrantSet {
+        /// The Group.
+        group: Id,
+        /// The User, Bot, or everyone the role applies to.
+        principal: GroupPrincipal,
+        /// The role it holds.
+        role: GroupRole,
+    },
+    /// Revokes one principal's role in a Group.
+    GroupGrantRevoke {
+        /// The Group.
+        group: Id,
+        /// The User, Bot, or everyone whose role is revoked.
+        principal: GroupPrincipal,
+    },
+    /// Sets how one Bot answers new Messages in a Group.
+    GroupBotSubscribe {
+        /// The Group.
+        group: Id,
+        /// The Bot whose subscription changes.
+        bot: Id,
+        /// How it answers new Messages.
+        subscription: GroupBotSubscription,
+    },
+    /// Lists a Group's Threads, most recently active first.
+    GroupThreadsList {
+        /// The Group.
+        group: Id,
+    },
     /// Adds a User or Bot to a Group.
     GroupMemberAdd {
         /// The Group.
@@ -442,6 +473,10 @@ pub enum CommandCall {
         /// Starts after this cursor.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Seq>,
+        /// Only this Thread's root and replies, when named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread: Option<Id>,
     },
     /// Searches the record the caller can read.
     ///
@@ -1601,6 +1636,11 @@ pub struct GroupCreate {
     /// The initial Bot members.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bots: Vec<Id>,
+    /// Whether every User in the Space may read it.
+    #[serde(default)]
+    #[ts(as = "Option<bool>")]
+    #[ts(optional)]
+    pub public: bool,
 }
 
 /// One Run a Message queued or resumed.

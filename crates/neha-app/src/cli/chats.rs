@@ -116,6 +116,9 @@ pub(super) enum GroupCommand {
         /// A Bot member's identifier or name; repeat for more.
         #[arg(long = "bot", value_name = "BOT")]
         bots: Vec<String>,
+        /// Let every User in the Space read it.
+        #[arg(long)]
+        public: bool,
     },
     /// List your Groups.
     List,
@@ -123,6 +126,11 @@ pub(super) enum GroupCommand {
     Show {
         /// The Group identifier.
         group: Id,
+    },
+    /// Change a Bot's Group behavior.
+    Bot {
+        #[command(subcommand)]
+        command: GroupBotCommand,
     },
     /// Leave a Group you do not own.
     Leave {
@@ -138,6 +146,20 @@ pub(super) enum GroupCommand {
     Member {
         #[command(subcommand)]
         command: GroupMemberCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum GroupBotCommand {
+    /// Set how a Bot answers new Threads in a Group.
+    Subscribe {
+        /// The Group identifier.
+        group: Id,
+        /// The Bot's identifier or name.
+        bot: String,
+        /// Answer only addressed Messages, or every new Thread.
+        #[arg(value_parser = parse_group_subscription)]
+        subscription: neha::record::GroupBotSubscription,
     },
 }
 
@@ -397,6 +419,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                         CommandCall::ConversationRead {
                             conversation: group,
                             from,
+                            thread: None,
                         },
                     )
                     .await?
@@ -601,6 +624,16 @@ async fn follow_group_send(
 }
 
 /// Resolves Group User and Bot addresses, reading identifiers before names.
+fn parse_group_subscription(value: &str) -> Result<neha::record::GroupBotSubscription> {
+    match value {
+        "mentions" => Ok(neha::record::GroupBotSubscription::Mentions),
+        "new_threads" => Ok(neha::record::GroupBotSubscription::NewThreads),
+        other => Err(anyhow!(
+            "unknown Group subscription {other}; use mentions or new_threads"
+        )),
+    }
+}
+
 async fn resolve_group_members(
     credential: &Credential,
     users: &[String],
@@ -673,7 +706,12 @@ fn resolve_member_ids(
 pub(super) async fn group(command: GroupCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        GroupCommand::Create { name, users, bots } => {
+        GroupCommand::Create {
+            name,
+            users,
+            bots,
+            public,
+        } => {
             let (users, bots) = resolve_group_members(&credential, &users, &bots).await?;
             let result = client::command(
                 &credential,
@@ -681,6 +719,7 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     name: name.clone(),
                     users,
                     bots,
+                    public,
                 }),
             )
             .await?;
@@ -725,6 +764,31 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     .unwrap_or_else(|| "-".to_owned());
                 println!("  {kind} {id}  {}", escape_text(&shown));
             }
+        }
+        GroupCommand::Bot {
+            command:
+                GroupBotCommand::Subscribe {
+                    group,
+                    bot,
+                    subscription,
+                },
+        } => {
+            let (_, bots) = resolve_group_members(&credential, &[], &[bot]).await?;
+            let bot = *bots.first().context("no Bot in the answer")?;
+            client::command(
+                &credential,
+                CommandCall::GroupBotSubscribe {
+                    group,
+                    bot,
+                    subscription,
+                },
+            )
+            .await?;
+            let subscription = match subscription {
+                neha::record::GroupBotSubscription::Mentions => "mentions",
+                neha::record::GroupBotSubscription::NewThreads => "new_threads",
+            };
+            println!("Bot {bot} in Group {group} answers {subscription}.");
         }
         GroupCommand::Leave { group } => {
             client::command(&credential, CommandCall::GroupLeave { group }).await?;
@@ -984,6 +1048,7 @@ async fn reply_text(credential: &Credential, chat: Id, run: &Value, group: bool)
             CommandCall::ConversationRead {
                 conversation: chat,
                 from: None,
+                thread: None,
             },
         )
         .await?

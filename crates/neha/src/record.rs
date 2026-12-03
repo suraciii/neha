@@ -140,6 +140,15 @@ pub enum EventKind {
     /// A Group was deleted.
     #[serde(rename = "neha.group.deleted")]
     GroupDeleted,
+    /// A Group's role for a User, Bot, or everyone was set.
+    #[serde(rename = "neha.group.grant_set")]
+    GroupGrantSet,
+    /// A Group's role for a User, Bot, or everyone was revoked.
+    #[serde(rename = "neha.group.grant_revoked")]
+    GroupGrantRevoked,
+    /// A Bot's subscription in a Group changed.
+    #[serde(rename = "neha.group.bot_subscription_set")]
+    GroupBotSubscriptionSet,
     /// A Group's aggregate state changed without exposing a Run.
     #[serde(rename = "neha.group.state_changed")]
     GroupStateChanged,
@@ -364,6 +373,9 @@ impl EventKind {
             Self::GroupMemberAdded => "neha.group.member_added",
             Self::GroupMemberRemoved => "neha.group.member_removed",
             Self::GroupDeleted => "neha.group.deleted",
+            Self::GroupGrantSet => "neha.group.grant_set",
+            Self::GroupGrantRevoked => "neha.group.grant_revoked",
+            Self::GroupBotSubscriptionSet => "neha.group.bot_subscription_set",
             Self::GroupStateChanged => "neha.group.state_changed",
             Self::MessageAdded => "neha.message.added",
             Self::FileAdded => "neha.file.added",
@@ -546,7 +558,10 @@ impl EventKind {
             | Self::GroupCreated
             | Self::GroupMemberAdded
             | Self::GroupMemberRemoved
-            | Self::GroupDeleted => EventClass::Authority,
+            | Self::GroupDeleted
+            | Self::GroupGrantSet
+            | Self::GroupGrantRevoked
+            | Self::GroupBotSubscriptionSet => EventClass::Authority,
             Self::GroupStateChanged => EventClass::Presentation,
             Self::NotificationMuted => EventClass::Presentation,
             // How a Message behaves decides no right to read or act: a reader
@@ -586,6 +601,9 @@ impl FromStr for EventKind {
             "neha.group.member_added" => Ok(Self::GroupMemberAdded),
             "neha.group.member_removed" => Ok(Self::GroupMemberRemoved),
             "neha.group.deleted" => Ok(Self::GroupDeleted),
+            "neha.group.grant_set" => Ok(Self::GroupGrantSet),
+            "neha.group.grant_revoked" => Ok(Self::GroupGrantRevoked),
+            "neha.group.bot_subscription_set" => Ok(Self::GroupBotSubscriptionSet),
             "neha.group.state_changed" => Ok(Self::GroupStateChanged),
             "neha.message.added" => Ok(Self::MessageAdded),
             "neha.file.added" => Ok(Self::FileAdded),
@@ -3431,6 +3449,12 @@ pub enum EventData {
     GroupMemberRemoved(GroupMemberRemoved),
     /// A Group was deleted.
     GroupDeleted(GroupDeleted),
+    /// A Group's role for a principal was set.
+    GroupGrantSet(GroupGrantSet),
+    /// A Group's role for a principal was revoked.
+    GroupGrantRevoked(GroupGrantRevoked),
+    /// A Bot's subscription in a Group changed.
+    GroupBotSubscriptionSet(GroupBotSubscriptionSet),
     /// A Group's aggregate state changed.
     GroupStateChanged(GroupStateChanged),
     /// A Message was added.
@@ -3610,6 +3634,17 @@ impl EventKind {
             Self::GroupMemberAdded => EventData::GroupMemberAdded(decode(data)?),
             Self::GroupMemberRemoved => EventData::GroupMemberRemoved(decode(data)?),
             Self::GroupDeleted => EventData::GroupDeleted(decode(data)?),
+            Self::GroupGrantSet => {
+                let data: GroupGrantSet = decode(data)?;
+                data.validate()?;
+                EventData::GroupGrantSet(data)
+            }
+            Self::GroupGrantRevoked => {
+                let data: GroupGrantRevoked = decode(data)?;
+                data.validate()?;
+                EventData::GroupGrantRevoked(data)
+            }
+            Self::GroupBotSubscriptionSet => EventData::GroupBotSubscriptionSet(decode(data)?),
             Self::GroupStateChanged => EventData::GroupStateChanged(decode(data)?),
             Self::MessageAdded => {
                 let data: MessageAdded = decode(data)?;
@@ -3842,6 +3877,9 @@ impl EventKind {
             | Self::GroupMemberAdded
             | Self::GroupMemberRemoved
             | Self::GroupDeleted
+            | Self::GroupGrantSet
+            | Self::GroupGrantRevoked
+            | Self::GroupBotSubscriptionSet
             | Self::SkillAdded
             | Self::SkillRemoved
             | Self::BotSkillEnabled
@@ -5150,6 +5188,130 @@ pub struct GroupMemberRemoved {
     pub removed_by: Id,
 }
 
+/// Who a Group's role applies to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GroupPrincipal {
+    /// One User.
+    User { id: Id },
+    /// One Bot.
+    Bot { id: Id },
+    /// Every User in the Space, but no Bot.
+    Everyone,
+}
+
+impl GroupPrincipal {
+    /// Returns the Group member this principal names, when it names one.
+    #[must_use]
+    pub const fn as_member(self) -> Option<GroupMemberRef> {
+        match self {
+            Self::User { id } => Some(GroupMemberRef::User { id }),
+            Self::Bot { id } => Some(GroupMemberRef::Bot { id }),
+            Self::Everyone => None,
+        }
+    }
+}
+
+/// The part of a Group a principal may use.
+///
+/// The roles are ordered: `Manage` includes `Post`, and `Post` includes
+/// `Read`. An owner holds `Manage` implicitly and the record never grants or
+/// revokes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum GroupRole {
+    /// Read the Group's record.
+    Read,
+    /// Read it and post in it.
+    Post,
+    /// Read, post, and manage its members, Bots, and Board.
+    Manage,
+}
+
+impl GroupRole {
+    /// Whether this role includes another.
+    #[must_use]
+    pub const fn includes(self, other: Self) -> bool {
+        (self as u8) >= (other as u8)
+    }
+}
+
+/// The data of `neha.group.grant_set`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupGrantSet {
+    /// The Group.
+    pub group: Id,
+    /// The principal the role applies to.
+    pub principal: GroupPrincipal,
+    /// The role it holds.
+    pub role: GroupRole,
+}
+
+impl GroupGrantSet {
+    /// Checks the role the principal may hold.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        let allowed = match self.principal {
+            GroupPrincipal::User { .. } => true,
+            GroupPrincipal::Bot { .. } => self.role == GroupRole::Post,
+            GroupPrincipal::Everyone => self.role != GroupRole::Manage,
+        };
+        if !allowed {
+            return Err(EventDataError::Data(
+                "a Bot holds Post and everyone holds Read or Post".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.group.grant_revoked`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupGrantRevoked {
+    /// The Group.
+    pub group: Id,
+    /// The principal whose role is revoked.
+    pub principal: GroupPrincipal,
+}
+
+impl GroupGrantRevoked {
+    /// Checks the principal a revocation may name.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        Ok(())
+    }
+}
+
+/// How a Bot answers new Messages in one Group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBotSubscription {
+    /// It answers an address or a Reply that names it.
+    #[default]
+    Mentions,
+    /// It also answers every new Thread.
+    NewThreads,
+}
+
+/// The data of `neha.group.bot_subscription_set`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupBotSubscriptionSet {
+    /// The Group.
+    pub group: Id,
+    /// The Bot whose subscription changed.
+    pub bot: Id,
+    /// How it answers new Messages.
+    pub subscription: GroupBotSubscription,
+}
+
 /// The data of `neha.group.deleted`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -5161,6 +5323,11 @@ pub struct GroupDeleted {
     pub deleted_by: Id,
     /// The User members who could read it before deletion.
     pub members: Vec<Id>,
+    /// Whether everyone in the Space could read it before deletion.
+    #[serde(default)]
+    #[ts(as = "Option<bool>")]
+    #[ts(optional)]
+    pub was_public: bool,
 }
 
 /// The data of the wire-only `neha.group.state_changed` projection.
