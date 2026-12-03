@@ -228,24 +228,31 @@ A new build of the client takes effect the next time the client opens.
 
 ## First run
 
-A new Space has no Provider and no Bot. The main area then shows two steps.
+A new Space has no Provider and no Bot. The main area then shows Provider setup.
 
-A User who joins a Space that already has a default Model receives Neha, and the client opens its Chat on a wide viewport. The two steps belong to a User who has no Chat yet.
+A User who joins a Space that already has a default Model receives Neha. The client opens its Chat on a wide viewport.
 
 The shell remains during first run. On a viewport 900 CSS pixels or narrower, the steps fill the main area.
 
 1. An Admin connects a Provider in the same card used by Settings. The built-in catalog is the default when it offers a connectable vendor; the custom endpoint remains available in either case.
 
    A catalog connection takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. A custom connection takes an address, a protocol, an API key, and one Model name, with context and output limits under Advanced. Switching ways clears the API key, and an API key is never displayed again.
-2. The User creates a Bot with a name. A new Bot has one owned Chat and starts on its owner's Space Computer.
+
+When First Bot is on and the Space has a default Model, the Space creates Neha for a User who has none. The client opens Neha's Chat on a wide viewport. The User does not create the first Bot by hand.
+
+2. When First Bot is off, or no Bot appears, the User creates a Bot with a name. A new Bot has one owned Chat and starts on its owner's Space Computer.
 
 A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before the Space has a default Model.
 
-After the Bot is created, the client opens its Chat.
+On a wide viewport, the client opens the Chat after the Bot appears. A phone restores its history instead. When the User creates a Bot by hand, the client opens the new Chat on every viewport.
 
 ## The Chat list
 
-The Chat list is the roster of Bots: one row for each Bot the User owns or can use, in record order.
+The Chat list is the roster of Bots: one row for each Bot the User owns or can use. The User's Primary Bot is first and carries a **Primary** mark. The other Bots follow by Bot id.
+
+On a wide viewport, the client opens the Primary Bot's Chat when no Chat is selected and no link names one. Without a Primary Bot Chat, it opens the first Chat. A phone restores its history instead.
+
+The owner sets or clears the Primary Bot from the Bot row's menu as well as from Info.
 
 A row shows the Bot's picture and name, the time of the latest Message, and one line under the name. That line is the Chat's state when one applies, and otherwise the latest Message's preview.
 
@@ -472,6 +479,18 @@ Only Runs still in the Space's Record contribute, and the tab states `Coverage s
 For the creator and the Bot's owner, the Standing work tab directly offers Pause or Resume, Run now, and Delete. For a Watcher, Run now performs one check: no change records `checked`, and a change records `started`. Edit opens the User's Chat with that Bot, where the User asks for the change; the tab provides no create or edit form.
 
 The owner changes the Bot's name in Info. The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
+
+For the owner, Info offers a **Primary Bot** switch. Turning it on keeps this Bot first in the roster and makes its Chat the wide-screen default.
+
+Turning it off clears the slot and selects no replacement. [Primary Bot](../bot/product.md#primary-bot) owns the slot.
+
+Info also offers the owner a **Manage your Bots & Groups** switch. It allows this Bot to manage the owner's other Bots and the Groups the owner manages.
+
+When it is off, the Bot has no management tools. The Bot cannot delete itself or manage a shared Bot.
+
+[Managing Bots and Groups](../bot/product.md#managing-bots-and-groups) owns the capability and its limits.
+
+A reader who does not own the Bot sees neither switch.
 
 The owner chooses the Bot's Model and thinking level in Info, and clears each back to the Space's default. The panel offers the levels the Model accepts, cheapest first, including Off where the Model states it.
 
