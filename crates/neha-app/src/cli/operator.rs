@@ -189,16 +189,15 @@ async fn space(command: SpaceCommand) -> Result<()> {
         .iter()
         .find(|space| space.id == target)
         .map(|space| space.id.clone());
-    let id = match (by_address, by_id) {
-        (Some(address), Some(id)) if address != id => {
-            bail!(
-                "{target} is both a Space address and another Space's identifier; use the full address or ID explicitly"
-            )
-        }
-        (Some(address), _) => address,
-        (None, Some(id)) => id,
-        (None, None) => bail!("no Space with address or identifier {target}"),
-    };
+    if let (Some(address), Some(id)) = (&by_address, &by_id)
+        && address != id
+    {
+        bail!("{target} names two different Spaces; pass an unambiguous ID or full address");
+    }
+    let id = by_address
+        .or(by_id)
+        .or_else(|| target.parse::<Id>().ok().map(|id| id.to_string()))
+        .ok_or_else(|| anyhow::anyhow!("no Space with address or identifier {target}"))?;
     let space = host::set_space_disabled(&credential, &id, disabled).await?;
     if disabled {
         println!(
