@@ -268,6 +268,7 @@ pub(super) fn vault_runtime<'a>(
         )
     };
     let log = super::super::RunLog {
+        plane: None,
         store: &space.store,
         state: &space.state,
         events: &space.events,

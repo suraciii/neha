@@ -35,6 +35,7 @@ use crate::approvals::{
     sanitize_text, script_fields,
 };
 use crate::blobs::Blobs;
+use crate::commands::CommandPlane;
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
 use crate::diagnostics::scrub_error;
@@ -74,6 +75,9 @@ pub(crate) trait PromptPartsSystem {
 /// Where one run records what it does.
 #[derive(Clone)]
 pub(crate) struct RunLog<'a> {
+    /// The command authority that checks delegated Membership before an action.
+    /// Focused local-Space fixtures have no hosting plane.
+    pub(crate) plane: Option<&'a CommandPlane>,
     pub(crate) store: &'a Store,
     pub(crate) state: &'a Mutex<State>,
     pub(crate) events: &'a tokio::sync::broadcast::Sender<Event>,
@@ -1037,6 +1041,16 @@ impl Recorder for RunRecorder<'_> {
         dispatched: &neha_loop::Dispatched,
         skipped: &[neha::record::SkippedCall],
     ) -> Result<(), LoopError> {
+        if let Some(plane) = self.log.plane
+            && !plane
+                .delegated_member_active(self.log.acting)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?
+        {
+            return Err(LoopError::Record(
+                "the acting User is no longer a Member of this Space".to_owned(),
+            ));
+        }
         let script = dispatched.script.as_ref();
         // A server's tool is recorded by the server's identifier and the
         // tool's original name, never by the name the Model sees.

@@ -265,6 +265,9 @@ the Member, choose the earliest remaining User manager (or earliest remaining
 User) when their Owner leaves, and delete an Ownerless Group without erasing its
 message history.
 
+Active and queued Runs stop before that cleanup starts, including Runs another
+Member started on a Bot the departing Member owns.
+
 Cleanup is idempotent and retried when the Space opens and in the background.
 If it cannot finish, the leave endpoint answers `503` with code
 `cleanup_pending` and “你已离开，清理将在后台完成”; a client treats that as a

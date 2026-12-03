@@ -28,6 +28,29 @@ use crate::workers::WorkerRuntime;
 
 use super::{CommandContext, GroupLocks, PendingSignIn};
 
+/// Returns whether one local Account still belongs to its delegated Space.
+pub(crate) async fn member_active(
+    identity: &Identity,
+    auth_mode: &AuthMode,
+    account: Id,
+) -> Result<bool, ApiError> {
+    let Some((space_id, auth)) = auth_mode.delegated() else {
+        return Ok(true);
+    };
+    let Some(subject) = identity
+        .delegated_subject(account)
+        .await
+        .map_err(identity_error)?
+    else {
+        return Ok(false);
+    };
+    auth.member_active(space_id, &subject)
+        .await
+        .map_err(|message| {
+            ApiError::internal(format!("delegated authentication failed: {message}"))
+        })
+}
+
 /// Every shared handle a command handler can use.
 ///
 /// The HTTP server and each Run pump hold this same plane. A Bot management
@@ -74,22 +97,7 @@ pub struct CommandPlane {
 impl CommandPlane {
     /// Returns whether a local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
-        let Some((space_id, auth)) = self.auth_mode.delegated() else {
-            return Ok(true);
-        };
-        let Some(subject) = self
-            .identity
-            .delegated_subject(account)
-            .await
-            .map_err(identity_error)?
-        else {
-            return Ok(false);
-        };
-        auth.member_active(space_id, &subject)
-            .await
-            .map_err(|message| {
-                ApiError::internal(format!("delegated authentication failed: {message}"))
-            })
+        member_active(&self.identity, &self.auth_mode, account).await
     }
 
     /// Builds the context one command uses for a connection.
@@ -169,5 +177,12 @@ impl CommandPlane {
             Some(port) => format!("http://{}:{port}", self.browser_host),
             None => format!("http://{}", self.browser_host),
         }
+    }
+}
+
+impl CommandContext<'_> {
+    /// Returns whether one local Account still belongs to this delegated Space.
+    pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
+        member_active(self.identity, self.auth_mode, account).await
     }
 }

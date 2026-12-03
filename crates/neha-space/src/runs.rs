@@ -95,6 +95,9 @@ use crate::secrets::Secrets;
 use crate::state::{RunStatus, RunView};
 use crate::store::Store;
 
+/// How long a queued Run waits before retrying a failed start query.
+const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+
 /// The capabilities one Run pump needs from its Space.
 ///
 /// The queue owns clones of these handles, not the HTTP server that also holds
@@ -842,11 +845,19 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             continue;
                         }
                         Ok(true) => {}
-                        Err(_) => {
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.start_retry",
+                                run_id = %pending.run,
+                                error = %error,
+                                "a queued Run could not start; it stays queued for retry"
+                            );
                             drop(commit);
                             drop(revoking);
                             drop(admit);
-                            return;
+                            tokio::time::sleep(START_RETRY_BACKOFF).await;
+                            continue;
                         }
                     }
                     drop(commit);

@@ -3896,6 +3896,7 @@ fn vault_recorder<'a>(
         pending(&state, bot, chat, owner)
     };
     let log = super::super::RunLog {
+        plane: None,
         store: &space.store,
         state: &space.state,
         events: &space.events,

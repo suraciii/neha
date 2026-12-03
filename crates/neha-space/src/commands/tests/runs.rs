@@ -3303,6 +3303,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         }
     }
     let log = super::super::RunLog {
+        plane: None,
         store: &space.store,
         state: &space.state,
         events: &space.events,

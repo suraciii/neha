@@ -470,6 +470,11 @@ pub async fn execute(
     command_id: Id,
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {
+    if !context.delegated_member_active(account.id).await? {
+        return Err(ApiError::forbidden(
+            "the acting User is no longer a Member of this Space",
+        ));
+    }
     // A delegated Space has no local credential authority. The command
     // surface must refuse these even though their HTTP routes are absent:
     // a client can send any command over its socket.

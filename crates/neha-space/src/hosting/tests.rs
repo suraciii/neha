@@ -6698,30 +6698,25 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         .expect("the shared Page");
         (member_local, owner_local, page)
     };
-    let library = server.library.lock().await;
-    let sharing_server = Arc::clone(&server);
-    let sharing_member = member_local.clone();
-    let sharing = tokio::spawn(async move {
-        execute_test_command(
-            &sharing_server,
-            &sharing_member,
-            CommandCall::PageSharing {
-                page,
-                access: neha::record::PageAccess::OwnerOnly,
-            },
-        )
-        .await
-    });
-    tokio::task::yield_now().await;
+    let (reached, release) =
+        crate::commands::member_leave::pause_page_transfer_for_test(member_local.id);
     let leaving_server = Arc::clone(&server);
     let leaving =
         tokio::spawn(async move { leaving_server.remove_delegated_member(&subject, 1).await });
-    tokio::task::yield_now().await;
-    drop(library);
-    sharing
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
         .await
-        .expect("the sharing task")
-        .expect("the Page becomes private");
+        .expect("the leave pauses before Page transfer");
+    execute_test_command(
+        &server,
+        &member_local,
+        CommandCall::PageSharing {
+            page,
+            access: neha::record::PageAccess::OwnerOnly,
+        },
+    )
+    .await
+    .expect("the Page becomes private");
+    release.notify_one();
     leaving
         .await
         .expect("the leave task")
@@ -6974,6 +6969,13 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         })
         .await
         .expect("the Computer Welcome");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !server.links.online(computer) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the Computer channel is online");
         let run = Id::new();
         crate::commands::append(
             &server.store,
@@ -7084,4 +7086,226 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
     assert_eq!(state.runs[&run].status, crate::state::RunStatus::Failed);
     assert!(state.runs[&run].started.is_none());
     assert!(state.bots.contains_key(&bot));
+}
+
+#[tokio::test]
+async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Run Leave").await;
+    let space_id = space["id"].as_str().expect("the Space id").to_owned();
+    let address = space["address"].as_str().expect("the Space address");
+    let space_key: Id = space_id.parse().expect("the Space key");
+    let (owner, owner_cookie) = fixture.account_cookie("run-owner@example.com", 1).await;
+    let (other, other_cookie) = fixture
+        .account_cookie_named("run-other@example.com", "Run Other", 1)
+        .await;
+    for (_, cookie) in [(&owner, &owner_cookie), (&other, &other_cookie)] {
+        let invitation = fixture
+            .create_space_invitation(&root_cookie, &space_id)
+            .await;
+        let accepted = fixture
+            .accept_space_invitation(cookie, &space_invitation_token(&invitation))
+            .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let accepted = accepted.json::<Value>().await.expect("the handoff");
+        let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+            .expect("a handoff URL");
+        fixture.exchange_handoff(&handoff, address).await;
+    }
+    let (run, bot, owner_local) = {
+        let runtime = fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space_key)
+            .cloned()
+            .expect("the open Space");
+        let server = &runtime.server;
+        let owner_local = server
+            .identity
+            .delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                &fixture._running.hosting.subject(space_key, owner.id),
+            )
+            .await
+            .expect("the Owner identity")
+            .expect("the local Owner");
+        let other_local = server
+            .identity
+            .delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                &fixture._running.hosting.subject(space_key, other.id),
+            )
+            .await
+            .expect("the other identity")
+            .expect("the local other User");
+        let computer = Id::new();
+        crate::commands::append(
+            &server.store,
+            &server.state,
+            Id::new(),
+            "run-leave-computer".to_owned(),
+            vec![neha::record::EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner_local.id),
+                json!({
+                    "computer": computer,
+                    "owner": owner_local.id,
+                    "kind": "local",
+                    "workspace": "/tmp/run-leave",
+                    "name": "Laptop",
+                    "sharing": "shared",
+                    "space": false,
+                }),
+            )],
+            None,
+            None,
+        )
+        .await
+        .expect("the Local Computer");
+        let created = execute_test_command(
+            server,
+            &owner_local,
+            CommandCall::BotCreate(neha::surface::BotCreate {
+                name: "Shared Run Bot".to_owned(),
+                computer: Some(neha::surface::BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+            }),
+        )
+        .await
+        .expect("the shared Bot");
+        let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
+        execute_test_command(
+            server,
+            &owner_local,
+            CommandCall::BotSharing(neha::surface::BotSharing {
+                bot,
+                access: neha::record::BotAccess::Named {
+                    users: vec![other_local.id],
+                },
+            }),
+        )
+        .await
+        .expect("the Bot sharing");
+        let other_chat = execute_test_command(server, &other_local, CommandCall::ChatOpen { bot })
+            .await
+            .expect("the other User's Chat");
+        let chat: Id = other_chat["chat"]["id"].as_str().unwrap().parse().unwrap();
+        let run = Id::new();
+        let command = Id::new();
+        let message = Id::new();
+        crate::commands::append(
+            &server.store,
+            &server.state,
+            Id::new(),
+            "run-leave-queued".to_owned(),
+            vec![
+                neha::record::EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": message,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(other_local.id),
+            ],
+            None,
+            None,
+        )
+        .await
+        .expect("the queued Run");
+        crate::commands::append(
+            &server.store,
+            &server.state,
+            Id::new(),
+            "run-leave-started".to_owned(),
+            vec![
+                neha::record::EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "message": message,
+                        "command": command,
+                        "budget_deadline": null,
+                    }),
+                )
+                .acting(other_local.id),
+            ],
+            None,
+            None,
+        )
+        .await
+        .expect("the started Run");
+        (run, bot, owner_local)
+    };
+    let (reached, release) =
+        crate::commands::member_leave::pause_member_leave_for_test(owner_local.id);
+    let client = fixture.client.clone();
+    let base = fixture.base.clone();
+    let leave = tokio::spawn(async move {
+        client
+            .post(format!("{base}/api/host/spaces/{space_id}/leave"))
+            .header(reqwest::header::HOST, DOMAIN)
+            .header(reqwest::header::ORIGIN, ORIGIN)
+            .header(reqwest::header::COOKIE, &owner_cookie)
+            .send()
+            .await
+            .expect("the leave response")
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the leave pauses after Run cancellation");
+    {
+        let runtime = fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space_key)
+            .cloned()
+            .expect("the open Space");
+        let refused =
+            execute_test_command(&runtime.server, &owner_local, CommandCall::BotList).await;
+        assert!(
+            matches!(refused, Err(ref error) if error.code() == neha::error::ErrorCode::Forbidden)
+        );
+        {
+            let state = runtime.server.state.lock().unwrap();
+            assert_eq!(state.runs[&run].status, crate::state::RunStatus::Cancelled);
+            assert!(
+                state.bots.contains_key(&bot),
+                "resource cleanup has not started"
+            );
+            assert!(state.runs[&run].actions.is_empty());
+        }
+        let events = runtime
+            .server
+            .store
+            .events_from(neha::seq::Seq::ZERO, 10_000)
+            .await
+            .expect("the record");
+        assert!(!events.events.iter().any(|event| {
+            event.kind == EventKind::ActionStarted && event.data["run"] == json!(run)
+        }));
+    }
+    release.notify_one();
+    let response = tokio::time::timeout(Duration::from_secs(5), leave)
+        .await
+        .expect("the leave task finishes")
+        .expect("the leave task");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }

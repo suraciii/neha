@@ -19,6 +19,84 @@ use super::{
     vault::vault_remove,
 };
 
+#[cfg(feature = "test-support")]
+type TestPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(feature = "test-support")]
+static LEAVE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(feature = "test-support")]
+static PAGE_TRANSFER_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn pause_member_leave_for_test(
+    account: Id,
+) -> (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+) {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    LEAVE_PAUSES
+        .lock()
+        .expect("leave pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(account, pause.clone());
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_member_leave(account: Id) {
+    let pause = LEAVE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+pub(crate) fn pause_page_transfer_for_test(
+    account: Id,
+) -> (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+) {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    PAGE_TRANSFER_PAUSES
+        .lock()
+        .expect("Page transfer pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(account, pause.clone());
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_page_transfer(account: Id) {
+    let pause = PAGE_TRANSFER_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// Disposes of one delegated Member's resources without pretending the hosting
 /// layer is a Space caller. Each command is authored by the Member whose
 /// resource it removes; the final `UserRemoved` event transfers Pages and
@@ -56,6 +134,12 @@ pub(crate) async fn remove(
         .map(|user| user.id)
         .ok_or_else(|| ApiError::internal("the Space has no Owner"))?;
 
+    // Stop every Run that acts for the departing Member or runs on one of
+    // their Bots before any resource cleanup can yield to another operation.
+    stop_member_runs(&context, &account, generation).await?;
+    #[cfg(feature = "test-support")]
+    pause_member_leave(account.id).await;
+
     let standing = owned_work(&context, account.id);
     for work in standing {
         let outcome = standing_remove(
@@ -86,6 +170,8 @@ pub(crate) async fn remove(
         // Page sharing takes this same lock. The access is re-read under it
         // and carried by the event, so a Page made private before the append
         // can never be transferred to the Space Owner.
+        #[cfg(feature = "test-support")]
+        pause_page_transfer(account.id).await;
         let _library = context.library.lock().await;
         for page in shared_pages(&context, account.id) {
             let access = context
@@ -145,8 +231,6 @@ pub(crate) async fn remove(
         .await?;
         broadcast(&context, &outcome);
     }
-
-    stop_member_runs(&context, &account, generation).await?;
 
     for computer in owned_computers(&context, account.id) {
         let kind = context
@@ -389,7 +473,11 @@ async fn stop_member_runs(
             .runs
             .values()
             .filter(|run| {
-                run.acting == account.id
+                (run.acting == account.id
+                    || state
+                        .bots
+                        .get(&run.bot)
+                        .is_some_and(|bot| bot.owner == account.id))
                     && matches!(
                         run.status,
                         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
@@ -421,7 +509,11 @@ async fn stop_member_runs(
             .runs
             .values()
             .filter(|run| {
-                run.acting == account.id
+                (run.acting == account.id
+                    || state
+                        .bots
+                        .get(&run.bot)
+                        .is_some_and(|bot| bot.owner == account.id))
                     && bots.contains(&run.bot)
                     && matches!(
                         run.status,

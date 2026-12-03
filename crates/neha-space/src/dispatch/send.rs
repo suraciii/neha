@@ -51,6 +51,11 @@ pub(crate) async fn message_send(
     fingerprint: String,
     arguments: MessageSend,
 ) -> Result<Outcome, ApiError> {
+    if !context.delegated_member_active(account.id).await? {
+        return Err(ApiError::forbidden(
+            "the acting User is no longer a Member of this Space",
+        ));
+    }
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         let sender = record
             .result

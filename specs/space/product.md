@@ -150,7 +150,7 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
 - A Member MAY leave a Space from Your Spaces or `neha space leave`. The Space Owner cannot leave.
 
-  Leaving ends the Member's access and sessions at once and disposes of their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers. Shared Pages move to the Space Owner as read-only; Groups choose an in-Group successor. Rejoining requires a new invitation.
+   Leaving ends the Member's access and sessions at once, cancels their active and queued Runs before cleanup, and disposes of their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers. Shared Pages move to the Space Owner as read-only; Groups choose an in-Group successor. Rejoining requires a new invitation.
 
 - A shared Page keeps its People, Space, or Group audience after it moves to the Space Owner; only `read_only` changes. A Page another User owns through a shared Bot is archived read-only instead of being deleted with that Bot.
 - Space-side cleanup is idempotent. If it cannot finish, the Host answers `503 cleanup_pending`; clients treat that as a successful leave.
