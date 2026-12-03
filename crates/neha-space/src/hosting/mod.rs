@@ -834,6 +834,17 @@ impl Hosting {
         session: &HostSession,
         id: Id,
     ) -> Result<String, HostingError> {
+        self.enter_space_named(account, session, id, None).await
+    }
+
+    /// Enters a Space, optionally with the local name the caller chose.
+    pub async fn enter_space_named(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
+        id: Id,
+        local_name: Option<&str>,
+    ) -> Result<String, HostingError> {
         let space = self
             .store
             .space(id)
@@ -872,22 +883,17 @@ impl Hosting {
         {
             return Err(HostingError::NotFound("no such Space"));
         }
+        let display_name = local_name.unwrap_or(account.display_name.as_str());
         if role == "owner" {
             runtime
                 .server
-                .provision_delegated_owner(
-                    &self.subject(space.id, account.id),
-                    &account.display_name,
-                )
+                .provision_delegated_owner(&self.subject(space.id, account.id), display_name)
                 .await
                 .map_err(|error| HostingError::Message(error.to_string()))?;
         } else {
             runtime
                 .server
-                .provision_delegated_member(
-                    &self.subject(space.id, account.id),
-                    &account.display_name,
-                )
+                .provision_delegated_member(&self.subject(space.id, account.id), display_name)
                 .await
                 .map_err(|error| HostingError::Message(error.to_string()))?;
         }
@@ -1029,14 +1035,8 @@ impl Hosting {
                     HostingError::Unavailable("the Space could not be opened".to_owned())
                 }
             })?;
-            self.provision_space_member(
-                &runtime,
-                invitation.space_id,
-                account.id,
-                local_name.unwrap_or(account.display_name.as_str()),
-            )
-            .await?;
-            self.enter_space(account, session, invitation.space_id)
+            let _ = runtime;
+            self.enter_space_named(account, session, invitation.space_id, local_name)
                 .await
         }
         .await;
@@ -1154,14 +1154,9 @@ impl Hosting {
                     HostingError::Unavailable("the Space could not be opened".to_owned())
                 }
             })?;
-            self.provision_space_member(
-                &runtime,
-                space_id,
-                account.id,
-                local_name.unwrap_or(account.display_name.as_str()),
-            )
-            .await?;
-            self.enter_space(&account, &session, space_id).await
+            let _ = runtime;
+            self.enter_space_named(&account, &session, space_id, local_name)
+                .await
         }
         .await;
         if let Err(error) = &result {

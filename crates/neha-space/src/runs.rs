@@ -720,12 +720,22 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                     }
                 }
                 Work::Queued(run) => {
-                    if !deps
-                        .plane
-                        .delegated_member_active(run.acting)
-                        .await
-                        .unwrap_or(false)
-                    {
+                    let active = match deps.plane.delegated_member_active(run.acting).await {
+                        Ok(active) => active,
+                        Err(error) => {
+                            drop(admit);
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.membership_check.failed",
+                                run_id = %run.id,
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "the Membership check failed; keeping the Run queued"
+                            );
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            continue;
+                        }
+                    };
+                    if !active {
                         drop(admit);
                         if let Err(failure) = fail_queued_run(
                             &deps.store,
@@ -801,12 +811,24 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         drop(admit);
                         continue;
                     }
-                    if !deps
-                        .plane
-                        .delegated_member_active(pending.acting)
-                        .await
-                        .unwrap_or(false)
-                    {
+                    let active = match deps.plane.delegated_member_active(pending.acting).await {
+                        Ok(active) => active,
+                        Err(error) => {
+                            drop(commit);
+                            drop(revoking);
+                            drop(admit);
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.membership_check.failed",
+                                run_id = %run.id,
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "the Membership check failed; keeping the Run queued"
+                            );
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            continue;
+                        }
+                    };
+                    if !active {
                         drop(commit);
                         drop(revoking);
                         drop(admit);
