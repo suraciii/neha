@@ -3294,6 +3294,7 @@ async fn task_assignment_requires_group_post_and_creator_bot_access() {
             &mut fixture.member,
             CommandCall::TaskUpdate {
                 task,
+                clear_assignee: false,
                 assignee: Some(bot),
                 tags: None,
                 needs: None,
@@ -3435,6 +3436,7 @@ async fn a_task_reassignment_updates_the_projection_once() {
         &mut fixture.owner,
         CommandCall::TaskUpdate {
             task,
+            clear_assignee: false,
             assignee: Some(bot),
             tags: None,
             needs: None,
@@ -3456,6 +3458,7 @@ async fn a_task_reassignment_updates_the_projection_once() {
         &mut fixture.owner,
         CommandCall::TaskUpdate {
             task,
+            clear_assignee: false,
             assignee: None,
             tags: Some(vec!["urgent".to_owned()]),
             needs: None,
@@ -3473,12 +3476,63 @@ async fn a_task_reassignment_updates_the_projection_once() {
     let projected = listed.as_array().unwrap()[0].clone();
     assert_eq!(projected["assignee"], json!(bot));
     assert_eq!(projected["tags"], json!(["urgent"]));
+
+    command(
+        &mut fixture.owner,
+        CommandCall::TaskUpdate {
+            task,
+            clear_assignee: true,
+            assignee: None,
+            tags: None,
+            needs: None,
+        },
+    )
+    .await;
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let projected = listed.as_array().unwrap()[0].clone();
+    assert_eq!(projected["assignee"], serde_json::Value::Null);
     let assignments = group_history(&mut fixture)
         .await
         .iter()
         .filter(|message| message["text"] == "Assigned to the Bot.")
         .count();
     assert_eq!(assignments, 1);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_reader_lists_and_shows_its_attached_board() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let created = command(
+        &mut fixture.owner,
+        CommandCall::BoardCreate {
+            name: "Launch".to_owned(),
+            claimants: fixture.bots.clone(),
+            tags: vec!["ops".to_owned()],
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupBoardSet {
+            group: fixture.group,
+            board: Some(board),
+        },
+    )
+    .await;
+
+    let listed = command(&mut fixture.member, CommandCall::BoardList).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let shown = command(&mut fixture.member, CommandCall::BoardShow { board }).await;
+    assert_eq!(shown["name"], json!("Launch"));
     fixture.close().await;
 }
 

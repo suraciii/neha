@@ -430,6 +430,10 @@ needs: Array<string>, } } | { "name": "task_update", "args": {
  */
 task: string, 
 /**
+ * Whether to remove the current assignee.
+ */
+clear_assignee: boolean, 
+/**
  * A named Bot, when the change names one.
  */
 assignee?: string | null, 
@@ -1917,4 +1921,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 18;
+export const PROTOCOL_VERSION = 19;

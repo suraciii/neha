@@ -394,12 +394,18 @@ pub(super) async fn task_update(
     command_id: Id,
     fingerprint: String,
     task_id: Id,
+    clear_assignee: bool,
     assignee: Option<Id>,
     tags: Option<Vec<String>>,
     needs: Option<Vec<Id>>,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
+    }
+    if clear_assignee && assignee.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a Task can name or clear its assignee, not both",
+        ));
     }
     let (group, root_message) = {
         let state = context
@@ -502,6 +508,7 @@ pub(super) async fn task_update(
     };
     let data = TaskUpdated {
         task: task_id,
+        clear_assignee,
         assignee,
         tags,
         needs,
@@ -1036,6 +1043,20 @@ pub(super) async fn board_delete(
     })
 }
 
+/// A Board is readable by its owner, an admin, or a reader of a Group it is
+/// attached to: the Group's Board view names it and its Tasks.
+fn reads_board(
+    state: &crate::state::State,
+    board: &crate::state::BoardView,
+    account: &Account,
+) -> bool {
+    board.owner == account.id
+        || account.is_admin
+        || state.groups.values().any(|group| {
+            group.board_id == Some(board.board) && state.reads_group(group.id, account.id).is_some()
+        })
+}
+
 pub(super) fn board_list(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1044,7 +1065,7 @@ pub(super) fn board_list(
         let mut boards = state
             .boards
             .values()
-            .filter(|board| board.owner == account.id || account.is_admin)
+            .filter(|board| reads_board(state, board, account))
             .cloned()
             .collect::<Vec<_>>();
         boards.sort_by_key(|board| (board.created, board.board));
@@ -1063,7 +1084,7 @@ pub(super) fn board_show(
             .get(&board)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        if board.owner != account.id && !account.is_admin {
+        if !reads_board(state, &board, account) {
             return Err(ApiError::not_found("no such Board"));
         }
         Ok(json!(board))

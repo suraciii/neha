@@ -760,6 +760,7 @@ pub async fn execute(
         }
         CommandCall::TaskUpdate {
             task,
+            clear_assignee,
             assignee,
             tags,
             needs,
@@ -770,6 +771,7 @@ pub async fn execute(
                 command_id,
                 fingerprint,
                 task,
+                clear_assignee,
                 assignee,
                 tags,
                 needs,

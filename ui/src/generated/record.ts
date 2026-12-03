@@ -2502,6 +2502,10 @@ task: string,
  */
 assignee?: string, 
 /**
+ * Whether the change removes the current assignee.
+ */
+clear_assignee: boolean, 
+/**
  * The new labels, when the change replaces them.
  */
 tags?: Array<string>, 

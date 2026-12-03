@@ -5563,6 +5563,9 @@ pub struct TaskUpdated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub assignee: Option<Id>,
+    /// Whether the change removes the current assignee.
+    #[serde(default)]
+    pub clear_assignee: bool,
     /// The new labels, when the change replaces them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

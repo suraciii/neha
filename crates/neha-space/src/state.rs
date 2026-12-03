@@ -697,7 +697,8 @@ impl State {
 }
 
 /// One Task's projected state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
 #[serde(rename_all = "snake_case")]
 pub struct TaskView {
     /// The Task.
@@ -729,7 +730,8 @@ pub struct TaskView {
 }
 
 /// One Board's projected state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
 #[serde(rename_all = "snake_case")]
 pub struct BoardView {
     /// The Board.

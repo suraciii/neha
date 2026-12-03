@@ -19,7 +19,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 18;
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -465,6 +465,9 @@ pub enum CommandCall {
     TaskUpdate {
         /// The Task.
         task: Id,
+        /// Whether to remove the current assignee.
+        #[serde(default)]
+        clear_assignee: bool,
         /// A named Bot, when the change names one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assignee: Option<Id>,
