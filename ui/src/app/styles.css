@@ -6258,6 +6258,37 @@ html.spaces-page body {
   gap: 14px;
 }
 
+.host__email-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--sp-2);
+}
+
+.host__email-field .field {
+  min-width: 0;
+}
+
+.host__send-code {
+  white-space: nowrap;
+}
+
+.host__code {
+  font-family: var(--font-mono);
+  letter-spacing: 0.16em;
+}
+
+.host__forgot {
+  align-self: flex-start;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  text-underline-offset: 3px;
+}
+
+.host__forgot:hover {
+  color: var(--ink);
+}
+
 .host__muted {
   margin: 0;
   color: var(--ink-3);
@@ -6320,6 +6351,67 @@ html.spaces-page body {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+/* Email verification is an inline Account task on Your Spaces, not a card
+   inside the list. Its rules separate it from the Space rows without adding a
+   second raised surface. */
+.host__verify {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4) 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.host__verify-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+}
+
+.host__verify-copy {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.host__verify h2 {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.host__verify-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--sp-3);
+}
+
+.host__verify-sent {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.host__verify-code {
+  min-width: 0;
+}
+
+.host__verify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.host__verify-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  line-height: 1.45;
 }
 
 .host__spaces {
@@ -6639,6 +6731,14 @@ html.spaces-page body {
     font-size: 16px;
   }
 
+  .host__email-field {
+    gap: 4px;
+  }
+
+  .host__send-code {
+    padding-inline: 8px;
+  }
+
   .host__space {
     align-items: stretch;
     flex-direction: column;
@@ -6680,6 +6780,19 @@ html.spaces-page body {
 
   .host__error {
     align-items: flex-start;
+  }
+
+  .host__verify-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .host__verify-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .host__verify-actions .btn {
+    flex: 1 1 auto;
   }
 
   .host__admin-head {
@@ -6756,5 +6869,16 @@ html.spaces-page body {
 
   .host__protected {
     max-width: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .host__email-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-2);
+  }
+
+  .host__send-code {
+    width: 100%;
   }
 }

@@ -24,6 +24,14 @@ A hosted Space on that deployment offers no password, passkey, Authenticator, de
 
 An Account's display name supplies the first display name of each Membership. A Membership's role belongs to its Space, and changing it changes no other Space.
 
+When a deployment can send email, redeeming an Account invitation requires a six-digit code sent to the chosen email. The code lasts five minutes, MAY be tried five times, and is used once.
+
+An Account MUST verify an email before it can use password reset. A signed-in Account MAY verify from the root session. An email address that an invitation verified is already verified.
+
+An Account MAY request a password-reset code for its verified email. A correct code and a new password change the password and end every Session. The answer to a reset request is the same whether the email belongs to an Account or not.
+
+A deployment without email delivery refuses password reset.
+
 An Operator MAY make an Account invitation with a Space quota. It admits one Account for seven days, MAY be revoked until used, and the deployment stores only a hash of its secret. Redeeming it creates the Account with that quota and its first Session together.
 
 An existing Account MAY accept it to raise its quota. An invitation whose quota the Account already meets is not used. A quota invitation never makes its holder an Operator.

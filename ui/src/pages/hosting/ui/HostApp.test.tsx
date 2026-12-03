@@ -7,6 +7,7 @@ import HostApp from "./HostApp";
 interface TestAccount {
   id: string;
   email: string;
+  email_verified: boolean;
   display_name: string;
   is_operator: boolean;
   space_quota: number;
@@ -41,14 +42,19 @@ function answer(body: unknown): Response {
 function mockHostApi(options: {
   account?: TestAccount | null;
   loginAccount?: TestAccount;
+  redeemAccount?: TestAccount;
   quota: number;
   consumed?: boolean;
+  emailVerification?: boolean;
+  emailVerificationFailures?: number;
+  passwordRequestStatus?: number;
   accounts?: TestAdminAccount[];
   spaces?: TestAdminSpace[];
 }) {
   const account = options.account ?? null;
   let accounts = options.accounts ?? [];
   let spaces = options.spaces ?? [];
+  let emailVerificationFailures = options.emailVerificationFailures ?? 0;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
@@ -57,10 +63,43 @@ function mockHostApi(options: {
         initialized: true,
         domain: "example.test",
         origin: "http://localhost:3000",
+        email_verification: options.emailVerification ?? false,
         account,
       });
     }
     if (path === "/api/host/login") return answer(options.loginAccount);
+    if (path === "/api/host/email/verify/request") return answer({ sent: true });
+    if (path === "/api/host/email/verify") {
+      if (emailVerificationFailures > 0) {
+        emailVerificationFailures -= 1;
+        return new Response(
+          JSON.stringify({
+            code: "invalid_argument",
+            message: "the email code is not valid or has expired",
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      const current = options.account ?? options.loginAccount;
+      if (!current) throw new Error("email verification requires an Account");
+      return answer({ ...current, email_verified: true });
+    }
+    if (path === "/api/host/invitations/verify") {
+      return answer({ verification_required: options.emailVerification ?? false });
+    }
+    if (path === "/api/host/invitations/redeem") {
+      return answer(options.redeemAccount ?? options.loginAccount ?? account);
+    }
+    if (path === "/api/host/password/request") {
+      if (options.passwordRequestStatus === 503) {
+        return new Response(
+          JSON.stringify({ code: "unavailable", message: "email delivery is not configured" }),
+          { status: 503, headers: { "content-type": "application/json" } },
+        );
+      }
+      return answer({ sent: true });
+    }
+    if (path === "/api/host/password/reset") return new Response(null, { status: 204 });
     if (path === "/api/host/invitations/lookup") {
       return answer({ quota: options.quota });
     }
@@ -110,6 +149,20 @@ function required<T>(value: T | null | undefined, message: string): T {
   return value;
 }
 
+function inputBySelector(container: HTMLElement, selector: string): HTMLInputElement {
+  return required(
+    container.querySelector<HTMLInputElement>(selector),
+    `the input ${selector} is missing`,
+  );
+}
+
+function formWithInput(container: HTMLElement, selector: string): HTMLFormElement {
+  return required(
+    inputBySelector(container, selector).closest("form"),
+    `the form containing ${selector} is missing`,
+  );
+}
+
 function rowByText(container: HTMLElement, text: string): HTMLTableRowElement {
   const cell = [...container.querySelectorAll("td")].find((entry) =>
     entry.textContent?.includes(text),
@@ -121,6 +174,7 @@ describe("HostApp invitations", () => {
   const account: TestAccount = {
     id: "account-1",
     email: "owner@example.test",
+    email_verified: true,
     display_name: "Owner",
     is_operator: true,
     space_quota: 2,
@@ -222,12 +276,421 @@ describe("HostApp invitations", () => {
       ),
     );
   });
+
+  it("sends an invitation code and redeems with it when email verification is required", async () => {
+    window.history.replaceState(null, "", "/invite#invite-secret");
+    const fetchSpy = mockHostApi({
+      account: null,
+      redeemAccount: account,
+      quota: 2,
+      emailVerification: true,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
+    const form = required(view.container.querySelector("form"), "the invitation form is missing");
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: "member@example.test" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
+        target: { value: "Member" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/invitations/verify",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ token: "invite-secret", email: "member@example.test" }),
+      }),
+    );
+    expect(view.container.textContent).toContain("Code sent to member@example.test");
+
+    flush(() =>
+      fireEvent.input(inputBySelector(view.container, 'input[autocomplete="one-time-code"]'), {
+        target: { value: "654321" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(view.container.textContent).toContain("Your Account is ready."));
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/invitations/redeem",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          token: "invite-secret",
+          email: "member@example.test",
+          display_name: "Member",
+          password: "correct horse battery",
+          code: "654321",
+        }),
+      }),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain("invite-secret");
+      expect(String(url)).not.toContain("654321");
+    }
+    expect(window.location.pathname).toBe("/");
+    expect(window.location.hash).toBe("");
+  });
+
+  it("redeems without a code when email verification is off", async () => {
+    window.history.replaceState(null, "", "/invite#invite-secret");
+    const fetchSpy = mockHostApi({
+      account: null,
+      redeemAccount: account,
+      quota: 2,
+      emailVerification: false,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "Create account")).toBeTruthy());
+    expect(buttonByText(view.container, "Send code")).toBeUndefined();
+    const form = required(view.container.querySelector("form"), "the invitation form is missing");
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: "member@example.test" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
+        target: { value: "Member" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(view.container.textContent).toContain("Your Account is ready."));
+    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/invitations/redeem",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          token: "invite-secret",
+          email: "member@example.test",
+          display_name: "Member",
+          password: "correct horse battery",
+        }),
+      }),
+    );
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/invitations/verify"),
+    ).toBe(false);
+  });
+});
+
+describe("HostApp password reset", () => {
+  it("requests a code, resets the password, and keeps credentials out of the URL", async () => {
+    window.history.replaceState(null, "", "/reset");
+    const fetchSpy = mockHostApi({ account: null, quota: 1, emailVerification: true });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
+    const requestForm = formWithInput(view.container, 'input[autocomplete="email"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(requestForm, 'input[autocomplete="email"]'), {
+        target: { value: "member@example.test" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    expect(view.container.textContent).toContain(
+      "If this email exists, a verification code has been sent.",
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/password/request",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ email: "member@example.test" }),
+      }),
+    );
+
+    const resetForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(resetForm, 'input[autocomplete="one-time-code"]'), {
+        target: { value: "654321" },
+      }),
+    );
+    const passwords = resetForm.querySelectorAll<HTMLInputElement>('input[type="password"]');
+    flush(() =>
+      fireEvent.input(required(passwords[0], "the new password field is missing"), {
+        target: { value: "a replacement password" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(required(passwords[1], "the password confirmation is missing"), {
+        target: { value: "a different password" },
+      }),
+    );
+    flush(() => fireEvent.submit(resetForm));
+    expect(view.container.textContent).toContain("The passwords do not match.");
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/password/reset")).toBe(
+      false,
+    );
+
+    flush(() =>
+      fireEvent.input(required(passwords[1], "the password confirmation is missing"), {
+        target: { value: "a replacement password" },
+      }),
+    );
+    flush(() => fireEvent.submit(resetForm));
+
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: "Back to sign in" }).getAttribute("href")).toBe("/"),
+    );
+    expect(view.container.textContent).toContain("Your password has been reset.");
+    expect(view.container.querySelector("input")).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/password/reset",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          email: "member@example.test",
+          code: "654321",
+          password: "a replacement password",
+        }),
+      }),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain("member@example.test");
+      expect(String(url)).not.toContain("654321");
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
+  });
+
+  it("reports unconfigured email delivery without claiming a code was sent", async () => {
+    window.history.replaceState(null, "", "/reset");
+    mockHostApi({ account: null, quota: 1, passwordRequestStatus: 503 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
+    const form = formWithInput(view.container, 'input[autocomplete="email"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: "member@example.test" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Email delivery is not configured"),
+    );
+    expect(view.container.textContent).not.toContain("If this email exists");
+    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
+  });
+
+  it("links from sign in to password reset", async () => {
+    mockHostApi({ account: null, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: "Forgot password?" }).getAttribute("href")).toBe(
+        "/reset",
+      ),
+    );
+  });
+});
+
+describe("HostApp email verification", () => {
+  const unverified: TestAccount = {
+    id: "account-verify",
+    email: "owner@example.test",
+    email_verified: false,
+    display_name: "Owner",
+    is_operator: false,
+    space_quota: 2,
+  };
+
+  it("verifies an unverified Account after sign-in and hides the prompt", async () => {
+    const fetchSpy = mockHostApi({
+      account: null,
+      loginAccount: unverified,
+      quota: 1,
+      emailVerification: true,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("link", { name: "Forgot password?" })).toBeTruthy());
+    const loginForm = formWithInput(view.container, 'input[autocomplete="current-password"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(loginForm, 'input[autocomplete="email"]'), {
+        target: { value: unverified.email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(loginForm, 'input[autocomplete="current-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(loginForm));
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Verify your email" })).toBeTruthy(),
+    );
+    expect(view.container.textContent).toContain(
+      "Verify your email to reset your password. Until then, password reset is unavailable.",
+    );
+    const sendCode = required(
+      buttonByText(view.container, "Send code"),
+      "the Send code action is missing",
+    );
+    await waitFor(() => expect(sendCode.disabled).toBe(false));
+    flush(() => fireEvent.click(sendCode));
+
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
+    await waitFor(() => expect(document.activeElement).toBe(codeInput));
+    expect(view.container.textContent).toContain(
+      "Code sent to owner@example.test. Enter it to verify your email.",
+    );
+    const requestCall = fetchSpy.mock.calls.find(
+      ([url]) => String(url) === "/api/host/email/verify/request",
+    );
+    expect(requestCall?.[1]?.method).toBe("POST");
+    expect(requestCall?.[1]?.body).toBeUndefined();
+
+    flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
+    const verifyForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
+    const verify = required(buttonByText(view.container, "Verify"), "the Verify action is missing");
+    await waitFor(() => expect(verify.disabled).toBe(false));
+    flush(() => fireEvent.submit(verifyForm));
+
+    await waitFor(() => expect(view.container.textContent).toContain("Your email is verified."));
+    expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
+    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/email/verify",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ code: "654321" }) }),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("heading", { name: "Your Spaces" })),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain("654321");
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
+  });
+
+  it("does not prompt an Account whose email is already verified", async () => {
+    mockHostApi({
+      account: { ...unverified, email_verified: true },
+      quota: 1,
+      emailVerification: true,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
+    expect(buttonByText(view.container, "Send code")).toBeUndefined();
+  });
+
+  it("does not prompt or request a code when email verification is not configured", async () => {
+    const fetchSpy = mockHostApi({ account: unverified, quota: 1, emailVerification: false });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
+    expect(buttonByText(view.container, "Send code")).toBeUndefined();
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url).startsWith("/api/host/email/verify")),
+    ).toBe(false);
+  });
+
+  it("keeps the form open after a rejected code and localizes the recovery in Chinese", async () => {
+    setLocale("zh-CN");
+    const fetchSpy = mockHostApi({
+      account: unverified,
+      quota: 1,
+      emailVerification: true,
+      emailVerificationFailures: 1,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "验证邮箱" })).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "发送验证码"), "the Send code action is missing"),
+      ),
+    );
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
+    flush(() => fireEvent.input(codeInput, { target: { value: "000000" } }));
+    const verifyForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
+    const verify = required(buttonByText(view.container, "验证"), "the Verify action is missing");
+    await waitFor(() => expect(verify.disabled).toBe(false));
+    flush(() => fireEvent.submit(verifyForm));
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("验证码无效或已过期。请重新发送验证码后再试。"),
+    );
+    expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBe(codeInput);
+    const resend = required(
+      buttonByText(view.container, "重新发送验证码"),
+      "the Resend code action is missing",
+    );
+    await waitFor(() => expect(resend.disabled).toBe(false));
+    flush(() => fireEvent.click(resend));
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/email/verify/request")
+          .length,
+      ).toBe(2),
+    );
+    await waitFor(() => {
+      expect(codeInput.disabled).toBe(false);
+      expect(codeInput.value).toBe("");
+    });
+    flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
+    await waitFor(() => expect(verify.disabled).toBe(false));
+    flush(() => fireEvent.submit(verifyForm));
+
+    await waitFor(() => expect(view.container.textContent).toContain("邮箱已验证。"));
+    expect(view.queryByRole("heading", { name: "验证邮箱" })).toBeNull();
+  });
 });
 
 describe("HostApp administration", () => {
   const operator: TestAccount = {
     id: "operator-1",
     email: "operator@example.test",
+    email_verified: true,
     display_name: "Operator",
     is_operator: true,
     space_quota: 3,
@@ -235,6 +698,7 @@ describe("HostApp administration", () => {
   const member: TestAdminAccount = {
     id: "account-2",
     email: "member@example.test",
+    email_verified: true,
     display_name: "Member",
     is_operator: false,
     space_quota: 2,
@@ -299,6 +763,7 @@ describe("HostApp administration", () => {
         {
           id: "operator-2",
           email: "other-operator@example.test",
+          email_verified: true,
           display_name: "Other Operator",
           is_operator: true,
           space_quota: 1,

@@ -1,6 +1,6 @@
 //! Account lifecycle, sessions, and identity management commands.
 
-use std::io::{BufRead as _, Write as _};
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::client::{self, Credential};
 use crate::computer as computer_runtime;
-use crate::host;
+use crate::host::{self, HostCredential};
 
 #[derive(Subcommand)]
 pub(super) enum UserCommand {
@@ -97,6 +97,32 @@ pub(super) enum DeviceCommand {
     Approve {
         /// The code the CLI showed; omit it to type the code without leaving
         /// it in shell history.
+        code: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum PasswordSubcommand {
+    /// Reset a deployment Account password with an emailed code.
+    Reset {
+        /// The deployment Account email.
+        #[arg(long)]
+        email: String,
+        /// The deployment root; defaults to the saved deployment.
+        #[arg(long)]
+        server: Option<String>,
+        /// Read the six-digit code from this argument instead of the terminal.
+        #[arg(long, hide = true)]
+        code: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum EmailCommand {
+    /// Verify this deployment Account's email address.
+    Verify {
+        /// Read the six-digit code from this argument instead of the terminal.
+        #[arg(long, hide = true)]
         code: Option<String>,
     },
 }
@@ -506,7 +532,15 @@ pub(super) async fn logout(all: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn password() -> Result<()> {
+pub(super) async fn password(command: Option<PasswordSubcommand>) -> Result<()> {
+    if let Some(PasswordSubcommand::Reset {
+        email,
+        server,
+        code,
+    }) = command
+    {
+        return reset_password(&email, server.as_deref(), code.as_deref()).await;
+    }
     let credential = Credential::load()?;
     let current = read_secret("Current password: ", "NEHA_PASSWORD")?;
     let new = read_secret("New password: ", "NEHA_NEW_PASSWORD")?;
@@ -518,6 +552,101 @@ pub(super) async fn password() -> Result<()> {
     println!("Changed the password. Your other clients were signed out.");
 
     Ok(())
+}
+
+pub(super) async fn email(command: EmailCommand) -> Result<()> {
+    let EmailCommand::Verify { code } = command;
+    let mut credential = HostCredential::load()?;
+    if credential.account.email_verified {
+        println!(
+            "{} is already verified; no email verification is needed.",
+            credential.account.email
+        );
+        return Ok(());
+    }
+
+    host::request_email_verification(&credential).await?;
+    println!("Sent a verification code to {}.", credential.account.email);
+    std::io::stdout()
+        .flush()
+        .context("cannot write the verification prompt")?;
+    let code = read_secret_input(
+        "Email verification code: ",
+        "NEHA_EMAIL_CODE",
+        code.as_deref(),
+        "email verification",
+    )?;
+    credential.account = host::verify_email(&credential, &code).await?;
+    credential.save()?;
+    println!("Verified {}.", credential.account.email);
+
+    Ok(())
+}
+
+/// Resets a deployment Account password, then forgets the sessions it revoked.
+async fn reset_password(email: &str, server: Option<&str>, code: Option<&str>) -> Result<()> {
+    let server = match server {
+        Some(server) => computer_runtime::normalized_any_space_url(server)?,
+        None => {
+            host::HostCredential::load()
+                .context("pass --server when this machine has no saved deployment")?
+                .url
+        }
+    };
+    host::request_password_reset(&server, email).await?;
+    println!("If an Account exists for {email}, its reset code was sent by email.");
+    let code = read_secret_input("Email code: ", "NEHA_RESET_CODE", code, "password reset")?;
+    let new = read_secret_input(
+        "New password: ",
+        "NEHA_NEW_PASSWORD",
+        None,
+        "password reset",
+    )?;
+    host::reset_password(&server, email, &code, &new).await?;
+    HostCredential::forget().context(
+        "the password changed, but the saved deployment credential could not be removed",
+    )?;
+    client::forget_all_spaces()
+        .context("the password changed, but the saved Space credentials could not be removed")?;
+    println!(
+        "Changed the password for {email}. Every session was signed out; run \
+         `neha login --email {email} --server {server}` to sign in again."
+    );
+
+    Ok(())
+}
+
+/// Reads a secret without echoing it on a terminal; a pipe also works for
+/// scripts. An explicit code wins over the environment, as it does for input.
+fn read_secret_input(
+    prompt: &str,
+    variable: &str,
+    explicit: Option<&str>,
+    purpose: &str,
+) -> Result<String> {
+    if let Some(value) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
+        return Ok(value.to_owned());
+    }
+    if let Ok(value) = std::env::var(variable)
+        && !value.is_empty()
+    {
+        return Ok(value);
+    }
+    if !std::io::stdin().is_terminal() {
+        print!("{prompt}");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+            bail!("no {purpose} input was provided");
+        }
+        return Ok(line
+            .strip_suffix('\n')
+            .unwrap_or(&line)
+            .trim_end_matches('\r')
+            .to_owned());
+    }
+
+    rpassword::prompt_password(prompt).with_context(|| format!("cannot read the {purpose} input"))
 }
 
 fn print_sessions(result: &Value) -> Result<()> {

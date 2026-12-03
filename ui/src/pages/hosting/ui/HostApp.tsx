@@ -7,6 +7,7 @@ import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 interface Account {
   id: string;
   email: string;
+  email_verified: boolean;
   display_name: string;
   is_operator: boolean;
   space_quota: number;
@@ -31,6 +32,7 @@ interface Config {
   initialized: boolean;
   domain: string;
   origin: string;
+  email_verification: boolean;
   account: Account | null;
 }
 
@@ -71,7 +73,15 @@ const invitationStatusKeys = {
   expired: "host.operator.status.expired",
 } as const;
 
-class HostError extends Error {}
+class HostError extends Error {
+  constructor(
+    message: string,
+    readonly status = 0,
+  ) {
+    super(message);
+    this.name = "HostError";
+  }
+}
 
 function invitationStatus(invitation: Invitation): InvitationStatus {
   if (invitation.used_at !== null) return "used";
@@ -97,6 +107,10 @@ function isJoinLocation(): boolean {
 
 function isAdminLocation(): boolean {
   return window.location.pathname.replace(/\/+$/, "") === "/admin";
+}
+
+function isResetLocation(): boolean {
+  return window.location.pathname.replace(/\/+$/, "") === "/reset";
 }
 
 function inviteTokenFromLocation(): string {
@@ -129,7 +143,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
       value && typeof value === "object" && "message" in value
         ? String((value as { message?: unknown }).message ?? "")
         : "";
-    throw new HostError(message || t("host.error.generic"));
+    throw new HostError(message || t("host.error.generic"), response.status);
   }
   return value as T;
 }
@@ -152,26 +166,55 @@ export default function HostApp() {
   const [armedAccount, setArmedAccount] = createSignal<string | null>(null);
   const [armedSpace, setArmedSpace] = createSignal<string | null>(null);
   const [admin, setAdmin] = createSignal(isAdminLocation());
+  const [resetting, setResetting] = createSignal(isResetLocation());
 
   const [token, setToken] = createSignal("");
   const [email, setEmail] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
+  const [inviteCode, setInviteCode] = createSignal("");
+  const [inviteCodeSent, setInviteCodeSent] = createSignal(false);
+  const [sendingCode, setSendingCode] = createSignal<"invite" | "reset" | null>(null);
   const [inviteLogin, setInviteLogin] = createSignal(false);
   const [inviteQuota, setInviteQuota] = createSignal<number | null>(null);
   const [inviteQuotaFailed, setInviteQuotaFailed] = createSignal(false);
   const [joining, setJoining] = createSignal(isJoinLocation());
   const [inviteToken, setInviteToken] = createSignal(inviteTokenFromLocation());
 
+  const [resetEmail, setResetEmail] = createSignal("");
+  const [resetCode, setResetCode] = createSignal("");
+  const [resetNewPassword, setResetNewPassword] = createSignal("");
+  const [resetConfirmPassword, setResetConfirmPassword] = createSignal("");
+  const [resetCodeSent, setResetCodeSent] = createSignal(false);
+  const [resetDone, setResetDone] = createSignal(false);
+
+  const [emailCode, setEmailCode] = createSignal("");
+  const [emailCodeSent, setEmailCodeSent] = createSignal(false);
+  const [emailCodeBusy, setEmailCodeBusy] = createSignal<"request" | "verify" | null>(null);
+  const [emailVerificationError, setEmailVerificationError] = createSignal<string | null>(null);
+
   const account = () => config()?.account ?? null;
 
   let inviteUrlInput: HTMLInputElement | undefined;
+  let inviteCodeInput: HTMLInputElement | undefined;
+  let emailCodeInput: HTMLInputElement | undefined;
+  let resetCodeInput: HTMLInputElement | undefined;
+  let resetConfirmInput: HTMLInputElement | undefined;
+  let resetBackLink: HTMLAnchorElement | undefined;
   let adminTabsElement: HTMLDivElement | undefined;
+  let spacesHeading: HTMLHeadingElement | undefined;
 
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddress] = createSignal("");
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameTo, setRenameTo] = createSignal("");
+
+  function resetEmailVerification() {
+    setEmailCode("");
+    setEmailCodeSent(false);
+    setEmailCodeBusy(null);
+    setEmailVerificationError(null);
+  }
 
   async function load() {
     setLoading(true);
@@ -179,6 +222,7 @@ export default function HostApp() {
     try {
       const value = await call<Config>("GET", "/api/host/config");
       setConfig(value);
+      resetEmailVerification();
       if (value.account) {
         await loadAccountData(value.account);
       } else {
@@ -231,6 +275,7 @@ export default function HostApp() {
       setJoining(isJoinLocation());
       setInviteToken(inviteTokenFromLocation());
       setAdmin(isAdminLocation());
+      setResetting(isResetLocation());
     };
     window.addEventListener("hashchange", syncInvite);
     window.addEventListener("popstate", syncInvite);
@@ -241,15 +286,21 @@ export default function HostApp() {
     };
   });
 
-  async function withBusy(action: () => Promise<void>) {
-    if (busy()) return;
+  async function withBusy<T>(action: () => Promise<T>): Promise<T | undefined> {
+    if (busy()) return undefined;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await action();
+      return await action();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+      setError(
+        reason instanceof HostError && reason.status === 503
+          ? t("host.reset.email_unconfigured")
+          : reason instanceof Error
+            ? reason.message
+            : t("host.error.generic"),
+      );
     } finally {
       setBusy(false);
     }
@@ -265,6 +316,7 @@ export default function HostApp() {
         password: password(),
       });
       setConfig({ ...(config() as Config), initialized: true, account });
+      resetEmailVerification();
       setPassword("");
       await loadAccountData(account);
     });
@@ -278,6 +330,7 @@ export default function HostApp() {
         password: password(),
       });
       setConfig({ ...(config() as Config), account });
+      resetEmailVerification();
       setPassword("");
       await loadAccountData(account);
     });
@@ -287,6 +340,7 @@ export default function HostApp() {
     void withBusy(async () => {
       await call("POST", "/api/host/logout", {});
       setConfig({ ...(config() as Config), account: null });
+      resetEmailVerification();
       setSpaces([]);
       setInvitations([]);
       setGenerated(null);
@@ -445,13 +499,17 @@ export default function HostApp() {
       initialized: true,
       domain: current?.domain ?? "",
       origin: current?.origin ?? "",
+      email_verification: current?.email_verification ?? false,
       account,
     }));
     setPassword("");
+    setInviteCode("");
+    setInviteCodeSent(false);
     setInviteToken("");
     setInviteLogin(false);
     setInviteQuota(null);
     setInviteQuotaFailed(false);
+    resetEmailVerification();
     setJoining(false);
     setAdmin(false);
     window.history.replaceState(null, "", "/");
@@ -461,7 +519,152 @@ export default function HostApp() {
     setError(null);
     setNotice(null);
     setPassword("");
+    setInviteCode("");
+    setInviteCodeSent(false);
     setInviteLogin(login);
+  }
+
+  function updateInviteEmail(value: string) {
+    setEmail(value);
+    setInviteCode("");
+    setInviteCodeSent(false);
+    setError(null);
+    setNotice(null);
+  }
+
+  function sendInviteCode() {
+    const value = inviteToken();
+    if (!value || busy()) return;
+    void withBusy(async () => {
+      setSendingCode("invite");
+      try {
+        const address = email().trim();
+        await call("POST", "/api/host/invitations/verify", {
+          token: value,
+          email: address,
+        });
+        setInviteCode("");
+        setInviteCodeSent(true);
+        setNotice(t("host.join.code_sent", { email: address }));
+        queueMicrotask(() => inviteCodeInput?.focus());
+      } finally {
+        setSendingCode(null);
+      }
+    });
+  }
+
+  function updateResetEmail(value: string) {
+    setResetEmail(value);
+    setResetCode("");
+    setResetNewPassword("");
+    setResetConfirmPassword("");
+    setResetCodeSent(false);
+    setResetDone(false);
+    setError(null);
+    setNotice(null);
+  }
+
+  function requestReset(event: SubmitEvent) {
+    event.preventDefault();
+    void withBusy(async () => {
+      setSendingCode("reset");
+      try {
+        const address = resetEmail().trim();
+        await call("POST", "/api/host/password/request", { email: address });
+        setResetCode("");
+        setResetNewPassword("");
+        setResetConfirmPassword("");
+        setResetCodeSent(true);
+        setResetDone(false);
+        setNotice(t("host.reset.sent"));
+        queueMicrotask(() => resetCodeInput?.focus());
+      } finally {
+        setSendingCode(null);
+      }
+    });
+  }
+
+  function resetPassword(event: SubmitEvent) {
+    event.preventDefault();
+    if (resetNewPassword() !== resetConfirmPassword()) {
+      setNotice(null);
+      setError(t("host.reset.password_mismatch"));
+      resetConfirmInput?.focus();
+      return;
+    }
+    void withBusy(async () => {
+      await call("POST", "/api/host/password/reset", {
+        email: resetEmail().trim(),
+        code: resetCode().trim(),
+        password: resetNewPassword(),
+      });
+      setResetEmail("");
+      setResetCode("");
+      setResetNewPassword("");
+      setResetConfirmPassword("");
+      setResetCodeSent(false);
+      setResetDone(true);
+      queueMicrotask(() => resetBackLink?.focus());
+    });
+  }
+
+  function emailVerificationFailure(
+    reason: unknown,
+    fallback: "host.verify.request_failed" | "host.verify.failed",
+  ): string {
+    return reason instanceof HostError && reason.status === 503
+      ? t("host.reset.email_unconfigured")
+      : t(fallback);
+  }
+
+  function requestEmailCode() {
+    if (busy()) return;
+    void withBusy(async () => {
+      setEmailVerificationError(null);
+      setEmailCodeBusy("request");
+      try {
+        await call("POST", "/api/host/email/verify/request");
+        setEmailCode("");
+        setEmailCodeSent(true);
+        return true;
+      } catch (reason) {
+        setEmailVerificationError(emailVerificationFailure(reason, "host.verify.request_failed"));
+        return false;
+      } finally {
+        setEmailCodeBusy(null);
+      }
+    }).then((sent) => {
+      if (sent) queueMicrotask(() => emailCodeInput?.focus());
+    });
+  }
+
+  function verifyEmail(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy()) return;
+    const code = emailCode().trim();
+    if (!/^[0-9]{6}$/.test(code)) {
+      setEmailVerificationError(t("host.verify.failed"));
+      queueMicrotask(() => emailCodeInput?.focus());
+      return;
+    }
+    void withBusy(async () => {
+      setEmailVerificationError(null);
+      setEmailCodeBusy("verify");
+      try {
+        const updated = await call<Account>("POST", "/api/host/email/verify", { code });
+        setConfig((current) => (current ? { ...current, account: updated } : current));
+        setAdminAccounts((current) =>
+          current.map((entry) => (entry.id === updated.id ? { ...entry, ...updated } : entry)),
+        );
+        resetEmailVerification();
+        setNotice(t("host.verify.done"));
+        queueMicrotask(() => spacesHeading?.focus());
+      } catch (reason) {
+        setEmailVerificationError(emailVerificationFailure(reason, "host.verify.failed"));
+      } finally {
+        setEmailCodeBusy(null);
+      }
+    });
   }
 
   function acceptInvitation(event: SubmitEvent) {
@@ -489,6 +692,7 @@ export default function HostApp() {
         email: email().trim(),
         display_name: displayName().trim(),
         password: password(),
+        ...(config()?.email_verification === true ? { code: inviteCode().trim() } : {}),
       });
       finishInvite(account);
       setNotice(t("host.join.redeemed"));
@@ -725,7 +929,7 @@ export default function HostApp() {
             </p>
           </Show>
 
-          <Show when={joining()}>
+          <Show when={joining() && !resetting()}>
             <Show
               when={inviteToken()}
               fallback={
@@ -792,17 +996,60 @@ export default function HostApp() {
                       }
                     >
                       <form onSubmit={redeemInvitation} aria-busy={busy() ? "true" : "false"}>
-                        <label class="field">
-                          <span class="field__label">{t("host.email")}</span>
-                          <input
-                            class="input"
-                            type="email"
-                            value={email()}
-                            onInput={(event) => setEmail(event.currentTarget.value)}
-                            autocomplete="email"
-                            required
-                          />
-                        </label>
+                        <div class="host__email-field">
+                          <label class="field">
+                            <span class="field__label">{t("host.email")}</span>
+                            <input
+                              class="input"
+                              type="email"
+                              value={email()}
+                              onInput={(event) => updateInviteEmail(event.currentTarget.value)}
+                              autocomplete="email"
+                              disabled={busy()}
+                              required
+                            />
+                          </label>
+                          <Show when={config()?.email_verification === true}>
+                            <button
+                              class="btn btn--quiet host__send-code"
+                              type="button"
+                              onClick={sendInviteCode}
+                              disabled={busy()}
+                              aria-controls={inviteCodeSent() ? "host-invite-code" : undefined}
+                            >
+                              {sendingCode() === "invite"
+                                ? t("host.join.sending_code")
+                                : inviteCodeSent()
+                                  ? t("host.join.resend_code")
+                                  : t("host.join.send_code")}
+                            </button>
+                          </Show>
+                        </div>
+                        <Show when={config()?.email_verification === true && inviteCodeSent()}>
+                          <label class="field" for="host-invite-code">
+                            <span class="field__label">{t("host.join.code")}</span>
+                            <input
+                              id="host-invite-code"
+                              ref={(element) => {
+                                inviteCodeInput = element;
+                              }}
+                              class="input host__code"
+                              type="text"
+                              inputmode="numeric"
+                              pattern="[0-9]{6}"
+                              maxlength={6}
+                              value={inviteCode()}
+                              onInput={(event) => setInviteCode(event.currentTarget.value)}
+                              autocomplete="one-time-code"
+                              aria-describedby="host-invite-code-hint"
+                              disabled={busy()}
+                              required
+                            />
+                            <span id="host-invite-code-hint" class="field__hint">
+                              {t("host.join.code_hint")}
+                            </span>
+                          </label>
+                        </Show>
                         <label class="field">
                           <span class="field__label">{t("host.display_name")}</span>
                           <input
@@ -810,6 +1057,7 @@ export default function HostApp() {
                             value={displayName()}
                             onInput={(event) => setDisplayName(event.currentTarget.value)}
                             autocomplete="name"
+                            disabled={busy()}
                             required
                           />
                         </label>
@@ -822,10 +1070,17 @@ export default function HostApp() {
                             onInput={(event) => setPassword(event.currentTarget.value)}
                             autocomplete="new-password"
                             minlength={8}
+                            disabled={busy()}
                             required
                           />
                         </label>
-                        <button class="btn btn--primary" type="submit" disabled={busy()}>
+                        <button
+                          class="btn btn--primary"
+                          type="submit"
+                          disabled={
+                            busy() || (config()?.email_verification === true && !inviteCodeSent())
+                          }
+                        >
                           {busy() ? t("host.join.creating") : t("host.join.create")}
                         </button>
                       </form>
@@ -875,7 +1130,122 @@ export default function HostApp() {
             </Show>
           </Show>
 
-          <Show when={!joining() && config() && !config()?.initialized}>
+          <Show when={resetting()}>
+            <Show
+              when={resetDone()}
+              fallback={
+                <section class="host__card host__reset">
+                  <h1>{t("host.reset.title")}</h1>
+                  <p class="host__muted">{t("host.reset.hint")}</p>
+                  <form onSubmit={requestReset} aria-busy={busy() ? "true" : "false"}>
+                    <div class="host__email-field">
+                      <label class="field">
+                        <span class="field__label">{t("host.email")}</span>
+                        <input
+                          class="input"
+                          type="email"
+                          value={resetEmail()}
+                          onInput={(event) => updateResetEmail(event.currentTarget.value)}
+                          autocomplete="email"
+                          disabled={busy()}
+                          required
+                        />
+                      </label>
+                      <button
+                        class="btn btn--quiet host__send-code"
+                        type="submit"
+                        disabled={busy()}
+                        aria-controls={resetCodeSent() ? "host-reset-code" : undefined}
+                      >
+                        {sendingCode() === "reset"
+                          ? t("host.reset.sending_code")
+                          : resetCodeSent()
+                            ? t("host.reset.resend_code")
+                            : t("host.reset.send_code")}
+                      </button>
+                    </div>
+                  </form>
+                  <Show when={resetCodeSent()}>
+                    <form onSubmit={resetPassword} aria-busy={busy() ? "true" : "false"}>
+                      <label class="field" for="host-reset-code">
+                        <span class="field__label">{t("host.reset.code")}</span>
+                        <input
+                          id="host-reset-code"
+                          ref={(element) => {
+                            resetCodeInput = element;
+                          }}
+                          class="input host__code"
+                          type="text"
+                          inputmode="numeric"
+                          pattern="[0-9]{6}"
+                          maxlength={6}
+                          value={resetCode()}
+                          onInput={(event) => setResetCode(event.currentTarget.value)}
+                          autocomplete="one-time-code"
+                          aria-describedby="host-reset-code-hint"
+                          disabled={busy()}
+                          required
+                        />
+                        <span id="host-reset-code-hint" class="field__hint">
+                          {t("host.reset.code_hint")}
+                        </span>
+                      </label>
+                      <label class="field">
+                        <span class="field__label">{t("host.reset.new_password")}</span>
+                        <input
+                          class="input"
+                          type="password"
+                          value={resetNewPassword()}
+                          onInput={(event) => setResetNewPassword(event.currentTarget.value)}
+                          autocomplete="new-password"
+                          minlength={8}
+                          disabled={busy()}
+                          required
+                        />
+                      </label>
+                      <label class="field">
+                        <span class="field__label">{t("host.reset.confirm_password")}</span>
+                        <input
+                          ref={(element) => {
+                            resetConfirmInput = element;
+                          }}
+                          class="input"
+                          type="password"
+                          value={resetConfirmPassword()}
+                          onInput={(event) => setResetConfirmPassword(event.currentTarget.value)}
+                          autocomplete="new-password"
+                          minlength={8}
+                          disabled={busy()}
+                          required
+                        />
+                      </label>
+                      <button class="btn btn--primary" type="submit" disabled={busy()}>
+                        {busy() ? t("host.reset.resetting") : t("host.reset.action")}
+                      </button>
+                    </form>
+                  </Show>
+                </section>
+              }
+            >
+              <section class="host__card host__reset">
+                <h1>{t("host.reset.title")}</h1>
+                <p class="host__notice" role="status">
+                  {t("host.reset.done")}
+                </p>
+                <a
+                  ref={(element) => {
+                    resetBackLink = element;
+                  }}
+                  class="btn btn--primary"
+                  href="/"
+                >
+                  {t("host.reset.back")}
+                </a>
+              </section>
+            </Show>
+          </Show>
+
+          <Show when={!joining() && !resetting() && config() && !config()?.initialized}>
             <section class="host__card">
               <h1>{t("host.setup.title")}</h1>
               <p class="host__muted">{t("host.setup.hint")}</p>
@@ -930,7 +1300,7 @@ export default function HostApp() {
             </section>
           </Show>
 
-          <Show when={!joining() && config()?.initialized && !account()}>
+          <Show when={!joining() && !resetting() && config()?.initialized && !account()}>
             <section class="host__card">
               <h1>{t("host.login.title")}</h1>
               <p class="host__muted">{t("host.login.hint")}</p>
@@ -964,13 +1334,23 @@ export default function HostApp() {
                   {busy() ? t("host.working") : t("host.login.action")}
                 </button>
               </form>
+              <a class="host__forgot" href="/reset">
+                {t("host.login.forgot")}
+              </a>
             </section>
           </Show>
 
-          <Show when={!joining() && account() && !admin()}>
+          <Show when={!joining() && !resetting() && account() && !admin()}>
             <section class="host__section">
               <div class="host__section-head">
-                <h1>{t("host.spaces.title")}</h1>
+                <h1
+                  ref={(element) => {
+                    spacesHeading = element;
+                  }}
+                  tabindex="-1"
+                >
+                  {t("host.spaces.title")}
+                </h1>
                 <span class="host__muted">
                   {t("host.spaces.quota", {
                     used: spaces().length,
@@ -978,6 +1358,96 @@ export default function HostApp() {
                   })}
                 </span>
               </div>
+              <Show
+                when={config()?.email_verification === true && account()?.email_verified === false}
+              >
+                <section
+                  class="host__verify"
+                  aria-labelledby="host-verify-title"
+                  aria-busy={busy() ? "true" : "false"}
+                >
+                  <div class="host__verify-head">
+                    <div class="host__verify-copy">
+                      <h2 id="host-verify-title">{t("host.verify.title")}</h2>
+                      <p class="host__muted">{t("host.verify.hint")}</p>
+                    </div>
+                    <Show when={!emailCodeSent()}>
+                      <button
+                        class="btn btn--primary"
+                        type="button"
+                        onClick={requestEmailCode}
+                        disabled={busy()}
+                      >
+                        {emailCodeBusy() === "request"
+                          ? t("host.verify.sending")
+                          : t("host.verify.send")}
+                      </button>
+                    </Show>
+                  </div>
+                  <Show when={emailCodeSent()}>
+                    <form
+                      id="host-verify-form"
+                      class="host__verify-form"
+                      onSubmit={verifyEmail}
+                      aria-busy={busy() ? "true" : "false"}
+                    >
+                      <p class="host__muted host__verify-sent" role="status">
+                        {t("host.verify.sent", { email: account()?.email ?? "" })}
+                      </p>
+                      <label class="field host__verify-code" for="host-verify-code">
+                        <span class="field__label">{t("host.verify.code")}</span>
+                        <input
+                          id="host-verify-code"
+                          ref={(element) => {
+                            emailCodeInput = element;
+                          }}
+                          class="input host__code"
+                          type="text"
+                          inputmode="numeric"
+                          pattern="[0-9]{6}"
+                          maxlength={6}
+                          value={emailCode()}
+                          onInput={(event) => {
+                            setEmailCode(event.currentTarget.value.replace(/\D/g, "").slice(0, 6));
+                            setEmailVerificationError(null);
+                          }}
+                          autocomplete="one-time-code"
+                          autocapitalize="off"
+                          spellcheck={false}
+                          aria-describedby="host-verify-code-hint"
+                          disabled={busy()}
+                          required
+                        />
+                        <span id="host-verify-code-hint" class="field__hint">
+                          {t("host.verify.code_hint")}
+                        </span>
+                      </label>
+                      <div class="host__verify-actions">
+                        <button class="btn btn--primary" type="submit" disabled={busy()}>
+                          {emailCodeBusy() === "verify"
+                            ? t("host.verify.verifying")
+                            : t("host.verify.action")}
+                        </button>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          onClick={requestEmailCode}
+                          disabled={busy()}
+                        >
+                          {emailCodeBusy() === "request"
+                            ? t("host.verify.sending")
+                            : t("host.verify.resend")}
+                        </button>
+                      </div>
+                    </form>
+                  </Show>
+                  <Show when={emailVerificationError()}>
+                    <p class="host__verify-error" role="alert">
+                      {emailVerificationError()}
+                    </p>
+                  </Show>
+                </section>
+              </Show>
               <Show
                 when={spaces().length > 0}
                 fallback={<p class="host__muted">{t("host.spaces.empty")}</p>}
@@ -1091,7 +1561,7 @@ export default function HostApp() {
             </Show>
           </Show>
 
-          <Show when={!joining() && admin() && account()}>
+          <Show when={!joining() && !resetting() && admin() && account()}>
             <Show
               when={account()?.is_operator}
               fallback={

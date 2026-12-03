@@ -23,6 +23,13 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/config", get(config))
         .route("/api/host/setup", post(setup))
         .route("/api/host/login", post(login))
+        .route("/api/host/password/request", post(request_password_reset))
+        .route("/api/host/password/reset", post(reset_password))
+        .route(
+            "/api/host/email/verify/request",
+            post(request_account_email_verification),
+        )
+        .route("/api/host/email/verify", post(verify_account_email))
         .route("/api/host/logout", post(logout))
         .route("/api/host/me", get(me))
         .route(
@@ -31,6 +38,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         )
         .route("/api/host/invitations/accept", post(accept_invitation))
         .route("/api/host/invitations/lookup", post(lookup_invitation))
+        .route("/api/host/invitations/verify", post(verify_invitation))
         .route("/api/host/invitations/redeem", post(redeem_invitation))
         .route("/api/host/invitations/{id}", delete(revoke_invitation))
         .route("/api/host/spaces", get(spaces).post(create_space))
@@ -119,6 +127,14 @@ impl HostApiError {
             message: message.into(),
         }
     }
+
+    fn service_unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "unavailable",
+            message: message.into(),
+        }
+    }
 }
 
 impl From<HostingError> for HostApiError {
@@ -145,9 +161,12 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
             }
+            HostingError::Message(message) if message == super::EMAIL_UNCONFIGURED => {
+                Self::service_unavailable(message)
+            }
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
-            HostingError::RateLimited => Self::rate_limited("too many sign-in attempts"),
+            HostingError::RateLimited => Self::rate_limited("too many requests"),
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
             other => {
                 tracing::warn!(
@@ -215,6 +234,23 @@ struct LoginRequest {
 }
 
 #[derive(Deserialize)]
+struct RequestPasswordReset {
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct ResetPassword {
+    email: String,
+    code: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct VerifyAccountEmail {
+    code: String,
+}
+
+#[derive(Deserialize)]
 struct CreateSpaceRequest {
     name: String,
     #[serde(default)]
@@ -242,6 +278,14 @@ struct RedeemInvitationRequest {
     email: String,
     display_name: String,
     password: String,
+    #[serde(default)]
+    code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct VerifyInvitationRequest {
+    token: String,
+    email: String,
 }
 
 #[derive(Deserialize)]
@@ -266,10 +310,27 @@ async fn lookup_invitation(
     }
 }
 
+async fn verify_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<VerifyInvitationRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &headers);
+    hosting
+        .send_invitation_code(source, &request.token, &request.email)
+        .await?;
+    Ok(Json(json!({
+        "verification_required": hosting.verification_required(),
+    })))
+}
+
 fn account_json(account: &HostAccount) -> Value {
     json!({
         "id": account.id,
         "email": account.email,
+        "email_verified": account.email_verified,
         "display_name": account.display_name,
         "is_operator": account.is_operator,
         "space_quota": account.space_quota,
@@ -339,6 +400,7 @@ async fn config(
         "initialized": initialized,
         "domain": hosting.domain(),
         "origin": hosting.public_origin(),
+        "email_verification": hosting.verification_required(),
         "account": account,
     })))
 }
@@ -384,6 +446,61 @@ async fn login(
     let mut response = Json(account_json(&account)).into_response();
     set_cookie(&mut response, hosting.session_cookie(&token));
     Ok(response)
+}
+
+async fn request_password_reset(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<RequestPasswordReset>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &headers);
+    hosting
+        .request_password_reset(source, &request.email)
+        .await?;
+    Ok(Json(json!({"sent": true})))
+}
+
+async fn reset_password(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    Json(request): Json<ResetPassword>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    hosting
+        .reset_password(&request.email, &request.code, &request.password)
+        .await?;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    set_cookie(&mut response, hosting.clear_session_cookie());
+    Ok(response)
+}
+
+async fn request_account_email_verification(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &headers);
+    hosting
+        .send_account_email_code(source, &authed.account)
+        .await?;
+    Ok(Json(json!({"sent": true})))
+}
+
+async fn verify_account_email(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<VerifyAccountEmail>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let account = hosting
+        .verify_account_email(&authed.account, &request.code)
+        .await?;
+    Ok(Json(account_json(&account)))
 }
 
 async fn logout(
@@ -512,6 +629,7 @@ async fn redeem_invitation(
             &request.email,
             &request.display_name,
             &request.password,
+            request.code.as_deref(),
         )
         .await?;
     let mut response = Json(account_json(&account)).into_response();
@@ -601,7 +719,7 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         || requested == "login"
         || requested == "invite"
         || requested == "admin"
-        || requested == "admin"
+        || requested == "reset"
     {
         PathBuf::from("host.html")
     } else {

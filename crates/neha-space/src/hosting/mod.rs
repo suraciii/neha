@@ -26,6 +26,7 @@ use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
 use neha::time::Timestamp;
+use serde_json::json;
 use sha2::Sha256;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -68,6 +69,10 @@ const HANDOFF_TTL: Duration = Duration::from_secs(120);
 const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long one Account invitation lives.
 const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long one email verification or password-reset code lives.
+const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
+/// The self-test mode's answer to a password-reset request.
+const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
 /// The file the first Operator's token waits in.
 const OPERATOR_TOKEN_FILE: &str = "operator-token";
 
@@ -86,6 +91,19 @@ pub struct Config {
     pub multi_space: bool,
     /// The worker Supervisor settings, when Hosted Computers run in workers.
     pub worker_config: Option<crate::workers::WorkerConfig>,
+    /// The optional HTTP gateway that delivers Account email.
+    pub mailer: Option<Mailer>,
+}
+
+/// The HTTP gateway that delivers Account email.
+#[derive(Clone, Debug)]
+pub struct Mailer {
+    /// The gateway URL that accepts a JSON POST.
+    pub url: String,
+    /// The optional Bearer token for the gateway.
+    pub token: Option<String>,
+    /// The From address the gateway uses.
+    pub from: String,
 }
 
 /// A running multi-Space deployment.
@@ -104,8 +122,10 @@ pub struct Hosting {
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
+    code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
     password_work: Arc<tokio::sync::Semaphore>,
+    mail_http: reqwest::Client,
     max_spaces: Option<u32>,
 }
 
@@ -195,6 +215,31 @@ impl Hosting {
                 "the deployment domain is a bare host".to_owned(),
             ));
         }
+        if let Some(mailer) = &mut config.mailer {
+            let url = reqwest::Url::parse(mailer.url.trim()).map_err(|error| {
+                HostingError::Message(format!("the email gateway URL: {error}"))
+            })?;
+            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+                return Err(HostingError::Message(
+                    "the email gateway URL must be an http or https URL".to_owned(),
+                ));
+            }
+            mailer.url = url.to_string();
+            mailer.from = mailer.from.trim().to_owned();
+            if mailer.from.is_empty()
+                || mailer
+                    .from
+                    .chars()
+                    .any(|character| matches!(character, '\r' | '\n'))
+            {
+                return Err(HostingError::Message(
+                    "the email From address is not valid".to_owned(),
+                ));
+            }
+            if let Some(token) = &mut mailer.token {
+                *token = token.trim().to_owned();
+            }
+        }
         if std::env::var_os("NEHA_MASTER_KEY").is_some() {
             return Err(HostingError::Message(
                 "a multi-Space deployment keeps one master key per Space and refuses the shared NEHA_MASTER_KEY".to_owned(),
@@ -221,6 +266,11 @@ impl Hosting {
         }
         let store = HostStore::open(&config.root).await?;
         let key = load_or_create_key(&config.root)?;
+        let mail_http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
         let trusted_proxies = TrustedProxies::from_env().map_err(HostingError::Message)?;
         let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
             Ok(value) if !value.trim().is_empty() => {
@@ -240,8 +290,10 @@ impl Hosting {
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
+            code_requests: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+            mail_http,
             max_spaces,
         });
         hosting.prepare_operator_token().await?;
@@ -290,6 +342,12 @@ impl Hosting {
     #[must_use]
     pub fn public_origin(&self) -> String {
         self.config.origin.clone()
+    }
+
+    /// Returns whether Account email verification and reset are enabled.
+    #[must_use]
+    pub fn verification_required(&self) -> bool {
+        self.config.mailer.is_some()
     }
 
     /// Returns the Space's origin from its address.
@@ -723,6 +781,104 @@ impl Hosting {
         ))
     }
 
+    /// Sends a one-time code that binds an invitation to an email address.
+    pub async fn send_invitation_code(
+        &self,
+        source: IpAddr,
+        token: &str,
+        email: &str,
+    ) -> Result<(), HostingError> {
+        if !store::canonical_invitation_token(token)
+            || self.store.live_invitation_quota(token).await?.is_none()
+        {
+            return Err(HostingError::Host(HostError::Invitation(
+                "the invitation is not valid or has expired",
+            )));
+        }
+        let email = store::normalize_email(email)?;
+        if !self.verification_required() {
+            return Ok(());
+        }
+        self.reserve_code_request(source, &email).await?;
+        let code = self
+            .store
+            .create_email_code("invite", &email, EMAIL_CODE_TTL)
+            .await?;
+        self.send_mail(
+            &email,
+            "Your Neha invitation code",
+            &format!(
+                "Use this code to verify your email address for your Neha invitation:\n\n{code}\n\nThe code expires in 5 minutes."
+            ),
+        )
+        .await
+    }
+
+    /// Sends a one-time code that verifies an existing Account's email.
+    pub async fn send_account_email_code(
+        &self,
+        source: IpAddr,
+        account: &HostAccount,
+    ) -> Result<(), HostingError> {
+        if !self.verification_required() {
+            return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
+        }
+        self.reserve_code_request(source, &account.email).await?;
+        let code = self
+            .store
+            .create_email_code("account", &account.email, EMAIL_CODE_TTL)
+            .await?;
+        self.send_mail(
+            &account.email,
+            "Your Neha email verification code",
+            &format!(
+                "Use this code to verify your Neha Account email address:\n\n{code}\n\nThe code expires in 5 minutes."
+            ),
+        )
+        .await
+    }
+
+    /// Verifies an existing Account's email with a one-time code.
+    pub async fn verify_account_email(
+        &self,
+        account: &HostAccount,
+        code: &str,
+    ) -> Result<HostAccount, HostingError> {
+        self.store
+            .verify_account_email(account.id, &account.email, code)
+            .await?
+            .ok_or_else(Self::invalid_email_code)
+    }
+
+    /// Delivers one message through the configured HTTP gateway.
+    async fn send_mail(&self, to: &str, subject: &str, text: &str) -> Result<(), HostingError> {
+        let mailer = self
+            .config
+            .mailer
+            .as_ref()
+            .ok_or_else(|| HostingError::Message(EMAIL_UNCONFIGURED.to_owned()))?;
+        let mut request = self.mail_http.post(&mailer.url).json(&json!({
+            "from": mailer.from,
+            "to": to,
+            "subject": subject,
+            "text": text,
+        }));
+        if let Some(token) = mailer.token.as_deref().filter(|token| !token.is_empty()) {
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        if !response.status().is_success() {
+            return Err(HostingError::Message(
+                "the email could not be sent".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Returns every Account invitation for an Operator.
     pub async fn list_invitations(
         &self,
@@ -903,6 +1059,7 @@ impl Hosting {
         email: &str,
         display_name: &str,
         password: &str,
+        code: Option<&str>,
     ) -> Result<(HostAccount, String), HostingError> {
         if !store::canonical_invitation_token(token)
             || self.store.live_invitation_quota(token).await?.is_none()
@@ -916,6 +1073,16 @@ impl Hosting {
             return Err(HostingError::Message(
                 "a password is at least 8 characters".to_owned(),
             ));
+        }
+        let email = store::normalize_email(email)?;
+        let require_code = self.verification_required();
+        if require_code
+            && !self
+                .store
+                .check_email_code("invite", &email, code.unwrap_or_default())
+                .await?
+        {
+            return Err(Self::invalid_email_code());
         }
         let permit = Arc::clone(&self.password_work)
             .acquire_owned()
@@ -932,9 +1099,129 @@ impl Hosting {
         let session_hash = store::hash_token(&session_token);
         let account = self
             .store
-            .redeem_account_invitation(token, email, display_name, &hash, &session_hash)
+            .redeem_account_invitation(
+                token,
+                &email,
+                display_name,
+                &hash,
+                &session_hash,
+                code,
+                require_code,
+            )
             .await?;
         Ok((account, session_token))
+    }
+
+    /// Bounds code sends per email and source.
+    async fn reserve_code_request(&self, source: IpAddr, email: &str) -> Result<(), HostingError> {
+        let now = Instant::now();
+        let mut requests = self.code_requests.lock().await;
+        prune_failures(&mut requests);
+        let email_key = format!("email:{email}");
+        let source_key = format!("ip:{source}");
+        if requests
+            .get(&email_key)
+            .is_some_and(|tries| tries.len() >= 3)
+            || requests
+                .get(&source_key)
+                .is_some_and(|tries| tries.len() >= 10)
+        {
+            return Err(HostingError::RateLimited);
+        }
+        requests.entry(email_key).or_default().push(now);
+        requests.entry(source_key).or_default().push(now);
+        Ok(())
+    }
+
+    /// Requests a password-reset code without revealing whether the Account
+    /// exists.
+    pub async fn request_password_reset(
+        self: &Arc<Self>,
+        source: IpAddr,
+        email: &str,
+    ) -> Result<(), HostingError> {
+        if !self.verification_required() {
+            return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
+        }
+        let email = store::normalize_email(email)?;
+        self.reserve_code_request(source, &email).await?;
+        let Some((account, _)) = self.store.account_by_email(&email).await? else {
+            return Ok(());
+        };
+        if !account.email_verified {
+            return Ok(());
+        }
+        let code = self
+            .store
+            .create_email_code("reset", &email, EMAIL_CODE_TTL)
+            .await?;
+        let hosting = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(error) = hosting
+                .send_mail(
+                    &email,
+                    "Your Neha password reset code",
+                    &format!(
+                        "Use this code to reset your Neha password:\n\n{code}\n\nThe code expires in 5 minutes."
+                    ),
+                )
+                .await
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.email.failed",
+                    error = %error,
+                    "a password reset email could not be sent"
+                );
+            }
+        });
+        Ok(())
+    }
+
+    /// Resets a password with a one-time code and revokes every existing
+    /// root and Space Session of the Account.
+    pub async fn reset_password(
+        &self,
+        email: &str,
+        code: &str,
+        new_password: &str,
+    ) -> Result<(), HostingError> {
+        if !self.verification_required() {
+            return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
+        }
+        let email = store::normalize_email(email)?;
+        if new_password.len() < crate::identity::MIN_PASSWORD_BYTES {
+            return Err(HostingError::Message(
+                "a password is at least 8 characters".to_owned(),
+            ));
+        }
+        let account = self
+            .store
+            .account_by_email(&email)
+            .await?
+            .map(|(account, _)| account)
+            .ok_or_else(Self::invalid_email_code)?;
+        if !account.email_verified || !self.store.check_email_code("reset", &email, code).await? {
+            return Err(Self::invalid_email_code());
+        }
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let password = new_password.to_owned();
+        let hash = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::identity::hash_password(&password)
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
+        let revoked = self
+            .store
+            .reset_password(account.id, &email, code, &hash)
+            .await?
+            .ok_or_else(Self::invalid_email_code)?;
+        self.notify_revoked(&revoked).await;
+        Ok(())
     }
 
     /// Returns one invitation's quota without consuming it.
@@ -963,6 +1250,10 @@ impl Hosting {
         } else {
             Err(HostingError::Forbidden(message))
         }
+    }
+
+    fn invalid_email_code() -> HostingError {
+        HostingError::Message("the email code is not valid or has expired".to_owned())
     }
 
     /// Checks one email and password, signing the client in.
@@ -1001,13 +1292,13 @@ impl Hosting {
             .acquire()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
-        let account = match self.store.account_by_email(&email).await? {
+        let (account, password_hash) = match self.store.account_by_email(&email).await? {
             Some((account, hash)) => {
                 if !crate::identity::password_matches(&hash, password) || account.status != "active"
                 {
                     return Ok(None);
                 }
-                account
+                (account, hash)
             }
             None => {
                 // Check a dummy hash so an unknown email costs the same work
@@ -1025,7 +1316,10 @@ impl Hosting {
                 tries.remove(index);
             }
         }
-        let token = match self.issue_host_session(account.id, "browser", "").await {
+        let token = match self
+            .issue_host_session_checked(account.id, &password_hash, "browser", "")
+            .await
+        {
             Ok(token) => token,
             Err(HostingError::Host(HostError::AccountDisabled)) => return Ok(None),
             Err(error) => return Err(error),
@@ -1037,6 +1331,21 @@ impl Hosting {
     /// forwarded address when the peer is one.
     pub(crate) fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         crate::proxy::client_ip(peer, headers, self.trusted_proxies.as_ref())
+    }
+
+    async fn issue_host_session_checked(
+        &self,
+        account: Id,
+        password_hash: &str,
+        kind: &str,
+        name: &str,
+    ) -> Result<String, HostingError> {
+        let token = store::random_token();
+        let hash = store::hash_token(&token);
+        self.store
+            .create_session_checked(account, password_hash, kind, name, &hash)
+            .await?;
+        Ok(token)
     }
 
     async fn issue_host_session(
