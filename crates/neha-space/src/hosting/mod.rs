@@ -1086,7 +1086,7 @@ impl Hosting {
         {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
-            let _ = Self::park_workers(&runtime).await;
+            let _ = Self::park_workers(runtime).await;
         }
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
