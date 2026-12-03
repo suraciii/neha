@@ -257,6 +257,8 @@ describe("App roster", () => {
       expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeNull(),
     );
     await drain();
+    // The shared page's empty Model list never reached the shell.
+    expect(element(view, ".roster__new")).toBeTruthy();
   });
 
   it("opens a linked Chat before the Primary Bot default", async () => {
