@@ -25,6 +25,19 @@ struct Space {
     address: String,
     name: String,
     status: String,
+    owner_email: String,
+    created_at: i64,
+}
+
+#[derive(Clone)]
+struct Account {
+    id: String,
+    email: String,
+    display_name: String,
+    is_operator: bool,
+    space_quota: u32,
+    status: String,
+    created_at: i64,
 }
 
 #[derive(Clone)]
@@ -33,6 +46,8 @@ struct Host {
     space_base: String,
     origin: String,
     invitations: Arc<Mutex<Vec<Invitation>>>,
+    accounts: Arc<Mutex<Vec<Account>>>,
+    admin_requests: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Clone)]
@@ -62,6 +77,8 @@ async fn a_deployment_login_lists_and_selects_spaces() {
         address: "work".to_owned(),
         name: "Work".to_owned(),
         status: "active".to_owned(),
+        owner_email: "owner@example.com".to_owned(),
+        created_at: CREATED_AT,
     }]));
     let space_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -90,6 +107,8 @@ async fn a_deployment_login_lists_and_selects_spaces() {
                 space_base,
                 origin: format!("http://{host_address}"),
                 invitations: Arc::new(Mutex::new(Vec::new())),
+                accounts: Arc::new(Mutex::new(Vec::new())),
+                admin_requests: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .into_future(),
@@ -225,6 +244,16 @@ fn host_router(host: Host) -> Router {
         .route("/api/host/spaces", get(host_spaces).post(host_create))
         .route("/api/host/spaces/{id}", patch(host_rename))
         .route("/api/host/spaces/{id}/enter", post(host_enter))
+        .route("/api/host/admin/accounts", get(host_admin_accounts))
+        .route(
+            "/api/host/admin/accounts/{id}",
+            patch(host_set_account_disabled),
+        )
+        .route("/api/host/admin/spaces", get(host_admin_spaces))
+        .route(
+            "/api/host/admin/spaces/{id}",
+            patch(host_set_space_disabled),
+        )
         .route(
             "/api/host/invitations",
             get(host_invitations).post(host_invite),
@@ -284,6 +313,8 @@ async fn host_create(State(host): State<Host>, Json(body): Json<Value>) -> Json<
         address,
         name,
         status: "active".to_owned(),
+        owner_email: "owner@example.com".to_owned(),
+        created_at: CREATED_AT,
     };
     host.spaces.lock().await.push(space.clone());
     Json(json!({
@@ -312,6 +343,130 @@ async fn host_enter(State(host): State<Host>, AxumPath(id): AxumPath<String>) ->
     Json(json!({
         "url": format!("{}/__auth?code={id}", host.space_base),
     }))
+}
+
+async fn host_admin_accounts(State(host): State<Host>, headers: HeaderMap) -> Response {
+    host.record_admin_request("GET", "/api/host/admin/accounts")
+        .await;
+    if !host_operator(&headers) {
+        return host_refused();
+    }
+    let accounts = host.accounts.lock().await;
+    Json(json!({
+        "accounts": accounts
+            .iter()
+            .map(admin_account_json)
+            .collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+async fn host_set_account_disabled(
+    State(host): State<Host>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let path = format!("/api/host/admin/accounts/{id}");
+    host.record_admin_request("PATCH", &path).await;
+    if !host_admin_write_allowed(&host, &headers) {
+        return host_refused();
+    }
+    if id.parse::<Id>().is_err() {
+        return host_not_found("no such Account");
+    }
+    let mut accounts = host.accounts.lock().await;
+    let Some(account) = accounts.iter_mut().find(|account| account.id == id) else {
+        return host_not_found("no such Account");
+    };
+    if account.is_operator {
+        return host_refused();
+    }
+    account.status = if body["disabled"].as_bool().unwrap_or(false) {
+        "disabled"
+    } else {
+        "active"
+    }
+    .to_owned();
+    Json(admin_account_json(account)).into_response()
+}
+
+async fn host_admin_spaces(State(host): State<Host>, headers: HeaderMap) -> Response {
+    host.record_admin_request("GET", "/api/host/admin/spaces")
+        .await;
+    if !host_operator(&headers) {
+        return host_refused();
+    }
+    let spaces = host.spaces.lock().await;
+    Json(json!({
+        "spaces": spaces
+            .iter()
+            .map(admin_space_json)
+            .collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+async fn host_set_space_disabled(
+    State(host): State<Host>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let path = format!("/api/host/admin/spaces/{id}");
+    host.record_admin_request("PATCH", &path).await;
+    if !host_admin_write_allowed(&host, &headers) {
+        return host_refused();
+    }
+    if id.parse::<Id>().is_err() {
+        return host_not_found("no such Space");
+    }
+    let mut spaces = host.spaces.lock().await;
+    let Some(space) = spaces.iter_mut().find(|space| space.id == id) else {
+        return host_not_found("no such Space");
+    };
+    if !matches!(space.status.as_str(), "active" | "disabled") {
+        return host_refused();
+    }
+    space.status = if body["disabled"].as_bool().unwrap_or(false) {
+        "disabled"
+    } else {
+        "active"
+    }
+    .to_owned();
+    Json(admin_space_json(space)).into_response()
+}
+
+fn admin_account_json(account: &Account) -> Value {
+    json!({
+        "id": account.id,
+        "email": account.email,
+        "display_name": account.display_name,
+        "is_operator": account.is_operator,
+        "space_quota": account.space_quota,
+        "status": account.status,
+        "created_at": account.created_at,
+    })
+}
+
+fn admin_space_json(space: &Space) -> Value {
+    json!({
+        "id": space.id,
+        "address": space.address,
+        "name": space.name,
+        "owner_email": space.owner_email,
+        "status": space.status,
+        "created_at": space.created_at,
+    })
+}
+
+impl Host {
+    async fn record_admin_request(&self, method: &str, path: &str) {
+        self.admin_requests
+            .lock()
+            .await
+            .push(format!("{method} {path}"));
+    }
 }
 
 async fn host_invitations(State(host): State<Host>, headers: HeaderMap) -> Response {
@@ -437,8 +592,17 @@ fn host_authenticated(headers: &HeaderMap) -> bool {
     )
 }
 
+fn host_operator(headers: &HeaderMap) -> bool {
+    headers.get(COOKIE).and_then(|value| value.to_str().ok()) == Some("neha_host=host-token")
+}
+
 fn host_write_allowed(host: &Host, headers: &HeaderMap) -> bool {
     host_authenticated(headers)
+        && headers.get(ORIGIN).and_then(|value| value.to_str().ok()) == Some(host.origin.as_str())
+}
+
+fn host_admin_write_allowed(host: &Host, headers: &HeaderMap) -> bool {
+    host_operator(headers)
         && headers.get(ORIGIN).and_then(|value| value.to_str().ok()) == Some(host.origin.as_str())
 }
 
@@ -446,6 +610,14 @@ fn host_refused() -> Response {
     (
         StatusCode::FORBIDDEN,
         Json(json!({"code": "forbidden", "message": "the request is not allowed"})),
+    )
+        .into_response()
+}
+
+fn host_not_found(message: &str) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"code": "not_found", "message": message})),
     )
         .into_response()
 }
@@ -499,6 +671,8 @@ async fn a_failed_handoff_does_not_print_its_code() {
         address: "work".to_owned(),
         name: "Work".to_owned(),
         status: "active".to_owned(),
+        owner_email: "owner@example.com".to_owned(),
+        created_at: CREATED_AT,
     }]));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -511,6 +685,8 @@ async fn a_failed_handoff_does_not_print_its_code() {
                 spaces,
                 origin: format!("http://{address}"),
                 invitations: Arc::new(Mutex::new(Vec::new())),
+                accounts: Arc::new(Mutex::new(Vec::new())),
+                admin_requests: Arc::new(Mutex::new(Vec::new())),
                 // Nothing listens here, so the handoff request fails before
                 // the code can be consumed.
                 space_base: "http://127.0.0.1:9".to_owned(),
@@ -571,6 +747,8 @@ async fn operators_create_list_revoke_and_accept_account_invitations() {
                 space_base: "http://127.0.0.1:9".to_owned(),
                 origin: server.clone(),
                 invitations: Arc::clone(&invitations),
+                accounts: Arc::new(Mutex::new(Vec::new())),
+                admin_requests: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .into_future(),
@@ -693,6 +871,8 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
                 space_base: "http://127.0.0.1:9".to_owned(),
                 origin: server.clone(),
                 invitations: Arc::clone(&invitations),
+                accounts: Arc::new(Mutex::new(Vec::new())),
+                admin_requests: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .into_future(),
@@ -725,10 +905,17 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
     );
     assert!(login.status.success(), "{login:?}");
 
+    let unknown_id = Id::new().to_string();
     for arguments in [
         vec!["operator", "invite"],
         vec!["operator", "invitations"],
         vec!["operator", "revoke", invitation.id.as_str()],
+        vec!["operator", "accounts"],
+        vec!["operator", "spaces"],
+        vec!["operator", "account", "disable", unknown_id.as_str()],
+        vec!["operator", "account", "resume", "member@example.com"],
+        vec!["operator", "space", "disable", "work"],
+        vec!["operator", "space", "resume", unknown_id.as_str()],
     ] {
         let refused = cli(&member, &arguments, None);
         assert!(!refused.status.success(), "{refused:?}");
@@ -748,6 +935,416 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operators_list_and_freeze_accounts_and_spaces() {
+    let member = Account {
+        id: Id::new().to_string(),
+        email: "member@example.com".to_owned(),
+        display_name: "Member".to_owned(),
+        is_operator: false,
+        space_quota: 3,
+        status: "active".to_owned(),
+        created_at: CREATED_AT,
+    };
+    let frozen = Account {
+        id: Id::new().to_string(),
+        email: "frozen@example.com".to_owned(),
+        display_name: "Frozen".to_owned(),
+        is_operator: false,
+        space_quota: 2,
+        status: "disabled".to_owned(),
+        created_at: CREATED_AT,
+    };
+    let accounts = Arc::new(Mutex::new(vec![
+        Account {
+            id: Id::new().to_string(),
+            email: "owner@example.com".to_owned(),
+            display_name: "Owner".to_owned(),
+            is_operator: true,
+            space_quota: 10,
+            status: "active".to_owned(),
+            created_at: CREATED_AT,
+        },
+        member.clone(),
+        frozen.clone(),
+    ]));
+    let work = Space {
+        id: Id::new().to_string(),
+        address: "work".to_owned(),
+        name: "Work".to_owned(),
+        status: "active".to_owned(),
+        owner_email: "member@example.com".to_owned(),
+        created_at: CREATED_AT,
+    };
+    let archive = Space {
+        id: Id::new().to_string(),
+        address: "archive".to_owned(),
+        name: "Archive".to_owned(),
+        status: "disabled".to_owned(),
+        owner_email: "frozen@example.com".to_owned(),
+        created_at: CREATED_AT,
+    };
+    let spaces = Arc::new(Mutex::new(vec![work.clone(), archive.clone()]));
+    let admin_requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    let server = format!("http://{address}");
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces: Arc::clone(&spaces),
+                space_base: "http://127.0.0.1:9".to_owned(),
+                origin: server.clone(),
+                invitations: Arc::new(Mutex::new(Vec::new())),
+                accounts: Arc::clone(&accounts),
+                admin_requests: Arc::clone(&admin_requests),
+            }),
+        )
+        .into_future(),
+    );
+
+    let directory = tempfile::tempdir().expect("an operator directory");
+    let credential = directory.path().join("credential.json");
+    let login = cli(
+        &credential,
+        &["login", "--server", &server, "--email", "owner@example.com"],
+        None,
+    );
+    assert!(login.status.success(), "{login:?}");
+
+    let listed = cli(&credential, &["operator", "accounts"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let member_row = listed_row(&stdout, &member.id);
+    let fields: Vec<_> = member_row.split_whitespace().collect();
+    assert_eq!(
+        fields,
+        vec![
+            member.id.as_str(),
+            member.email.as_str(),
+            member.display_name.as_str(),
+            "member",
+            "active",
+            "3",
+        ]
+    );
+    let frozen_row = listed_row(&stdout, &frozen.id);
+    assert_eq!(frozen_row.split_whitespace().nth(4), Some("disabled"));
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.split_whitespace().nth(3) == Some("operator")),
+        "{stdout}"
+    );
+
+    let listed = cli(&credential, &["operator", "spaces"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let work_row = listed_row(&stdout, &work.id);
+    assert_eq!(
+        work_row.split_whitespace().collect::<Vec<_>>(),
+        vec![
+            work.id.as_str(),
+            work.address.as_str(),
+            work.name.as_str(),
+            work.owner_email.as_str(),
+            "active",
+        ]
+    );
+    assert_eq!(
+        listed_row(&stdout, &archive.id).split_whitespace().nth(4),
+        Some("disabled")
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let disabled = cli(
+        &credential,
+        &["operator", "account", "disable", &member.id],
+        None,
+    );
+    assert!(disabled.status.success(), "{disabled:?}");
+    assert!(
+        String::from_utf8_lossy(&disabled.stdout).contains("Disabled Account member@example.com"),
+        "{disabled:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![format!("PATCH /api/host/admin/accounts/{}", member.id)]
+    );
+    let listed = cli(&credential, &["operator", "accounts"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    assert_eq!(
+        listed_row(&String::from_utf8_lossy(&listed.stdout), &member.id)
+            .split_whitespace()
+            .nth(4),
+        Some("disabled")
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let resumed = cli(
+        &credential,
+        &["operator", "account", "resume", &member.email],
+        None,
+    );
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(
+        String::from_utf8_lossy(&resumed.stdout).contains("Resumed Account member@example.com"),
+        "{resumed:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![
+            "GET /api/host/admin/accounts".to_owned(),
+            format!("PATCH /api/host/admin/accounts/{}", member.id),
+        ]
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let unknown = cli(
+        &credential,
+        &["operator", "account", "disable", "missing@example.com"],
+        None,
+    );
+    assert!(!unknown.status.success(), "{unknown:?}");
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr)
+            .contains("no Account with email missing@example.com"),
+        "{unknown:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec!["GET /api/host/admin/accounts".to_owned()]
+    );
+
+    let unknown_id = Id::new().to_string();
+    let unknown = cli(
+        &credential,
+        &["operator", "account", "disable", &unknown_id],
+        None,
+    );
+    assert!(!unknown.status.success(), "{unknown:?}");
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("no such Account"),
+        "{unknown:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![format!("PATCH /api/host/admin/accounts/{unknown_id}")]
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let disabled = cli(
+        &credential,
+        &["operator", "space", "disable", &work.address],
+        None,
+    );
+    assert!(disabled.status.success(), "{disabled:?}");
+    assert!(
+        String::from_utf8_lossy(&disabled.stdout).contains("Disabled Space work"),
+        "{disabled:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![
+            "GET /api/host/admin/spaces".to_owned(),
+            format!("PATCH /api/host/admin/spaces/{}", work.id),
+        ]
+    );
+    let listed = cli(&credential, &["operator", "spaces"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    assert_eq!(
+        listed_row(&String::from_utf8_lossy(&listed.stdout), &work.id)
+            .split_whitespace()
+            .nth(4),
+        Some("disabled")
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let resumed = cli(
+        &credential,
+        &["operator", "space", "resume", &work.id],
+        None,
+    );
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(
+        String::from_utf8_lossy(&resumed.stdout).contains("Resumed Space work"),
+        "{resumed:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![format!("PATCH /api/host/admin/spaces/{}", work.id)]
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let unknown = cli(
+        &credential,
+        &["operator", "space", "disable", "missing"],
+        None,
+    );
+    assert!(!unknown.status.success(), "{unknown:?}");
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("no Space with address missing"),
+        "{unknown:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec!["GET /api/host/admin/spaces".to_owned()]
+    );
+
+    let unknown = cli(
+        &credential,
+        &["operator", "space", "disable", &unknown_id],
+        None,
+    );
+    assert!(!unknown.status.success(), "{unknown:?}");
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("no such Space"),
+        "{unknown:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![format!("PATCH /api/host/admin/spaces/{unknown_id}")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_routes_require_an_operator_cookie_and_writes_require_origin() {
+    let account = Account {
+        id: Id::new().to_string(),
+        email: "member@example.com".to_owned(),
+        display_name: "Member".to_owned(),
+        is_operator: false,
+        space_quota: 3,
+        status: "active".to_owned(),
+        created_at: CREATED_AT,
+    };
+    let space = Space {
+        id: Id::new().to_string(),
+        address: "work".to_owned(),
+        name: "Work".to_owned(),
+        status: "active".to_owned(),
+        owner_email: account.email.clone(),
+        created_at: CREATED_AT,
+    };
+    let accounts = Arc::new(Mutex::new(vec![account.clone()]));
+    let spaces = Arc::new(Mutex::new(vec![space.clone()]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    let server = format!("http://{address}");
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces: Arc::clone(&spaces),
+                space_base: "http://127.0.0.1:9".to_owned(),
+                origin: server.clone(),
+                invitations: Arc::new(Mutex::new(Vec::new())),
+                accounts: Arc::clone(&accounts),
+                admin_requests: Arc::new(Mutex::new(Vec::new())),
+            }),
+        )
+        .into_future(),
+    );
+
+    let client = reqwest::Client::new();
+    for path in [
+        "/api/host/admin/accounts".to_owned(),
+        "/api/host/admin/spaces".to_owned(),
+    ] {
+        let anonymous = client
+            .get(format!("{server}{path}"))
+            .send()
+            .await
+            .expect("the anonymous request runs");
+        assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
+        let member = client
+            .get(format!("{server}{path}"))
+            .header(COOKIE, "neha_host=member-token")
+            .send()
+            .await
+            .expect("the member request runs");
+        assert_eq!(member.status(), StatusCode::FORBIDDEN);
+    }
+
+    for (path, cookie, origin) in [
+        (
+            format!("/api/host/admin/accounts/{}", account.id),
+            "neha_host=host-token",
+            None,
+        ),
+        (
+            format!("/api/host/admin/accounts/{}", account.id),
+            "neha_host=host-token",
+            Some("http://other.example"),
+        ),
+        (
+            format!("/api/host/admin/accounts/{}", account.id),
+            "neha_host=member-token",
+            Some(server.as_str()),
+        ),
+        (
+            format!("/api/host/admin/accounts/{}", account.id),
+            "neha_host=wrong-token",
+            Some(server.as_str()),
+        ),
+        (
+            format!("/api/host/admin/spaces/{}", space.id),
+            "neha_host=host-token",
+            None,
+        ),
+        (
+            format!("/api/host/admin/spaces/{}", space.id),
+            "neha_host=host-token",
+            Some("http://other.example"),
+        ),
+        (
+            format!("/api/host/admin/spaces/{}", space.id),
+            "neha_host=member-token",
+            Some(server.as_str()),
+        ),
+    ] {
+        let mut request = client
+            .patch(format!("{server}{path}"))
+            .header(COOKIE, cookie)
+            .json(&json!({"disabled": true}));
+        if let Some(origin) = origin {
+            request = request.header(ORIGIN, origin);
+        }
+        let refused = request.send().await.expect("the write request runs");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // Reads need the Operator cookie, not a matching Origin.
+    for path in [
+        "/api/host/admin/accounts".to_owned(),
+        "/api/host/admin/spaces".to_owned(),
+    ] {
+        let response = client
+            .get(format!("{server}{path}"))
+            .header(COOKIE, "neha_host=host-token")
+            .header(ORIGIN, "http://other.example")
+            .send()
+            .await
+            .expect("the Operator read runs");
+        assert!(response.status().is_success(), "{path}");
+        let body: Value = response.json().await.expect("a directory answer");
+        let records = body
+            .as_object()
+            .and_then(|body| body.values().next())
+            .and_then(Value::as_array)
+            .expect("the directory list");
+        assert_eq!(records.len(), 1, "{path}");
+        assert_eq!(records[0]["status"], json!("active"));
+    }
+    assert_eq!(accounts.lock().await[0].status, "active");
+    assert_eq!(spaces.lock().await[0].status, "active");
+}
+
 async fn latest_invitation(invitations: &Arc<Mutex<Vec<Invitation>>>) -> Invitation {
     invitations
         .lock()
@@ -755,6 +1352,17 @@ async fn latest_invitation(invitations: &Arc<Mutex<Vec<Invitation>>>) -> Invitat
         .last()
         .expect("an invitation")
         .clone()
+}
+
+fn listed_row<'a>(stdout: &'a str, id: &str) -> &'a str {
+    stdout
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(id))
+        .unwrap_or_else(|| panic!("{id} is not listed in:\n{stdout}"))
+}
+
+async fn take_admin_requests(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    std::mem::take(&mut *requests.lock().await)
 }
 
 #[test]

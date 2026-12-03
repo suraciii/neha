@@ -37,6 +37,23 @@ pub struct HostAccount {
     pub space_quota: u32,
 }
 
+/// One Account in the Operator's deployment directory.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HostAdminAccount {
+    /// The immutable identifier.
+    pub id: String,
+    /// The address the person signs in with.
+    pub email: String,
+    /// The name the account shows.
+    pub display_name: String,
+    /// Whether the account runs the deployment.
+    pub is_operator: bool,
+    /// How many Spaces the account may create.
+    pub space_quota: u32,
+    /// `active` or `disabled`.
+    pub status: String,
+}
+
 /// One Account invitation, without its one-time bearer token.
 #[derive(Clone, Debug, Deserialize)]
 pub struct HostInvitation {
@@ -62,6 +79,21 @@ pub struct HostSpace {
     /// The name a person reads.
     pub name: String,
     /// `active`, `creating`, or another deployment state.
+    pub status: String,
+}
+
+/// One Space in the Operator's deployment directory.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HostAdminSpace {
+    /// The immutable identifier.
+    pub id: String,
+    /// The subdomain prefix.
+    pub address: String,
+    /// The name a person reads.
+    pub name: String,
+    /// The Owner's sign-in email.
+    pub owner_email: String,
+    /// `active`, `disabled`, or another deployment state.
     pub status: String,
 }
 
@@ -167,6 +199,100 @@ pub async fn spaces(credential: &HostCredential) -> Result<Vec<HostSpace>> {
         .cloned()
         .map(|space| serde_json::from_value(space).context("a Space does not fit"))
         .collect()
+}
+
+/// Lists every deployment Account for an Operator.
+pub async fn admin_accounts(credential: &HostCredential) -> Result<Vec<HostAdminAccount>> {
+    let response = client()
+        .get(format!("{}/api/host/admin/accounts", credential.url))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    let accounts = body["accounts"]
+        .as_array()
+        .context("no Accounts in the answer")?;
+    accounts
+        .iter()
+        .cloned()
+        .map(|account| serde_json::from_value(account).context("an Account does not fit"))
+        .collect()
+}
+
+/// Disables or restores one deployment Account.
+pub async fn set_account_disabled(
+    credential: &HostCredential,
+    id: &str,
+    disabled: bool,
+) -> Result<HostAdminAccount> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!("{}/api/host/admin/accounts/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"disabled": disabled}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not return the Account")
+}
+
+/// Lists every deployment Space for an Operator.
+pub async fn admin_spaces(credential: &HostCredential) -> Result<Vec<HostAdminSpace>> {
+    let response = client()
+        .get(format!("{}/api/host/admin/spaces", credential.url))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    let spaces = body["spaces"]
+        .as_array()
+        .context("no Spaces in the answer")?;
+    spaces
+        .iter()
+        .cloned()
+        .map(|space| serde_json::from_value(space).context("a Space does not fit"))
+        .collect()
+}
+
+/// Disables or restores one deployment Space.
+pub async fn set_space_disabled(
+    credential: &HostCredential,
+    id: &str,
+    disabled: bool,
+) -> Result<HostAdminSpace> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!("{}/api/host/admin/spaces/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"disabled": disabled}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not return the Space")
 }
 
 /// Creates an Account invitation and returns its one-time link.

@@ -107,7 +107,7 @@ enum Top {
         #[command(subcommand)]
         command: account::InvitationCommand,
     },
-    /// Manage deployment Account invitations, or accept one.
+    /// Manage deployment Accounts and Spaces, or Account invitations.
     Operator {
         #[command(subcommand)]
         command: operator::OperatorCommand,

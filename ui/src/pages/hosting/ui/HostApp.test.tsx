@@ -12,6 +12,18 @@ interface TestAccount {
   space_quota: number;
 }
 
+interface TestAdminAccount extends TestAccount {
+  status: string;
+}
+
+interface TestAdminSpace {
+  id: string;
+  address: string;
+  name: string;
+  owner_email: string;
+  status: string;
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -31,10 +43,15 @@ function mockHostApi(options: {
   loginAccount?: TestAccount;
   quota: number;
   consumed?: boolean;
+  accounts?: TestAdminAccount[];
+  spaces?: TestAdminSpace[];
 }) {
   const account = options.account ?? null;
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  let accounts = options.accounts ?? [];
+  let spaces = options.spaces ?? [];
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    const method = init?.method ?? "GET";
     if (path === "/api/host/config") {
       return answer({
         initialized: true,
@@ -56,8 +73,28 @@ function mockHostApi(options: {
         consumed: options.consumed ?? true,
       });
     }
-    if (path === "/api/host/spaces") return answer({ spaces: [] });
+    if (path === "/api/host/spaces") return answer({ spaces });
     if (path === "/api/host/invitations") return answer({ invitations: [] });
+    if (path === "/api/host/admin/accounts") return answer({ accounts });
+    if (path.startsWith("/api/host/admin/accounts/") && method === "PATCH") {
+      const id = decodeURIComponent(path.slice("/api/host/admin/accounts/".length));
+      const current = accounts.find((entry) => entry.id === id);
+      if (!current) throw new Error(`Unknown Account: ${id}`);
+      const body = JSON.parse(String(init?.body)) as { disabled: boolean };
+      const updated = { ...current, status: body.disabled ? "disabled" : "active" };
+      accounts = accounts.map((entry) => (entry.id === id ? updated : entry));
+      return answer(updated);
+    }
+    if (path === "/api/host/admin/spaces") return answer({ spaces });
+    if (path.startsWith("/api/host/admin/spaces/") && method === "PATCH") {
+      const id = decodeURIComponent(path.slice("/api/host/admin/spaces/".length));
+      const current = spaces.find((entry) => entry.id === id);
+      if (!current) throw new Error(`Unknown Space: ${id}`);
+      const body = JSON.parse(String(init?.body)) as { disabled: boolean };
+      const updated = { ...current, status: body.disabled ? "disabled" : "active" };
+      spaces = spaces.map((entry) => (entry.id === id ? updated : entry));
+      return answer(updated);
+    }
     throw new Error(`Unexpected request: ${path}`);
   });
 }
@@ -71,6 +108,13 @@ function buttonByText(container: HTMLElement, text: string): HTMLButtonElement |
 function required<T>(value: T | null | undefined, message: string): T {
   if (value === null || value === undefined) throw new Error(message);
   return value;
+}
+
+function rowByText(container: HTMLElement, text: string): HTMLTableRowElement {
+  const cell = [...container.querySelectorAll("td")].find((entry) =>
+    entry.textContent?.includes(text),
+  );
+  return required(cell?.closest("tr"), `the row for ${text} is missing`);
 }
 
 describe("HostApp invitations", () => {
@@ -177,5 +221,203 @@ describe("HostApp invitations", () => {
         "Your quota is already high enough. The invitation was not consumed.",
       ),
     );
+  });
+});
+
+describe("HostApp administration", () => {
+  const operator: TestAccount = {
+    id: "operator-1",
+    email: "operator@example.test",
+    display_name: "Operator",
+    is_operator: true,
+    space_quota: 3,
+  };
+  const member: TestAdminAccount = {
+    id: "account-2",
+    email: "member@example.test",
+    display_name: "Member",
+    is_operator: false,
+    space_quota: 2,
+    status: "active",
+  };
+
+  it("shows Operators three keyboard-navigable Admin tabs", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Invitations" })).toBeTruthy());
+    const tabs = [...view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+      "Invitations",
+      "Accounts",
+      "Spaces",
+    ]);
+    expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/admin/accounts",
+      expect.objectContaining({ method: "GET" }),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/admin/spaces",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    flush(() =>
+      fireEvent.keyDown(required(tabs[0], "the Invitations tab is missing"), { key: "ArrowRight" }),
+    );
+    await waitFor(() => expect(tabs[1]?.getAttribute("aria-selected")).toBe("true"));
+    flush(() =>
+      fireEvent.keyDown(required(tabs[1], "the Accounts tab is missing"), { key: "End" }),
+    );
+    await waitFor(() => expect(tabs[2]?.getAttribute("aria-selected")).toBe("true"));
+  });
+
+  it("refuses a non-Operator without requesting Admin data", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({
+      account: { ...member, id: "member-1", email: "viewer@example.test" },
+      quota: 1,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.container.textContent).toContain("Operator access required"));
+    expect(view.container.textContent).toContain("Your Spaces");
+    expect(view.container.querySelector('[role="tab"]')).toBeNull();
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain("/api/host/admin/");
+    }
+  });
+
+  it("confirms Account disable and resume PATCHes and updates the row", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({
+      account: operator,
+      quota: 1,
+      accounts: [
+        { ...operator, status: "active" },
+        {
+          id: "operator-2",
+          email: "other-operator@example.test",
+          display_name: "Other Operator",
+          is_operator: true,
+          space_quota: 1,
+          status: "active",
+        },
+        member,
+      ],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
+    await waitFor(() => expect(view.container.textContent).toContain(member.email));
+
+    const protectedRow = rowByText(view.container, operator.email);
+    expect(protectedRow.querySelector("button")).toBeNull();
+    expect(protectedRow.textContent).toContain("This is your Account");
+    const otherOperatorRow = rowByText(view.container, "other-operator@example.test");
+    expect(otherOperatorRow.querySelector("button")).toBeNull();
+    expect(otherOperatorRow.textContent).toContain("Operator Accounts cannot be disabled");
+
+    const row = rowByText(view.container, member.email);
+    const disable = required(row.querySelector("button"), "the Disable action is missing");
+    flush(() => fireEvent.click(disable));
+    expect(disable.textContent?.trim()).toBe("Confirm disable");
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/host/admin/accounts/")),
+    ).toBe(false);
+
+    flush(() => fireEvent.click(disable));
+    await waitFor(() =>
+      expect(rowByText(view.container, member.email).textContent).toContain("Disabled"),
+    );
+    expect(view.container.textContent).toContain("member@example.test was disabled.");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/host/admin/accounts/${member.id}`,
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: true }) }),
+    );
+
+    const resume = required(
+      rowByText(view.container, member.email).querySelector("button"),
+      "the Resume action is missing",
+    );
+    flush(() => fireEvent.click(resume));
+    expect(resume.textContent?.trim()).toBe("Confirm resume");
+    flush(() => fireEvent.click(resume));
+    await waitFor(() =>
+      expect(rowByText(view.container, member.email).textContent).toContain("Active"),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/host/admin/accounts/${member.id}`,
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: false }) }),
+    );
+  });
+
+  it("confirms Space disable and resume PATCHes and updates the row", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const space: TestAdminSpace = {
+      id: "space-1",
+      address: "work",
+      name: "Work",
+      owner_email: member.email,
+      status: "active",
+    };
+    const fetchSpy = mockHostApi({
+      account: operator,
+      quota: 1,
+      accounts: [member],
+      spaces: [space],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
+    await waitFor(() => expect(view.container.textContent).toContain("work.example.test"));
+
+    const row = rowByText(view.container, space.name);
+    const disable = required(row.querySelector("button"), "the Disable action is missing");
+    flush(() => fireEvent.click(disable));
+    expect(disable.textContent?.trim()).toBe("Confirm disable");
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/host/admin/spaces/")),
+    ).toBe(false);
+
+    flush(() => fireEvent.click(disable));
+    await waitFor(() =>
+      expect(rowByText(view.container, space.name).textContent).toContain("Disabled"),
+    );
+    expect(view.container.textContent).toContain("Work was disabled.");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/host/admin/spaces/${space.id}`,
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: true }) }),
+    );
+
+    const resume = required(
+      rowByText(view.container, space.name).querySelector("button"),
+      "the Resume action is missing",
+    );
+    flush(() => fireEvent.click(resume));
+    expect(resume.textContent?.trim()).toBe("Confirm resume");
+    flush(() => fireEvent.click(resume));
+    await waitFor(() =>
+      expect(rowByText(view.container, space.name).textContent).toContain("Active"),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/host/admin/spaces/${space.id}`,
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: false }) }),
+    );
+  });
+
+  it("keeps invitation management on Your Spaces and links to Admin", async () => {
+    mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.container.textContent).toContain("Generate invitation"));
+    const admin = required(
+      view.container.querySelector('a[href="/admin"]'),
+      "the Admin link is missing",
+    );
+    expect(admin.textContent?.trim()).toBe("Admin");
   });
 });

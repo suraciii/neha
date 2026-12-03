@@ -460,7 +460,9 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 `neha operator revoke <id>` revokes a pending one. `neha operator accept <link-or-token>` accepts one as the signed-in Account. Only an Operator MAY run the first three.
 
+`neha operator accounts` and `neha operator spaces` list deployment metadata. `neha operator account disable|resume <id-or-email>` and `neha operator space disable|resume <id-or-address>` freeze or resume one. Only an Operator MAY run these.
+
 ## Gaps
 
 - On a multi-Space deployment, the CLI does not yet create a new Account from an invitation. It does not invite a second Member or change a quota outside an invitation.
-- The CLI does not yet administer Account or Space freeze.
+

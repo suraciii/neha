@@ -171,15 +171,31 @@ meets the invitation, the invitation is not used and remains valid.
 The page stores only a hash of the token, and the link is shown once. An
 Operator quota invitation does not make its holder an Operator.
 
+## Operator administration
+
+An Operator opens `/admin` for three metadata views: Invitations, Accounts, and
+Spaces. The views never show a Space's Record, Files, Vault, Bots, or Provider
+keys.
+
+An Operator may freeze an Account that is not an Operator. Freezing ends its
+root Sessions immediately and refuses its next sign-in; its Memberships and
+data stay. Resuming allows sign-in again.
+
+An Operator may freeze a Space. It stops answering and cannot be entered; its
+data, address, and Owner's Space quota stay. Resuming serves it again. The same
+page lists Account invitations and creates or revokes one.
+
+The commands are also available as `neha operator accounts`,
+`neha operator account disable|resume`, `neha operator spaces`, and
+`neha operator space disable|resume`.
+
 ## What is not here yet
 
 - A Space has one Account: its Owner. Inviting a Member, removing one, and
   leaving a Space arrive with the next Slice.
 - Space invitations on a multi-Space deployment are not here yet.
-- Email verification, password reset, Account or Space freeze, and the full
-  `/admin` three-tab view are not here yet.
-- Deleting a Space, restoring one from backup, and the operator CLI arrive with
-  later Slices.
+- Email verification and password reset are not here yet.
+- Deleting a Space and restoring one from backup arrive with later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and
   per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.

@@ -40,6 +40,8 @@ An Operator sees an Operator panel on the deployment page. It makes Account invi
 
 The invitation page shows the quota change before accepting and says when no change is needed.
 
+An Operator opens `/admin` for Invitations, Accounts, and Spaces. The Accounts and Spaces views show metadata only and MAY freeze or resume an Account or a Space after a confirmation. An Operator's own row and another Operator's row offer no freeze action.
+
 ## The desktop entry
 
 The desktop shell uses the same browser client and the same Space sign-in. It
