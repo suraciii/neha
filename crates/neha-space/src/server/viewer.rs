@@ -167,7 +167,6 @@ async fn serve_viewer(
     // Subscribing first means a sign-in that ended before this point is
     // still caught, by the record rather than by the broadcast.
     if !server
-        .identity
         .session_is_live(account, login)
         .await
         .unwrap_or(false)
@@ -281,14 +280,23 @@ async fn serve_viewer(
     let mut attaching = true;
     let deadline = tokio::time::sleep(SCREEN_ATTACH_LIMIT);
     tokio::pin!(deadline);
+    // A screen may outlive the Session that opened it. Its revocation
+    // broadcast usually ends the watch first, but an absolute expiry has no
+    // broadcast; this read-only check catches it.
+    let mut liveness = tokio::time::interval(std::time::Duration::from_secs(30));
     loop {
         tokio::select! {
+            _ = liveness.tick() => {
+                if !viewer_session_alive(&server, account, login).await {
+                    refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
+                    break;
+                }
+            }
             revoked = revocations.recv() => {
                 let removed = match revoked {
                     Ok(id) => id == login,
                     // A burst can drop a message, so the record answers.
                     Err(broadcast::error::RecvError::Lagged(_)) => !server
-                        .identity
                         .session_is_live(account, login)
                         .await
                         .unwrap_or(false),
@@ -319,10 +327,23 @@ async fn serve_viewer(
                     }
                 }
                 Some(Ok(Message::Text(text))) => {
-                    match serde_json::from_str::<crate::screens::ViewerFrame>(text.as_str()) {
-                        Ok(crate::screens::ViewerFrame::Control {
+                    let Ok(frame) =
+                        serde_json::from_str::<crate::screens::ViewerFrame>(text.as_str())
+                    else {
+                        continue;
+                    };
+                    // A Session can reach its absolute end between heartbeats.
+                    // Check without extending it before any frame can change
+                    // control or reach the Computer.
+                    if !viewer_session_alive(&server, account, login).await {
+                        refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
+                            .await;
+                        break;
+                    }
+                    match frame {
+                        crate::screens::ViewerFrame::Control {
                             action: crate::screens::ViewerAction::Claim,
-                        }) => {
+                        } => {
                             #[cfg(any(test, feature = "test-support"))]
                             let outcome = claim_control_with_pause(
                                 &server,
@@ -362,9 +383,9 @@ async fn serve_viewer(
                                 }
                             }
                         }
-                        Ok(crate::screens::ViewerFrame::Control {
+                        crate::screens::ViewerFrame::Control {
                             action: crate::screens::ViewerAction::Release,
-                        }) => {
+                        } => {
                             // A position the viewer moved to but did not send
                             // before leaving control is not theirs to move.
                             pointer.reset();
@@ -388,7 +409,7 @@ async fn serve_viewer(
                                 }
                             }
                         }
-                        Ok(crate::screens::ViewerFrame::Input { event }) => {
+                        crate::screens::ViewerFrame::Input { event } => {
                             // A viewer without control moves nothing: its
                             // input is dropped silently.
                             if server.screens.controls(&session) {
@@ -503,9 +524,6 @@ async fn serve_viewer(
                                 }
                             }
                         }
-                        // A text frame that is not part of the control
-                        // protocol is not part of the picture either.
-                        Err(_) => {}
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => break,
@@ -516,6 +534,11 @@ async fn serve_viewer(
             },
             () = &mut flush, if flushing => {
                 flushing = false;
+                if !viewer_session_alive(&server, account, login).await {
+                    refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
+                        .await;
+                    break;
+                }
                 let now = std::time::Instant::now();
                 if let Some(position) = pointer.take_due(now) {
                     // The ownership check happens when the frame would leave,
@@ -681,6 +704,11 @@ async fn forward_control(
 }
 
 /// Waits for a Computer's channel, so a watch can wake a sleeping worker.
+/// Reads whether the Session still exists without extending it.
+async fn viewer_session_alive(server: &SpaceServer, account: Id, login: Id) -> bool {
+    server.session_exists(account, login).await.unwrap_or(false)
+}
+
 async fn wait_for_link(
     server: &Arc<SpaceServer>,
     computer: Id,
@@ -707,7 +735,6 @@ async fn wait_for_link(
                 let removed = match revoked {
                     Ok(id) => id == login,
                     Err(broadcast::error::RecvError::Lagged(_)) => !server
-                        .identity
                         .session_is_live(account, login)
                         .await
                         .unwrap_or(false),

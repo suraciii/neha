@@ -1141,7 +1141,7 @@ export const space = {
   users: defaultUsers() as User[],
   invitations: [] as Invitation[],
   invitationSeq: 0,
-  // Whether a joining User receives My Bot, like `space_settings` answers.
+  // Whether a User receives the initial Bot, like `space_settings` answers.
   welcomeBot: true,
   // Whether an Admin paused all Standing Work, like `space_settings` answers.
   standingWorkPaused: false,
@@ -3834,6 +3834,7 @@ export class FakeCommands {
           | "mcp_sign_in_finish"
           | "plugin_install_pinned"
           | "plugin_preview"
+          | "user_primary_bot_set"
           | "control_release"
           | "vault_set";
         const unsupported: UnsupportedCommandName = name;

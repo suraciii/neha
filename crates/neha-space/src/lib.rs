@@ -17,6 +17,7 @@ mod dispatch;
 mod error;
 mod expiry;
 pub mod home;
+pub mod hosting;
 pub mod identity;
 pub mod mcp;
 mod memory;

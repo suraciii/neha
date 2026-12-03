@@ -80,7 +80,7 @@ struct SessionResponse {
 ///
 /// The join records who joined before the invitation is finished; a crash
 /// after this append is settled by the start-up repair.
-async fn append_join(server: &Arc<SpaceServer>, account: &Account) -> Result<(), ApiError> {
+pub(super) async fn append_join(server: &SpaceServer, account: &Account) -> Result<(), ApiError> {
     let joined = EventDraft::new(
         EventKind::UserJoined,
         Author::User(account.id),
@@ -229,13 +229,17 @@ async fn join_invited(
     // A Member who joins a Space that can already run a Bot finds a working
     // one instead of its first-run setup. The Owner's first join names no
     // default Model, so it creates nothing. The join is already recorded, so
-    // a welcome that cannot be written must not undo it: the client falls
+    // an offer that cannot be written must not undo it: the client falls
     // back to setup.
-    if let Err(error) = commands::welcome_bot(&server.command_context(), &account).await {
-        eprintln!(
-            "neha: cannot create the first Bot for {}: {error}",
-            account.id
-        );
+    match commands::ensure_primary_bot(&server.command_context(), &account).await {
+        Ok(Some(outcome)) => broadcast(server, &outcome.events),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!(
+                "neha: cannot create the first Bot for {}: {error}",
+                account.id
+            );
+        }
     }
 
     let cookie = browser.then(|| server.session_headers(&token));
@@ -305,7 +309,7 @@ pub(super) async fn login(
         .await
     {
         Ok(Login::Session { account, token }) => {
-            Ok(session_answer(&server, account, token, browser))
+            Ok(session_answer(&server, account, token, browser).await)
         }
         Ok(Login::CodeRequired {
             account,
@@ -568,12 +572,7 @@ pub(super) async fn passkey_login_finish(
         "a User signed in with a passkey"
     );
 
-    Ok(session_answer(
-        &server,
-        account,
-        token,
-        browser_request(&server, &headers),
-    ))
+    Ok(session_answer(&server, account, token, browser_request(&server, &headers)).await)
 }
 
 /// Returns the account and the passkeys it holds, or `None` for a name the
@@ -719,12 +718,24 @@ fn sign_in_failed(server: &SpaceServer, display_name: &str, source: IpAddr) -> A
 
 /// Answers a sign-in the way the client carries its session: a cookie for the
 /// Space's own pages, the token for every other client.
-fn session_answer(
+///
+/// A successful sign-in is enough for the initial-Bot offer: a client that
+/// never opens a socket, and a User who signs in after an upgrade, receive the
+/// same Bot a join or a connection does.
+async fn session_answer(
     server: &SpaceServer,
     account: Account,
     token: String,
     browser: bool,
 ) -> Response {
+    match commands::ensure_primary_bot(&server.command_context(), &account).await {
+        Ok(Some(outcome)) => broadcast(server, &outcome.events),
+        Ok(None) => {}
+        Err(error) => eprintln!(
+            "neha: cannot offer a Bot to {} after sign-in: {error}",
+            account.id
+        ),
+    }
     let cookie = browser.then(|| server.session_headers(&token));
     let response = if browser {
         Json(account).into_response()
@@ -839,7 +850,7 @@ async fn finish_login(
         account = %account.id,
         "a User signed in with an Authenticator code"
     );
-    Ok(session_answer(server, account, token, browser))
+    Ok(session_answer(server, account, token, browser).await)
 }
 
 #[derive(Deserialize, Default)]
@@ -856,7 +867,30 @@ pub(super) async fn logout(
     Authed { account, session }: Authed,
     Json(request): Json<LogoutRequest>,
 ) -> Result<Response, ApiError> {
-    let revoked = if request.all {
+    // A delegated Space ends the host session first: the host is the
+    // authority, and its revocation broadcast already removes the local rows.
+    // Ending them again would ask whether the caller is still live after the
+    // host just ended it and turn a successful sign-out into a 401.
+    let delegated = server.auth_mode.is_delegated();
+    let mut host_ended = false;
+    if request.all {
+        if delegated
+            && let Some(subject) = server
+                .identity
+                .delegated_subject(account.id)
+                .await
+                .map_err(identity_error)?
+        {
+            server.revoke_host_subject(&subject, session.id).await?;
+            host_ended = true;
+        }
+    } else if delegated {
+        server.revoke_host_session(session.id).await?;
+        host_ended = true;
+    }
+    let revoked = if host_ended {
+        Vec::new()
+    } else if request.all {
         server
             .identity
             .end_all_sessions(account.id, session.id)

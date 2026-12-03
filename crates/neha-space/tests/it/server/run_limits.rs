@@ -661,9 +661,16 @@ async fn bot_usage_groups_each_runs_steps_by_its_start_time() {
     )
     .await;
 
+    let bot = fixture.bot;
     let empty = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    let empty = empty
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(bot))
+        .expect("the test's Bot is listed");
     assert_eq!(
-        empty[0]["usage"],
+        empty["usage"],
         json!({
             "total": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
             "last_7_days": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
@@ -688,7 +695,12 @@ async fn bot_usage_groups_each_runs_steps_by_its_start_time() {
     );
 
     let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
-    let usage = &bots[0]["usage"];
+    let usage = &bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(bot))
+        .expect("the test's Bot is listed")["usage"];
     assert_eq!(
         usage["total"],
         json!({"uncached_input": 100, "cache_read": 0, "cache_write": 0, "output": 14, "reasoning": 0})

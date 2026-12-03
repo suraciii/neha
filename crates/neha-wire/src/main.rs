@@ -142,6 +142,7 @@ fn main() {
         neha::record::StandingWorkUpdate,
         neha::record::TakeoverAnswer,
         neha::record::UserInFlightMode,
+        neha::record::UserPrimaryBotSet,
         neha::record::UserJoined,
         neha::record::UserUpdated,
         neha::record::UserTransferred,

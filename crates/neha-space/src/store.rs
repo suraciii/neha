@@ -1421,6 +1421,11 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"board": Id::new()}),
             ),
+            EventKind::UserPrimaryBotSet => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"user": user, "bot": Id::new()}),
+            ),
             EventKind::GroupDeleted => EventDraft::new(
                 kind,
                 Author::User(user),

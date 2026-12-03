@@ -26,6 +26,8 @@ A Bot's shell runs the same CLI with a short-lived run token instead of a sign-i
 
 `neha serve` starts a Space on the machine and prints its address. A Space that has no User prints an invitation link too, and the first User opens the link in an app or a browser to become the Space Owner.
 
+`neha serve --multi-space --domain <domain>` runs a multi-Space deployment. It prints the root address and the one-time operator token's file. The root domain creates the first Account and every Space answers on its own address.
+
 ## Users and invitations
 
 `neha user list` prints each User's role and display name. Every signed-in User MAY run it.
@@ -49,6 +51,22 @@ The terminal saves its session credential only after the approved token works fo
 `neha logout` signs the saved client out and removes the saved credential; `neha logout --all` ends every session of the account the same way.
 
 `neha password` reads the current and new passwords without echoing them, changes the password, and keeps this client signed in while the account's other clients are signed out.
+
+## Multiple Spaces
+
+`neha login --server <root> --email <email>` signs in to a multi-Space deployment. It saves the deployment session, then selects the only active Space when the Account belongs to exactly one.
+
+| Command | What it does |
+| --- | --- |
+| `neha space list` | Prints the Spaces the Account belongs to and marks the selected one |
+| `neha space create <name> [--address <prefix>]` | Creates a Space and makes the caller its Space Owner |
+| `neha space use <address>` | Opens one Space and saves its credential as the selected one |
+| `neha space rename <address> <name>` | Changes the name; the address stays |
+| `neha space logout` | Ends the deployment session and forgets every saved Space |
+
+Each saved Space keeps its own credential. `neha --target <address>` or `NEHA_TARGET=<address>` uses that Space for one command without changing the selected one.
+
+`neha logout` ends the selected Space's session and removes its saved credential. On a deployment it ends the deployment session too, so every Space that session opened loses access; `neha space logout` does the same without needing a selected Space.
 
 ## Providers
 
@@ -189,6 +207,12 @@ A `--user` value reads a listed identifier first, so a User is never read as a n
 
 These commands are not `neha bot access`, which shows and changes the folders a Local Bot MAY write.
 
+## Primary Bot
+
+`neha bot primary` prints the caller's Primary Bot, or `No Primary Bot.` when the slot is empty. The slot is the User's own, and only a Bot the caller owns MAY fill it. `neha bot list` ends the Primary Bot's line with `primary`.
+
+`neha bot primary set <bot>` makes one of the caller's Bots primary. `neha bot primary clear` empties the slot. Deleting the Primary Bot also empties it, and the Space does not choose another.
+
 ## Runs
 
 `neha run show <run>` prints a Run's status, its steps, and its actions. A stopped Run prints `cancelled` as its status.
@@ -220,6 +244,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
 
+Without a Chat or `--group`, `neha chat read` reads the Primary Bot's Chat, or the caller's only Chat.
+
 `neha chat read --group <group>` prints the Group's Messages oldest first.
 
 `neha chat files --group <group>` prints the Group's Files in record order. `neha search <query> --group <group>` narrows Search to that Group's Messages and Files.
@@ -237,6 +263,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 `neha bot delete <bot>` deletes a Bot after confirmation. It stops the Bot's Runs, removes its private Chats and details, deletes its Pages, and leaves deleted-name tombstones in Groups.
 
 `neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. `neha chat files --bot <bot>` reads the Files of that same Chat. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
+
+`neha chat send` and `neha chat files` without `--chat` or `--bot` use the caller's Primary Bot. Without one they read the caller's only Chat, and a Space with several Chats is refused.
 
 | Command | What it does |
 | --- | --- |

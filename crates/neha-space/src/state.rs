@@ -1694,6 +1694,11 @@ pub struct State {
     /// How each User's Messages behave while a Run is in flight, when the
     /// User changed the default. A User with no entry steers.
     pub in_flight_modes: HashMap<Id, neha::record::InFlightMode>,
+    /// The Bot each User opens first, when they chose one.
+    pub primary_bots: HashMap<Id, Id>,
+    /// The Users whose entry point was already written, so the Space offers a
+    /// first Bot once and never resurrects one the User removed.
+    pub primary_bot_initialized: std::collections::HashSet<Id>,
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
     chat_runs: HashMap<Id, chats::ChatRuns>,
@@ -2755,6 +2760,18 @@ impl State {
     #[must_use]
     pub fn in_flight_mode(&self, user: Id) -> neha::record::InFlightMode {
         self.in_flight_modes.get(&user).copied().unwrap_or_default()
+    }
+
+    /// Returns the Bot one User opens first, when they chose one.
+    #[must_use]
+    pub fn primary_bot(&self, user: Id) -> Option<Id> {
+        self.primary_bots.get(&user).copied()
+    }
+
+    /// Returns whether the User's entry point was ever written.
+    #[must_use]
+    pub fn primary_bot_initialized(&self, user: Id) -> bool {
+        self.primary_bot_initialized.contains(&user)
     }
 
     /// Returns the Messages that steered a Run and that no recorded reply has
@@ -3827,6 +3844,35 @@ impl Projection for State {
                     return Err("a User changes only their own in-flight mode".to_owned());
                 }
                 self.in_flight_modes.insert(data.user, data.in_flight_mode);
+            }
+            EventData::UserPrimaryBotSet(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("a Primary Bot is chosen by a User".to_owned());
+                };
+                if author != data.user || !self.users.contains_key(&author) {
+                    return Err("a User chooses only their own Primary Bot".to_owned());
+                }
+                self.primary_bot_initialized.insert(data.user);
+                match data.bot {
+                    Some(bot) => {
+                        if self
+                            .bots
+                            .get(&bot)
+                            .is_some_and(|known| known.owner == data.user)
+                        {
+                            self.primary_bots.insert(data.user, bot);
+                        } else {
+                            // The pointer decides an entry point, not a right.
+                            // A made-up one, or one whose Bot a race removed
+                            // first, leaves the slot empty instead of failing
+                            // the whole record on replay.
+                            self.primary_bots.remove(&data.user);
+                        }
+                    }
+                    None => {
+                        self.primary_bots.remove(&data.user);
+                    }
+                }
             }
             EventData::FileAdded(data) => chats::apply_file_added(self, event, data)?,
             EventData::PageCreated(data) => pages::apply_created(self, event, data)?,

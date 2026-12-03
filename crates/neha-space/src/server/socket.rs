@@ -90,11 +90,7 @@ async fn handle_socket(
     // lands between the request's authentication and this point must still
     // end the socket. Subscribe first, and state the session is live.
     let mut revocations = server.revocations.subscribe();
-    match server
-        .identity
-        .session_is_live(account.id, session.id)
-        .await
-    {
+    match server.session_is_live(account.id, session.id).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = send_raw(
@@ -145,7 +141,6 @@ async fn handle_socket(
                 let removed = match revoked {
                     Ok(id) => id == session.id,
                     Err(broadcast::error::RecvError::Lagged(_)) => !server
-                        .identity
                         .session_is_live(account.id, session.id)
                         .await
                         .unwrap_or(false),
@@ -167,7 +162,6 @@ async fn handle_socket(
             }
             _ = handshake_heartbeat.tick() => {
                 if !server
-                    .identity
                     .session_is_live(account.id, session.id)
                     .await
                     .unwrap_or(false)
@@ -244,6 +238,21 @@ async fn handle_socket(
         return;
     }
 
+    // A User who existed before the initial-Bot offer reaches it here: the
+    // first connection after the upgrade is enough. The offer is recorded
+    // once per account, so a reconnect or a second device changes nothing.
+    match commands::ensure_primary_bot(&server.command_context(), &account).await {
+        Ok(Some(outcome)) => broadcast(&server, &outcome.events),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::ws",
+                event = "primary_bot.offer_failed",
+                "the initial Bot offer failed: {error}"
+            );
+        }
+    }
+
     let (mut sink, mut stream) = socket.split();
     let (out, mut pending) = mpsc::channel::<ServerFrame>(128);
     let writer = tokio::spawn(async move {
@@ -291,7 +300,6 @@ async fn handle_socket(
                     // this session is still one of them.
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         !server
-                            .identity
                             .session_is_live(account.id, session.id)
                             .await
                             .unwrap_or(false)
@@ -323,7 +331,7 @@ async fn handle_socket(
                     Ok(ClientFrame::Subscribe { id: _, cursor, limit }) => {
                         // A removed session must read no snapshots and no live
                         // events, whether its broadcast arrived or not.
-                        match server.identity.session_is_live(account.id, session.id).await {
+                        match server.session_is_live(account.id, session.id).await {
                             Ok(true) => {}
                             Ok(false) => {
                                 let _ = send(
@@ -379,7 +387,7 @@ async fn handle_socket(
                         }
                         // A session a command ended must not act again even if
                         // the broadcast of its removal was lost.
-                        match server.identity.session_is_live(account.id, session.id).await {
+                        match server.session_is_live(account.id, session.id).await {
                             Ok(true) => {}
                             Ok(false) => {
                                 let _ = send(

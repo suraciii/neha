@@ -234,6 +234,9 @@ pub(super) fn apply_deleted(
     state.bot_tokens.retain(|_, token| token.bot != data.bot);
     state.standing_work.retain(|_, work| work.bot != data.bot);
     state.screen_moved_from.remove(&data.bot);
+    // A deleted Bot is nobody's first Bot any more. The init event that gave
+    // it stays in the record, so the Space does not offer another one.
+    state.primary_bots.retain(|_, bot| *bot != data.bot);
     state.bots.remove(&data.bot);
     Ok(())
 }

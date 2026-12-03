@@ -60,6 +60,8 @@ fn credential_at(address: std::net::SocketAddr) -> Credential {
             is_admin: false,
             role: Some(neha::role::Role::Member),
         },
+        space_id: None,
+        address: None,
     }
 }
 

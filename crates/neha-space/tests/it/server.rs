@@ -2569,7 +2569,7 @@ async fn admin_socket(running: &Running, invite: &str) -> Socket {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_joining_a_space_with_a_model_receives_my_bot() {
+async fn a_member_joining_a_space_with_a_model_receives_neha() {
     let (_dir, running, invite) = running().await;
     let mut owner = admin_socket(&running, &invite).await;
     // A recorded Provider with a default Model is what lets this Space run a
@@ -2595,12 +2595,13 @@ async fn a_member_joining_a_space_with_a_model_receives_my_bot() {
     let mut socket = open_socket(&running, token).await;
 
     // The join left the Member one Bot, named for the first-run experience the
-    // client would otherwise show.
+    // client would otherwise show, and pointed the slot at it.
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
     let bots = bots.as_array().unwrap();
     assert_eq!(bots.len(), 1);
     let bot = &bots[0];
-    assert_eq!(bot["name"], "My Bot");
+    assert_eq!(bot["name"], "Neha");
+    assert_eq!(bot["primary"], true);
     assert_eq!(bot["owner"], json!(member));
     assert_eq!(bot["access"], json!({"kind": "owner_only"}));
     let value = bot["picture"]["value"]
@@ -2703,12 +2704,15 @@ async fn a_failed_welcome_leaves_the_join_and_no_workspace() {
     let created = command(&mut owner, Id::new(), CommandCall::InvitationCreate).await;
     let secret = created["secret"].as_str().unwrap();
 
-    // The record refuses the welcome's append. The join that already landed
-    // must stand, and the Workspace the welcome made must not outlive it.
+    // The Owner's Provider write offered the Owner Neha, and its Workspace
+    // exists. The record now refuses the Member's offer. The join that already
+    // landed must stand, and the Workspace the offer made must not outlive it.
+    let workspaces = running.test_fields().home.root().join("workspaces");
+    let before = std::fs::read_dir(&workspaces).unwrap().count();
     running
         .test_fields()
         .store
-        .refuse_next_append_matching_for_test("welcome:");
+        .refuse_next_append_matching_for_test("primary_bot_init:");
     let session = join(
         &running,
         &format!("http://x#{secret}"),
@@ -2717,20 +2721,17 @@ async fn a_failed_welcome_leaves_the_join_and_no_workspace() {
     )
     .await;
     let token = session["token"].as_str().expect("the join still signs in");
-    let mut socket = open_socket(&running, token).await;
-    assert!(
-        command(&mut socket, Id::new(), CommandCall::BotList)
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    let workspaces = running.test_fields().home.root().join("workspaces");
     assert_eq!(
         std::fs::read_dir(&workspaces).unwrap().count(),
-        0,
-        "the refused welcome leaves no Workspace"
+        before,
+        "the refused offer leaves no Workspace"
     );
+
+    // The Member's next connection makes the same offer again, and it lands.
+    let mut socket = open_socket(&running, token).await;
+    let known = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(known.as_array().unwrap().len(), 1);
+    assert_eq!(known[0]["name"], "Neha");
 
     socket.close(None).await.unwrap();
     owner.close(None).await.unwrap();
@@ -4127,7 +4128,15 @@ async fn replaying_create_commands_has_no_side_effects() {
     let second = command(&mut socket, create, bot_command).await;
     assert_eq!(first, second);
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    assert_eq!(bots.as_array().unwrap().len(), 1);
+    assert_eq!(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .filter(|bot| bot["name"] == "Scout")
+            .count(),
+        1,
+        "the replay creates no second Scout"
+    );
 
     let home = running.server_home();
     let keys = std::fs::read_dir(home.join("secrets"))
@@ -4666,7 +4675,9 @@ async fn a_subscription_streams_live_events_and_resumes() {
     let ServerFrame::Snapshot { cursor, events } = next_frame(&mut socket).await else {
         panic!("expected a snapshot");
     };
-    assert_eq!(events.len(), 5);
+    // The Provider write offered the Owner the initial Bot, and the create
+    // added Scout with its Chat.
+    assert_eq!(events.len(), 7);
     assert_eq!(cursor, events.last().unwrap().seq);
 
     socket
@@ -7606,6 +7617,9 @@ async fn provider_key_and_removal_commands_are_admin_only() {
     let provider = provider_id(&added);
     let token = add_joined_account(&running, "Grace").await;
     let mut member = open_socket(&running, &token).await;
+    // The connection may offer the Member a first Bot before it runs a
+    // command; the no-op command settles that append.
+    command(&mut member, Id::new(), CommandCall::PreferenceList).await;
     let before = running.test_fields().store.last_seq().await.unwrap();
 
     let refused = try_command(
@@ -8653,6 +8667,19 @@ async fn next_live_event(
     }
 }
 
+/// Reads the live subscription until it delivers one Bot's create.
+///
+/// A Space that could already run a Bot offers its Owner one on connecting, so
+/// a test that creates a Bot of its own reads past that offer.
+async fn next_live_bot_created(socket: &mut Socket, bot: Id) -> neha::record::Event {
+    loop {
+        let event = next_live_event(socket, neha::record::EventKind::BotCreated).await;
+        if event.data["bot"] == json!(bot) {
+            return event;
+        }
+    }
+}
+
 /// Subscribes a socket from the named cursor and returns the snapshot's events.
 async fn subscribe_events(socket: &mut Socket, cursor: Seq) -> Vec<neha::record::Event> {
     socket
@@ -8810,7 +8837,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
     )
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let event = next_live_event(&mut legacy, neha::record::EventKind::BotCreated).await;
+    let event = next_live_bot_created(&mut legacy, bot).await;
     let legacy_bot: LegacyBotCreated = legacy_data(&event);
     assert_eq!(legacy_bot.thinking, Some(LegacyThinkingLevel::High));
     assert!(
@@ -8818,7 +8845,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         "the legacy shape has no picture"
     );
     legacy_live.push(event);
-    let event = next_live_event(&mut current, neha::record::EventKind::BotCreated).await;
+    let event = next_live_bot_created(&mut current, bot).await;
     assert_eq!(event.data["thinking"], json!("high"));
     assert_eq!(
         event.data["picture"],
@@ -9346,7 +9373,15 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
     // The edit lands even though Scout keeps `high`: a Model edit counts no
     // Bots, and the Bot's next run is where the mismatch surfaces.
     let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let scout: Id = serde_json::from_value(bots[0]["id"].clone()).unwrap();
+    let scout: Id = serde_json::from_value(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .find(|bot| bot["name"] == "Scout")
+            .expect("the test's Bot is listed")["id"]
+            .clone(),
+    )
+    .unwrap();
     let updated = command(
         &mut socket,
         Id::new(),
@@ -15875,7 +15910,13 @@ async fn a_disconnected_computer_leaves_its_action_unknown_and_goes_offline() {
         "I lost my Computer before the action returned."
     );
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
-    assert_eq!(listed[0]["online"], false);
+    let listed = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(computer))
+        .expect("the Computer is listed");
+    assert_eq!(listed["online"], false);
 
     provider_task.abort();
     socket.close(None).await.unwrap();
@@ -19593,6 +19634,7 @@ async fn a_start_without_a_configuration_directory_has_nothing_to_overlap() {
 
 // ---- Approvals and lasting rules (PR7) ----
 
+mod primary_bot;
 mod question_expiry;
 mod run_limits;
 mod standing_work;
@@ -30587,6 +30629,9 @@ async fn the_admin_makes_one_model_the_space_default() {
     // Only the Admin sets the Space's default Model.
     let grace_token = add_joined_account(&running, "Grace").await;
     let mut grace_socket = open_socket(&running, &grace_token).await;
+    // The connection may offer the Member a first Bot before it runs a
+    // command; the no-op command settles that append.
+    command(&mut grace_socket, Id::new(), CommandCall::PreferenceList).await;
     // The fixture's join wrote an event; refused commands write nothing after
     // it.
     let before = running.test_fields().store.last_seq().await.unwrap();

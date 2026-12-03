@@ -124,8 +124,11 @@ pub(crate) use approvals::claim_takeover_drafts;
 use approvals::{
     approval_cards_in, approval_decide, control_release, rule_add, rule_remove, takeover_decide,
 };
-pub use bots::welcome_bot;
-use bots::{bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update};
+pub(crate) use bots::ensure_primary_bot;
+use bots::{
+    bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
+    user_primary_bot_set,
+};
 pub use chats::file_upload;
 use chats::{
     chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list,
@@ -379,6 +382,8 @@ pub struct CommandContext<'a> {
     pub oauth: &'a crate::oauth::OAuthClient,
     /// The origin the browser client uses to reach this Space.
     pub browser_origin: String,
+    /// Who signs this Space's Users in.
+    pub auth_mode: &'a crate::server::AuthMode,
 }
 
 impl From<crate::conversation::Error> for ApiError {
@@ -420,6 +425,26 @@ impl GroupLocks {
     }
 }
 
+/// Returns whether a command changes a credential a delegated Account owns.
+fn changes_local_identity(command: &CommandCall) -> bool {
+    matches!(
+        command,
+        CommandCall::AuthenticatorStart
+            | CommandCall::AuthenticatorConfirm { .. }
+            | CommandCall::AuthenticatorRemove { .. }
+            | CommandCall::AuthenticatorReset { .. }
+            | CommandCall::PasswordChange { .. }
+            | CommandCall::SessionList
+            | CommandCall::SessionRevoke { .. }
+            | CommandCall::SessionRevokeAll
+            | CommandCall::InvitationCreate
+            | CommandCall::InvitationCreateLabeled { .. }
+            | CommandCall::InvitationList
+            | CommandCall::InvitationRevoke { .. }
+            | CommandCall::DeviceApprove { .. }
+    )
+}
+
 /// Runs one command for an account.
 pub async fn execute(
     context: &CommandContext<'_>,
@@ -428,6 +453,14 @@ pub async fn execute(
     command_id: Id,
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {
+    // A delegated Space has no local credential authority. The command
+    // surface must refuse these even though their HTTP routes are absent:
+    // a client can send any command over its socket.
+    if context.auth_mode.is_delegated() && changes_local_identity(&command) {
+        return Err(ApiError::forbidden(
+            "this Space signs in through its Account; manage credentials there",
+        ));
+    }
     // A password command's fingerprint is keyed by the Space's own secret, so
     // a retry with the same payload matches while the command table holds
     // nothing a password guess could confirm.
@@ -470,6 +503,9 @@ pub async fn execute(
         CommandCall::PreferenceSet { in_flight_mode } => {
             preferences::preference_set(context, account, command_id, fingerprint, in_flight_mode)
                 .await
+        }
+        CommandCall::UserPrimaryBotSet { bot } => {
+            user_primary_bot_set(context, account, command_id, fingerprint, bot).await
         }
         CommandCall::PresenceReport {
             active,

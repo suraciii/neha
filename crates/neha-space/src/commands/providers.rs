@@ -21,8 +21,8 @@ use crate::server::ApiError;
 use crate::state::{ModelView, legacy_thinking_levels};
 
 use super::{
-    CommandContext, Outcome, append, existing, existing_outcome, json_error, provider_protocol,
-    read, recorded_outcome,
+    CommandContext, Outcome, append, ensure_primary_bot, existing, existing_outcome, json_error,
+    provider_protocol, read, recorded_outcome,
 };
 
 /// How one Provider will be recorded.
@@ -305,54 +305,57 @@ pub(super) async fn provider_add(
     }
     // Provider writes are serialized: a refresh reads the default before its
     // HTTP call and writes after it, so no other Provider write may interleave.
-    let _provider_write = context.provider_writes.lock().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
-    }
-    let provider = Id::new();
-    let plan = if let Some(vendor) = &arguments.vendor {
-        catalog_plan(
+    let outcome = {
+        let _provider_write = context.provider_writes.lock().await;
+        if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+            return existing_outcome(context.store, command_id, record).await;
+        }
+        let provider = Id::new();
+        let plan = if let Some(vendor) = &arguments.vendor {
+            catalog_plan(
+                context,
+                vendor,
+                Some(arguments.base_url.clone()).filter(|url| !url.trim().is_empty()),
+                Some(arguments.protocol),
+            )
+            .await?
+        } else if arguments.models.is_empty() {
+            if !arguments.discover {
+                return Err(ApiError::invalid_argument(
+                    "a Provider needs at least one Model",
+                ));
+            }
+            let names = discover_models(&arguments.base_url, &arguments.api_key).await?;
+            ProviderPlan {
+                provider,
+                protocol: arguments.protocol,
+                base_url: arguments.base_url,
+                vendor: None,
+                models: names.into_iter().map(default_model_spec).collect(),
+                default_model: None,
+            }
+        } else {
+            ProviderPlan {
+                provider,
+                protocol: arguments.protocol,
+                base_url: arguments.base_url,
+                vendor: None,
+                models: arguments.models,
+                default_model: arguments.default_model,
+            }
+        };
+        record_provider(
             context,
-            vendor,
-            Some(arguments.base_url.clone()).filter(|url| !url.trim().is_empty()),
-            Some(arguments.protocol),
+            account,
+            command_id,
+            fingerprint,
+            plan,
+            arguments.api_key,
+            arguments.thinking,
         )
         .await?
-    } else if arguments.models.is_empty() {
-        if !arguments.discover {
-            return Err(ApiError::invalid_argument(
-                "a Provider needs at least one Model",
-            ));
-        }
-        let names = discover_models(&arguments.base_url, &arguments.api_key).await?;
-        ProviderPlan {
-            provider,
-            protocol: arguments.protocol,
-            base_url: arguments.base_url,
-            vendor: None,
-            models: names.into_iter().map(default_model_spec).collect(),
-            default_model: None,
-        }
-    } else {
-        ProviderPlan {
-            provider,
-            protocol: arguments.protocol,
-            base_url: arguments.base_url,
-            vendor: None,
-            models: arguments.models,
-            default_model: arguments.default_model,
-        }
     };
-    record_provider(
-        context,
-        account,
-        command_id,
-        fingerprint,
-        plan,
-        arguments.api_key,
-        arguments.thinking,
-    )
-    .await
+    with_primary_bot_offer(context, account, outcome).await
 }
 
 pub(super) async fn provider_connect(
@@ -365,27 +368,63 @@ pub(super) async fn provider_connect(
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
     }
-    let _provider_write = context.provider_writes.lock().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
+    let outcome = {
+        let _provider_write = context.provider_writes.lock().await;
+        if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+            return existing_outcome(context.store, command_id, record).await;
+        }
+        let plan = catalog_plan(
+            context,
+            &arguments.vendor,
+            arguments.base_url,
+            arguments.protocol,
+        )
+        .await?;
+        record_provider(
+            context,
+            account,
+            command_id,
+            fingerprint,
+            plan,
+            arguments.api_key,
+            arguments.thinking,
+        )
+        .await?
+    };
+    with_primary_bot_offer(context, account, outcome).await
+}
+
+/// Adds the first-Bot offer to the Provider write that made it possible.
+///
+/// The Space can run a Bot once it has a default Model, so the write that
+/// establishes one is the Owner's first-run trigger. The transaction that
+/// recorded the Provider stays separate from the offer: a retry names the
+/// same deterministic offer command.
+async fn with_primary_bot_offer(
+    context: &CommandContext<'_>,
+    account: &Account,
+    mut outcome: Outcome,
+) -> Result<Outcome, ApiError> {
+    match ensure_primary_bot(context, account).await {
+        Ok(Some(offer)) => {
+            // The offer is its own command. This command's committed cursor
+            // stays its last own event, exactly as a retry answers it; the
+            // offer's events still reach subscribers beside it.
+            outcome.events.extend(offer.events);
+        }
+        Ok(None) => {}
+        // The Provider write already committed. An offer that cannot be
+        // written must not turn that success into a failure; the User's next
+        // connection makes the same offer again.
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::space",
+                event = "primary_bot.offer_failed",
+                "the initial Bot offer failed after a Provider write: {error}"
+            );
+        }
     }
-    let plan = catalog_plan(
-        context,
-        &arguments.vendor,
-        arguments.base_url,
-        arguments.protocol,
-    )
-    .await?;
-    record_provider(
-        context,
-        account,
-        command_id,
-        fingerprint,
-        plan,
-        arguments.api_key,
-        arguments.thinking,
-    )
-    .await
+    Ok(outcome)
 }
 
 pub(super) async fn provider_update(
@@ -909,76 +948,79 @@ pub(super) async fn model_default(
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
     }
-    let _provider_write = context.provider_writes.lock().await;
-    // A default change and a Bot's own selection both change what a Bot runs
-    // with. Holding this lock orders them.
-    let _decisions = context.approvals.lock().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
-    }
-    let (provider, models) = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let selected = state
-            .models
-            .get(&model)
-            .ok_or_else(|| ApiError::not_found("no such Model"))?;
-        let provider = selected.provider;
-        if !state.providers.contains_key(&provider) {
-            return Err(ApiError::invalid_argument("the Model has no Provider"));
+    let outcome = {
+        let _provider_write = context.provider_writes.lock().await;
+        // A default change and a Bot's own selection both change what a Bot runs
+        // with. Holding this lock orders them.
+        let _decisions = context.approvals.lock().await;
+        if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+            return existing_outcome(context.store, command_id, record).await;
         }
-        check_default_model(selected)?;
-        let mut provider_models: Vec<&ModelView> = state
-            .models
-            .values()
-            .filter(|view| view.provider == provider)
-            .collect();
-        // The record names the Models in a stable order, whatever order the
-        // projection's map holds them in.
-        provider_models.sort_by_key(|view| view.id);
-        let models: Vec<Value> = provider_models
-            .iter()
-            .map(|view| recorded_model(view))
-            .collect();
-        (provider, models)
-    };
-    let data = json!({
-        "provider": provider,
-        "models": models,
-        "default_model": model,
-    });
-    let result = json!({
-        "provider": provider,
-        "models": models,
-        "default_model": model,
-    });
-    let _commit = context.provider_commit.lock().await;
-    let appended = append(
-        context.store,
-        context.state,
-        command_id,
-        fingerprint,
-        vec![EventDraft::new(
-            EventKind::ProviderModelsUpdated,
-            Author::User(account.id),
-            data,
-        )],
-        Some(result.clone()),
-        None,
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
+        let (provider, models) = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let selected = state
+                .models
+                .get(&model)
+                .ok_or_else(|| ApiError::not_found("no such Model"))?;
+            let provider = selected.provider;
+            if !state.providers.contains_key(&provider) {
+                return Err(ApiError::invalid_argument("the Model has no Provider"));
+            }
+            check_default_model(selected)?;
+            let mut provider_models: Vec<&ModelView> = state
+                .models
+                .values()
+                .filter(|view| view.provider == provider)
+                .collect();
+            // The record names the Models in a stable order, whatever order the
+            // projection's map holds them in.
+            provider_models.sort_by_key(|view| view.id);
+            let models: Vec<Value> = provider_models
+                .iter()
+                .map(|view| recorded_model(view))
+                .collect();
+            (provider, models)
+        };
+        let data = json!({
+            "provider": provider,
+            "models": models,
+            "default_model": model,
+        });
+        let result = json!({
+            "provider": provider,
+            "models": models,
+            "default_model": model,
+        });
+        let _commit = context.provider_commit.lock().await;
+        let appended = append(
+            context.store,
+            context.state,
+            command_id,
+            fingerprint,
+            vec![EventDraft::new(
+                EventKind::ProviderModelsUpdated,
+                Author::User(account.id),
+                data,
+            )],
+            Some(result.clone()),
+            None,
+        )
+        .await?;
+        if appended.existing {
+            return recorded_outcome(context.store, command_id).await;
+        }
 
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: Vec::new(),
-        events: appended.events,
-    })
+        Outcome {
+            committed: appended.events.last().map(|event| event.seq),
+            result,
+            queued: Vec::new(),
+            events: appended.events,
+        }
+    };
+    with_primary_bot_offer(context, account, outcome).await
 }
 
 /// Replaces the values a manual Model sends for its thinking levels.

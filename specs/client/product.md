@@ -28,6 +28,14 @@ On a viewport 900 CSS pixels or narrower, the sign-in page is the reference's ce
 
 Bot pictures float above the mark and below the form as decoration hidden from assistive technology, and reduced motion stops them. A viewport too short to hold them drops the pictures, so the form keeps its room. The join and missing-invitation pages keep their words and states.
 
+## The deployment entry
+
+A multi-Space deployment serves its root domain as the Your Spaces page. The Account signs in there, sees the Spaces it belongs to, and makes, renames, or opens one.
+
+Each Space opens at its own address, so the browser treats it as its own origin. The deployment page keeps its own host-only session cookie and registers no Service Worker.
+
+Opening a Space hands the browser a one-time code at that address; the Space exchanges it for its own host-only cookie and opens the Space.
+
 ## The desktop entry
 
 The desktop shell uses the same browser client and the same Space sign-in. It
@@ -222,7 +230,7 @@ A new build of the client takes effect the next time the client opens.
 
 A new Space has no Provider and no Bot. The main area then shows two steps.
 
-A User who joins a Space that already has a default Model receives My Bot, and the client opens its Chat on a wide viewport. The two steps belong to a User who has no Chat yet.
+A User who joins a Space that already has a default Model receives Neha, and the client opens its Chat on a wide viewport. The two steps belong to a User who has no Chat yet.
 
 The shell remains during first run. On a viewport 900 CSS pixels or narrower, the steps fill the main area.
 
@@ -611,7 +619,7 @@ The Members section lists the Space's Users and each User's role for every signe
 
 The Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
-The Space Owner or an Admin also sets First Bot there, which decides whether a joining User receives My Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
+The Space Owner or an Admin also sets First Bot there, which decides whether a User receives the initial Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
 
 The Space Owner or an Admin also pauses or resumes all Standing Work there. Every User reads the pause state, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
 
@@ -686,3 +694,5 @@ A failed command keeps the record the client already shows. The client retries n
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
 - A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
+- A hosted Space's settings still show the local Members, Invitations, Authenticator, and Session controls. It refuses their commands; hiding them and pointing to Your Spaces arrives with memberships.
+- A quota-0 Account that belongs to one Space does not yet open it directly; Slice 1 has one Account per Space.

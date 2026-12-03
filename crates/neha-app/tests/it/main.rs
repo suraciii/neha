@@ -7,3 +7,4 @@ mod diagnostics;
 mod cli_grant;
 mod client;
 mod computer;
+mod host;

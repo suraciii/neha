@@ -60,6 +60,11 @@ pub(super) enum BotCommand {
         #[arg(long)]
         reset_thinking: bool,
     },
+    /// Show, set, or clear the Bot you open first.
+    Primary {
+        #[command(subcommand)]
+        command: Option<BotPrimaryCommand>,
+    },
     /// Move your Bot to another Computer you own.
     Move {
         /// The Bot identifier.
@@ -176,6 +181,18 @@ pub(super) enum BotSkillCommand {
         /// The skill identifier.
         skill: Id,
     },
+}
+
+/// What to change about the caller's Primary Bot.
+#[derive(Subcommand)]
+pub(super) enum BotPrimaryCommand {
+    /// Make one of your Bots your Primary Bot.
+    Set {
+        /// The Bot identifier.
+        bot: Id,
+    },
+    /// Open no particular Bot first.
+    Clear,
 }
 
 #[derive(Subcommand)]
@@ -365,6 +382,38 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                 None => {}
             }
         }
+        BotCommand::Primary { command } => match command {
+            Some(BotPrimaryCommand::Set { bot }) => {
+                let result = client::command(
+                    &credential,
+                    CommandCall::UserPrimaryBotSet { bot: Some(bot) },
+                )
+                .await?;
+                let bot = result["primary_bot"]
+                    .as_str()
+                    .context("the answer names no Primary Bot")?;
+                println!("Primary Bot set: {bot}.");
+            }
+            Some(BotPrimaryCommand::Clear) => {
+                client::command(&credential, CommandCall::UserPrimaryBotSet { bot: None }).await?;
+                println!("Primary Bot cleared.");
+            }
+            None => {
+                let result = client::command(&credential, CommandCall::BotList).await?;
+                let bots = result.as_array().context("no Bots in the answer")?;
+                match bots
+                    .iter()
+                    .find(|bot| bot["primary"].as_bool() == Some(true))
+                {
+                    Some(bot) => println!(
+                        "Primary Bot: {} ({})",
+                        id_of(bot, "id")?,
+                        text_of(bot, "name")?
+                    ),
+                    None => println!("No Primary Bot."),
+                }
+            }
+        },
         BotCommand::Move { bot, computer } => {
             let result =
                 client::command(&credential, CommandCall::BotMove { bot, computer }).await?;
@@ -587,12 +636,17 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             };
             for bot in bots {
                 println!(
-                    "{}  {}  {}  chat {}",
+                    "{}  {}  {}  chat {}{}",
                     id_of(bot, "id")?,
                     text_of(bot, "name")?,
                     sharing_label(&bot["access"], &users),
                     // The Chat this caller has with the Bot, when it has one.
                     bot["viewer_chat"].as_str().unwrap_or("-"),
+                    if bot["primary"].as_bool() == Some(true) {
+                        "  primary"
+                    } else {
+                        ""
+                    },
                 );
             }
         }

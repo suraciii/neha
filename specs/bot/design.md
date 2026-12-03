@@ -52,6 +52,12 @@ The record stores one subscription per `(Group, Bot)` as `mentions` or `new_thre
 
 Group routing reads the subscription after Group Grant rechecks. Old `BotResponseMode` values remain readable for replay and never drive routing. A silent success is a succeeded Run with no reply; it writes no Message and therefore no unread or Notification projection.
 
+The record holds a User's Primary Bot as `neha.user.primary_bot_set` Events with `{user, bot}`, authored by that User; a clear writes the Event with no `bot`. The projection keeps the newest Event and drops the pointer when its Bot is deleted, so a replay never points at a gone Bot.
+
+The initial Bot is one command per User: its create, its Chat, and its pointer are written together, and the command is deterministic. The Store answers every later offer with that recorded command, so a User who deletes the Bot or clears the slot gets no second one.
+
+The slot changes no Grant and starts no Run. It is the User's pointer, not a Bot property, so no other User reads it.
+
 A picture an action makes is a Blob in the record, named by the action that made it. The loop sends that picture to the Model as an image beside the action's result.
 
 ## Steps and actions
