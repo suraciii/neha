@@ -224,7 +224,9 @@ pub async fn space_credential(
         .as_str()
         .context("the deployment did not answer with a handoff")?;
     let handoff_url = reqwest::Url::parse(handoff).context("the handoff is not a URL")?;
-    let space_url = handoff_url.origin().ascii_serialization();
+    // Validate the origin before the request carries the one-time code.
+    let space_url =
+        crate::computer::normalized_any_space_url(&handoff_url.origin().ascii_serialization())?;
     let response = client()
         .get(handoff_url)
         .header(
@@ -237,7 +239,6 @@ pub async fn space_credential(
         .context("the Space could not be reached")?;
     let cookie = space_cookie(&response, &space.id)
         .context("the Space did not accept the handoff; sign in again")?;
-    let space_url = crate::computer::normalized_any_space_url(&space_url)?;
     let credential = Credential {
         url: space_url,
         token: cookie,

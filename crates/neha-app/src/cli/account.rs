@@ -181,11 +181,13 @@ async fn login_deployment(server: &Option<String>, email: &str) -> Result<()> {
     };
     let password = read_secret("Password: ", "NEHA_PASSWORD")?;
     let credential = host::login(&server, email, &password).await?;
-    // A new root Session cannot use Space sessions from the previous one:
-    // every saved Space is bound to the old deployment Session.
-    client::forget_all_spaces()?;
-    client::clear_selection()?;
+    // Read the new directory before touching the old state: a transient
+    // failure leaves a working previous sign-in intact.
     let spaces = host::spaces(&credential).await?;
+    // A new root Session cannot use Space sessions from the previous one:
+    // every saved Space is bound to the old deployment Session. This also
+    // clears the selected Space.
+    client::forget_all_spaces()?;
     credential.save()?;
     println!(
         "Signed in to {} as {}.",
@@ -463,7 +465,7 @@ pub(super) async fn logout(all: bool) -> Result<()> {
             if !client::has_target() {
                 if host::HostCredential::load().is_ok() {
                     bail!(
-                        "no Space selected; run `neha space logout` to end the deployment session"
+                        "no Space selected; run `neha space logout` to end the deployment session ({error})"
                     );
                 }
                 client::forget_current()?;
@@ -488,9 +490,10 @@ pub(super) async fn logout(all: bool) -> Result<()> {
                  the saved credential is removed."
             );
         }
-        (true, client::LogoutOutcome::SignedOut) => {
+        (true, client::LogoutOutcome::SignedOut) if deployment => {
             println!("Signed out everywhere, including the deployment.");
         }
+        (true, client::LogoutOutcome::SignedOut) => println!("Signed out everywhere."),
         (false, client::LogoutOutcome::AlreadySignedOut) => {
             println!("The Space had already ended this session; the saved credential is removed.");
         }

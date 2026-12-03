@@ -157,6 +157,10 @@ async fn a_deployment_login_lists_and_selects_spaces() {
         String::from_utf8_lossy(&still_home.stdout).contains("Account: Work"),
         "a mistyped target must leave the selected Space alone"
     );
+    let mistyped_logout = cli(&credential, &["--target", "missing", "logout"], None);
+    assert!(!mistyped_logout.status.success());
+    let still_home = cli(&credential, &["whoami"], None);
+    assert!(String::from_utf8_lossy(&still_home.stdout).contains("Account: Work"));
 
     let renamed = cli(&credential, &["space", "rename", "work", "Team"], None);
     assert!(
@@ -368,4 +372,14 @@ async fn a_failed_handoff_does_not_print_its_code() {
         !stderr.contains("__auth"),
         "the handoff URL leaked: {stderr}"
     );
+}
+
+#[test]
+fn a_localhost_subdomain_is_loopback() {
+    assert!(neha_app::computer::test_support::is_loopback_space_url(
+        "http://work.localhost:7337"
+    ));
+    assert!(!neha_app::computer::test_support::is_loopback_space_url(
+        "http://work.example.com"
+    ));
 }

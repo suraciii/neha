@@ -474,6 +474,8 @@ pub(super) fn is_loopback_space_url(origin: &str) -> bool {
 /// Returns whether a host names this machine's loopback.
 fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
+    // RFC 6761 reserves `.localhost` for this machine; the multi-Space
+    // development example opens `work.localhost` over http.
     host == "127.0.0.1" || host == "::1" || host == "localhost" || host.ends_with(".localhost")
 }
 
