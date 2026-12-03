@@ -317,8 +317,6 @@ The commands are also available as `neha operator accounts`,
 - Freezing a Space guarantees it stops serving. Stopping its Workers is
   best-effort; an unreachable Supervisor may leave a container until the next
   cleanup.
-- Removing a Member arrives with a later Slice; a Member can leave a Space as
-  described above.
 - A hosted Space refuses ownership transfer and role changes: the deployment
   owns the Account directory and has no way to follow a transfer yet. A
   single-Space deployment keeps both.
@@ -328,8 +326,11 @@ The commands are also available as `neha operator accounts`,
 - Self-service restore during the seven-day retention is not here yet.
 - Restoring a deleted Space during the seven-day retention and restoring one
   from backup arrive with later Slices.
-- Removing a Member does not yet preview affected Bot and Standing Work counts;
-  notifying other creators of Standing Work on the Member's Bot is still to come.
+- Leaving and removing a Member do not yet preview affected Bot and Standing
+  Work counts; notifying other creators of Standing Work on the Member's Bot is
+  still to come.
+- Departure does not yet reassign or close the Member's Tasks, Threads, or
+  Board cards.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and
   per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.

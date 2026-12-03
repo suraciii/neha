@@ -2659,6 +2659,42 @@ impl HostStore {
         Ok(token)
     }
 
+    /// Stores a Space credential only while the consumed handoff that
+    /// admitted it still exists, so a removal between the two steps wins.
+    pub async fn issue_space_session_from_handoff(
+        &self,
+        space: Id,
+        account: Id,
+        host_session: Id,
+        code_hash: &[u8; 32],
+    ) -> Result<String, HostError> {
+        let token = random_token();
+        let token_hash = hash_token(&token);
+        let inserted = sqlx::query(
+            "INSERT INTO space_sessions              (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen)              SELECT ?, ?, ?, ?, ?, ?, ?              WHERE EXISTS (SELECT 1 FROM space_members                            WHERE space_id = ? AND account_id = ? AND left_at IS NULL)                AND EXISTS (SELECT 1 FROM handoffs                            WHERE code_hash = ? AND space_id = ? AND account_id = ?                              AND host_session_id = ? AND consumed_at IS NOT NULL)",
+        )
+        .bind(Id::new().to_string())
+        .bind(token_hash.as_slice())
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(host_session.to_string())
+        .bind(Timestamp::now().as_microseconds())
+        .bind(Timestamp::now().as_microseconds())
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(code_hash.as_slice())
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(host_session.to_string())
+        .execute(&self.pool)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(HostError::SpaceNotFound);
+        }
+
+        Ok(token)
+    }
+
     /// Resolves a Space credential to the host session behind it.
     pub async fn resolve_space_session(
         &self,

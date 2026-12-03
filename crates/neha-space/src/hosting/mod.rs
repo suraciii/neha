@@ -171,7 +171,7 @@ pub struct Hosting {
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
     shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
-    member_cleanups: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    member_cleanups: tokio::sync::Mutex<HashMap<(Id, Id), Arc<tokio::sync::Mutex<()>>>>,
     member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
@@ -732,7 +732,7 @@ impl Hosting {
             let mut cleanups = self.member_cleanups.lock().await;
             Arc::clone(
                 cleanups
-                    .entry(space_id)
+                    .entry((space_id, target_id))
                     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
             )
         };
@@ -834,16 +834,16 @@ impl Hosting {
         space_id: Id,
         runtime: &Arc<SpaceRuntime>,
     ) -> Result<(), HostingError> {
-        let cleanup_lock = {
-            let mut cleanups = self.member_cleanups.lock().await;
-            Arc::clone(
-                cleanups
-                    .entry(space_id)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
-        let _cleanup = cleanup_lock.lock().await;
         for (account_id, generation) in self.store.pending_space_member_cleanups(space_id).await? {
+            let cleanup_lock = {
+                let mut cleanups = self.member_cleanups.lock().await;
+                Arc::clone(
+                    cleanups
+                        .entry((space_id, account_id))
+                        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+                )
+            };
+            let _cleanup = cleanup_lock.lock().await;
             if let Err(error) = self
                 .cleanup_space_member(space_id, account_id, generation, runtime)
                 .await
@@ -928,7 +928,7 @@ impl Hosting {
             let mut locks = self.member_cleanups.lock().await;
             Arc::clone(
                 locks
-                    .entry(id)
+                    .entry((space.id, account.id))
                     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
             )
         };
@@ -2535,7 +2535,12 @@ impl DelegatedAuth for Hosting {
             };
             let token = self
                 .store
-                .issue_space_session(space.id, account.id, handoff.host_session_id)
+                .issue_space_session_from_handoff(
+                    space.id,
+                    account.id,
+                    handoff.host_session_id,
+                    &hash,
+                )
                 .await
                 .map_err(|error| error.to_string())?;
 
