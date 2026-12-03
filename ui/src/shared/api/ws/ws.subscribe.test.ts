@@ -468,4 +468,28 @@ describe("command delivery", () => {
     await expect(answer).rejects.toMatchObject({ code: "forbidden", certain: true });
     await commands.close();
   });
+
+  it("keeps a command's unauthorized refusal local to that command", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+    const refused = vi.fn();
+    commands.onUnauthorized = refused;
+    const answer = commands.command("authenticator_confirm", { code: "000000" });
+    const socket = await vi.waitFor(() => {
+      const found = FakeSocket.instances[0];
+      expect(found?.sent.some((frame) => frame.type === "command")).toBe(true);
+      return found!;
+    });
+    const frame = socket.sent.find((entry) => entry.type === "command");
+    socket.message({
+      type: "error",
+      id: frame?.id,
+      code: "unauthorized",
+      message: "invalid credentials",
+    });
+
+    await expect(answer).rejects.toMatchObject({ code: "unauthorized", certain: true });
+    expect(refused).not.toHaveBeenCalled();
+    await commands.close();
+  });
 });

@@ -199,6 +199,7 @@ export interface ChatRuntimeDeps {
   errorText: Accessor<string | null>;
   isMobile: Accessor<boolean>;
   providers: Accessor<Provider[]>;
+  readComputers: () => Promise<Computer[] | null>;
   remember: (screen: ChatRouteScreen, force?: boolean) => void;
   screenOf: (written: unknown) => WrittenScreen;
   setChatState: StoreSetter<ChatState>;
@@ -4356,8 +4357,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // a Bot page moves between.
   async function refreshComputers() {
     try {
-      const computers = await commands.command<Computer[]>("computer_list");
-      updateChat({ computers });
+      await deps.readComputers();
     } catch {
       // A failed read keeps the Computers the page already shows.
     }

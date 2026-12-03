@@ -249,15 +249,15 @@ The panel shows the Bot's name, its picture (chosen at creation or drawn from it
 
 For a Bot on a Local Computer, the Computer tab shows the folders the Bot may write and whether it has full access. Grant a folder there, or turn full access on: the panel states the risk and asks you to confirm before anything changes. The Rules & memory tab lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
-Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Computers shows the Computers you added or created with each one's name, kind, sharing, and whether it is online. The built-in Space Computer is not listed there: it needs no setup or management. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
+Settings → Space → Models shows the Space's Providers and Models and the model catalog's state. Settings → Personal → Personal Computers shows the Computers you added or created with each one's name, kind, sharing, and whether it is online. The built-in Space Computer is not listed there: it needs no setup or management. Removing a Provider from Settings → Space → Models removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model for them.
 
 Notifications are opt-in for each installed browser. You can mute one Bot from its details panel or roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 
 Desktop activity can skip push notifications while you use a desktop client. [Notifications](notifications.md) explains which notices are skipped and which still arrive.
 
-On a Space that runs managed Desktops ([container](container.md)), create one in Settings → Personal → Computers, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-User and per-Space Desktop quotas in Settings → Space → Computers. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Space → Models.
+On a Space that runs managed Desktops ([container](container.md)), create one in Settings → Personal → Personal Computers, choosing its name and whether it is shared or exclusive, and rename it or open a Bot's Chat and Screen from its row. An Admin also sets the per-User and per-Space Desktop quotas in Settings → Space → Space Computers. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Space → Models.
 
-A Hosted Computer you created offers a reset in Settings → Personal → Computers; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
+A Hosted Computer you created offers a reset in Settings → Personal → Personal Computers; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves on the details panel's Computer tab.
 
 The CLI does the same work. Read the ids from the lists, then rename a Bot and set the default Model:
 
@@ -400,13 +400,13 @@ target/debug/neha login --name Ada
 
 When the Space has a new address, or the saved credential is gone, pass `--server` with the API address the Space prints. Then read the old Chat again; it contains every recorded Message.
 
-On a terminal with no password prompt, sign in with a device code instead. Run `neha login --device-code --server <origin>` there, then open the link it prints to approve in one step, or approve the code with `neha device approve <code>` on this machine, or under Settings → Personal → Account in the browser:
+On a terminal with no password prompt, sign in with a device code instead. Settings → Personal → Account shows a copyable command for the current Space. Run it on that terminal, then enter the code in the browser, open the printed approval link, or approve with `neha device approve <code>` on another signed-in terminal:
 
 ```bash
-target/debug/neha login --device-code --server http://127.0.0.1:7337
+target/debug/neha login --server http://127.0.0.1:7337 --device-code
 ```
 
-The terminal's session lasts until it signs out; closing the terminal does not end it. There is no device list for removing one terminal, so keep its credential private.
+The terminal's session lasts until it signs out; closing the terminal does not end it. End it from Settings → Personal → Account → Sessions when you no longer need it, and keep its credential private.
 
 ## Limits
 

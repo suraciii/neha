@@ -49,6 +49,18 @@ const computer = read("src", "pages", "chat", "ui", "ComputerPanel.tsx");
 const botPanel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const settings = read("src", "pages", "settings", "ui", "SettingsDialog.tsx");
 const preferences = read("src", "pages", "settings", "ui", "settings", "PreferencesSection.tsx");
+const computers = read("src", "pages", "settings", "ui", "settings", "ComputersSection.tsx");
+const spaceComputers = read(
+  "src",
+  "pages",
+  "settings",
+  "ui",
+  "settings",
+  "SpaceComputersSection.tsx",
+);
+const authenticator = read("src", "pages", "settings", "ui", "AccountAuthenticator.tsx");
+const invitations = read("src", "pages", "settings", "ui", "settings", "InvitationsSection.tsx");
+const inlineConfirm = read("src", "pages", "settings", "ui", "InlineConfirm.tsx");
 const search = read("src", "pages", "search", "ui", "SearchDialog.tsx");
 const appCard = read("src", "pages", "chat", "ui", "AppCard.tsx");
 
@@ -197,6 +209,33 @@ describe("the Settings dialog", () => {
     expect(declaration(rule(styles, ".row__meta"), "color")).toBe("var(--ink-4)");
     // The Preferences choices stay radios on the row's own line.
     expect(preferences).toContain('type="radio"');
+  });
+
+  it("keeps row actions and command controls on the 40px touch floor", () => {
+    expect(declaration(rule(styles, ".row-action"), "min-height")).toBe("40px");
+    expect(declaration(rule(styles, ".command-snippet__copy"), "min-height")).toBe("40px");
+    expect(declaration(rule(styles, ".command-snippet__code"), "white-space")).toBe("pre-wrap");
+  });
+
+  it("flattens enrollment and invitation answers into hairline groups", () => {
+    const invite = rule(styles, ".invite");
+    expect(declaration(invite, "border-top")).toBe("1px solid var(--line)");
+    expect(declaration(invite, "border-bottom")).toBe("1px solid var(--line)");
+    expect(declaration(invite, "border-radius")).toBe("0");
+    expect(declaration(invite, "background")).toBe("transparent");
+    expect(invite).not.toMatch(/box-shadow/);
+    // The class stays as a test hook even though it no longer draws a card.
+    expect(authenticator).toContain('class="invite"');
+    expect(invitations).toContain('class="invite"');
+  });
+
+  it("removes obsolete variants and gives every changed action an explicit variant", () => {
+    expect(styles).not.toContain(".row--model");
+    expect(styles).not.toContain(".row-action--danger");
+    expect(styles).not.toContain(".panel__title");
+    for (const source of [computers, spaceComputers, authenticator, invitations, inlineConfirm]) {
+      expect(source).not.toMatch(/class="btn"/);
+    }
   });
 });
 

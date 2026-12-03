@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import type { Account, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import type { SettingsReadStatus } from "../../model/store";
 import InlineConfirm from "../InlineConfirm";
 import { roleLabel } from "./labels";
 import type { SectionProps } from "./SectionProps";
@@ -12,8 +13,10 @@ export default function MembersSection(
     state: ReturnType<typeof createMembersSectionState>;
     account: Account;
     users: User[];
+    status: SettingsReadStatus;
     canManage: boolean;
     busy: boolean;
+    onRefresh: () => Promise<void>;
     onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
     onTransfer: (user: string) => Promise<boolean>;
     onAuthenticatorReset: (user: string) => Promise<boolean>;
@@ -58,10 +61,25 @@ export default function MembersSection(
     <Show when={props.shown}>
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.members")}</h2>
-        <Show
-          when={props.users.length > 0}
-          fallback={<p class="rows__empty">{t("common.loading")}</p>}
-        >
+        <Show when={props.status === "error"}>
+          <div class="panel__foot panel__foot--end">
+            <p class="panel__note">{t("settings.read.error")}</p>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy || props.status === "loading"}
+              onClick={() => void props.onRefresh()}
+            >
+              {t("common.retry")}
+            </button>
+          </div>
+        </Show>
+        <Show when={props.status === "idle" || props.status === "loading"}>
+          <p class="rows__empty" role="status">
+            {t("common.loading")}
+          </p>
+        </Show>
+        <Show when={props.users.length > 0}>
           <div class="rows">
             <For each={props.users}>
               {(user) => (
@@ -129,6 +147,9 @@ export default function MembersSection(
               )}
             </For>
           </div>
+        </Show>
+        <Show when={props.status === "ready" && props.users.length === 0}>
+          <p class="rows__empty">{t("settings.people.empty")}</p>
         </Show>
       </section>
     </Show>

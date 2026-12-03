@@ -168,7 +168,7 @@ export default function InvitationsSection(
             onClick={() => void invite()}
           >
             <Icon name="plus" size="sm" />
-            {props.busy ? t("settings.people.invite.creating") : t("settings.people.invite")}
+            {props.busy ? t("common.working") : t("settings.people.invite")}
           </button>
         </div>
         <p class="panel__note">{t("settings.people.invite.hint")}</p>

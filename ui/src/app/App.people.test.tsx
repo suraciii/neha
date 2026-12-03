@@ -83,6 +83,7 @@ function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
 async function openSettings(section = "Providers"): Promise<View> {
   const view = renderApp();
   await openSettingsSection(view, section);
+  await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
   return view;
 }
 
@@ -235,6 +236,16 @@ describe("Settings Members and Invitations", () => {
     expect(view.container.querySelectorAll(".invite")).toHaveLength(1);
   });
 
+  it("uses the common working label while an invitation is being created", async () => {
+    const view = await openSettings("Invitations");
+    const release = space.holdCommand("invitation_create");
+    press(view, "Create invitation");
+
+    await waitFor(() => expect(button(view, "Working…").disabled).toBe(true));
+    release();
+    await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
+  });
+
   it("replaces the one-time panel when another invitation is made without revoking the first", async () => {
     const view = await openSettings("Invitations");
     press(view, "Create invitation");
@@ -382,6 +393,7 @@ describe("Settings Members and Invitations", () => {
     );
     expect(() => userRow(view, "Alice")).toThrow();
     expect(userRow(view, "Pending invitation").textContent).toMatch(/Expires .+ · 12:00/);
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".dialog__close")));
   });
 
   it("changes a Member's role and lists the answer", async () => {

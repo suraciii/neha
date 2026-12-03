@@ -1,10 +1,10 @@
 // What the Account section of Settings shows and does: the clients signed in as
 // the reader, the way to end them, and the password form. The fake Space keeps
 // the sessions and the sign-out route, so a test reads what the page asked of it.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { api, ProtocolError } from "@/shared/api";
+import { ApiError, api, ProtocolError } from "@/shared/api";
 import { locale, setLocale } from "@/shared/i18n";
 import {
   PASSWORD,
@@ -153,11 +153,12 @@ describe("Settings Account", () => {
     await waitFor(() =>
       expect(sessionsPanel(view).textContent).toContain("Sessions could not be read."),
     );
-    expect(button(view, "Try again")).toBeTruthy();
+    const retry = within(sessionsPanel(view)).getByRole("button", { name: "Try again" });
+    expect(retry).toBeTruthy();
     expect(element(view, ".banner--error")).toBeTruthy();
 
     space.refuse.session_list = undefined;
-    press(view, "Try again");
+    fireEvent.click(retry);
     await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
     expect(sessionsPanel(view).textContent).not.toContain("Sessions could not be read.");
     expect(view.container.querySelector(".banner--error")).toBeNull();
@@ -323,5 +324,16 @@ describe("Settings Account", () => {
     // surface that cannot answer.
     await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
     expect(view.container.querySelector(".settings")).toBeNull();
+  });
+
+  it("leaves the signed-in client when the Passkey read is unauthorized", async () => {
+    vi.spyOn(api, "passkeys").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    vi.spyOn(api, "logout").mockResolvedValue({ signed_out: true });
+    const view = renderApp();
+    await openSettingsSection(view, "Account");
+
+    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(api.logout).not.toHaveBeenCalled();
   });
 });

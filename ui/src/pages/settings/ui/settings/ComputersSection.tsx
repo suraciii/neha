@@ -1,8 +1,9 @@
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Bot, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
-import type { DesktopCapability } from "../../model/store";
+import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
+import CommandSnippet from "../CommandSnippet";
 import InlineConfirm from "../InlineConfirm";
 import type { SectionProps } from "./SectionProps";
 import type { createComputersSectionState } from "./sectionState";
@@ -30,12 +31,20 @@ function stateOf(computer: Computer): string {
   return computer.online ? t("chat.online") : t("chat.offline");
 }
 
+// A row repeats the same action for several Computers. The visible words stay
+// on the control, while its accessible name also says which Computer it acts on.
+function rowActionLabel(action: string, name: string): string {
+  return t("settings.rowAction", { action, name });
+}
+
 export default function ComputersSection(
   props: SectionProps & {
     state: ReturnType<typeof createComputersSectionState>;
     computers: Computer[];
     bots: Bot[];
     computersCapability: DesktopCapability;
+    status: SettingsReadStatus;
+    onRefresh: () => Promise<void>;
     busy: boolean;
     onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
     onRename: (computer: string, name: string) => Promise<boolean>;
@@ -103,6 +112,56 @@ export default function ComputersSection(
   const desktopQuotaFull = () =>
     props.computersCapability.used >= props.computersCapability.limit ||
     props.computersCapability.space_used >= props.computersCapability.space_limit;
+  const rows = new Map<string, HTMLDivElement>();
+  const [savingRename, setSavingRename] = createSignal(false);
+  let renameInput: HTMLInputElement | undefined;
+  let renameForm: HTMLFieldSetElement | undefined;
+  let dialog: HTMLElement | null = null;
+
+  createEffect(
+    () => savingRename(),
+    (saving) => {
+      if (!saving) return;
+      const blockEscape = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      document.addEventListener("keydown", blockEscape, true);
+      return () => document.removeEventListener("keydown", blockEscape, true);
+    },
+  );
+
+  function focusDialogClose() {
+    const target = dialog?.isConnected ? dialog.querySelector<HTMLElement>(".dialog__close") : null;
+    if (target?.isConnected) target.focus();
+  }
+
+  function focusRenameTrigger(computer: string) {
+    queueMicrotask(() => {
+      const trigger = rows.get(computer)?.querySelector<HTMLButtonElement>("[data-rename-trigger]");
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+      else focusDialogClose();
+    });
+  }
+
+  function focusRenameInput() {
+    queueMicrotask(() => {
+      if (renameInput?.isConnected) renameInput.focus();
+    });
+  }
+
+  function setRenameInput(element: HTMLInputElement | undefined) {
+    renameInput = element ?? undefined;
+    if (element?.isConnected) focusRenameInput();
+  }
+
+  function renameEditorOwnsFocus() {
+    return (
+      renameForm?.isConnected === true &&
+      (document.activeElement === document.body || renameForm.contains(document.activeElement))
+    );
+  }
 
   async function createComputer() {
     const name = computerName().trim();
@@ -116,24 +175,48 @@ export default function ComputersSection(
   }
 
   function beginRename(computer: Computer) {
+    dialog = rows.get(computer.id)?.closest<HTMLElement>(".dialog") ?? dialog;
     setRenaming(computer.id);
     setRenameDraft(computer.name);
+    focusRenameInput();
   }
 
-  function cancelRename() {
+  function cancelRename(restoreFocus = true) {
+    const computer = renaming();
     setRenaming(null);
     setRenameDraft("");
+    if (restoreFocus && computer !== null) focusRenameTrigger(computer);
   }
 
   async function saveRename() {
     const computer = renaming();
     const name = renameDraft().trim();
-    if (computer === null || name === "" || props.busy) return;
+    if (computer === null || name === "" || props.busy || savingRename()) return;
     props.onNote(null);
-    if (await props.onRename(computer, name)) {
-      cancelRename();
-      props.onNote("settings.computers.rename.done");
+    setSavingRename(true);
+    let saved = false;
+    try {
+      saved = await props.onRename(computer, name);
+    } finally {
+      setSavingRename(false);
     }
+    if (!renameForm?.isConnected) return;
+    if (saved) {
+      props.onNote("settings.computers.rename.done");
+      if (renameDraft().trim() === name) cancelRename(renameEditorOwnsFocus());
+      else if (document.activeElement === document.body) focusRenameInput();
+    } else if (renameEditorOwnsFocus()) {
+      // A refused write keeps the draft in its editor; the Rename trigger does
+      // not exist until that editor closes.
+      focusRenameInput();
+    }
+  }
+
+  function onRenameEditorKey(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!savingRename()) cancelRename();
   }
 
   // An exclusive Computer refuses a second Bot, so making it shared is how its
@@ -187,55 +270,62 @@ export default function ComputersSection(
 
   return (
     <Show when={props.shown}>
-      <section class="settings-section">
+      <section
+        class="settings-section"
+        aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
+      >
         <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
+        <Show
+          when={props.status === "idle" || props.status === "loading" || props.status === "error"}
+        >
+          <div class="panel__foot panel__foot--end">
+            <p class="panel__note" role={props.status === "error" ? "alert" : "status"}>
+              {props.status === "error" ? t("settings.read.error") : t("common.loading")}
+            </p>
+            <Show when={props.status === "error"}>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={() => void props.onRefresh()}
+              >
+                {t("common.retry")}
+              </button>
+            </Show>
+          </div>
+        </Show>
         {/* Every User has a built-in Space Computer, so the list says
             why it is absent rather than leaving a reader to wonder. */}
         <p class="panel__note">{t("settings.computers.space")}</p>
         <Show
           when={managed().length > 0}
           fallback={
-            <div class="side-empty">
-              <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
-              <p class="side-empty__text">
-                {t(
-                  props.computersCapability.desktops
-                    ? "settings.computers.empty.text"
-                    : "settings.computers.empty.pair",
-                )}
-              </p>
-            </div>
+            <Show when={props.status === "ready"}>
+              <div class="side-empty">
+                <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
+                <p class="side-empty__text">
+                  {t(
+                    props.computersCapability.desktops
+                      ? "settings.computers.empty.text"
+                      : "settings.computers.empty.pair",
+                  )}
+                </p>
+              </div>
+            </Show>
           }
         >
           <div class="rows computer-rows">
             <For each={managed()}>
               {(computer) => (
-                <div class="row">
+                <div
+                  class="row"
+                  ref={(element) => {
+                    rows.set(computer.id, element);
+                  }}
+                >
                   <span class="row__text">
-                    <Show
-                      when={renaming() === computer.id}
-                      fallback={<span class="row__name">{computer.name}</span>}
-                    >
-                      <label class="field">
-                        <span class="field__label">{t("settings.computers.rename.name")}</span>
-                        <input
-                          class="input"
-                          name="computer_rename"
-                          maxlength={64}
-                          value={renameDraft()}
-                          onInput={(event) => setRenameDraft(event.currentTarget.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") {
-                              event.preventDefault();
-                              void saveRename();
-                            } else if (event.key === "Escape") {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              cancelRename();
-                            }
-                          }}
-                        />
-                      </label>
+                    <Show when={renaming() !== computer.id}>
+                      <span class="row__name">{computer.name}</span>
                     </Show>
                     <span class="row__meta">
                       {kindOf(computer)} · {sharingOf(computer)} · {stateOf(computer)}
@@ -276,6 +366,53 @@ export default function ComputersSection(
                       </Show>
                     </span>
                   </span>
+                  <Show when={renaming() === computer.id}>
+                    <fieldset
+                      style={{ margin: 0, padding: 0, border: 0, "min-width": 0, width: "100%" }}
+                      aria-label={t("settings.computers.rename")}
+                      ref={(element) => {
+                        renameForm = element;
+                      }}
+                      onKeyDown={onRenameEditorKey}
+                    >
+                      <div class="row__editor">
+                        <label class="field">
+                          <span class="field__label">{t("settings.computers.rename.name")}</span>
+                          <input
+                            ref={setRenameInput}
+                            class="input"
+                            name="computer_rename"
+                            maxlength={64}
+                            value={renameDraft()}
+                            onInput={(event) => setRenameDraft(event.currentTarget.value)}
+                            onKeyDown={(event) => {
+                              if (event.key !== "Enter") return;
+                              event.preventDefault();
+                              void saveRename();
+                            }}
+                          />
+                        </label>
+                        <div class="panel__foot panel__foot--end">
+                          <button
+                            class="btn btn--quiet"
+                            type="button"
+                            disabled={props.busy || savingRename()}
+                            onClick={() => cancelRename()}
+                          >
+                            {t("common.cancel")}
+                          </button>
+                          <button
+                            class="btn btn--primary"
+                            type="button"
+                            disabled={props.busy || savingRename() || renameDraft().trim() === ""}
+                            onClick={() => void saveRename()}
+                          >
+                            {t("common.save")}
+                          </button>
+                        </div>
+                      </div>
+                    </fieldset>
+                  </Show>
                   {/* A Desktop's owner names it in the row itself. */}
                   <Show
                     when={
@@ -285,29 +422,13 @@ export default function ComputersSection(
                     <button
                       class="btn btn--quiet"
                       type="button"
+                      data-rename-trigger
+                      aria-label={rowActionLabel(t("settings.computers.rename"), computer.name)}
                       disabled={props.busy}
                       onClick={() => beginRename(computer)}
                     >
                       <Icon name="edit" size="sm" />
                       {t("settings.computers.rename")}
-                    </button>
-                  </Show>
-                  <Show when={renaming() === computer.id}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      disabled={props.busy}
-                      onClick={cancelRename}
-                    >
-                      {t("common.cancel")}
-                    </button>
-                    <button
-                      class="btn btn--primary"
-                      type="button"
-                      disabled={props.busy || renameDraft().trim() === ""}
-                      onClick={() => void saveRename()}
-                    >
-                      {t("common.save")}
                     </button>
                   </Show>
                   {/* An exclusive Computer takes one Bot, so its owner
@@ -316,6 +437,7 @@ export default function ComputersSection(
                     <button
                       class="btn btn--quiet"
                       type="button"
+                      aria-label={rowActionLabel(t("settings.computers.share"), computer.name)}
                       disabled={props.busy}
                       onClick={() => void shareComputer(computer.id)}
                     >
@@ -328,6 +450,7 @@ export default function ComputersSection(
                     <InlineConfirm
                       armed={armedComputerRevoke() === computer.id}
                       label={t("settings.computers.revoke")}
+                      ariaLabel={rowActionLabel(t("settings.computers.revoke"), computer.name)}
                       confirmLabel={t("settings.computers.revoke.armed", {
                         name: computer.name,
                       })}
@@ -344,6 +467,10 @@ export default function ComputersSection(
                     <button
                       class="btn btn--quiet"
                       type="button"
+                      aria-label={rowActionLabel(
+                        t("settings.computers.desktop.wake"),
+                        computer.name,
+                      )}
                       disabled={props.busy}
                       onClick={() => void props.onWake(computer.id)}
                     >
@@ -361,6 +488,10 @@ export default function ComputersSection(
                     <InlineConfirm
                       armed={armedDesktopStop() === computer.id}
                       label={t("settings.computers.desktop.stop")}
+                      ariaLabel={rowActionLabel(
+                        t("settings.computers.desktop.stop"),
+                        computer.name,
+                      )}
                       confirmLabel={t("settings.computers.desktop.stop.confirm", {
                         name: computer.name,
                       })}
@@ -381,6 +512,10 @@ export default function ComputersSection(
                     <InlineConfirm
                       armed={armedDesktopDelete() === computer.id}
                       label={t("settings.computers.desktop.delete")}
+                      ariaLabel={rowActionLabel(
+                        t("settings.computers.desktop.delete"),
+                        computer.name,
+                      )}
                       confirmLabel={t("settings.computers.desktop.delete.armed", {
                         name: computer.name,
                       })}
@@ -397,6 +532,7 @@ export default function ComputersSection(
                     <InlineConfirm
                       armed={armedReset() === computer.id}
                       label={t("bot.computer.reset")}
+                      ariaLabel={rowActionLabel(t("bot.computer.reset"), computer.name)}
                       confirmLabel={t("settings.computers.reset.confirm", {
                         name: computer.name,
                       })}
@@ -462,9 +598,7 @@ export default function ComputersSection(
                 type="submit"
                 disabled={props.busy || computerName().trim() === "" || desktopQuotaFull()}
               >
-                {props.busy
-                  ? t("settings.computers.create.creating")
-                  : t("settings.computers.create.action")}
+                {props.busy ? t("common.working") : t("settings.computers.create.action")}
                 <Icon name="arrow-right" size="sm" />
               </button>
             </div>
@@ -502,7 +636,10 @@ export default function ComputersSection(
           }}
         >
           <h3 class="panel__subtitle">{t("settings.computers.add.title")}</h3>
-          <p class="panel__note">{t("settings.computers.add.hint")}</p>
+          <CommandSnippet
+            command={`neha computer pair --space ${location.origin}`}
+            description="settings.computers.pair.commandHint"
+          />
           <div class="field-row">
             <label class="field">
               <span class="field__label">{t("settings.computers.add.code")}</span>
@@ -524,7 +661,7 @@ export default function ComputersSection(
               type="submit"
               disabled={props.busy || pairingCode().trim() === ""}
             >
-              {props.busy ? t("settings.computers.add.adding") : t("settings.computers.add.action")}
+              {props.busy ? t("common.working") : t("settings.computers.add.action")}
               <Icon name="arrow-right" size="sm" />
             </button>
           </div>

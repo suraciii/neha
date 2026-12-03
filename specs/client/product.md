@@ -571,11 +571,11 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Personal | [Preferences](#preferences) | Language, Appearance, and Sending | The signed-in User |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
-| Personal | [Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
+| Personal | [Personal Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
 | Personal | [Account](#account) | Identity, Passkeys, password, Sessions, and terminal sign-in | The signed-in User |
 | Space | [General](#general) | First Bot and the Standing Work pause | The Space Owner or an Admin |
 | Space | [Models](#models) | Providers, the default Model, thinking levels, and the Catalog | An Admin |
-| Space | [Computers](#space-computers) | Desktop quotas and managed Computers | The Space Owner or an Admin |
+| Space | [Space Computers](#space-computers) | Desktop quotas and managed Computers | The Space Owner or an Admin |
 | Space | [Members](#members) | Users, roles, and Space transfer | The Space Owner |
 | Space | [Invitations](#invitations) | Pending invitations | The Space Owner or an Admin |
 
@@ -594,6 +594,29 @@ High-risk Settings actions follow one inline pattern:
 - Escape or changing sections disarms the action. Cancel and Escape return focus to the trigger.
 - A refused command keeps the consequences visible and returns the action to armed.
 - The inline confirmation adds no history step.
+
+### Read states
+
+Each read-backed Settings block distinguishes loading, ready, empty when applicable, and failed. A first read shows loading in place of the empty state; a reread keeps the last successful value or rows visible while it runs. A failed read keeps the section open, keeps the last successful value or rows, and offers Retry.
+
+When no earlier value exists, the failure replaces the empty state. Retry repeats only the failed read and preserves drafts and confirmations.
+
+| Block | Loading | Ready with no data | Failed |
+| --- | --- | --- | --- |
+| Computers | A loading message replaces the rows | No Computer added yet, with pairing or create guidance | Read error and Retry |
+| Managed Computers inventory | A loading message replaces the rows | No managed Computers yet | Read error and Retry |
+| Providers | A loading message replaces the list | No Provider yet, with the connect action | Read error and Retry |
+| Members | A loading message replaces the rows | No members yet | Read error and Retry |
+| Catalog | A loading message replaces the status | The status says no Catalog has been fetched | Read error and Retry |
+| Passkeys | A loading message replaces the rows | No passkey yet | Read error and Retry, distinct from empty |
+
+While a Settings command is in flight, a shared busy control says Working. It MUST NOT name a create, save, refresh, or other operation that the client cannot identify.
+
+### CommandSnippet
+
+A CommandSnippet shows one command built for the current Space origin. The command is executable as shown and is not part of the locale catalog.
+
+Copy writes the full command to the clipboard. Success says the command was copied; failure says it could not be copied and leaves the command selectable for manual copy.
 
 ### Preferences
 
@@ -645,7 +668,9 @@ An entry's name never changes, and the section offers no way to rename one. With
 
 ### Account
 
-The Account section accepts the code a terminal shows after `neha login --device-code`. Before approval, it shows the signed-in Account's display name, current role, and entered code for review. [Identity](../identity/product.md#devices) covers the code.
+The Account section accepts the code a terminal shows after it starts device-code sign-in. Terminal sign-in shows a CommandSnippet for `neha login --server <origin> --device-code`, with `<origin>` replaced by the current Space origin.
+
+Before approval, the Account section shows the signed-in Account's display name, current role, and entered code for review. [Identity](../identity/product.md#devices) covers the code.
 
 Terminal approval uses the inline confirmation pattern above. The first press sends no command; Confirm approves that terminal as the Account. A refusal keeps the review visible and armed.
 
@@ -730,6 +755,8 @@ The client shows a Desktop as Asleep, Setting up, or Awake; a Computer without a
 On a Space that runs Desktops, a User creates one there, naming it and choosing its sharing. The form shows the User's usage against the per-User Desktop quota. It stops when either quota is full and names whether the User's or the Space's limit was reached.
 
 A Member reads that quota hint and receives no quota control. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Space Computer or a paired Computer.
+
+Pairing shows a CommandSnippet for `neha computer pair --space <origin>`, with `<origin>` replaced by the current Space origin. The User runs it on the Computer to add and enters the printed code.
 
 A Hosted Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each Desktop row offers Wake while the Desktop is asleep and Stop while it is starting or awake, unless the Space keeps Desktops awake.
 

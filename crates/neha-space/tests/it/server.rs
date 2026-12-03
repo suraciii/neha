@@ -2339,6 +2339,68 @@ async fn a_deleted_session_reads_no_snapshot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_command_from_a_removed_session_is_a_session_level_refusal() {
+    let (_dir, running, invite) = running().await;
+    let joined = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = joined["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running, &token).await;
+    let authenticated = running
+        .test_fields()
+        .identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap();
+    running
+        .test_fields()
+        .identity
+        .end_session(authenticated.account.id, authenticated.session.id)
+        .await
+        .unwrap();
+
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id: Id::new(),
+                command: CommandCall::SessionList,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let message = socket.next().await.unwrap().unwrap();
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let Ok(frame) = serde_json::from_str::<ServerFrame>(&text) else {
+                continue;
+            };
+            if matches!(frame, ServerFrame::Error { .. }) {
+                return frame;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            frame,
+            ServerFrame::Error {
+                id: None,
+                code: ErrorCode::Unauthorized,
+                ..
+            }
+        ),
+        "a removed session is refused for the whole connection, not one command: {frame:?}"
+    );
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_password_change_retry_answers_the_record_and_a_changed_payload_conflicts() {
     let (_dir, running, invite) = running().await;
     let joined = join(&running, &invite, "Ada", "correct horse battery").await;

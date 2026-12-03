@@ -1,6 +1,7 @@
 import type { Account } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
+import CommandSnippet from "../CommandSnippet";
 import InlineConfirm from "../InlineConfirm";
 import { roleLabel } from "./labels";
 import type { createAccountSectionState } from "./sectionState";
@@ -38,7 +39,10 @@ export default function TerminalLoginSection(props: {
       }}
     >
       <h3 class="panel__subtitle">{t("settings.devices.title")}</h3>
-      <p class="panel__note">{t("settings.devices.hint")}</p>
+      <CommandSnippet
+        command={`neha login --server ${location.origin} --device-code`}
+        description="settings.devices.commandHint"
+      />
       <div class="field-row">
         <label class="field">
           <span class="field__label">{t("settings.devices.code")}</span>
@@ -62,9 +66,7 @@ export default function TerminalLoginSection(props: {
         <InlineConfirm
           armed={armedDeviceApprove()}
           label={t("settings.devices.action")}
-          confirmLabel={
-            props.busy ? t("settings.devices.approving") : t("settings.devices.confirm")
-          }
+          confirmLabel={props.busy ? t("common.working") : t("settings.devices.confirm")}
           hint={t("settings.devices.confirm.hint", {
             code: props.deviceCode.trim(),
             name: props.account.display_name,

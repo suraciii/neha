@@ -412,7 +412,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           </button>
         </Show>
         <button class="btn btn--primary" type="submit" disabled={props.busy}>
-          {props.busy ? t("setup.connecting") : props.submitLabel}
+          {props.busy ? t("common.working") : props.submitLabel}
           <Show when={mode() === "custom"}>
             <Icon name="arrow-right" size="sm" />
           </Show>

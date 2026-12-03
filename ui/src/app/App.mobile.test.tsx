@@ -126,11 +126,12 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
-    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
     await waitFor(() =>
       expect(view.container.querySelector('button[aria-label="Open Scout desktop"]')).toBeTruthy(),
     );
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const chip = view.container.querySelector<HTMLButtonElement>(
       'button[aria-label="Open Scout desktop"]',
     );
@@ -355,8 +356,8 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
-    expect(element(view, ".dialog__title").textContent).toBe("Computers");
+    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
+    expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
     expect(history.state?.section).toBe("computers");
     expect(view.container.querySelector('[name="pairing_code"]')).toBeTruthy();
     expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
@@ -387,9 +388,9 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
-    expect(element(view, ".dialog__title").textContent).toBe("Computers");
+    expect(element(view, ".dialog__title").textContent).toBe("Space Computers");
     expect(history.state?.section).toBe("space-computers");
-    expect(panelText(view, "Computers")).toContain("Desktop quotas");
+    expect(panelText(view, "Space Computers")).toContain("Desktop quotas");
     expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
     expect(space.asked).toContain("computer_admin_inventory");
     expect(history.length).toBe(before);
@@ -703,8 +704,8 @@ describe("the mobile client", () => {
 
     openSettings(view);
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Computers")));
-    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Personal Computers")));
+    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
 
     // The page's Back leaves the section for the list of sections.
     flush(() => fireEvent.click(element(view, ".settings__back")));

@@ -231,11 +231,11 @@ describe("the Settings dialog", () => {
       ["Preferences", "preferences"],
       ["Notifications", "notifications"],
       ["Vault", "vault"],
-      ["Computers", "computers"],
+      ["Personal Computers", "computers"],
       ["Account", "account"],
       ["General", "general"],
       ["Models", "models"],
-      ["Computers", "space-computers"],
+      ["Space Computers", "space-computers"],
       ["Members", "members"],
       ["Invitations", "invitations"],
     ];
@@ -263,11 +263,11 @@ describe("the Settings dialog", () => {
     expect(listed).toEqual([
       {
         title: "Personal",
-        sections: ["Preferences", "Notifications", "Vault", "Computers", "Account"],
+        sections: ["Preferences", "Notifications", "Vault", "Personal Computers", "Account"],
       },
       {
         title: "Space",
-        sections: ["General", "Models", "Computers", "Members", "Invitations"],
+        sections: ["General", "Models", "Space Computers", "Members", "Invitations"],
       },
     ]);
     // The first group is the one the wide pane opens on.
@@ -277,6 +277,9 @@ describe("the Settings dialog", () => {
   it("leaves Space Computers and Invitations out of a Member's list", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
@@ -294,8 +297,8 @@ describe("the Settings dialog", () => {
     expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
     expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
 
-    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
-    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
     expect(space.asked).not.toContain("computer_admin_inventory");
   });
 
@@ -311,8 +314,9 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
-    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
 
     fireEvent.input(element<HTMLInputElement>(view, '[name="computer_name"]'), {
       target: { value: "Personal Desktop" },
@@ -343,7 +347,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await drain();
 
     flush(() => fireEvent.click(settingsSection(view, "Models")));
@@ -357,7 +361,7 @@ describe("the Settings dialog", () => {
     );
 
     // The fresh read is held too, so a stale answer cannot be hidden by it.
-    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await drain();
     expect(view.container.querySelector(".admin-computers")?.textContent).not.toContain("Late Box");
     second.resolve();
@@ -384,7 +388,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await drain();
 
     space.adminComputers = [adminComputer("new", "Newest Box")];
@@ -414,6 +418,106 @@ describe("the Settings dialog", () => {
     );
   });
 
+  it("keeps the newest shared Computer read when Settings and a record race", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await waitFor(() => expect(space.asked).toContain("bot_show"));
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    const before = space.asked.filter((command) => command === "computer_list").length;
+    const releaseSettings = space.holdCommand("computer_list");
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    await drain();
+
+    const releaseRecord = space.holdCommand("computer_list");
+    const base = space.computers[0];
+    if (!base) throw new Error("no Computer to update");
+    space.computers = [{ ...base, id: "fresh", name: "Fresh Box" }];
+    record("neha.computer.created", {
+      computer: "fresh",
+      owner: base.owner,
+      kind: base.kind,
+      name: "Fresh Box",
+    });
+    await drain();
+
+    releaseRecord();
+    await waitFor(() => expect(panelText(view, "Personal Computers")).toContain("Fresh Box"));
+    releaseSettings();
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+
+    expect(panelText(view, "Personal Computers")).toContain("Fresh Box");
+    expect(panelText(view, "Personal Computers")).not.toContain(base.name);
+    expect(space.asked.filter((command) => command === "computer_list")).toHaveLength(before + 3);
+  });
+
+  it("keeps a Settings retry when the older record read lands last", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await waitFor(() => expect(space.asked).toContain("bot_show"));
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    const base = space.computers[0];
+    if (!base) throw new Error("no Computer to update");
+    const before = space.asked.filter((command) => command === "computer_list").length;
+    const releaseRecord = space.holdCommand("computer_list");
+    record("neha.computer.created", {
+      computer: "record",
+      owner: base.owner,
+      kind: base.kind,
+      name: "Record Box",
+    });
+    await drain();
+
+    const releaseSettings = space.holdCommand("computer_list");
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    await drain();
+    space.computers = [{ ...base, id: "retry", name: "Retry Box" }];
+    releaseSettings();
+    await waitFor(() => expect(panelText(view, "Personal Computers")).toContain("Retry Box"));
+
+    space.computers = [{ ...base, id: "record", name: "Stale Record Box" }];
+    releaseRecord();
+    await drain();
+    expect(panelText(view, "Personal Computers")).toContain("Retry Box");
+    expect(panelText(view, "Personal Computers")).not.toContain("Stale Record Box");
+    expect(
+      space.asked.filter((command) => command === "computer_list").length,
+    ).toBeGreaterThanOrEqual(before + 2);
+  });
+
+  it("clears a Computer read error when a background record read succeeds", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await waitFor(() => expect(space.asked).toContain("bot_show"));
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    space.refuse.computer_list = new Error("offline");
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    await waitFor(() =>
+      expect(panelText(view, "Personal Computers")).toContain("This could not be read."),
+    );
+
+    space.refuse.computer_list = undefined;
+    const base = space.computers[0];
+    if (!base) throw new Error("no Computer to update");
+    space.computers = [{ ...base, id: "background", name: "Background Box" }];
+    record("neha.computer.created", {
+      computer: "background",
+      owner: base.owner,
+      kind: base.kind,
+      name: "Background Box",
+    });
+
+    await waitFor(() => expect(panelText(view, "Personal Computers")).toContain("Background Box"));
+    expect(panelText(view, "Personal Computers")).not.toContain("This could not be read.");
+    const section = element<HTMLElement>(
+      view,
+      '.settings__pane[aria-label="Personal Computers"] .settings-section',
+    );
+    expect(section.getAttribute("aria-busy")).toBe("false");
+  });
+
   it("falls back to Preferences and forgets the inventory after a role downgrade", async () => {
     space.computersCapability = {
       desktops: true,
@@ -427,7 +531,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
     expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
-    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
     const inventoryReads = () =>
       space.asked.filter((command) => command === "computer_admin_inventory").length;

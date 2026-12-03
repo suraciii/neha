@@ -587,6 +587,10 @@ describe("the phone sign-in page", () => {
 });
 
 describe("the phone sheets", () => {
+  it("keeps every row action on the 40px touch floor", () => {
+    expect(declaration(media(styles, PHONE, ".row-action"), "min-height")).toBe("40px");
+  });
+
   it("rise over a scrim with rounded top corners and a floating pill header", () => {
     const layer = media(styles, PHONE, ".dialog-layer");
     expect(declaration(layer, "padding")).toContain("var(--safe-top)");
@@ -613,6 +617,10 @@ describe("the phone sheets", () => {
     expect(declaration(circle, "border-radius")).toBe("50%");
     expect(declaration(circle, "border")).toBe("1px solid var(--line)");
     expect(declaration(circle, "background")).toBe("var(--raised)");
+    const sectionTitle = media(styles, PHONE, ".settings-section__title", true);
+    expect(sectionTitle).not.toMatch(/display:\s*none/);
+    expect(declaration(sectionTitle, "position")).toBe("absolute");
+    expect(declaration(sectionTitle, "clip")).toBe("rect(0 0 0 0)");
   });
 
   it("gives the Bot details pane the same white sheet and floating head", () => {

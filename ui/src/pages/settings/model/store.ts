@@ -35,7 +35,8 @@ export interface AdminComputer {
   bots: { id: string; name: string }[];
 }
 
-export type SessionsStatus = "idle" | "loading" | "ready" | "error";
+export type SettingsReadStatus = "idle" | "loading" | "ready" | "error";
+export type SessionsStatus = SettingsReadStatus;
 
 export interface SettingsState {
   // The Settings surface: every vendor the catalog knows, the cache state, and
@@ -61,6 +62,13 @@ export interface SettingsState {
   computersCapability: DesktopCapability;
   // Every Hosted Computer, for the Space Owner or an Admin.
   adminComputers: AdminComputer[];
+  // Each read owns its status so an empty answer is distinct from a read that
+  // has not landed or failed. A failed retry keeps the last successful data.
+  computersStatus: SettingsReadStatus;
+  adminComputersStatus: SettingsReadStatus;
+  catalogLoadStatus: SettingsReadStatus;
+  usersStatus: SettingsReadStatus;
+  providersStatus: SettingsReadStatus;
   // The Account section: the clients signed in as this User.
   sessions: Session[];
   sessionsStatus: SessionsStatus;
@@ -92,6 +100,11 @@ export function emptySettingsState(): SettingsState {
       always_on: false,
     },
     adminComputers: [],
+    computersStatus: "idle",
+    adminComputersStatus: "idle",
+    catalogLoadStatus: "idle",
+    usersStatus: "idle",
+    providersStatus: "idle",
     sessions: [],
     sessionsStatus: "idle",
     deviceCode: "",

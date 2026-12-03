@@ -393,7 +393,7 @@ async fn handle_socket(
                                 let _ = send(
                                     &out,
                                     ServerFrame::Error {
-                                        id: Some(id),
+                                        id: None,
                                         code: ErrorCode::Unauthorized,
                                         message: "this session was removed".to_owned(),
                                     },

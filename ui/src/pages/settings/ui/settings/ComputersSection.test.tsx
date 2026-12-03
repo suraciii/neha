@@ -46,6 +46,8 @@ function defaults(overrides: Partial<Props> = {}): Props {
     computers: [],
     bots: [],
     computersCapability: { ...capability },
+    status: "ready",
+    onRefresh: async () => {},
     busy: false,
     onCreate: async () => true,
     onRename: async () => true,
@@ -71,6 +73,14 @@ function renderSection(overrides: Partial<Props> = {}) {
 function press(element: Element) {
   fireEvent.click(element);
   flush();
+}
+
+function deferred<T>() {
+  let resolve: ((value: T) => void) | undefined;
+  const promise = new Promise<T>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve: (value: T) => resolve?.(value) };
 }
 
 const destructiveCases: Array<{
@@ -123,6 +133,7 @@ beforeEach(() => setLocale("en-US"));
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(navigator, "clipboard");
   vi.restoreAllMocks();
 });
 
@@ -137,7 +148,9 @@ describe("ComputersSection confirmations", () => {
         onNote,
         [testCase.command]: command,
       });
-      const trigger = view.getByRole("button", { name: testCase.trigger });
+      const triggerName = `${testCase.trigger} Work`;
+      const trigger = view.getByRole("button", { name: triggerName });
+      expect(trigger.textContent?.trim()).toBe(testCase.trigger);
 
       press(trigger);
       expect(command).not.toHaveBeenCalled();
@@ -147,18 +160,18 @@ describe("ComputersSection confirmations", () => {
 
       press(cancel);
       await waitFor(() =>
-        expect(document.activeElement).toBe(view.getByRole("button", { name: testCase.trigger })),
+        expect(document.activeElement).toBe(view.getByRole("button", { name: triggerName })),
       );
       expect(command).not.toHaveBeenCalled();
 
-      press(view.getByRole("button", { name: testCase.trigger }));
+      press(view.getByRole("button", { name: triggerName }));
       press(view.getByRole("button", { name: testCase.confirm }));
       await waitFor(() => expect(command).toHaveBeenCalledWith("c1"));
       if (testCase.done) {
         await waitFor(() => expect(onNote).toHaveBeenCalledWith(testCase.done));
       }
       await waitFor(() =>
-        expect(document.activeElement).toBe(view.getByRole("button", { name: testCase.trigger })),
+        expect(document.activeElement).toBe(view.getByRole("button", { name: triggerName })),
       );
     },
   );
@@ -176,16 +189,17 @@ describe("ComputersSection confirmations", () => {
     expect(rows).toHaveLength(4);
 
     for (const [index, expected] of [
-      [0, "Stop"],
-      [1, "Stop"],
-      [2, "Wake"],
+      [0, "Stop Awake"],
+      [1, "Stop Starting"],
+      [2, "Wake Asleep"],
       [3, null],
     ] as const) {
       const row = rows[index];
       if (!row) throw new Error(`no Computer row ${index}`);
       const actions = within(row);
-      expect(actions.queryByRole("button", { name: "Stop" }) !== null).toBe(expected === "Stop");
-      expect(actions.queryByRole("button", { name: "Wake" }) !== null).toBe(expected === "Wake");
+      expect(actions.queryByRole("button", { name: expected ?? "" }) !== null).toBe(
+        expected !== null,
+      );
     }
   });
 
@@ -195,7 +209,7 @@ describe("ComputersSection confirmations", () => {
       computersCapability: { ...capability, always_on: true },
     });
 
-    expect(view.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
     expect(view.queryByRole("button", { name: "Stop Work?" })).toBeNull();
     expect(view.getByText("This Space keeps Desktops awake; Stop is off.")).toBeTruthy();
   });
@@ -271,7 +285,7 @@ describe("ComputersSection confirmations", () => {
     onReset.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const onNote = vi.fn();
     const view = renderSection({ computers: [makeComputer()], onReset, onNote });
-    const trigger = view.getByRole("button", { name: "Reset Workspace" });
+    const trigger = view.getByRole("button", { name: "Reset Workspace Work" });
 
     press(trigger);
     press(view.getByRole("button", { name: "Reset Work?" }));
@@ -286,7 +300,9 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(onReset).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.reset.done"));
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Reset Workspace" })),
+      expect(document.activeElement).toBe(
+        view.getByRole("button", { name: "Reset Workspace Work" }),
+      ),
     );
   });
 
@@ -298,7 +314,7 @@ describe("ComputersSection confirmations", () => {
     });
     const props = defaults({ onDelete });
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
-    const trigger = view.getByRole("button", { name: "Delete" });
+    const trigger = view.getByRole("button", { name: "Delete Work" });
     const focus = vi.spyOn(trigger, "focus");
 
     press(trigger);
@@ -307,5 +323,172 @@ describe("ComputersSection confirmations", () => {
     expect(onDelete).toHaveBeenCalledWith("c1");
     expect(trigger.isConnected).toBe(false);
     expect(focus).not.toHaveBeenCalled();
+  });
+
+  it("focuses the Rename field and returns focus on Cancel, Escape, and success", async () => {
+    const onRename = vi.fn(async () => true);
+    const view = renderSection({ computers: [makeComputer()], onRename });
+    const trigger = view.getByRole("button", { name: "Rename Work" });
+
+    press(trigger);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector('[name="computer_rename"]')),
+    );
+    press(view.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Rename Work" })),
+    );
+
+    press(view.getByRole("button", { name: "Rename Work" }));
+    const escaped = view.container.querySelector('[name="computer_rename"]');
+    if (!escaped) throw new Error("no Rename field");
+    fireEvent.keyDown(escaped, { key: "Escape" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Rename Work" })),
+    );
+
+    press(view.getByRole("button", { name: "Rename Work" }));
+    const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
+    if (!input) throw new Error("no Rename field");
+    flush(() => fireEvent.input(input, { target: { value: "Renamed" } }));
+    press(view.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onRename).toHaveBeenCalledWith("c1", "Renamed"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Rename Work" })),
+    );
+  });
+
+  it.each(["Cancel", "Save"])(
+    "keeps Escape inside the Rename editor after Tab reaches %s",
+    (name) => {
+      const view = renderSection({ computers: [makeComputer()] });
+      press(view.getByRole("button", { name: "Rename Work" }));
+      const control = view.getByRole("button", { name });
+      control.focus();
+      const parent = vi.fn();
+      document.addEventListener("keydown", parent);
+
+      expect(fireEvent.keyDown(control, { key: "Escape" })).toBe(false);
+      document.removeEventListener("keydown", parent);
+      flush();
+      expect(parent).not.toHaveBeenCalled();
+      expect(view.container.querySelector('[name="computer_rename"]')).toBeNull();
+      expect(view.getByRole("button", { name: "Rename Work" })).toBeTruthy();
+    },
+  );
+
+  it("blocks Escape without cancelling while a Rename save is pending", async () => {
+    const pending = deferred<boolean>();
+    const onRename = vi.fn(() => pending.promise);
+    const view = renderSection({ computers: [makeComputer()], onRename });
+    press(view.getByRole("button", { name: "Rename Work" }));
+    const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
+    if (!input) throw new Error("no Rename field");
+    flush(() => fireEvent.input(input, { target: { value: "Submitted" } }));
+    press(view.getByRole("button", { name: "Save" }));
+    const parent = vi.fn();
+    document.addEventListener("keydown", parent);
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+
+    expect(fireEvent.keyDown(outside, { key: "Escape" })).toBe(false);
+    document.removeEventListener("keydown", parent);
+    expect(parent).not.toHaveBeenCalled();
+    expect(input.isConnected).toBe(true);
+    pending.resolve(false);
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false),
+    );
+    outside.remove();
+  });
+
+  it.each([true, false])(
+    "keeps a newer Rename draft and outside focus after a slow save (%s)",
+    async (saved) => {
+      const pending = deferred<boolean>();
+      const onRename = vi.fn(() => pending.promise);
+      const view = renderSection({ computers: [makeComputer()], onRename });
+      press(view.getByRole("button", { name: "Rename Work" }));
+      const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
+      if (!input) throw new Error("no Rename field");
+      flush(() => fireEvent.input(input, { target: { value: "Submitted" } }));
+      press(view.getByRole("button", { name: "Save" }));
+      flush(() => fireEvent.input(input, { target: { value: "Newer draft" } }));
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      outside.focus();
+      expect(document.activeElement).toBe(outside);
+
+      pending.resolve(saved);
+      await waitFor(() =>
+        expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false),
+      );
+      expect(onRename).toHaveBeenCalledWith("c1", "Submitted");
+      expect(input.value).toBe("Newer draft");
+      expect(input.isConnected).toBe(true);
+      expect(document.activeElement).toBe(outside);
+      outside.remove();
+    },
+  );
+
+  it("keeps a refused Rename draft and returns focus to its field", async () => {
+    const onRename = vi.fn(async () => false);
+    const view = renderSection({ computers: [makeComputer()], onRename });
+    press(view.getByRole("button", { name: "Rename Work" }));
+    const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
+    if (!input) throw new Error("no Rename field");
+    flush(() => fireEvent.input(input, { target: { value: "Draft" } }));
+    press(view.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(onRename).toHaveBeenCalledWith("c1", "Draft"));
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect((input as HTMLInputElement).value).toBe("Draft");
+  });
+
+  it("keeps the last rows beside a read error and retries the read", async () => {
+    const onRefresh = vi.fn(async () => {});
+    const view = renderSection({
+      computers: [makeComputer()],
+      status: "error",
+      onRefresh,
+    });
+
+    expect(view.getByText("This could not be read.")).toBeTruthy();
+    expect(view.getByText("Work")).toBeTruthy();
+    press(view.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    { status: "ready", empty: true },
+    { status: "loading", empty: false },
+    { status: "error", empty: false },
+  ] as const)("shows the empty list only after a ready read ($status)", ({ status, empty }) => {
+    const view = renderSection({ status });
+
+    expect(view.queryByText("No Computer added yet") !== null).toBe(empty);
+  });
+
+  it("uses the common working label while a Computer write is busy", () => {
+    const view = renderSection({ busy: true });
+
+    expect(view.getAllByRole("button", { name: "Working…" })).toHaveLength(2);
+  });
+
+  it("shows and copies the pairing command for this Space", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const view = renderSection();
+    const command = `neha computer pair --space ${location.origin}`;
+
+    expect(view.container.querySelector(".command-snippet__code")?.textContent).toBe(command);
+    press(view.getByRole("button", { name: "Copy command" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(command));
+    await waitFor(() => expect(view.getByRole("status").textContent).toBe("Command copied"));
   });
 });

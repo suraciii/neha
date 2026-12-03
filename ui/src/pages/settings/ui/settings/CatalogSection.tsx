@@ -4,6 +4,7 @@ import type { MessageKey } from "@/shared/i18n";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
+import type { SettingsReadStatus } from "../../model/store";
 
 function stamp(seconds: number | null): string {
   if (seconds === null) return t("settings.catalog.never");
@@ -12,9 +13,11 @@ function stamp(seconds: number | null): string {
 
 export default function CatalogSection(props: {
   catalog: CatalogStatus | null;
+  status: SettingsReadStatus;
   admin: boolean;
   busy: boolean;
   onCatalog: () => Promise<boolean>;
+  onRefresh: () => Promise<void>;
   onNote: (note: MessageKey | null) => void;
 }) {
   // The catalog supports the Model list, so its details stay folded until the
@@ -49,8 +52,30 @@ export default function CatalogSection(props: {
         </Show>
       </div>
       <Show when={open()}>
-        <div id="model-catalog">
-          <Show when={props.catalog} fallback={<p class="rows__empty">{t("common.loading")}</p>}>
+        <div id="model-catalog" aria-busy={props.status === "loading" ? "true" : "false"}>
+          <Show when={props.status === "error"}>
+            <div class="panel__foot panel__foot--end">
+              <p class="panel__note">{t("settings.read.error")}</p>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy || props.status === "loading"}
+                onClick={() => void props.onRefresh()}
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          </Show>
+          <Show
+            when={props.catalog}
+            fallback={
+              <Show when={props.status === "idle" || props.status === "loading"}>
+                <p class="rows__empty" role="status">
+                  {t("common.loading")}
+                </p>
+              </Show>
+            }
+          >
             {(catalog) => (
               <div class="detail-list">
                 <div class="detail-row">
@@ -108,7 +133,7 @@ export default function CatalogSection(props: {
                 onClick={() => void refresh()}
               >
                 <Icon name="repeat" size="sm" />
-                {props.busy ? t("settings.catalog.refreshing") : t("settings.catalog.refresh")}
+                {props.busy ? t("common.working") : t("settings.catalog.refresh")}
               </button>
             </div>
           </Show>
