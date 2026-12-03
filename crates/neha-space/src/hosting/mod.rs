@@ -165,7 +165,8 @@ pub struct RunningHosting {
 
 /// The deployment's hosting state.
 type MemberCleanupLock = Arc<tokio::sync::Mutex<()>>;
-type MemberCleanupLocks = tokio::sync::Mutex<HashMap<(Id, Id), MemberCleanupLock>>;
+type MemberCleanupLocks =
+    tokio::sync::Mutex<HashMap<(Id, Id), std::sync::Weak<tokio::sync::Mutex<()>>>>;
 
 pub struct Hosting {
     config: Config,
@@ -722,6 +723,22 @@ impl Hosting {
         self.store.space_members(id).await.map_err(Into::into)
     }
 
+    /// Returns the lifecycle lock for one Membership, dropping entries no
+    /// caller holds so arbitrary identifiers cannot grow the table.
+    async fn member_lifecycle_lock(&self, space_id: Id, account_id: Id) -> MemberCleanupLock {
+        let mut locks = self.member_cleanups.lock().await;
+        if let Some(lock) = locks
+            .get(&(space_id, account_id))
+            .and_then(std::sync::Weak::upgrade)
+        {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert((space_id, account_id), Arc::downgrade(&lock));
+        lock
+    }
+
     /// Commits one Membership departure, then disposes of its Space-local
     /// resources. Self-leave and Owner removal differ only in authorization and
     /// repeat semantics; both use the same lifecycle lock and cleanup retry.
@@ -731,14 +748,7 @@ impl Hosting {
         target_id: Id,
         self_leave: bool,
     ) -> Result<(), HostingError> {
-        let cleanup_lock = {
-            let mut cleanups = self.member_cleanups.lock().await;
-            Arc::clone(
-                cleanups
-                    .entry((space_id, target_id))
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
+        let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
         let _cleanup = cleanup_lock.lock().await;
         let leave = if self_leave {
             self.store.leave_space(space_id, target_id).await?
@@ -803,6 +813,16 @@ impl Hosting {
         generation: i64,
         runtime: &Arc<SpaceRuntime>,
     ) -> Result<(), HostingError> {
+        // A delayed retry must never clean up a newer Membership created
+        // after this generation finished or was replaced by a re-invitation.
+        if self
+            .store
+            .pending_member_cleanup_generation(space_id, account_id)
+            .await?
+            != Some(generation)
+        {
+            return Ok(());
+        }
         let subject = self.subject(space_id, account_id);
         let local = runtime
             .server
@@ -838,14 +858,7 @@ impl Hosting {
         runtime: &Arc<SpaceRuntime>,
     ) -> Result<(), HostingError> {
         for (account_id, generation) in self.store.pending_space_member_cleanups(space_id).await? {
-            let cleanup_lock = {
-                let mut cleanups = self.member_cleanups.lock().await;
-                Arc::clone(
-                    cleanups
-                        .entry((space_id, account_id))
-                        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-                )
-            };
+            let cleanup_lock = self.member_lifecycle_lock(space_id, account_id).await;
             let _cleanup = cleanup_lock.lock().await;
             if let Err(error) = self
                 .cleanup_space_member(space_id, account_id, generation, runtime)
@@ -927,14 +940,7 @@ impl Hosting {
         if space.deleted_at.is_some() || space.status != "active" {
             return Err(HostingError::NotFound("no such Space"));
         }
-        let lifecycle_lock = {
-            let mut locks = self.member_cleanups.lock().await;
-            Arc::clone(
-                locks
-                    .entry((space.id, account.id))
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
+        let lifecycle_lock = self.member_lifecycle_lock(space.id, account.id).await;
         let _lifecycle = lifecycle_lock.lock().await;
         let Some(role) = self.store.space_membership(space.id, account.id).await? else {
             return Err(HostingError::NotFound("no such Space"));

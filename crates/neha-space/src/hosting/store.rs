@@ -1285,6 +1285,24 @@ impl HostStore {
         Ok(active.is_some())
     }
 
+    /// Returns the generation of a leave whose cleanup is still pending.
+    pub async fn pending_member_cleanup_generation(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<Option<i64>, HostError> {
+        sqlx::query_scalar(
+            "SELECT left_at FROM space_members \
+             WHERE space_id = ? AND account_id = ? \
+               AND left_at IS NOT NULL AND cleanup_completed_at IS NULL",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
     /// Returns whether a Membership row exists, including one already left.
     pub async fn space_membership_exists(
         &self,
