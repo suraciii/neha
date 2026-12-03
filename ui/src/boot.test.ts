@@ -12,7 +12,7 @@ describe("the static boot state", () => {
     expect(boot).toBeGreaterThan(-1);
     expect(app).toBeGreaterThan(-1);
     expect(boot).toBeLessThan(app);
-    expect(html).toContain('href="/boot.css" media="print" data-neha-style');
+    expect(html).toContain('<link rel="stylesheet" href="/boot.css" />');
     expect(html).toContain('src="/boot.js" async');
   });
 

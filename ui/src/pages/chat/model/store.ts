@@ -47,6 +47,9 @@ export interface ChatState {
   // A Group is a distinct Conversation kind. Only one of these is open.
   activeGroup: Group | null;
   messages: Message[];
+  // The first authoritative Message and Card read for the open Conversation has
+  // landed. A deep link may release a missing target only after this point.
+  conversationLoaded: boolean;
   files: Record<string, FileSummary>;
   // The active Chat's approval cards, oldest first: those still waiting and
   // the ones answered on this page.
@@ -122,6 +125,7 @@ export function emptyChatState(): ChatState {
     activeChat: null,
     activeGroup: null,
     messages: [],
+    conversationLoaded: false,
     files: {},
     approvals: [],
     questions: {},

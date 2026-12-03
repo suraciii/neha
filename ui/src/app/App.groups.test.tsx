@@ -9,6 +9,7 @@ import {
   desktop,
   drain,
   element,
+  mobile,
   openChat,
   record,
   renderApp,
@@ -489,6 +490,36 @@ describe("App Groups", () => {
     if (!close) throw new Error("no close Group members control");
     flush(() => fireEvent.click(close));
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("closes the Group members sheet before the Chat on a phone Back", async () => {
+    const view = await openGroup();
+    mobile();
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    const trigger = element<HTMLButtonElement>(view, ".chat__name--group");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeTruthy());
+    expect(history.state?.nehaOverlay).toMatchObject({ kind: "members" });
+
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
+    expect(element(view, ".chat__name--group").textContent).toContain("Launch");
+    expect(history.state?.chat).toBe("g1");
+  });
+
+  it("closes the Group members sheet from its own control on a phone", async () => {
+    const view = await openGroup();
+    mobile();
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".chat__name--group")));
+    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeTruthy());
+
+    flush(() =>
+      fireEvent.click(element(view, '.group-sheet button[aria-label="Close Group members"]')),
+    );
+    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
+    expect(element(view, ".chat__name--group").textContent).toContain("Launch");
+    expect(history.state?.chat).toBe("g1");
   });
 
   it("navigates from a spectator Approval to the Acting User's card", async () => {

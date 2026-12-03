@@ -6,7 +6,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { drain, element, openChat, record, useView, type View } from "@/test/view";
+import { drain, element, openChat, record, rosterRow, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -545,14 +545,16 @@ describe("App with a Chat the Space already knows", () => {
     space.runs["r2"] = { status: "running", steps: [] };
     space.holdRunShow("r1");
     const view = await openChat();
-    await waitFor(() => expect(space.runShows).toEqual(["r1"]));
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+    const initialReads = space.runShows.length;
 
     // The Space follows r2 now: the page expects r2, and the read it sent about
     // r1 is still on its way.
     space.activeRuns["h1"] = "r2";
     space.holdRunShow("r2");
     space.resume([]);
-    await waitFor(() => expect(space.runShows).toEqual(["r1", "r2"]));
+    await waitFor(() => expect(space.runShows.filter((run) => run === "r2")).toHaveLength(1));
+    expect(space.runShows.slice(initialReads)).toEqual(["r2"]);
 
     // Both answers land: the late one about r1 does not fill the card, and the
     // Run it described does not become the one the page follows.
@@ -561,6 +563,25 @@ describe("App with a Chat the Space already knows", () => {
     await drain();
     expect(view.container.textContent).not.toContain("write_file");
     expect(element(view, ".activity__tools").textContent).not.toContain("write_file");
+  });
+
+  it("reads the same Run again when the reader returns to its Chat", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.messages.push(request("m1", "r1", "please work"));
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r1";
+    space.runs.r1 = { status: "running", steps: [] };
+    space.holdRunShow("r1");
+    const view = await openChat();
+    await waitFor(() => expect(space.runShows).toEqual(["r1"]));
+
+    flush(() => fireEvent.click(rosterRow(view, "Quill")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(space.runShows.filter((run) => run === "r1")).toHaveLength(2));
+
+    space.releaseRunShow("r1");
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
   });
 
   it("opens the composer when an idle snapshot lands while a queued Run's read is in flight", async () => {

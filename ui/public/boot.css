@@ -47,7 +47,8 @@ body {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 24px;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px))
+    calc(24px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px));
   box-sizing: border-box;
   background: var(--boot-ground);
   color: var(--boot-muted);

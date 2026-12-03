@@ -484,6 +484,7 @@ export default function App() {
                 notificationMuted={notificationMuted}
                 notificationBusy={notificationBusy}
                 onNotificationMute={setNotificationMuted}
+                mobile={isMobile()}
               />
               <main class="main">
                 <LibraryPage

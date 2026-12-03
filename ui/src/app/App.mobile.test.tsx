@@ -7,7 +7,7 @@ import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { space } from "@/test/fakeSpace";
+import { pageOf, space } from "@/test/fakeSpace";
 import {
   button,
   element,
@@ -57,6 +57,31 @@ describe("the mobile client", () => {
     // Forward reopens the Chat its entry names.
     history.forward();
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+  });
+
+  it("keeps one language switch in the phone header and persists the choice", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    const control = element<HTMLButtonElement>(view, ".roster__head .locale-switch--head");
+    expect(view.container.querySelectorAll(".roster .locale-switch")).toHaveLength(1);
+    expect(view.container.querySelector(".locale-switch--foot")).toBeNull();
+
+    flush(() => fireEvent.click(control));
+    expect(control.getAttribute("aria-label")).toContain("English");
+    expect(localStorage.getItem("neha.locale")).toBe("zh-CN");
+    expect(document.documentElement.lang).toBe("zh-CN");
+
+    flush(() => fireEvent.click(control));
+    expect(localStorage.getItem("neha.locale")).toBe("en-US");
+
+    // The same single control moves to the foot when the window becomes wide.
+    setViewWidth(1024);
+    await waitFor(() => expect(element(view, ".roster__foot .locale-switch--foot")).toBeTruthy());
+    expect(view.container.querySelector(".locale-switch--head")).toBeNull();
+    expect(view.container.querySelectorAll(".roster .locale-switch")).toHaveLength(1);
   });
 
   it("opens the New Bot keyboard shortcut on the roster from a narrow Chat", async () => {
@@ -154,6 +179,104 @@ describe("the mobile client", () => {
       if (original) Element.prototype.scrollIntoView = original;
     }
     history.replaceState(null, "", "/");
+  });
+
+  it("closes a Page viewer before the Chat when Android steps Back", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const page = pageOf();
+    space.pages = [page];
+    space.showPageCard({ page: page.id, version: page.current_version }, page);
+    const view = renderApp();
+
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "button.page-card")).toBeTruthy());
+    const trigger = element<HTMLButtonElement>(view, "button.page-card");
+    trigger.focus();
+    flush(() => fireEvent.click(element(view, "button.page-card")));
+    await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
+    expect(history.state?.nehaOverlay).toMatchObject({ kind: "page", page: page.id });
+
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
+    expect(history.state?.chat).toBe(space.chat.id);
+    expect(document.activeElement).toBe(trigger);
+
+    history.forward();
+    await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    expect(rosterRow(view, "Scout")).toBeTruthy();
+  });
+
+  it("closes a Page viewer from its own control on a phone", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const page = pageOf();
+    space.pages = [page];
+    space.showPageCard({ page: page.id, version: page.current_version }, page);
+    const view = renderApp();
+
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "button.page-card")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "button.page-card")));
+    await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
+
+    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    expect(element(view, ".chat__name-text").textContent).toBe("Scout");
+    expect(history.state?.chat).toBe(space.chat.id);
+  });
+
+  it("consumes a phone overlay step after the window becomes wide", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const page = pageOf();
+    space.pages = [page];
+    space.showPageCard({ page: page.id, version: page.current_version }, page);
+    const view = renderApp();
+
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "button.page-card")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "button.page-card")));
+    await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
+
+    setViewWidth(1024);
+    await waitFor(() => expect(element(view, ".roster__foot .locale-switch--foot")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    expect(history.state?.chat).toBe(space.chat.id);
+    expect(history.state?.nehaOverlay ?? null).toBeNull();
+  });
+
+  it("restores an open Page viewer after the client remounts", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const page = pageOf();
+    space.pages = [page];
+    space.showPageCard({ page: page.id, version: page.current_version }, page);
+    const opened = renderApp();
+
+    await waitFor(() => expect(rosterRow(opened, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(opened, "Scout")));
+    await waitFor(() => expect(element(opened, "button.page-card")).toBeTruthy());
+    flush(() => fireEvent.click(element(opened, "button.page-card")));
+    await waitFor(() => expect(element(opened, ".page-viewer")).toBeTruthy());
+
+    cleanup();
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    flush(() => fireEvent.click(element(view, ".page-viewer__back")));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    expect(history.state?.nehaOverlay ?? null).toBeNull();
   });
 
   it("restores the screen its history entry names after a reload", async () => {

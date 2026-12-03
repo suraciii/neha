@@ -363,6 +363,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   );
   // The Message a notification named, in the Chat it opened.
   const [focusMessage, setFocusMessage] = createSignal<string | null>(null);
+  // The first signed-in paint waits only until the workspace names its initial
+  // Conversation. Message, Card, and Run reads may still be in flight behind a
+  // loading Chat; they must not hold the whole client on the Boot surface.
+  let initialOpenReady: (() => void) | null = null;
+  function beginInitialOpen(callback: () => void) {
+    initialOpenReady = callback;
+  }
+  function finishInitialOpen() {
+    const callback = initialOpenReady;
+    initialOpenReady = null;
+    callback?.();
+  }
   let runGeneration = 0;
   let following = false;
   let refreshTimer: number | null = null;
@@ -386,6 +398,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Runs the record already reported finished: a late command result or answer
   // must not revive them.
   const settledRuns = new Set<string>();
+  // One authoritative read per Run at a time. Startup calibration can name the
+  // same Run while the Conversation's first read is still in flight; a later
+  // calibration may name another Run and must be able to start immediately.
+  const readingRuns = new Set<string>();
   // Quiet Watcher checks named by RunQueued or RunView. Their later started,
   // Message, and finished events stay out of Chat state and unread marks.
   const quietRuns = new Set<string>();
@@ -2823,7 +2839,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
         users,
       });
-      await loadPreviews([...chats, ...groups]);
       const query = new URLSearchParams(location.search);
       const requested = query.get("chat");
       const requestedApproval = query.get("approval");
@@ -2873,6 +2888,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           requestedMessage,
         );
       }
+      // Previews fill in behind the initial surface. A slow history read for
+      // one Conversation must not hold the roster, a deep link, or the first
+      // Chat on the opening screen.
+      void loadPreviews([...chats, ...groups]);
     } catch (reason) {
       updateShell({ error: reason });
     } finally {
@@ -2987,6 +3006,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       activeChat: chat,
       activeGroup: group,
       messages: [],
+      conversationLoaded: false,
       files: {},
       approvals: [],
       groupApprovals: group ? chatState.groupApprovals : {},
@@ -3005,6 +3025,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setChatState((draft) => {
       draft.unread[conversation.id] = false;
     });
+    finishInitialOpen();
     try {
       let messages: Message[];
       let approvals: GroupApproval[];
@@ -3062,6 +3083,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           : [],
         activeBot: bot?.bot ?? null,
         activeComputer: bot?.computer ?? null,
+        conversationLoaded: true,
       });
       applyApprovalEvents();
       applyRequestEvents();
@@ -3174,6 +3196,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // moved on from does not.
     expectRun(run);
     const sent = followVersion;
+    const readingKey = `${generation}:${sent}:${run}`;
+    if (readingRuns.has(readingKey)) return;
+    readingRuns.add(readingKey);
     const planRead = beginPlanRead(run);
     try {
       const view = await commands.command<RunView>("run_show", { run }, 10_000);
@@ -3195,6 +3220,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (!isUnfinished(view.status)) await refreshActive(chat, generation);
     } catch {
       // A Run that is already gone leaves the recorded Messages in place.
+    } finally {
+      readingRuns.delete(readingKey);
     }
   }
 
@@ -3221,6 +3248,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // The page expects the Run it is about to read.
     expectRun(run);
     const sent = followVersion;
+    const readingKey = `${generation}:${sent}:${run}`;
+    if (readingRuns.has(readingKey)) return;
+    readingRuns.add(readingKey);
     const planRead = beginPlanRead(run);
     try {
       const view = await commands.command<RunView>("run_show", { run }, 10_000);
@@ -3234,6 +3264,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A late answer for a Chat the reader left must not touch the new one.
       if (!isCurrentChat(chat, generation)) return;
       if (isFollowing(run)) clearFollowed();
+    } finally {
+      readingRuns.delete(readingKey);
     }
   }
 
@@ -4115,6 +4147,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     followed = null;
     expectedRun = null;
     followVersion = 0;
+    readingRuns.clear();
     calibrateEvents = null;
     vendorsRead = false;
     setVendors([]);
@@ -4138,6 +4171,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function dispose(): void {
     presence.stop();
+    readingRuns.clear();
     commands.onConnectionChange = null;
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer);
@@ -4176,7 +4210,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     dispose,
     dropGrant,
     editStandingWork,
+    beginInitialOpen,
     finishChatRetire,
+    finishInitialOpen,
     focus,
     focusMessage,
     grantFolder,

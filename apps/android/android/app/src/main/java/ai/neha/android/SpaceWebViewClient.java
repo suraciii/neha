@@ -27,6 +27,7 @@ final class SpaceWebViewClient extends WebViewClient {
 
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+        if (!activity.isSpaceRequested()) return true;
         Uri url = request.getUrl();
         String scheme = lower(url.getScheme());
         if (scheme.equals("http") || scheme.equals("https")) {
@@ -41,6 +42,7 @@ final class SpaceWebViewClient extends WebViewClient {
 
     @Override
     public void onPageStarted(WebView view, String url, Bitmap favicon) {
+        if (!activity.isSpaceRequested()) return;
         if (url == null) return;
         Uri uri = Uri.parse(url);
         String scheme = lower(uri.getScheme());
@@ -66,8 +68,16 @@ final class SpaceWebViewClient extends WebViewClient {
     }
 
     @Override
+    public void onPageCommitVisible(WebView view, String url) {
+        super.onPageCommitVisible(view, url);
+        if (failedMainFrame) return;
+        activity.onSpacePageCommitVisible(url);
+    }
+
+    @Override
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
         if (!request.isForMainFrame()) return;
+        if (!activity.isSpaceRequest(request.getUrl().toString())) return;
         failedMainFrame = true;
         activity.showError();
     }
@@ -80,6 +90,7 @@ final class SpaceWebViewClient extends WebViewClient {
     ) {
         if (!request.isForMainFrame()) return;
         if (errorResponse.getStatusCode() < 500) return;
+        if (!activity.isSpaceRequest(request.getUrl().toString())) return;
         failedMainFrame = true;
         activity.showError();
     }

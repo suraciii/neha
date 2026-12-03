@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { type Accessor, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
@@ -107,14 +107,17 @@ const secondUse: Approval = {
 };
 
 interface Overrides {
+  conversationId?: string;
+  focus?: string | null | Accessor<string | null>;
+  onFocused?: () => void;
   account?: Account;
   group?: Group;
   bots?: Bot[];
   onGroupAction?: ChatViewProps["onGroupAction"];
   computer?: Computer | null;
   messages?: Message[];
-  approvals?: Approval[];
-  status?: ChatStatus;
+  approvals?: Approval[] | Accessor<Approval[]>;
+  status?: ChatStatus | Accessor<ChatStatus>;
   inFlightMode?: "steer" | "queue";
   busy?: boolean;
   canStop?: boolean;
@@ -136,6 +139,8 @@ function view(overrides: Overrides = {}) {
   const [edits, setEdits] = createSignal(0);
   const onSend: ChatViewProps["onSend"] = overrides.onSend ?? (async () => "sent");
   const base = {
+    conversationId: overrides.conversationId ?? "h1",
+    conversationLoaded: true,
     account: overrides.account ?? account,
     group: overrides.group ?? null,
     users: [],
@@ -165,7 +170,7 @@ function view(overrides: Overrides = {}) {
     stopped: null,
     focus: null,
     focusMessage: null,
-    onFocused: () => undefined,
+    onFocused: overrides.onFocused ?? (() => undefined),
     deciding: null,
     error: null,
     onDecide: overrides.onDecide ?? (() => undefined),
@@ -185,6 +190,15 @@ function view(overrides: Overrides = {}) {
   const Harness = () => (
     <ChatView
       {...base}
+      approvals={
+        typeof overrides.approvals === "function"
+          ? overrides.approvals()
+          : (overrides.approvals ?? [])
+      }
+      status={
+        typeof overrides.status === "function" ? overrides.status() : (overrides.status ?? "idle")
+      }
+      focus={typeof overrides.focus === "function" ? overrides.focus() : (overrides.focus ?? null)}
       draft={draft()}
       edits={edits()}
       onDraft={(text) => setDraft(text)}
@@ -806,6 +820,8 @@ describe("ChatView", () => {
     try {
       const screen = render(() => (
         <ChatView
+          conversationId="h1"
+          conversationLoaded
           account={account}
           users={[]}
           commands={commands}
@@ -887,5 +903,144 @@ describe("ChatView", () => {
     } finally {
       Element.prototype.scrollIntoView = hadScroll;
     }
+  });
+
+  it("follows new Messages only while the reader is at the foot", async () => {
+    const [messages, setMessages] = createSignal([
+      message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+      message("second", "bot", "2026-01-01T00:01:00.000Z", "m2"),
+    ]);
+    const screen = render(() => (
+      <ChatView
+        conversationId="h1"
+        conversationLoaded
+        account={account}
+        users={[]}
+        commands={commands}
+        pageEvents={0}
+        bot={bot}
+        computer={computer}
+        messages={messages()}
+        files={{}}
+        approvals={[]}
+        credentials={[]}
+        questions={{}}
+        decidingQuestion={null}
+        answering={null}
+        submitting={false}
+        status="idle"
+        inFlightMode="steer"
+        queue={null}
+        busy={false}
+        canStop={false}
+        stopping={false}
+        onStop={() => undefined}
+        activity={null}
+        stopped={null}
+        focus={null}
+        focusMessage={null}
+        onFocused={() => undefined}
+        deciding={null}
+        error={null}
+        onSaveCredential={() => undefined}
+        onDeclineCredential={() => undefined}
+        onDecide={() => undefined}
+        onDecideQuestion={() => undefined}
+        onAllowAll={() => undefined}
+        onBack={() => undefined}
+        onBot={() => undefined}
+        screenOpen={false}
+        onScreenToggle={() => undefined}
+        waiting={null}
+        waitingRun={null}
+        claim={false}
+        onClaimed={() => undefined}
+        takeoverPending={false}
+        onTakeover={() => undefined}
+        draft=""
+        edits={0}
+        onDraft={() => undefined}
+        onEdit={() => undefined}
+        onSend={async () => "sent"}
+      />
+    ));
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    Object.defineProperties(stream, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+    });
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+
+    stream.scrollTop = 300;
+    fireEvent.scroll(stream);
+    setMessages((held) => [...held, message("third", "bot", "2026-01-01T00:02:00.000Z", "m3")]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(stream.scrollTop).toBe(300);
+
+    stream.scrollTop = 600;
+    fireEvent.scroll(stream);
+    setMessages((held) => [...held, message("fourth", "bot", "2026-01-01T00:03:00.000Z", "m4")]);
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+  });
+
+  it("does not jump to the foot before a deep-linked Card takes focus", async () => {
+    const scrolled: (string | null)[] = [];
+    const hadScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      scrolled.push(this.getAttribute("data-approval"));
+    };
+    try {
+      const screen = view({ approvals: [firstUse], focus: "a1" });
+      const stream = element<HTMLElement>(screen.container, ".chat__stream");
+      Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
+      await waitFor(() => expect(scrolled).toContain("a1"));
+      expect(stream.scrollTop).toBe(0);
+    } finally {
+      Element.prototype.scrollIntoView = hadScroll;
+    }
+  });
+
+  it("follows a Card appended by a status change only at the foot", async () => {
+    const [approvals, setApprovals] = createSignal<Approval[]>([]);
+    const [status, setStatus] = createSignal<ChatStatus>("idle");
+    const screen = view({
+      approvals,
+      status,
+      messages: [message("first", "user", "2026-01-01T00:00:00.000Z", "m1")],
+    });
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    Object.defineProperties(stream, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+    });
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+
+    stream.scrollTop = 300;
+    fireEvent.scroll(stream);
+    setStatus("waiting");
+    setApprovals([firstUse]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(stream.scrollTop).toBe(300);
+
+    stream.scrollTop = 600;
+    fireEvent.scroll(stream);
+    setApprovals([{ ...firstUse, approval: "a2", action: "act2" }]);
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+  });
+
+  it("releases a missing deep-link target after the authoritative read", async () => {
+    const [focus, setFocus] = createSignal<string | null>("missing");
+    const screen = view({
+      focus,
+      onFocused: () => setFocus(null),
+      messages: [
+        message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+        message("second", "bot", "2026-01-01T00:01:00.000Z", "m2"),
+      ],
+    });
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
+    await waitFor(() => expect(focus()).toBeNull());
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
   });
 });

@@ -98,7 +98,7 @@ describe("the phone Chat header", () => {
     // No bar: the controls are the floating surfaces.
     expect(declaration(head, "border-bottom")).toBe("0");
     expect(declaration(head, "background")).toBe("transparent");
-    expect(declaration(head, "padding")).toContain("env(safe-area-inset-top");
+    expect(declaration(head, "padding")).toBe("8px var(--chat-gutter) 6px");
 
     const back = media(chat, PHONE, ".chat__back");
     expect(declaration(back, "width")).toBe("44px");
@@ -332,9 +332,15 @@ describe("the phone roster", () => {
     expect(declaration(search, "height")).toBe("44px");
     expect(declaration(search, "border-radius")).toBe("999px");
     const head = media(styles, PHONE, ".roster__head");
-    expect(declaration(head, "padding")).toContain("env(safe-area-inset-top");
+    expect(declaration(head, "padding")).toBe("var(--sp-1) var(--sp-3) var(--sp-2)");
     const foot = media(styles, PHONE, ".roster__foot");
-    expect(declaration(foot, "padding")).toContain("env(safe-area-inset-bottom");
+    expect(declaration(foot, "padding")).toBe("2px 12px 10px");
+    // The shell owns the inset once, so every surface inside it — including
+    // setup and package details — clears the same notch and home indicator.
+    const app = rule(styles, ".app");
+    expect(declaration(app, "padding")).toBe(
+      "var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left)",
+    );
   });
 
   it("keeps the reference's taller rows and the white ground under their pictures", () => {
@@ -365,8 +371,10 @@ describe("the phone sign-in page", () => {
     expect(declaration(narrow, "flex-direction")).toBe("column");
     expect(declaration(narrow, "align-items")).toBe("center");
     expect(declaration(narrow, "justify-content")).toBe("center");
-    expect(declaration(narrow, "padding")).toContain("env(safe-area-inset-top");
-    expect(declaration(narrow, "padding")).toContain("env(safe-area-inset-bottom");
+    expect(declaration(narrow, "padding")).toContain("var(--safe-top)");
+    expect(declaration(narrow, "padding")).toContain("var(--safe-right)");
+    expect(declaration(narrow, "padding")).toContain("var(--safe-bottom)");
+    expect(declaration(narrow, "padding")).toContain("var(--safe-left)");
 
     expect(declaration(media(styles, PHONE, ".auth__intro"), "text-align")).toBe("center");
     expect(declaration(media(styles, PHONE, ".auth__intro"), "border")).toBe("0");
@@ -574,7 +582,10 @@ describe("the phone sign-in page", () => {
 describe("the phone sheets", () => {
   it("rise over a scrim with rounded top corners and a floating pill header", () => {
     const layer = media(styles, PHONE, ".dialog-layer");
-    expect(declaration(layer, "padding")).toContain("env(safe-area-inset-top");
+    expect(declaration(layer, "padding")).toContain("var(--safe-top)");
+    expect(declaration(layer, "padding")).toContain("var(--safe-right)");
+    expect(declaration(layer, "padding")).toContain("var(--safe-bottom)");
+    expect(declaration(layer, "padding")).toContain("var(--safe-left)");
     expect(declaration(layer, "background")).toBe("var(--scrim)");
     const dialog = media(styles, PHONE, ".dialog");
     expect(declaration(dialog, "border-radius")).toBe("20px 20px 0 0");
@@ -638,14 +649,12 @@ describe("the phone Page viewer", () => {
     expect(declaration(viewer, "z-index")).toBe("30");
     // The notch and the home indicator stay clear at every width; the phone
     // band adds the side insets its floating surfaces use.
-    expect(declaration(rule(styles, ".page-viewer__head"), "padding")).toContain(
-      "env(safe-area-inset-top",
-    );
+    expect(declaration(rule(styles, ".page-viewer__head"), "padding")).toContain("var(--safe-top)");
     expect(declaration(media(styles, PHONE, ".page-viewer__head"), "padding-left")).toContain(
-      "env(safe-area-inset-left",
+      "var(--safe-left)",
     );
     expect(declaration(rule(styles, ".page-viewer__body"), "padding-bottom")).toContain(
-      "env(safe-area-inset-bottom",
+      "var(--safe-bottom)",
     );
     // The phone head keeps the title's room by making the owner's controls
     // icons.
@@ -653,5 +662,17 @@ describe("the phone Page viewer", () => {
     // The viewer is an overlay the Chat renders beneath, not a route: the Chat
     // column stays on the page while the Page is open.
     expect(chatView).toContain("<Show when={openPage()}>");
+  });
+
+  it("keeps setup and package details inside the shell's single safe area", () => {
+    // Neither surface has a header inset of its own: both render inside .app,
+    // so the shell's padding is their only and authoritative avoidance.
+    expect(rule(styles, ".setup")).not.toMatch(/safe-area-inset/);
+    expect(rule(styles, ".library__back")).not.toMatch(/safe-area-inset/);
+    expect(rule(styles, ".library__head")).not.toMatch(/safe-area-inset/);
+    expect(rule(styles, ".group-sheet__form")).not.toMatch(/safe-area-inset/);
+    expect(rule(chat, ".composer")).not.toMatch(/safe-area-inset/);
+    expect(rule(chat, ".chat__head")).not.toMatch(/safe-area-inset/);
+    expect(styles.match(/env\(safe-area-inset/g)).toHaveLength(4);
   });
 });

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { createNotificationMuteToggle } from "../model/notifications";
@@ -17,6 +17,40 @@ import PageViewer from "./PageViewer";
 import "./ChatView.css";
 
 export type { ChatViewProps } from "./chat/props";
+
+type ChatOverlay =
+  | { kind: "page"; page: string }
+  | { kind: "members" }
+  | { kind: "group-action"; action: GroupAction };
+
+function recordedOverlay(conversationId: string): ChatOverlay | null {
+  const state = history.state as { chat?: unknown; nehaOverlay?: unknown } | null;
+  if (state?.chat !== conversationId) return null;
+  const value = state.nehaOverlay;
+  if (value === null || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  if (candidate.kind === "page" && typeof candidate.page === "string" && candidate.page !== "") {
+    return { kind: "page", page: candidate.page };
+  }
+  if (candidate.kind === "members") return { kind: "members" };
+  if (
+    candidate.kind === "group-action" &&
+    (candidate.action === "leave" || candidate.action === "delete")
+  ) {
+    return { kind: "group-action", action: candidate.action };
+  }
+  return null;
+}
+
+function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boolean {
+  if (left === null || right === null) return left === right;
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "page" && right.kind === "page") return left.page === right.page;
+  if (left.kind === "group-action" && right.kind === "group-action") {
+    return left.action === right.action;
+  }
+  return true;
+}
 
 // The Chat page's assembly root. Record state and drafts belong to ChatPage;
 // the controllers below own the stream, composer, and shared status projection
@@ -45,6 +79,62 @@ export default function ChatView(props: ChatViewProps) {
   // mounted underneath with its draft and scroll.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   let pageTrigger: HTMLElement | null = null;
+  // A phone overlay is a history step of its own. Android's Back action asks
+  // the page to step history, so the sheet or viewer closes before the Chat
+  // beneath it. Wide windows keep the same Escape behavior without a step.
+  const overlayClosers: (() => void)[] = [];
+  let overlayClosing = false;
+  let currentOverlay: ChatOverlay | null = null;
+
+  function showOverlay(overlay: ChatOverlay) {
+    currentOverlay = overlay;
+    if (overlay.kind === "page") {
+      overlayClosers.push(closePageLayer);
+      setOpenPage(overlay.page);
+    } else if (overlay.kind === "members") {
+      overlayClosers.push(closeMembersLayer);
+      setMembersOpen(true);
+    } else {
+      overlayClosers.push(closeGroupActionLayer);
+      setGroupAction(overlay.action);
+    }
+  }
+
+  function openOverlay(overlay: ChatOverlay) {
+    if (currentOverlay !== null) return;
+    if (props.mobile) {
+      history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
+    }
+    showOverlay(overlay);
+  }
+
+  const closePageLayer = () => {
+    setOpenPage(null);
+    queueMicrotask(() => {
+      if (pageTrigger?.isConnected) pageTrigger.focus();
+    });
+  };
+  const closeMembersLayer = () => setMembersOpen(false);
+  const closeGroupActionLayer = () => setGroupAction(null);
+
+  function closeOverlay(close: () => void) {
+    if (overlayClosing) return;
+    const at = overlayClosers.lastIndexOf(close);
+    if (at === -1) {
+      close();
+      return;
+    }
+    if (recordedOverlay(props.conversationId) !== null) {
+      // popstate owns the close: removing the closer before stepping history
+      // would leave the overlay on screen with nothing left to close it.
+      overlayClosing = true;
+      history.back();
+      return;
+    }
+    overlayClosers.splice(at, 1);
+    currentOverlay = null;
+    close();
+  }
 
   const identity = createChatIdentity(props);
   const status = createChatStatus(props, identity);
@@ -57,8 +147,12 @@ export default function ChatView(props: ChatViewProps) {
     () => props.retiring,
     (leaving) => {
       if (!leaving) return;
-      setOpenPage(null);
-      setMembersOpen(false);
+      for (const close of overlayClosers.splice(0)) close();
+      overlayClosing = false;
+      currentOverlay = null;
+      if (recordedOverlay(props.conversationId) !== null) {
+        history.replaceState({ ...(history.state ?? {}), nehaOverlay: null }, "");
+      }
     },
   );
 
@@ -66,13 +160,44 @@ export default function ChatView(props: ChatViewProps) {
   // version its Message showed, and never asks for content.
   function showPage(page: string) {
     pageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setOpenPage(page);
+    openOverlay({ kind: "page", page });
   }
 
   function closePage() {
-    setOpenPage(null);
-    queueMicrotask(() => pageTrigger?.focus());
+    closeOverlay(closePageLayer);
   }
+
+  function openMembers() {
+    openOverlay({ kind: "members" });
+  }
+
+  function closeMembers() {
+    closeOverlay(closeMembersLayer);
+  }
+
+  function openGroupAction(action: GroupAction) {
+    openOverlay({ kind: "group-action", action });
+  }
+
+  function closeGroupAction() {
+    closeOverlay(closeGroupActionLayer);
+  }
+
+  onSettled(() => {
+    const initial = props.retiring ? null : recordedOverlay(props.conversationId);
+    if (initial !== null && currentOverlay === null) showOverlay(initial);
+    const onPopState = () => {
+      if (props.retiring) return;
+      overlayClosing = false;
+      const next = recordedOverlay(props.conversationId);
+      if (sameOverlay(next, currentOverlay)) return;
+      overlayClosers.pop()?.();
+      currentOverlay = next;
+      if (next !== null) showOverlay(next);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  });
 
   return (
     <section
@@ -88,8 +213,8 @@ export default function ChatView(props: ChatViewProps) {
         status={status}
         groupNotifications={groupNotifications}
         onJumpToWait={timeline.jumpToWait}
-        onOpenMembers={() => setMembersOpen(true)}
-        onGroupAction={setGroupAction}
+        onOpenMembers={openMembers}
+        onGroupAction={openGroupAction}
       />
 
       <Show when={props.error || groupNotifications.errorText()}>
@@ -116,8 +241,8 @@ export default function ChatView(props: ChatViewProps) {
         {...props}
         membersOpen={membersOpen()}
         groupAction={groupAction()}
-        onCloseMembers={() => setMembersOpen(false)}
-        onCloseGroupAction={() => setGroupAction(null)}
+        onCloseMembers={closeMembers}
+        onCloseGroupAction={closeGroupAction}
       />
 
       {/* The Page viewer covers the Chat without unmounting it: closing returns

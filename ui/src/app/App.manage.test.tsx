@@ -3021,20 +3021,17 @@ describe("App management", () => {
     // The roster fills a phone's screen, so its first and last rows must clear
     // an installed window's notch and home indicator.
     const css = readFileSync(resolve(process.cwd(), "src/app/styles.css"), "utf8");
-    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-    expect(narrow).toMatch(
-      /\.roster__head\s*\{[^}]*padding:\s*calc\([^;]*env\(safe-area-inset-top/,
+    expect(css).toMatch(
+      /\.app\s*\{[^}]*padding:\s*var\(--safe-top\) var\(--safe-right\) var\(--safe-bottom\) var\(--safe-left\)/,
     );
-    expect(narrow).toMatch(/\.roster__foot\s*\{[^}]*padding:[^;]*env\(safe-area-inset-bottom/);
   });
 
   it("keeps a management page's Back out of the notch", () => {
     // A narrow viewport shows one surface at a time, so a management page's head
     // carries the Back action; the notch must not cover it.
     const css = readFileSync(resolve(process.cwd(), "src/app/styles.css"), "utf8");
-    const narrow = css.slice(css.indexOf("@media (max-width: 900px)"));
-    expect(narrow).toMatch(
-      /\.page__head\s*\{[^}]*padding-top:\s*calc\([^;]*env\(safe-area-inset-top/,
+    expect(css).toMatch(
+      /\.app\s*\{[^}]*padding:\s*var\(--safe-top\) var\(--safe-right\) var\(--safe-bottom\) var\(--safe-left\)/,
     );
   });
 

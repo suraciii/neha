@@ -33,6 +33,8 @@ export interface SessionDeps {
     startFollowing(): void;
     loadWorkspace(): Promise<void>;
     loadVendors(): Promise<void>;
+    beginInitialOpen(callback: () => void): void;
+    finishInitialOpen(): void;
   };
   isMobile: () => boolean;
   restoreScreen: () => Promise<void>;
@@ -68,12 +70,18 @@ export function createSession(deps: SessionDeps) {
   }
 
   async function enter(account: Account) {
+    // A 401 sign-in page is already ready. Entering the workspace again must
+    // return to Boot until its initial lists and Conversation are known.
+    setReady(false);
     setShell((draft) => Object.assign(draft, { account }));
-    setReady(true);
+    deps.chatRuntime.beginInitialOpen(() => setReady(true));
     void deps.chatRuntime.startFollowing();
     await deps.chatRuntime.loadWorkspace();
     if (shellState.providers.length === 0) void deps.chatRuntime.loadVendors();
     if (deps.isMobile()) await deps.restoreScreen();
+    // An empty Space or a phone with no restored Chat has no Conversation to
+    // signal the initial paint.
+    deps.chatRuntime.finishInitialOpen();
   }
 
   // The route's own reset the shell hands in: leaving the workspace puts the
