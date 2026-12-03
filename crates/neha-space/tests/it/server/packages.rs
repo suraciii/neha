@@ -1,0 +1,1300 @@
+//! Plugin package installation, pages, and Space libraries.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_installs_a_package_and_its_bot_uses_it() {
+    let (mcp_url, mcp_headers, mcp_task) = fake_mcp_server_with_headers().await;
+    // A repository archive rather than a directory, so the package path is
+    // the same on every platform a Space runs on.
+    let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let mcp_json = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {
+            "docs": {
+                "type": "streamable-http",
+                "url": mcp_url,
+                "headers": {"X-Tenant": "acme"},
+            },
+        },
+    })
+    .to_string();
+    let tarball = plugin_tarball(&[
+        (
+            "reports-plugin/plugin.json",
+            "{\"$schema\":\"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\",\"name\":\"reports\",\"version\":\"1.2.0\",\"description\":\"Weekly reports\"}",
+        ),
+        (
+            "reports-plugin/skills/weekly-report/SKILL.md",
+            "---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect and summarize.",
+        ),
+        (
+            "reports-plugin/skills/weekly-report/scripts/collect.sh",
+            "printf collected",
+        ),
+        ("reports-plugin/mcp.json", &mcp_json),
+    ]);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_home, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("{archive}/repo@{commit}"),
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert_eq!(installed["name"], json!("reports"));
+    assert_eq!(installed["version"], json!("1.2.0"));
+    assert_eq!(installed["commit"], json!(commit));
+    assert_eq!(installed["servers"].as_array().unwrap().len(), 1);
+    assert_eq!(installed["servers"][0]["name"], json!("reports-docs"));
+    assert_eq!(installed["skills"][0]["name"], json!("weekly-report"));
+    let server: Id = serde_json::from_value(installed["servers"][0]["server"].clone()).unwrap();
+    let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+    assert!(
+        installed["digest"].as_str().unwrap().len() == 64,
+        "{installed}"
+    );
+
+    // The package's entries are in the Space's libraries.
+    let skills = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;
+    assert!(
+        skills
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(skill)),
+        "{skills}"
+    );
+    let servers = command(&mut socket, Id::new(), CommandCall::McpList).await;
+    assert!(
+        servers
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["server"] == json!(server)),
+        "{servers}"
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::PluginList).await;
+    assert_eq!(listed[0]["plugin"], json!(plugin));
+    assert_eq!(listed[0]["enabled"], json!(true));
+
+    // The Admin attaches a Space credential, so the package's header reaches
+    // the server with the call.
+    let attached = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpAdd(neha::surface::McpAdd {
+            name: "reports-docs".to_owned(),
+            url: installed["servers"][0]["url"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            scope: neha::record::McpScope::Space,
+            credential: Some("token-1".to_owned()),
+        }),
+    )
+    .await;
+    assert_eq!(attached["connected"], json!(true));
+
+    // A Bot uses both: the skill loads, and the server's tool asks first.
+    let (base, provider_task) = scripted_provider(vec![
+        tool("skill", json!({"name": "weekly-report"})),
+        tool("mcp__reports-docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "use it", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["reason"], "first_mcp_call");
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    // The package's configured header reached the server together with the
+    // Vault credential the Admin attached.
+    let saw_header = {
+        let headers = mcp_headers.lock().unwrap();
+        headers.iter().any(|headers| {
+            headers
+                .get("x-tenant")
+                .and_then(|value| value.to_str().ok())
+                == Some("acme")
+        })
+    };
+    assert!(saw_header, "the package's header reached the server");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+
+    // A disabled package offers neither its skill nor its server.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginDisable { plugin },
+    )
+    .await;
+    let listed = command(&mut socket, Id::new(), CommandCall::PluginList).await;
+    assert_eq!(listed[0]["enabled"], json!(false));
+
+    // Removing it removes its entries and keeps the record replayable.
+    command(&mut socket, Id::new(), CommandCall::PluginRemove { plugin }).await;
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::PluginList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::SkillList { bot: None })
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != json!(skill))
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    mcp_task.abort();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_previews_and_reads_one_package_page() {
+    let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let mcp_json = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {
+            "docs": {"type": "streamable-http", "url": "https://mcp.example.com/docs"},
+        },
+    })
+    .to_string();
+    let plugin_json = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "name": "reports",
+        "version": "1.2.0",
+        "description": "Weekly reports",
+        "author": {"name": "Ada"},
+        "homepage": "https://example.com/reports",
+        "extensions": {"ai.neha": {"icon": "icon.png", "engines": {"neha": "^0.1.0"}}},
+    })
+    .to_string();
+    let icon = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    let tarball = plugin_tarball_bytes(&[
+        ("reports-plugin/plugin.json", plugin_json.as_bytes()),
+        ("reports-plugin/icon.png", icon),
+        ("reports-plugin/mcp.json", mcp_json.as_bytes()),
+        (
+            "reports-plugin/skills/weekly-report/SKILL.md",
+            b"---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect.",
+        ),
+    ]);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_home, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let source = format!("{archive}/repo@{commit}");
+
+    // The preview reads the package and records nothing.
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreview {
+            source: source.clone(),
+        },
+    )
+    .await;
+    assert_eq!(preview["plugin"], json!(null));
+    assert_eq!(preview["enabled"], json!(null));
+    assert_eq!(preview["name"], json!("reports"));
+    assert_eq!(preview["version"], json!("1.2.0"));
+    assert_eq!(preview["description"], json!("Weekly reports"));
+    assert_eq!(preview["author"], json!("Ada"));
+    assert_eq!(preview["homepage"], json!("https://example.com/reports"));
+    assert_eq!(preview["commit"], json!(commit));
+    assert_eq!(preview["engines"], json!("^0.1.0"));
+    assert_eq!(preview["compatible"], json!(true));
+    assert!(
+        preview["icon"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert_eq!(preview["servers"][0]["name"], json!("reports-docs"));
+    assert_eq!(preview["skills"][0]["name"], json!("weekly-report"));
+    assert_eq!(preview["skipped"], json!([]));
+    let previewed_digest = preview["digest"].as_str().unwrap().to_owned();
+    assert_eq!(
+        command(&mut socket, Id::new(), CommandCall::PluginList).await,
+        json!([])
+    );
+
+    // A Member reads no package page.
+    let member_token = add_joined_account(&running, "Bo").await;
+    let mut member = open_socket(&running, &member_token).await;
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::PluginPreview {
+            source: source.clone(),
+        },
+    )
+    .await
+    .expect_err("a Member cannot preview a package");
+    assert_eq!(refused.0, ErrorCode::Forbidden, "{}", refused.1);
+    member.close(None).await.unwrap();
+
+    // The install records the package, and the page reads the bytes it pinned.
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall { source },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert_eq!(installed["digest"], json!(previewed_digest));
+
+    let detail = command(&mut socket, Id::new(), CommandCall::PluginDetail { plugin }).await;
+    assert_eq!(detail["plugin"], json!(plugin));
+    assert_eq!(detail["enabled"], json!(true));
+    assert_eq!(detail["name"], json!("reports"));
+    assert_eq!(detail["description"], json!("Weekly reports"));
+    assert_eq!(detail["digest"], json!(previewed_digest));
+    assert_eq!(detail["icon"], preview["icon"]);
+    assert_eq!(
+        detail["servers"][0]["server"],
+        installed["servers"][0]["server"]
+    );
+    assert_eq!(detail["servers"][0]["name"], json!("reports-docs"));
+    assert_eq!(
+        detail["skills"][0]["skill"],
+        installed["skills"][0]["skill"]
+    );
+    assert_eq!(detail["skipped"], json!([]));
+
+    socket.close(None).await.unwrap();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_calls_a_package_stdio_server_and_records_its_card() {
+    let Some((_bwrap, _python)) = stdio_commands() else {
+        eprintln!("skipping the stdio end-to-end test: bubblewrap or python3 is not installed");
+        return;
+    };
+    let commit = "4d1e2a9b8c7f6e5d4c3b2a190817263544556677";
+    let (_dir, running, mut socket, archive_task, data, _plugin, local, broken) =
+        install_stdio_package(commit, stdio_plugin_tarball()).await;
+
+    // The list names the transport and the launch configuration, reports
+    // the launchable server as connected, and says why the unresolvable one
+    // is not; checking a launch starts nothing.
+    let list = command(&mut socket, Id::new(), CommandCall::McpList).await;
+    let rows = list.as_array().unwrap();
+    let row = |server: Id| {
+        rows.iter()
+            .find(|row| row["server"] == json!(server))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(row(local)["transport"], json!("stdio"));
+    assert_eq!(row(local)["command"], json!("python3"));
+    assert_eq!(row(local)["args"], json!(["${PLUGIN_ROOT}/server.py"]));
+    assert_eq!(row(local)["cwd"], json!(null));
+    assert_eq!(row(local)["connected"], json!(true));
+    assert!(
+        row(local).get("reason").is_none(),
+        "a launchable server carries no reason"
+    );
+    assert_eq!(row(broken)["transport"], json!("stdio"));
+    assert_eq!(row(broken)["connected"], json!(false));
+    assert!(
+        row(broken)["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("PATH")),
+        "{:?}",
+        row(broken)["reason"]
+    );
+    assert!(
+        !data.join("started").exists(),
+        "listing a stdio server starts no process"
+    );
+
+    // The Bot uses the package's server: discovery offers its tool, the
+    // first call asks, and the call reaches the fixture without a Vault
+    // credential. A stdio process decides whether it wants a token, so the
+    // call is never answered "not connected".
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__stdio-tools-local__echo", json!({"text": "hello"})),
+        text("done"),
+        tool("mcp__stdio-tools-local__echo", json!({"text": "again"})),
+        text("second done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    // The broken server is enabled too: discovery leaves it out without
+    // failing the run.
+    for server in [local, broken] {
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::BotMcpEnable { bot, server },
+        )
+        .await;
+    }
+    let run = run_of(&submit(&mut socket, chat, "echo", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["reason"], "first_mcp_call");
+    assert_eq!(approvals[0]["server"], json!(local));
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    let marker = std::fs::read_to_string(data.join("started")).expect("the fixture ran");
+    assert_eq!(marker, "", "a stdio call runs without a Vault credential");
+
+    // A browser sign-in names an address the server answers at; a stdio
+    // server has none, and the refusal is one fixed sentence.
+    let sign_in = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: Some(local),
+            name: None,
+            url: None,
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await
+    .expect_err("a stdio server has no address to sign in to");
+    assert_eq!(sign_in.0, ErrorCode::InvalidArgument, "{}", sign_in.1);
+    assert!(sign_in.1.contains("no address to sign in"), "{}", sign_in.1);
+
+    // A credential attaches to a stdio server without an address: the
+    // answer says the server is connected, and the next launch passes the
+    // Vault's credential as the sandbox's token.
+    let attached = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpConnect {
+            server: local,
+            credential: Some("token-1".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(attached["credential"], json!("user"));
+    assert_eq!(attached["connected"], json!(true));
+    let second = run_of(&submit(&mut socket, chat, "echo again", None).await);
+    let finished = wait_run(&mut socket, second).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "second done");
+    let marker = std::fs::read_to_string(data.join("started")).expect("the fixture ran again");
+    assert_eq!(marker, "token-1");
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    // Each call ran the fixture's tool and answered with its text.
+    for (run, text) in [(run, "hello"), (second, "again")] {
+        let action = finished_action(&events, run);
+        assert_eq!(action["status"], json!("succeeded"));
+        assert_eq!(action["output"], json!(text));
+    }
+
+    // The tool names an app, so each accepted answer recorded its Card and
+    // HTML.
+    let carded: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::MessageAdded && event.data.get("card").is_some())
+        .collect();
+    assert_eq!(carded.len(), 2, "one Card per call");
+    let mut htmls = Vec::new();
+    for event in &carded {
+        let card = &event.data["card"];
+        assert_eq!(card["kind"], "app");
+        let file: Id = serde_json::from_value(card["file"].clone()).unwrap();
+        let files: Vec<&neha::record::Event> = events
+            .iter()
+            .filter(|event| event.kind == EventKind::FileAdded && event.data["file"] == json!(file))
+            .collect();
+        assert_eq!(files.len(), 1, "the app's HTML is one File");
+        let sha256: String = serde_json::from_value(files[0].data["sha256"].clone()).unwrap();
+        htmls.push(
+            String::from_utf8(running.test_fields().blobs.get(&sha256).await.unwrap()).unwrap(),
+        );
+    }
+    assert!(
+        htmls.iter().all(|html| html.contains("stdio app")),
+        "{htmls:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_from_a_source_the_admin_did_not_allow_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let dir = tempfile::tempdir().unwrap();
+    let package = write_plugin_package(dir.path(), "https://example.com/mcp");
+    let error = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: package.display().to_string(),
+        },
+    )
+    .await
+    .expect_err("a Space allows no source by default");
+    assert_eq!(error.0, ErrorCode::Forbidden, "{}", error.1);
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::PluginList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invalid_manifest_rejects_the_package() {
+    // A repository archive keeps this the same on every platform.
+    let tarball = plugin_tarball(&[("broken/plugin.json", "{not json")]);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_home, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let error = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("{archive}/repo@3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b"),
+        },
+    )
+    .await
+    .expect_err("an invalid manifest rejects the package");
+    assert_eq!(error.0, ErrorCode::InvalidArgument, "{}", error.1);
+    assert!(
+        command(&mut socket, Id::new(), CommandCall::PluginList)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    socket.close(None).await.unwrap();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_package_is_fetched_at_its_commit() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::get;
+    use std::sync::{Arc, Mutex};
+
+    let tarball = plugin_tarball(&[(
+        "repo/plugin.json",
+        "{\"$schema\":\"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\",\"name\":\"pinned\",\"version\":\"0.1.0\"}",
+    )]);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let app = Router::new().route(
+        "/repo/archive/{file}",
+        get(
+            move |axum::extract::Path(file): axum::extract::Path<String>| {
+                let seen = seen.clone();
+                let tarball = tarball.clone();
+                async move {
+                    let commit = file.strip_suffix(".tar.gz").unwrap_or(&file).to_owned();
+                    seen.lock().unwrap().push(commit);
+                    Response::builder()
+                        .header(CONTENT_TYPE, "application/gzip")
+                        .body(Body::from(tarball))
+                        .unwrap()
+                        .into_response()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let archive_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let config = format!("[plugins]\nsources = [\"http://{address}/\"]\n");
+    let (_home, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("http://{address}/repo@3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b"),
+        },
+    )
+    .await;
+    assert_eq!(
+        installed["commit"],
+        json!("3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b")
+    );
+    assert_eq!(installed["name"], json!("pinned"));
+    assert_eq!(
+        asked.lock().unwrap().as_slice(),
+        ["3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b"]
+    );
+    socket.close(None).await.unwrap();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_servers_configured_headers_reach_discovery() {
+    let (mcp_url, _authorization_server, seen, _forms, _calls, _registrations, mcp_task, as_task) =
+        fake_sign_in_landscape().await;
+    let directory = tempfile::tempdir().unwrap();
+    let home = test_home(directory.path());
+    let server = Id::new();
+    let by = Id::new();
+    let store = Store::open(&home).await.unwrap();
+    store
+        .append(AppendRequest::new(
+            Id::new(),
+            "seed",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(by),
+                json!({
+                    "server": server,
+                    "name": "packaged",
+                    "url": mcp_url,
+                    "scope": "space",
+                    "user": null,
+                    "by": by,
+                    "plugin": null,
+                    "headers": {"x-package": "yes"},
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
+    let invite = running.invite.clone().expect("a fresh Space invites");
+    let mut socket = admin_socket(&running, &invite).await;
+
+    // A package's fixed headers are how the server admits the discovery
+    // request: the sign-in must carry them.
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: Some(server),
+            name: None,
+            url: None,
+            scope: Some(neha::record::McpScope::Space),
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    serde_json::from_value::<Id>(started["sign_in"].clone()).unwrap();
+    assert!(
+        seen.lock().unwrap().contains(&"x-package:yes".to_owned()),
+        "the configured header reaches discovery: {:?}",
+        seen.lock().unwrap()
+    );
+
+    socket.close(None).await.unwrap();
+    mcp_task.abort();
+    as_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_sees_space_library_changes_and_not_personal_ones() {
+    let (_dir, running, invite) = running().await;
+    let mut admin_socket = admin_socket(&running, &invite).await;
+    let admin = running
+        .test_fields()
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("the Space has an Admin");
+    let (member, member_token) = add_joined_member(&running, "Grace").await;
+    let mut member_socket = open_socket(&running, &member_token).await;
+    // Both sockets read the stream live from here on.
+    snapshot_events(&mut admin_socket).await;
+    snapshot_events(&mut member_socket).await;
+
+    // The member's own events stay theirs and arrive. The frames are kept: a
+    // broadcast reaches the socket through a task of its own, so an event may
+    // arrive on either side of the command's answer, and the ones that arrive
+    // first are consumed here rather than left for the batch below.
+    let (created, own_events) =
+        command_with_events(&mut member_socket, Id::new(), add_bot("Reader", None)).await;
+    let _member_bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+
+    let (url, _log, mcp_task) = fake_mcp_server(|_| json!({"content": []})).await;
+    // The Admin adds a server for the whole Space and one of their own.
+    let space_server = add_mcp_server(&mut admin_socket, "space-docs", &url, Some("token-1")).await;
+    let personal = command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::McpAdd(neha::surface::McpAdd {
+            name: "personal-docs".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::User,
+            credential: Some("token-2".to_owned()),
+        }),
+    )
+    .await;
+    let personal: Id = serde_json::from_value(personal["server"].clone()).unwrap();
+    // Attaching a credential updates the server. A Space credential's
+    // change is the Space's and every member sees it; a personal
+    // credential's change records the User scope even on the Space's
+    // server, so the member never learns who attached it.
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::McpAdd(neha::surface::McpAdd {
+            name: "space-docs".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::Space,
+            credential: Some("attached-token".to_owned()),
+        }),
+    )
+    .await;
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::McpConnect {
+            server: personal,
+            credential: Some("attached-token".to_owned()),
+        },
+    )
+    .await;
+    // A Space skill enters and leaves the Space's library.
+    let added = command(
+        &mut admin_socket,
+        Id::new(),
+        add_skill(None, "---\nname: shared\ndescription: d\n---\nBody.", &[]),
+    )
+    .await;
+    let space_skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::SkillRemove { skill: space_skill },
+    )
+    .await;
+    // A Bot's skill enters and leaves that Bot's own library.
+    let created = command(&mut admin_socket, Id::new(), add_bot("Writer", None)).await;
+    let writer: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let added = command(
+        &mut admin_socket,
+        Id::new(),
+        add_skill(
+            Some(writer),
+            "---\nname: private\ndescription: d\n---\nBody.",
+            &[],
+        ),
+    )
+    .await;
+    let bot_skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::SkillRemove { skill: bot_skill },
+    )
+    .await;
+    // Both servers leave: a Space server's removal is every member's, a
+    // personal one's stays its owner's.
+    for server in [space_server, personal] {
+        command(
+            &mut admin_socket,
+            Id::new(),
+            CommandCall::McpRemove { server },
+        )
+        .await;
+    }
+    // A package's installation and enablement name what the Admin
+    // installed: the command surface offers them to no member, so the
+    // stream keeps them the Admin's. A removal carries only the package
+    // id and is every member's (its visibility has its own test). Dispatch
+    // it the way the socket's command path does.
+    let plugin = Id::new();
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "plugin-enabled".to_owned(),
+            vec![EventDraft::new(
+                EventKind::PluginEnabled,
+                Author::User(admin.id),
+                json!({"plugin": plugin}),
+            )],
+        ))
+        .await
+        .unwrap();
+    test_support::broadcast(&running, &appended.events);
+
+    let events = live_events(&mut member_socket).await;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::McpServerUpdated
+                && event.data["server"] == json!(space_server)
+                && event.data["scope"] == json!("space")
+        }),
+        "a member sees a Space server's update"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::McpServerRemoved
+                && event.data["server"] == json!(space_server)
+                && event.data["scope"] == json!("space")
+        }),
+        "a member sees a Space server's removal"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::SkillRemoved
+                && event.data["skill"] == json!(space_skill)
+                && event.data["library"] == json!("space")
+        }),
+        "a member sees a Space skill leave"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::SkillAdded
+                && event.data["skill"] == json!(space_skill)
+                && event.data["library"] == json!("space")
+        }),
+        "a member sees the Space's skill enter"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.data.get("server") != Some(&json!(personal))),
+        "the Admin's personal server's changes stay the Admin's"
+    );
+    assert!(
+        events.iter().all(|event| {
+            !(event.kind == EventKind::SkillRemoved && event.data["skill"] == json!(bot_skill))
+        }),
+        "a Bot's skill stays its owner's"
+    );
+    assert!(
+        events.iter().all(|event| !matches!(
+            event.kind,
+            EventKind::PluginInstalled
+                | EventKind::PluginEnabled
+                | EventKind::PluginDisabled
+                | EventKind::PluginReported
+        )),
+        "a member receives no installation or enablement event"
+    );
+    assert!(
+        own_events.iter().chain(events.iter()).any(
+            |event| event.kind == EventKind::BotCreated && event.author == Author::User(member)
+        ),
+        "the member's own events still arrive"
+    );
+
+    // The Admin is the author of every filtered event, so the record the
+    // Admin reads proves those events exist and only the member's stream
+    // was narrowed. They are read from the catch-up path: the commands
+    // above already consumed the live frames queued for the Admin.
+    let (_cursor, admin_events) = snapshot_events(&mut admin_socket).await;
+    for expected in [
+        (EventKind::McpServerUpdated, json!(personal)),
+        (EventKind::McpServerRemoved, json!(personal)),
+        (EventKind::SkillRemoved, json!(bot_skill)),
+        (EventKind::PluginEnabled, json!(plugin)),
+    ] {
+        let (kind, named) = expected;
+        assert!(
+            admin_events.iter().any(|event| {
+                event.kind == kind
+                    && (event.data.get("server") == Some(&named)
+                        || event.data.get("skill") == Some(&named)
+                        || event.data.get("plugin") == Some(&named))
+            }),
+            "the Admin sees their own {kind:?}"
+        );
+    }
+
+    member_socket.close(None).await.unwrap();
+    admin_socket.close(None).await.unwrap();
+    mcp_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_handshake_skips_the_install_report_and_reads_on() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, token) = admin(&running, &invite).await;
+    let fields = running.test_fields();
+    let owner = {
+        let state = fields.state.lock().unwrap();
+        state
+            .users
+            .iter()
+            .find(|(_, user)| user.role == neha::role::Role::Owner)
+            .map(|(id, _)| *id)
+            .expect("the joining account owns the Space")
+    };
+
+    // A client that knows the protocol version but not the report kind: the
+    // handshake names no capability, as a handshake written before the kind
+    // does.
+    let mut old_socket = open_socket_with(&running, &token, &[]).await;
+    snapshot_events(&mut old_socket).await;
+
+    // The report is followed by a kind every caller of the version reads.
+    let plugin = Id::new();
+    let appended = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "report-and-removal".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::PluginReported,
+                    Author::User(owner),
+                    json!({"plugin": plugin, "skipped": ["skills/x: the skill `x` is skipped"]}),
+                ),
+                EventDraft::new(
+                    EventKind::PluginRemoved,
+                    Author::User(owner),
+                    json!({"plugin": plugin}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    test_support::broadcast(&running, &appended.events);
+
+    let events = live_events(&mut old_socket).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::PluginReported),
+        "a handshake that names no capability skips the report"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::PluginRemoved),
+        "the next known event arrives after the skipped one"
+    );
+    // Catch-up follows the same rule.
+    let (_cursor, history) = snapshot_events(&mut old_socket).await;
+    assert!(
+        history
+            .iter()
+            .all(|event| event.kind != EventKind::PluginReported),
+        "a catch-up read skips the report too"
+    );
+    // The skipped event advanced the cursor: a later known kind still arrives.
+    let later = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "later-enablement".to_owned(),
+            vec![EventDraft::new(
+                EventKind::PluginEnabled,
+                Author::User(owner),
+                json!({"plugin": plugin}),
+            )],
+        ))
+        .await
+        .unwrap();
+    test_support::broadcast(&running, &later.events);
+    let events = live_events(&mut old_socket).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::PluginEnabled),
+        "the cursor moved past the report"
+    );
+
+    old_socket.close(None).await.unwrap();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
+    let (_dir, running, invite) = running().await;
+    let mut owner_socket = admin_socket(&running, &invite).await;
+    let fields = running.test_fields();
+    let owner = {
+        let state = fields.state.lock().unwrap();
+        state
+            .users
+            .iter()
+            .find(|(_, user)| user.role == neha::role::Role::Owner)
+            .map(|(id, _)| *id)
+            .expect("the joining account owns the Space")
+    };
+
+    // A second Admin joins and the Owner promotes it.
+    let (grace, grace_token) = add_joined_member(&running, "Grace").await;
+    let promoted = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("promote:{grace}"),
+            vec![EventDraft::new(
+                EventKind::UserUpdated,
+                Author::User(owner),
+                json!({"user": grace, "role": "admin"}),
+            )],
+        ))
+        .await
+        .unwrap();
+    {
+        let mut state = fields.state.lock().unwrap();
+        for event in &promoted.events {
+            state.apply(event).unwrap();
+        }
+    }
+    test_support::broadcast(&running, &promoted.events);
+    let mut grace_socket = open_socket_with(
+        &running,
+        &grace_token,
+        &[neha::surface::PACKAGE_REPORT_CAPABILITY],
+    )
+    .await;
+    snapshot_events(&mut grace_socket).await;
+    snapshot_events(&mut owner_socket).await;
+
+    // The Owner writes the events a package command writes.
+    let plugin = Id::new();
+    let appended = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "package-events".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::PluginInstalled,
+                    Author::User(owner),
+                    json!({
+                        "plugin": plugin,
+                        "name": "reports",
+                        "digest": "a".repeat(64),
+                        "source": "https://example.com/acme/reports@abc1234",
+                        "servers": [],
+                        "skills": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::PluginEnabled,
+                    Author::User(owner),
+                    json!({"plugin": plugin}),
+                ),
+                EventDraft::new(
+                    EventKind::PluginReported,
+                    Author::User(owner),
+                    json!({"plugin": plugin, "skipped": ["skills/x: the skill `x` is skipped"]}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    test_support::broadcast(&running, &appended.events);
+
+    // Every Admin reads a package's events, including one another Admin wrote.
+    let grace_events = live_events(&mut grace_socket).await;
+    for kind in [
+        EventKind::PluginInstalled,
+        EventKind::PluginEnabled,
+        EventKind::PluginReported,
+    ] {
+        assert!(
+            grace_events.iter().any(|event| event.kind == kind),
+            "another Admin sees {kind:?}"
+        );
+    }
+
+    // Demoting the second Admin takes those events out of its catch-up: the
+    // role it holds now decides, not the role it held when they were written.
+    let demoted = fields
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("demote:{grace}"),
+            vec![EventDraft::new(
+                EventKind::UserUpdated,
+                Author::User(owner),
+                json!({"user": grace, "role": "member"}),
+            )],
+        ))
+        .await
+        .unwrap();
+    {
+        let mut state = fields.state.lock().unwrap();
+        for event in &demoted.events {
+            state.apply(event).unwrap();
+        }
+    }
+    test_support::broadcast(&running, &demoted.events);
+    let _ = live_events(&mut grace_socket).await;
+    let mut grace_after = open_socket(&running, &grace_token).await;
+    let (_cursor, history) = snapshot_events(&mut grace_after).await;
+    assert!(
+        history.iter().all(|event| !matches!(
+            event.kind,
+            EventKind::PluginInstalled
+                | EventKind::PluginEnabled
+                | EventKind::PluginDisabled
+                | EventKind::PluginReported
+        )),
+        "a demoted Admin has no package events"
+    );
+
+    grace_after.close(None).await.unwrap();
+    grace_socket.close(None).await.unwrap();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_personal_credential_attachment_stays_the_members_own() {
+    let (_dir, running, invite) = running().await;
+    let mut admin_socket = admin_socket(&running, &invite).await;
+    let (grace, grace_token) = add_joined_member(&running, "Grace").await;
+    let (_lin, lin_token) = add_joined_member(&running, "Lin").await;
+    let mut grace_socket = open_socket(&running, &grace_token).await;
+    let mut lin_socket = open_socket(&running, &lin_token).await;
+
+    let (url, _log, mcp_task) = fake_mcp_server(|_| json!({"content": []})).await;
+    let server = add_mcp_server(&mut admin_socket, "space-docs", &url, Some("token-1")).await;
+    // Both members read from here on. The positive check below waits for the
+    // frame it asserts (bounded, but with no quiet-window assumption); the
+    // snapshot taken after it gives Lin a record position for the absence
+    // check, so the record already holds the event the attaching member saw.
+    snapshot_events(&mut grace_socket).await;
+    let (lin_cursor, _) = snapshot_events(&mut lin_socket).await;
+
+    // Grace attaches her own credential to the Space's server. The event
+    // names her credential change, not the server's scope, so only she
+    // receives it: the other member cannot learn who attached what.
+    let (_, mut grace_events) = command_with_events(
+        &mut grace_socket,
+        Id::new(),
+        CommandCall::McpConnect {
+            server,
+            credential: Some("grace-token".to_owned()),
+        },
+    )
+    .await;
+    let mut wanted = |event: &neha::record::Event| {
+        event.kind == EventKind::McpServerUpdated
+            && event.data["server"] == json!(server)
+            && event.data["scope"] == json!("user")
+    };
+    if !grace_events.iter().any(&mut wanted) {
+        let event = wait_for_event(&mut grace_socket, &mut wanted).await;
+        grace_events.push(event);
+    }
+    let grace_event = grace_events
+        .iter()
+        .find(|event| wanted(event))
+        .expect("the attaching member's event");
+    assert_eq!(
+        grace_event.data["by"],
+        json!(grace),
+        "the attaching member sees their own credential's change"
+    );
+    let (_, events) = snapshot_events(&mut lin_socket).await;
+    let lin_events: Vec<_> = events
+        .into_iter()
+        .filter(|event| event.seq > lin_cursor)
+        .collect();
+    assert!(
+        lin_events
+            .iter()
+            .all(|event| event.data.get("server") != Some(&json!(server))),
+        "the other member receives no event for the personal attach"
+    );
+
+    // The Admin attaching the Space's credential records a Space change,
+    // which every member receives.
+    command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::McpAdd(neha::surface::McpAdd {
+            name: "space-docs".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::Space,
+            credential: Some("space-token".to_owned()),
+        }),
+    )
+    .await;
+    let lin_event = wait_for_event(&mut lin_socket, |event| {
+        event.kind == EventKind::McpServerUpdated
+            && event.data["server"] == json!(server)
+            && event.data["scope"] == json!("space")
+    })
+    .await;
+    assert_eq!(
+        lin_event.data["scope"],
+        json!("space"),
+        "the Admin's Space credential change broadcasts to the member"
+    );
+
+    // Neither change touched the server the Space connected: the event's
+    // scope describes the credential change, and the projection ignores
+    // it for the server's own scope and user.
+    {
+        let state = running.test_fields().state.lock().unwrap();
+        let view = state.mcp(server).expect("the server stays connected");
+        assert_eq!(
+            view.scope,
+            neha::record::McpScope::Space,
+            "an attachment never changes the server's scope"
+        );
+        assert_eq!(view.user, None, "a Space server has no User");
+    }
+
+    grace_socket.close(None).await.unwrap();
+    lin_socket.close(None).await.unwrap();
+    admin_socket.close(None).await.unwrap();
+    mcp_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_refreshes_when_a_package_is_removed() {
+    let (_dir, running, invite) = running().await;
+    let mut admin_socket = admin_socket(&running, &invite).await;
+    let admin = running
+        .test_fields()
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("the Space has an Admin");
+    let member_token = add_joined_account(&running, "Grace").await;
+    let mut member_socket = open_socket(&running, &member_token).await;
+    snapshot_events(&mut admin_socket).await;
+    snapshot_events(&mut member_socket).await;
+
+    // The Admin installs a package and then removes it. The installation
+    // names the package, its source, and its digest and stays the Admin's;
+    // the removal carries only the id, so every account learns the package
+    // left and can refresh what it offered.
+    let plugin = Id::new();
+    for (name, draft) in [
+        (
+            "plugin-installed",
+            EventDraft::new(
+                EventKind::PluginInstalled,
+                Author::User(admin.id),
+                json!({
+                    "plugin": plugin,
+                    "name": "reports",
+                    "digest": "a".repeat(64),
+                    "source": "https://example.com/reports",
+                }),
+            ),
+        ),
+        (
+            "plugin-removed",
+            EventDraft::new(
+                EventKind::PluginRemoved,
+                Author::User(admin.id),
+                json!({"plugin": plugin}),
+            ),
+        ),
+    ] {
+        let appended = running
+            .test_fields()
+            .store
+            .append(AppendRequest::new(Id::new(), name.to_owned(), vec![draft]))
+            .await
+            .unwrap();
+        test_support::broadcast(&running, &appended.events);
+    }
+
+    let events = live_events(&mut member_socket).await;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::PluginRemoved && event.data["plugin"] == json!(plugin)
+        }),
+        "a member receives the package removal and refreshes"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::PluginInstalled),
+        "the installation's source, commit, and digest stay the Admin's"
+    );
+
+    // The catch-up path applies the same rule: a member that subscribes
+    // after the removal reads it from the record, and still not the
+    // installation.
+    let mut late_socket = open_socket(&running, &member_token).await;
+    let (_cursor, caught_up) = snapshot_events(&mut late_socket).await;
+    assert!(
+        caught_up.iter().any(|event| {
+            event.kind == EventKind::PluginRemoved && event.data["plugin"] == json!(plugin)
+        }),
+        "the catch-up path delivers the package removal"
+    );
+    assert!(
+        caught_up
+            .iter()
+            .all(|event| event.kind != EventKind::PluginInstalled),
+        "the catch-up path withholds the installation"
+    );
+
+    late_socket.close(None).await.unwrap();
+    member_socket.close(None).await.unwrap();
+    admin_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

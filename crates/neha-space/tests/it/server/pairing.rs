@@ -1,0 +1,1308 @@
+//! Computer pairing attempts, claims, and channel greetings.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_computer_is_always_sandboxed() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let computer: Id = serde_json::from_value(created["computer"]["id"].clone()).unwrap();
+    assert_eq!(created["computer"]["kind"], "hosted");
+    assert_eq!(created["computer"]["sandboxed"], json!(true));
+    assert_eq!(
+        created["computer"]["supports_grants"],
+        json!(false),
+        "a Hosted Computer serves no granted folders"
+    );
+    assert_eq!(created["computer"]["supports_full_access"], json!(false));
+
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let listed = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(computer))
+        .unwrap();
+    assert_eq!(listed["kind"], "hosted");
+    assert_eq!(
+        listed["sandboxed"],
+        json!(true),
+        "a Hosted Computer always runs in the Space's sandbox"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_reports_the_origin_its_commands_should_use() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = raw_computer(&running, &machine).await;
+    send_hello_with_origin(
+        &mut device,
+        CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+        AccessCapabilities::SUPPORTED,
+        Some("https://space.example.com".to_owned()),
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+
+    assert_eq!(
+        running.test_fields().links.origin(computer),
+        Some("https://space.example.com".to_owned()),
+        "the Space keeps the origin the daemon reported"
+    );
+
+    // A malformed origin would put another host in front of a run token, so
+    // the handshake is refused rather than stored.
+    let mut invalid = raw_computer(&running, &machine).await;
+    send_hello_with_origin(
+        &mut invalid,
+        CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+        AccessCapabilities::SUPPORTED,
+        Some("https://user:secret@space.example.com/path".to_owned()),
+    )
+    .await;
+    assert!(
+        closed(&mut invalid).await,
+        "a malformed origin closes the channel"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_computer_declares_no_access_until_it_greets() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (_device, code) = pair_machine(&running).await;
+    let added = command(&mut socket, Id::new(), add_computer(&code)).await;
+    let computer: Id = serde_json::from_value(added["id"].clone()).unwrap();
+
+    // The pairing answer matches the listing: before the handshake the
+    // machine serves no access and its sandbox is unknown.
+    assert_eq!(added["online"], json!(false));
+    assert_eq!(added["supports_grants"], json!(false));
+    assert_eq!(added["supports_full_access"], json!(false));
+    assert_eq!(added["sandboxed"], Value::Null);
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let listed = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(computer))
+        .unwrap();
+    assert_eq!(listed, &added, "the answer is the listing view");
+
+    // After the handshake the view names what the machine declared.
+    let mut device = connect_computer(&running, &machine_token(), computer).await;
+    wait_online(&mut socket, computer).await;
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let listed = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(computer))
+        .unwrap();
+    assert_eq!(listed["sandboxed"], json!(true));
+    assert_eq!(listed["supports_grants"], json!(true));
+
+    device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_a_machine_over_http_adds_a_real_computer() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    // A managed Computer exists first, so creation order is observable.
+    let managed = command(
+        &mut socket,
+        Id::new(),
+        add_bot_on("Managed", Some(BotComputer::Hosted)),
+    )
+    .await;
+    let managed_computer: Id = serde_json::from_value(managed["computer"]["id"].clone()).unwrap();
+
+    let (device, code) = pair_machine(&running).await;
+    let pending = poll_pairing(&running, &device, &machine_poll()).await;
+    assert_eq!(pending.status(), reqwest::StatusCode::OK);
+    let pending: Value = pending.json().await.unwrap();
+    assert_eq!(pending, json!({"state": "pending"}));
+    assert_eq!(
+        poll_pairing(&running, &device, "AAAA").await.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "a wrong poll secret names no pairing"
+    );
+    assert_eq!(
+        poll_pairing(&running, "unknown-device", &machine_poll())
+            .await
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+
+    let added = command(&mut socket, Id::new(), add_computer(&code)).await;
+    let computer: Id = serde_json::from_value(added["id"].clone()).unwrap();
+    assert_eq!(added["kind"], "local");
+    assert_eq!(added["online"], false);
+    assert_eq!(added["workspace"], MACHINE_WORKSPACE);
+
+    // The machine learns which Computer it controls.
+    let approved: Value = poll_pairing(&running, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved, json!({"state": "approved", "computer": computer}));
+
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let views = listed.as_array().unwrap();
+    assert_eq!(views.len(), 2);
+    assert_eq!(views[0]["id"], json!(managed_computer));
+    assert_eq!(views[0]["kind"], "hosted");
+    assert_eq!(views[0]["online"], true);
+    assert_eq!(views[1]["id"], json!(computer));
+    assert_eq!(views[1]["kind"], "local");
+    assert_eq!(views[1]["online"], false);
+
+    // The code is used once.
+    let refused = try_command(&mut socket, Id::new(), add_computer(&code)).await;
+    assert!(matches!(refused, Err((ErrorCode::InvalidArgument, _))));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_sees_approved_only_after_its_computer_is_recorded() {
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running, &token).await;
+    let (device, code) = pair_machine(&running).await;
+    let computer = Id::new();
+    // The window the command closes before its append: the code is claimed
+    // and the token is final, but no record names the Computer yet.
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&code, owner, computer)
+            .await
+            .unwrap()
+    );
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .finalize_pairing(owner, computer)
+            .await
+            .unwrap()
+    );
+
+    // The poll must not hand the machine a pairing it could save...
+    let polled: Value = poll_pairing(&running, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        polled,
+        json!({"state": "pending"}),
+        "an unrecorded Computer must not answer approved"
+    );
+    // ...and its final token must not open a channel yet.
+    assert!(
+        try_raw_computer(&running, &machine_token()).await.is_err(),
+        "a token without a recorded Computer must not upgrade a channel"
+    );
+
+    // The append lands: both doors open with no other change.
+    let draft = neha::record::EventDraft::new(
+        EventKind::ComputerCreated,
+        neha::record::Author::User(owner),
+        json!({
+            "computer": computer,
+            "owner": owner,
+            "kind": "real",
+            "workspace": MACHINE_WORKSPACE,
+        }),
+    );
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("window:{computer}"),
+            vec![draft],
+        ))
+        .await
+        .unwrap();
+    {
+        use neha_space::store::Projection as _;
+        let mut state = running.test_fields().state.lock().unwrap();
+        for event in &appended.events {
+            state.apply(event).unwrap();
+        }
+    }
+
+    let approved: Value = poll_pairing(&running, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        approved,
+        json!({"state": "approved", "computer": computer}),
+        "once recorded, the machine learns it is approved"
+    );
+    let mut device_socket = raw_computer(&running, &machine_token()).await;
+    send_hello(
+        &mut device_socket,
+        CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+
+    device_socket.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_rolls_back_a_claim_that_recorded_no_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
+    let invite = running.invite.clone().unwrap();
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
+    let (device, code) = pair_machine(&running).await;
+    // The command claimed the code, then a crash stopped it before the
+    // Computer reached the record.
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&code, owner, Id::new())
+            .await
+            .unwrap()
+    );
+    running.shutdown().await;
+
+    let restarted = crate::start(home, 0).await.unwrap();
+    let pending: Value = poll_pairing(&restarted, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        pending,
+        json!({"state": "pending"}),
+        "a claim without a recorded Computer is rolled back"
+    );
+    assert_eq!(
+        restarted
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine_token())
+            .await
+            .unwrap(),
+        None,
+        "the reservation's token is deleted with the rollback"
+    );
+    assert!(
+        restarted
+            .test_fields()
+            .identity
+            .pairing_claims()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The code is usable again through the real command.
+    let mut socket = open_socket(&restarted, &token).await;
+    let added = command(&mut socket, Id::new(), add_computer(&code)).await;
+    assert_eq!(added["kind"], "local");
+    let approved: Value = poll_pairing(&restarted, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved["state"], "approved");
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_rolls_back_a_token_that_was_finalized_but_not_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
+    let invite = running.invite.clone().unwrap();
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
+    let (device, code) = pair_machine(&running).await;
+    let computer = Id::new();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&code, owner, computer)
+            .await
+            .unwrap()
+    );
+    // The command finalized the token, then a crash stopped it before the
+    // Computer reached the record.
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .finalize_pairing(owner, computer)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine_token())
+            .await
+            .unwrap(),
+        Some(computer),
+        "before the crash the token is active"
+    );
+    running.shutdown().await;
+
+    let restarted = crate::start(home, 0).await.unwrap();
+    let pending: Value = poll_pairing(&restarted, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pending, json!({"state": "pending"}));
+    assert_eq!(
+        restarted
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine_token())
+            .await
+            .unwrap(),
+        None,
+        "an unrecorded Computer never keeps a token after a restart"
+    );
+    assert!(
+        restarted
+            .test_fields()
+            .identity
+            .pairing_claims()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The code is usable again through the real command.
+    let mut socket = open_socket(&restarted, &token).await;
+    let added = command(&mut socket, Id::new(), add_computer(&code)).await;
+    assert_eq!(added["kind"], "local");
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_keeps_a_recorded_and_finalized_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
+    let invite = running.invite.clone().unwrap();
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let (device, code) = pair_machine(&running).await;
+    let computer = Id::new();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&code, owner, computer)
+            .await
+            .unwrap()
+    );
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .finalize_pairing(owner, computer)
+            .await
+            .unwrap()
+    );
+    let draft = neha::record::EventDraft::new(
+        EventKind::ComputerCreated,
+        neha::record::Author::User(owner),
+        json!({
+            "computer": computer,
+            "owner": owner,
+            "kind": "real",
+            "workspace": MACHINE_WORKSPACE,
+        }),
+    );
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("crash:{computer}"),
+            vec![draft],
+        ))
+        .await
+        .unwrap();
+    {
+        use neha_space::store::Projection as _;
+        let mut state = running.test_fields().state.lock().unwrap();
+        for event in &appended.events {
+            state.apply(event).unwrap();
+        }
+    }
+    running.shutdown().await;
+
+    let restarted = crate::start(home, 0).await.unwrap();
+    let approved: Value = poll_pairing(&restarted, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved, json!({"state": "approved", "computer": computer}));
+    assert_eq!(
+        restarted
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine_token())
+            .await
+            .unwrap(),
+        Some(computer),
+        "a crash after the record leaves the pairing working"
+    );
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_finishes_a_claim_that_recorded_its_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
+    let invite = running.invite.clone().unwrap();
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let (device, code) = pair_machine(&running).await;
+    let computer = Id::new();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&code, owner, computer)
+            .await
+            .unwrap()
+    );
+    // The command appended its Computer, then the crash came before it
+    // could write the machine's token.
+    let draft = neha::record::EventDraft::new(
+        EventKind::ComputerCreated,
+        neha::record::Author::User(owner),
+        json!({
+            "computer": computer,
+            "owner": owner,
+            "kind": "real",
+            "workspace": MACHINE_WORKSPACE,
+        }),
+    );
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("crash:{computer}"),
+            vec![draft],
+        ))
+        .await
+        .unwrap();
+    {
+        use neha_space::store::Projection as _;
+        let mut state = running.test_fields().state.lock().unwrap();
+        for event in &appended.events {
+            state.apply(event).unwrap();
+        }
+    }
+    running.shutdown().await;
+
+    let restarted = crate::start(home, 0).await.unwrap();
+    let approved: Value = poll_pairing(&restarted, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        approved,
+        json!({"state": "approved", "computer": computer}),
+        "a recorded Computer finishes its claim at start"
+    );
+    assert_eq!(
+        restarted
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine_token())
+            .await
+            .unwrap(),
+        Some(computer),
+        "the machine can authenticate once the claim is finished"
+    );
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_finishes_a_claim_whose_code_already_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let running = crate::start(home.clone(), 0).await.unwrap();
+    let invite = running.invite.clone().unwrap();
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let (device, code) = pair_machine(&running).await;
+    let computer = Id::new();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&code, owner, computer)
+            .await
+            .unwrap()
+    );
+    let draft = neha::record::EventDraft::new(
+        EventKind::ComputerCreated,
+        neha::record::Author::User(owner),
+        json!({
+            "computer": computer,
+            "owner": owner,
+            "kind": "real",
+            "workspace": MACHINE_WORKSPACE,
+        }),
+    );
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("crash:{computer}"),
+            vec![draft],
+        ))
+        .await
+        .unwrap();
+    {
+        use neha_space::store::Projection as _;
+        let mut state = running.test_fields().state.lock().unwrap();
+        for event in &appended.events {
+            state.apply(event).unwrap();
+        }
+    }
+    // The claim's code expires in the crash window: the expiry sweeper
+    // must leave a claimed row alone, and the reconciliation finishes it.
+    running
+        .test_fields()
+        .identity
+        .test_expire_pairing_for_test(owner, computer)
+        .await
+        .unwrap();
+    running.shutdown().await;
+
+    let restarted = crate::start(home, 0).await.unwrap();
+    assert_eq!(
+        restarted
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine_token())
+            .await
+            .unwrap(),
+        Some(computer),
+        "an expired claim still gets its machine a working token"
+    );
+    assert!(
+        restarted
+            .test_fields()
+            .identity
+            .pairing_claims()
+            .await
+            .unwrap()
+            .first()
+            .is_some_and(|claim| claim.finalized)
+    );
+    let poll = poll_pairing(&restarted, &device, &machine_poll()).await;
+    assert_eq!(
+        poll.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "the expired pairing itself is gone"
+    );
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_computer_add_records_one_computer() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (device, code) = pair_machine(&running).await;
+    let command_id = Id::new();
+    let first = command(&mut socket, command_id, add_computer(&code)).await;
+    let second = command(&mut socket, command_id, add_computer(&code)).await;
+    assert_eq!(first, second, "a replay answers from the record");
+    let computer: Id = serde_json::from_value(first["id"].clone()).unwrap();
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(
+        listed.as_array().map(Vec::len),
+        Some(1),
+        "a replayed add must leave one Computer"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine_token())
+            .await
+            .unwrap(),
+        Some(computer),
+        "the replayed Computer's token is usable"
+    );
+    let approved: Value = poll_pairing(&running, &device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved["computer"], json!(computer));
+
+    let root = running.server_home();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let events = record(&root).await;
+    let created = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::ComputerCreated && event.data["computer"] == json!(computer)
+        })
+        .count();
+    assert_eq!(created, 1, "the replay must not record a second Computer");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_machine_cannot_reuse_a_paired_token() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    // Both fake machines present the same token; pairing hands each its
+    // own code and Computer identifier.
+    let (_first_device, first_code) = pair_machine(&running).await;
+    let first = command(&mut socket, Id::new(), add_computer(&first_code)).await;
+    let first_computer: Id = serde_json::from_value(first["id"].clone()).unwrap();
+    let (second_device, second_code) = pair_machine(&running).await;
+
+    let refused = try_command(&mut socket, Id::new(), add_computer(&second_code)).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Internal, _))),
+        "the token's owner is reserved before any Computer is published"
+    );
+    // No second Computer, the first token still works, and the second
+    // machine stays pending with its code untouched by a half-claim.
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        running
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine_token())
+            .await
+            .unwrap(),
+        Some(first_computer)
+    );
+    let pending: Value = poll_pairing(&running, &second_device, &machine_poll())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pending, json!({"state": "pending"}));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_start_validates_its_fields_and_limits_each_source() {
+    let (_dir, running, _invite) = running().await;
+    let overlong = "m".repeat(MAX_PAIRING_FIELD_BYTES + 1);
+    let overlong_workspace = format!("/{}", "w".repeat(MAX_PAIRING_FIELD_BYTES));
+    let short_token = URL_SAFE_NO_PAD.encode([7_u8; 31]);
+    let long_token = URL_SAFE_NO_PAD.encode([7_u8; 33]);
+    let ansi_machine = "laptop\u{1b}[31mforged";
+    let cases = [
+        pair_body("  ", MACHINE_WORKSPACE, &machine_token(), &machine_poll()),
+        pair_body("laptop", "relative/dir", &machine_token(), &machine_poll()),
+        pair_body("laptop", MACHINE_WORKSPACE, "not base64!", &machine_poll()),
+        pair_body("laptop", MACHINE_WORKSPACE, &machine_token(), ""),
+        pair_body(
+            &overlong,
+            MACHINE_WORKSPACE,
+            &machine_token(),
+            &machine_poll(),
+        ),
+        pair_body(
+            "laptop",
+            &overlong_workspace,
+            &machine_token(),
+            &machine_poll(),
+        ),
+        pair_body(
+            ansi_machine,
+            MACHINE_WORKSPACE,
+            &machine_token(),
+            &machine_poll(),
+        ),
+        pair_body("laptop", "/tmp/ws\n/tmp", &machine_token(), &machine_poll()),
+        pair_body("laptop", MACHINE_WORKSPACE, &short_token, &machine_poll()),
+        pair_body("laptop", MACHINE_WORKSPACE, &machine_token(), &long_token),
+    ];
+    for body in cases {
+        let refused = pair_start(&running, &body).await;
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        let refused: Value = refused.json().await.unwrap();
+        assert_eq!(refused["code"], "invalid_argument");
+        let message = refused["message"].as_str().unwrap();
+        assert!(
+            !message.contains("forged") && !message.contains(&overlong),
+            "a refusal must not echo the refused value: {message}"
+        );
+    }
+
+    // One source may wait with a bounded number of pairings; the next start
+    // from the same source is refused instead of recycling another waiter.
+    let first = pair_machine(&running).await;
+    let second = pair_machine(&running).await;
+    let refused = pair_start(
+        &running,
+        &pair_body(
+            "laptop",
+            MACHINE_WORKSPACE,
+            &machine_token(),
+            &machine_poll(),
+        ),
+    )
+    .await;
+    assert_eq!(refused.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["code"], "rate_limited");
+    for (device, _code) in [first, second] {
+        let pending: Value = poll_pairing(&running, &device, &machine_poll())
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pending, json!({"state": "pending"}));
+    }
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_start_counts_the_address_a_trusted_proxy_forwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = start_with_ui_public(
+        test_home(dir.path()),
+        0,
+        None,
+        Some("https://space.example.com".to_owned()),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::new();
+    let start = |forwarded: &'static str| {
+        let client = client.clone();
+        let url = format!("{}/api/computers/pair", running.url());
+        async move {
+            client
+                .post(url)
+                .header("x-forwarded-for", forwarded)
+                .json(&pair_body(
+                    "laptop",
+                    MACHINE_WORKSPACE,
+                    &machine_token(),
+                    &machine_poll(),
+                ))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    // The loopback peer is the trusted proxy; the bound counts the forwarded
+    // address, so one client cannot fill another client's slots.
+    assert_eq!(start("203.0.113.5").await.status(), reqwest::StatusCode::OK);
+    assert_eq!(start("203.0.113.5").await.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        start("203.0.113.5").await.status(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(start("203.0.113.6").await.status(), reqwest::StatusCode::OK);
+
+    // A Windows machine's Workspace is absolute on that machine, though this
+    // Space runs on Linux.
+    let (device, _code) =
+        pair_machine_as(&running, "windows-laptop", r"C:\Users\ada\neha\workspace").await;
+    assert!(!device.is_empty());
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_start_announces_the_poll_timing() {
+    let (_dir, running, _invite) = running().await;
+    let started: Value = pair_start(
+        &running,
+        &pair_body(
+            "laptop",
+            MACHINE_WORKSPACE,
+            &machine_token(),
+            &machine_poll(),
+        ),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(started["expires_in"], json!(PAIRING_TTL_SECS));
+    assert_eq!(started["interval"], json!(PAIRING_POLL_SECS));
+
+    // A poll whose values cannot be one this Space issued is refused before
+    // any lookup, with the same answer as an unknown pairing.
+    let unknown = poll_pairing(&running, "not-a-device", &machine_poll()).await;
+    assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
+    let device = started["device"].as_str().unwrap();
+    let short = poll_pairing(&running, device, "AAAA").await;
+    assert_eq!(short.status(), reqwest::StatusCode::NOT_FOUND);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxied_request_cannot_use_the_local_ticket_routes() {
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let client = reqwest::Client::new();
+
+    let issued = client
+        .post(format!("{}/api/computer/ticket", running.url()))
+        .bearer_auth(&token)
+        .header("x-forwarded-for", "203.0.113.7")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(issued.status(), reqwest::StatusCode::FORBIDDEN);
+    let body: Value = issued.json().await.unwrap();
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Space's machine"),
+        "the refusal names the local rule: {body}"
+    );
+
+    // The exchange route checks the same rule before reading the ticket.
+    let exchanged = client
+        .post(format!("{}/api/computer/pair", running.url()))
+        .header("forwarded", "for=203.0.113.7")
+        .json(&json!({"ticket": "any ticket"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(exchanged.status(), reqwest::StatusCode::FORBIDDEN);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_host_cannot_use_the_local_ticket_route_without_forwarding() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = start_with_ui_public(
+        test_home(dir.path()),
+        0,
+        None,
+        Some("https://space.example.com".to_owned()),
+    )
+    .await
+    .unwrap();
+    let invite = running.invite.clone().expect("a fresh Space invites");
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+
+    // The request comes from loopback and carries no forwarding marker, but
+    // its Host is the public authority: a same-host proxy must not expose the
+    // ticket route this way.
+    let refused = reqwest::Client::new()
+        .post(format!("{}/api/computer/ticket", running.url()))
+        .header("host", "space.example.com")
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::FORBIDDEN);
+    let body: Value = refused.json().await.unwrap();
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Space's machine")),
+        "the refusal states the local rule: {body}"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_start_accepts_the_longest_fields() {
+    let (_dir, running, _invite) = running().await;
+    let machine = "m".repeat(MAX_PAIRING_FIELD_BYTES);
+    let workspace = format!("/{}", "w".repeat(MAX_PAIRING_FIELD_BYTES - 1));
+    assert_eq!(workspace.len(), MAX_PAIRING_FIELD_BYTES);
+
+    let started = pair_start(
+        &running,
+        &pair_body(&machine, &workspace, &machine_token(), &machine_poll()),
+    )
+    .await;
+
+    assert_eq!(started.status(), reqwest::StatusCode::OK);
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_stops_reading_is_disconnected() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let _device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let link = running
+        .test_fields()
+        .links
+        .link(computer)
+        .expect("a connected Computer has a live link");
+
+    // The fake device never reads this frame and it cannot fit through the
+    // socket buffers, so the writer's deadline passes: the request fails,
+    // the link closes and the Computer is taken offline. A stuck Computer
+    // must not grow the Space's memory or strand work.
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        link.write(
+            999,
+            Id::new(),
+            "big.bin",
+            vec![7_u8; 16 * 1024 * 1024],
+            &Default::default(),
+        ),
+    )
+    .await
+    .expect("a blocked write must fail by its deadline");
+    assert!(matches!(answer, Answer::Gone(_)), "{answer:?}");
+
+    wait_offline(&mut socket, computer).await;
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_pairing_attempts_are_rate_limited_per_account() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    for _ in 0..10 {
+        let refused = try_command(&mut socket, Id::new(), add_computer("ZZZZZZZZ")).await;
+        assert!(matches!(refused, Err((ErrorCode::InvalidArgument, _))));
+    }
+    let limited = try_command(&mut socket, Id::new(), add_computer("ZZZZZZZZ")).await;
+    assert!(
+        matches!(limited, Err((ErrorCode::RateLimited, _))),
+        "an account may fail ten pairing attempts a minute"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_pairing_attempts_cannot_exceed_the_limit() {
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let attempts = 20;
+
+    // One command per connection: twenty commands would not overlap on one
+    // socket, and overlap is what the reservation must survive.
+    let mut tasks = Vec::new();
+    for _ in 0..attempts {
+        let mut socket = open_socket(&running, &token).await;
+        tasks.push(tokio::spawn(async move {
+            try_command(&mut socket, Id::new(), add_computer("ZZZZZZZZ")).await
+        }));
+    }
+    let mut refused = 0;
+    let mut limited = 0;
+    for result in futures_util::future::join_all(tasks).await {
+        match result.unwrap() {
+            Err((ErrorCode::InvalidArgument, _)) => refused += 1,
+            Err((ErrorCode::RateLimited, _)) => limited += 1,
+            other => panic!("unexpected pairing answer: {other:?}"),
+        }
+    }
+
+    assert_eq!(refused, 10, "a burst gets exactly the window's attempts");
+    assert_eq!(limited, attempts - 10);
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_that_never_greets_is_closed() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut silent = raw_computer(&running, &machine).await;
+
+    let started = std::time::Instant::now();
+    assert!(
+        closed(&mut silent).await,
+        "a channel that never sends Hello must be closed"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the Hello timeout must close it promptly, took {:?}",
+        started.elapsed()
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        !online_of(&listed, computer),
+        "a channel that never greeted is not online"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_a_local_computer_disconnects_it_and_survives_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let first = crate::start(home.clone(), 0).await.unwrap();
+    let invite = first.invite.clone().expect("a fresh Space invites");
+    let mut socket = admin_socket(&first, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &first).await;
+    let mut device = connect_computer(&first, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let Message::Text(welcome) = device.next().await.unwrap().unwrap() else {
+        panic!("the channel begins with its Welcome frame");
+    };
+    assert_eq!(
+        serde_json::from_str::<HostFrame>(&welcome).unwrap(),
+        HostFrame::Welcome
+    );
+
+    let revoked = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerRevoke { computer },
+    )
+    .await;
+    assert_eq!(revoked["id"], json!(computer));
+    assert_eq!(revoked["kind"], "local");
+    assert_eq!(revoked["online"], false);
+    // The live daemon's channel is closed, not left to report success after
+    // the owner withdrew its access.
+    assert!(closed(&mut device).await, "a revoked channel must close");
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(!online_of(&listed, computer), "the Computer is offline");
+    assert_eq!(
+        first
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine)
+            .await
+            .unwrap(),
+        None,
+        "the old token no longer authenticates"
+    );
+
+    // A repeat is idempotent.
+    let again = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerRevoke { computer },
+    )
+    .await;
+    assert_eq!(again["online"], false);
+
+    // Another User cannot revoke someone else's Computer.
+    let grace = add_joined_account(&first, "Grace").await;
+    let mut grace_socket = open_socket(&first, &grace).await;
+    let refused = try_command(
+        &mut grace_socket,
+        Id::new(),
+        CommandCall::ComputerRevoke { computer },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, _))),
+        "only the owner can revoke: {refused:?}"
+    );
+    grace_socket.close(None).await.unwrap();
+
+    socket.close(None).await.unwrap();
+    first.shutdown().await;
+
+    // Start-up reconciliation must not rebuild the token from a claim.
+    let second = crate::start(home, 0).await.unwrap();
+    assert_eq!(
+        second
+            .test_fields()
+            .identity
+            .authenticate_computer(&machine)
+            .await
+            .unwrap(),
+        None,
+        "a restart must not restore a revoked credential"
+    );
+    assert!(
+        try_raw_computer(&second, &machine).await.is_err(),
+        "the revoked token cannot open a new channel"
+    );
+    let token = sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, &token).await;
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(!online_of(&listed, computer), "the record stays offline");
+    socket.close(None).await.unwrap();
+    second.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hello_racing_a_revoke_cannot_register_its_channel() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+
+    // The HTTP upgrade passed authentication, but this daemon has not sent
+    // Hello. The revoke lands first; the late Hello must not publish a link.
+    let mut delayed = raw_computer(&running, &machine).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerRevoke { computer },
+    )
+    .await;
+    send_hello(&mut delayed, CHANNEL_VERSION, &computer.to_string(), true).await;
+    assert!(
+        closed(&mut delayed).await,
+        "a channel registering after the revoke must close"
+    );
+    wait_offline(&mut socket, computer).await;
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_closes_the_replaced_socket() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut first = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+
+    // The same Computer opens a second channel: the Space keeps the new
+    // one and closes the old connection instead of serving both.
+    let mut second = connect_computer(&running, &machine, computer).await;
+    // The first channel got its greeting acknowledgement before the second
+    // connection replaced it; the acknowledgement is not the close.
+    let Message::Text(welcome) = first.next().await.unwrap().unwrap() else {
+        panic!("the first channel must begin with its Welcome frame");
+    };
+    assert_eq!(
+        serde_json::from_str::<HostFrame>(&welcome).unwrap(),
+        HostFrame::Welcome
+    );
+    assert!(closed(&mut first).await, "the replaced socket must close");
+    wait_online(&mut socket, computer).await;
+
+    second.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let socket_url = format!("ws://{}/api/computer/socket", running.addr);
+
+    assert!(
+        tokio_tungstenite::connect_async(socket_url.clone())
+            .await
+            .is_err(),
+        "a channel needs a Computer token"
+    );
+    let mut request = socket_url.clone().into_client_request().unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {account_token}").parse().unwrap(),
+    );
+    assert!(
+        tokio_tungstenite::connect_async(request).await.is_err(),
+        "an account token is not a Computer token"
+    );
+    let mut request = socket_url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer not-a-token".parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(request).await.is_err());
+
+    // A Hello that names another Computer would act as that Computer.
+    let mut wrong = raw_computer(&running, &machine).await;
+    send_hello(&mut wrong, CHANNEL_VERSION, &Id::new().to_string(), true).await;
+    assert!(closed(&mut wrong).await);
+
+    // A daemon that cannot fence its machine never serves one.
+    let mut unfenced = raw_computer(&running, &machine).await;
+    send_hello(&mut unfenced, CHANNEL_VERSION, &computer.to_string(), false).await;
+    assert!(closed(&mut unfenced).await);
+
+    // Both ends must be the same release: the previous channel version and
+    // a future one are refused, in either direction of upgrade.
+    for version in [CHANNEL_VERSION - 1, CHANNEL_VERSION + 1] {
+        let mut other = raw_computer(&running, &machine).await;
+        send_hello(&mut other, version, &computer.to_string(), true).await;
+        assert!(
+            closed(&mut other).await,
+            "version {version} must be refused"
+        );
+    }
+
+    // The right Hello registers, and dropping it marks the Computer offline.
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

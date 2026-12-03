@@ -1,0 +1,1403 @@
+//! Skill libraries, scripts, and Bot skill selection.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_enters_the_bot_context_only_when_enabled() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) =
+        scripted_provider_recording(vec![text("done"), text("done")]).await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: weekly-report\ndescription: Write the weekly status report.\n---\nCollect the docs.",
+            &[],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    // The Space's library holds it; the Bot has not enabled it.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillList { bot: Some(bot) },
+    )
+    .await;
+    assert_eq!(listed, json!([]), "an added skill is not enabled");
+    let queued = submit(&mut socket, chat, "hello", None).await;
+    finish(&mut socket, chat, queued).await;
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let names = tool_names(&requests[0]);
+        assert!(
+            !names.iter().any(|name| name == "skill"),
+            "a Bot without skills is offered no skill tool: {names:?}"
+        );
+        assert!(!system_text(&requests[0]).contains("weekly-report"));
+    }
+
+    let enabled = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    assert_eq!(enabled["enabled"], json!(true));
+    let queued = submit(&mut socket, chat, "again", None).await;
+    finish(&mut socket, chat, queued).await;
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let names = tool_names(&requests[1]);
+        assert!(
+            names.iter().any(|name| name == "skill"),
+            "an enabled skill offers the skill tool: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "run_skill_script"),
+            "a skill without scripts offers no script tool: {names:?}"
+        );
+        let system = system_text(&requests[1]);
+        assert!(
+            system.contains("weekly-report: Write the weekly status report."),
+            "{system}"
+        );
+    }
+
+    // Disabling takes the skill's name and tool away again.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillDisable { bot, skill },
+    )
+    .await;
+    let queued = submit(&mut socket, chat, "third", None).await;
+    finish(&mut socket, chat, queued).await;
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(!tool_names(&requests[2]).iter().any(|name| name == "skill"));
+        assert!(!system_text(&requests[2]).contains("weekly-report"));
+    }
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_loads_a_skill_body_without_an_approval() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let body = "1. Collect the docs.\n2. Summarize under a page.";
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("skill", json!({"name": "weekly-report"})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            &format!(
+                "---\nname: weekly-report\ndescription: Write the weekly status report.\n---\n{body}"
+            ),
+            &[],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let finished = finish(&mut socket, chat, queued).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(
+        approvals_in(&mut socket, None).await.is_empty(),
+        "loading a skill touches no Computer and asks nobody"
+    );
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let tool_messages: Vec<&Value> = requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .collect();
+        let text = tool_messages
+            .last()
+            .and_then(|message| message["content"].as_str())
+            .unwrap_or_default();
+        assert!(
+            text.contains(body),
+            "the skill's body reaches the Model: {text}"
+        );
+        assert!(
+            !text.contains("description:"),
+            "the frontmatter stays out of the body: {text}"
+        );
+    }
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_asks_before_its_first_run_and_always_allow_covers_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": ["world"]}),
+        ),
+        text("done"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": ["again"]}),
+        ),
+        text("second done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun the script.",
+            &[("hello.sh", "printf 'hello %s' \"$1\"")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0]["reason"], "first_script_run");
+    assert_eq!(approvals[0]["tool"], "run_skill_script");
+    assert_eq!(approvals[0]["arguments"]["skill"], "hello");
+    assert_eq!(approvals[0]["arguments"]["script"], "hello.sh");
+    let summary = approvals[0]["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains("hello") && summary.contains("hello.sh"),
+        "the card names the skill and the script it will run: {summary}"
+    );
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    let decided = decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(decided["status"], "allowed");
+    assert!(
+        decided["rule"].is_string(),
+        "Always allow writes a rule: {decided}"
+    );
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    {
+        // The script's own output is the action's result.
+        let requests = recorded.lock().unwrap();
+        let results: Vec<&str> = requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .filter_map(|message| message["content"].as_str())
+            .collect();
+        assert!(
+            results.iter().any(|text| text.contains("hello world")),
+            "the script ran with its argument: {results:?}"
+        );
+    }
+
+    // The rule names the skill and its script.
+    let rules = approvals_of(&mut socket, bot).await;
+    let rule = rules
+        .iter()
+        .find(|rule| rule["rule"] == decided["rule"])
+        .unwrap_or_else(|| panic!("the derived rule is listed: {rules:?}"));
+    assert_eq!(rule["tool"], "run_skill_script");
+    assert_eq!(rule["skill_name"], "hello");
+    assert_eq!(rule["script"], "hello.sh");
+    assert_eq!(rule["effect"], "allow");
+
+    // The second run needs no answer.
+    let second = submit(&mut socket, chat, "again", None).await;
+    let second_run = run_of(&second);
+    let finished = wait_run(&mut socket, second_run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "a lasting rule answers the second run"
+    );
+    assert_eq!(last_message(&mut socket, chat).await["text"], "second done");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_script_call_marks_no_run_and_breaks_no_replay() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        // The Model names the pair but adds a field the tool refuses.
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "surprise": true}),
+        ),
+        text("first done"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": ["one"]}),
+        ),
+        text("second done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun the script.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+
+    // The refused call is recorded as an action and stops nothing: the
+    // record still projects, so the run finishes.
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let finished = finish(&mut socket, chat, queued).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "first done");
+
+    // It also marks no run: the pair's first real run still asks.
+    let queued = submit(&mut socket, chat, "run it properly", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(
+        approvals[0]["reason"], "first_script_run",
+        "a refused call is not a first run: {approvals:?}"
+    );
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_ask_rule_for_a_script_asks_every_run() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": ["one"]}),
+        ),
+        text("first done"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": ["two"]}),
+        ),
+        text("second done"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": ["three"]}),
+        ),
+        text("third done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun the script.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    let ask = command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+    )
+    .await;
+    let ask: Id = serde_json::from_value(ask["rule"].clone()).unwrap();
+
+    // A Space-served call has its own approvals on every Computer kind.
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["reason"], "rule", "{approvals:?}");
+    assert_eq!(approvals[0]["rule"], json!(ask));
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    // Allow once leaves the Ask rule: the next run asks again.
+    let queued = submit(&mut socket, chat, "again", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["reason"], "rule", "{approvals:?}");
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    let decided = decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(decided["overridden"], json!(ask));
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    // The covered Ask rule is gone, so the next run starts without a card.
+    let queued = submit(&mut socket, chat, "one more", None).await;
+    let run = run_of(&queued);
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "no rule asks after Always allow covers the Ask rule"
+    );
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_script_run_asks_once_and_its_rule_answers_later_runs() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("first done"),
+            tool(
+                "run_skill_script",
+                json!({"skill": "hello", "script": "hello.sh", "arguments": ["one"]}),
+            ),
+            text("script done"),
+            tool(
+                "run_skill_script",
+                json!({"skill": "hello", "script": "hello.sh", "arguments": ["two"]}),
+            ),
+            text("second script done"),
+            tool(
+                "run_skill_script",
+                json!({"skill": "hello", "script": "hello.sh", "arguments": ["three"]}),
+            ),
+            text("third script done"),
+            tool(
+                "run_skill_script",
+                json!({"skill": "hello", "script": "hello.sh", "arguments": ["four"]}),
+            ),
+            text("fourth script done"),
+        ],
+    )
+    .await;
+    let added = command(
+        &mut local.socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun the script.",
+            &[("hello.sh", "printf 'hello %s' \"$1\"")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotSkillEnable {
+            bot: local.bot,
+            skill,
+        },
+    )
+    .await;
+
+    // The machine's first use asks first; one Allow answers it.
+    let first = run_of(&submit(&mut local.socket, local.chat, "pwd", None).await);
+    let approval = approval_for_run(&mut local.socket, first).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    let approval: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace").await;
+    assert!(matches!(action, WireAction::Shell { .. }));
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+
+    // The script's own first run asks, and Always allow makes its rule.
+    let second = run_of(&submit(&mut local.socket, local.chat, "run the script", None).await);
+    wait_status(&mut local.socket, second, "waiting").await;
+    let approvals = approvals_in(&mut local.socket, Some(local.chat)).await;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0]["reason"], "first_script_run");
+    assert_eq!(approvals[0]["arguments"]["skill"], "hello");
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    let decided = decide_approval(&mut local.socket, approval, true, true).await;
+    assert!(decided["rule"].is_string(), "{decided}");
+    // The script the Space delivered is the one the skill carries.
+    let action = answer_next_action(&mut local.device, "hello one").await;
+    match action {
+        WireAction::RunScript {
+            name,
+            content,
+            arguments,
+        } => {
+            assert_eq!(name, "hello.sh");
+            assert_eq!(content, "printf 'hello %s' \"$1\"");
+            assert_eq!(arguments, vec!["one".to_owned()]);
+        }
+        other => panic!("expected a script action, got {other:?}"),
+    }
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+
+    // The lasting rule answers the next run: it starts without a card.
+    let third = run_of(&submit(&mut local.socket, local.chat, "run it again", None).await);
+    let action = answer_next_action(&mut local.device, "hello two").await;
+    assert!(matches!(action, WireAction::RunScript { .. }));
+    assert_eq!(
+        wait_run(&mut local.socket, third).await["status"],
+        "succeeded"
+    );
+    assert!(
+        approvals_in(&mut local.socket, Some(local.chat))
+            .await
+            .is_empty(),
+        "the rule the first script run made answers later runs"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "second script done"
+    );
+
+    // An Ask rule for the same pair asks, and the answer names it: the
+    // Allow rule it makes covers that Ask rule, so Neha removes it.
+    let ask = command(
+        &mut local.socket,
+        Id::new(),
+        add_script_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "hello",
+            "hello.sh",
+        ),
+    )
+    .await;
+    let ask: Id = serde_json::from_value(ask["rule"].clone()).unwrap();
+    let fourth = run_of(&submit(&mut local.socket, local.chat, "again", None).await);
+    wait_status(&mut local.socket, fourth, "waiting").await;
+    let approvals = approvals_in(&mut local.socket, Some(local.chat)).await;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0]["reason"], "rule", "{approvals:?}");
+    assert_eq!(approvals[0]["rule"], json!(ask));
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    let decided = decide_approval(&mut local.socket, approval, true, true).await;
+    assert_eq!(decided["overridden"], json!(ask), "{decided}");
+    let action = answer_next_action(&mut local.device, "hello three").await;
+    assert!(matches!(action, WireAction::RunScript { .. }));
+    assert_eq!(
+        wait_run(&mut local.socket, fourth).await["status"],
+        "succeeded"
+    );
+    let rules = approvals_of(&mut local.socket, local.bot).await;
+    assert!(
+        rules.iter().all(|rule| rule["rule"] != json!(ask)),
+        "the covered Ask rule is removed: {rules:?}"
+    );
+
+    // The next run starts without a card: the Ask rule is gone and the
+    // Allow rule answers for the pair.
+    let fifth = run_of(&submit(&mut local.socket, local.chat, "one more", None).await);
+    let action = answer_next_action(&mut local.device, "hello four").await;
+    assert!(matches!(action, WireAction::RunScript { .. }));
+    assert_eq!(
+        wait_run(&mut local.socket, fifth).await["status"],
+        "succeeded"
+    );
+    assert!(
+        approvals_in(&mut local.socket, Some(local.chat))
+            .await
+            .is_empty(),
+        "no rule asks any more"
+    );
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_cannot_be_added_twice_or_from_another_user() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let call = add_skill(
+        None,
+        "---\nname: weekly-report\ndescription: Write the weekly report.\n---\nBody.",
+        &[],
+    );
+    command(&mut socket, Id::new(), call.clone()).await;
+    let (code, message) = try_command(&mut socket, Id::new(), call).await.unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(message.contains("already holds"), "{message}");
+
+    // A document that is not a skill is refused before anything is
+    // recorded, and the Space says which rule it broke.
+    let (code, message) = try_command(
+        &mut socket,
+        Id::new(),
+        add_skill(None, "---\nname: Bad Name\ndescription: d\n---\n", &[]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(message.contains("skill name"), "{message}");
+
+    // A script name that is not one path component is refused too.
+    let (code, _message) = try_command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: escaped\ndescription: d\n---\n",
+            &[("../escape.sh", "true")],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_add_asks_for_a_scripts_pair() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    // The tool alone names nothing to match.
+    let (code, message) = try_command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Ask,
+            "run_skill_script",
+            None,
+            None,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(message.contains("names its skill"), "{message}");
+    // A pair names an installed skill and one of its scripts.
+    let (code, _message) = try_command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::NotFound);
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    let (code, message) = try_command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "other.sh"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(message.contains("carries no such script"), "{message}");
+    let added_rule = command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Allow, "hello", "hello.sh"),
+    )
+    .await;
+    let rule: Id = serde_json::from_value(added_rule["rule"].clone()).unwrap();
+    let rules = approvals_of(&mut socket, bot).await;
+    assert!(
+        rules.iter().any(|view| view["rule"] == json!(rule)
+            && view["skill"] == json!(skill)
+            && view["skill_name"] == "hello"
+            && view["script"] == "hello.sh"),
+        "the rule names the installed skill and its script: {rules:?}"
+    );
+    // A pair on a tool that is not run_skill_script is refused.
+    let (code, message) = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: Some("hello".to_owned()),
+            script: Some("hello.sh".to_owned()),
+            server: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(message.contains("no other tool"), "{message}");
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lasting_rule_never_names_a_record_tool() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, "http://127.0.0.1:9/v1".to_owned()).await;
+
+    // The plan and memory tools are record operations the rules never see, so
+    // a rule that names one is refused instead of kept and ignored.
+    for tool in ["plan", "remember", "forget", "list_memories"] {
+        let (code, message) = try_command(
+            &mut socket,
+            Id::new(),
+            add_rule(bot, neha::record::RuleEffect::Ask, tool, None, None),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code, ErrorCode::InvalidArgument, "{tool}: {message}");
+        assert!(message.contains("record tool"), "{tool}: {message}");
+    }
+    let rules = approvals_of(&mut socket, bot).await;
+    assert!(
+        rules.is_empty(),
+        "a refused rule is not recorded: {rules:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_skill_takes_it_away_from_every_bot() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, "http://127.0.0.1:9/v1".to_owned()).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(None, "---\nname: shared\ndescription: d\n---\nBody.", &[]),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["skills"], json!([skill]));
+
+    command(&mut socket, Id::new(), CommandCall::SkillRemove { skill }).await;
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(
+        shown["bot"]["skills"],
+        json!([]),
+        "the Bot forgets a removed skill"
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;
+    assert_eq!(listed, json!([]));
+    // Removing it again names no skill rather than throwing.
+    let (code, _message) = try_command(&mut socket, Id::new(), CommandCall::SkillRemove { skill })
+        .await
+        .unwrap_err();
+    assert_eq!(code, ErrorCode::NotFound);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_the_skill_lacks_never_asks() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "missing.sh", "arguments": []}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let finished = finish(&mut socket, chat, queued).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "a script the skill does not carry asks nobody"
+    );
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_card_never_runs_a_replacement_script() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("done"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("ran the replacement"),
+    ])
+    .await;
+    let (bot, chat, computer) = tool_bot(&mut socket, base.clone()).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'old' > result.txt")],
+        ),
+    )
+    .await;
+    let first_skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable {
+            bot,
+            skill: first_skill,
+        },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["reason"], "first_script_run");
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+
+    // The card waits while the skill it named is replaced under the same
+    // names by another script.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillRemove { skill: first_skill },
+    )
+    .await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'new' > result.txt")],
+        ),
+    )
+    .await;
+    let second_skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable {
+            bot,
+            skill: second_skill,
+        },
+    )
+    .await;
+    // The run keeps the Computer it began on, and the Bot's own directory
+    // inside that Workspace is where either script would write.
+    let workspace = hosted_workspace(&running, computer, bot);
+
+    decide_approval(&mut socket, approval, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(
+        !std::path::Path::new(&workspace).join("result.txt").exists(),
+        "no replacement script ran under the old card"
+    );
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    let text = messages.as_array().unwrap().last().unwrap()["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(text, "done");
+
+    // The replacement never ran, so it must ask before its first run
+    // instead of inheriting the old skill's consent.
+    let queued = submit(&mut socket, chat, "run the replacement", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let latest = approvals.last().expect("the replacement asks");
+    assert_eq!(
+        latest["reason"], "first_script_run",
+        "the replacement asks for its own first run: {approvals:?}"
+    );
+    assert_eq!(latest["arguments"]["script"], "hello.sh");
+    let approval: Id = serde_json::from_value(latest["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(&workspace).join("result.txt")).unwrap(),
+        "new",
+        "the replacement runs under its own card"
+    );
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_script_call_survives_a_restart() {
+    let (directory, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "surprise": true}),
+        ),
+        text("first done"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("second done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let finished = finish(&mut socket, chat, queued).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+
+    // The record replays: the refused call it holds projects as before.
+    let root = test_support::server_home(&running);
+    running.shutdown().await;
+    let (second_base, second_provider) = scripted_provider(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("replayed done"),
+    ])
+    .await;
+    let second = crate::start(test_home(&root), 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, &token).await;
+    command(&mut socket, Id::new(), provider_add(second_base)).await;
+    let _ = directory;
+    let skills = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;
+    assert_eq!(skills.as_array().map(Vec::len), Some(1), "{skills}");
+    let queued = submit(&mut socket, chat, "run it again", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(
+        approvals[0]["reason"], "first_script_run",
+        "the replay still knows the refused call never ran: {approvals:?}"
+    );
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    socket.close(None).await.unwrap();
+    second_provider.abort();
+    second.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_clients_cannot_add_the_same_skill_name() {
+    let (_dir, running, invite) = running().await;
+    let (mut first, token) = admin(&running, &invite).await;
+    let mut second = open_socket(&running, &token).await;
+    let call = add_skill(
+        None,
+        "---\nname: shared\ndescription: One skill.\n---\nBody.",
+        &[],
+    );
+    let (first_id, second_id) = (Id::new(), Id::new());
+    send_command(&mut first, first_id, call.clone()).await;
+    send_command(&mut second, second_id, call).await;
+    let answered = tokio::join!(async { settled(&mut first, first_id).await }, async {
+        settled(&mut second, second_id).await
+    },);
+    let ok = [&answered.0, &answered.1]
+        .iter()
+        .filter(|answer| answer.is_ok())
+        .count();
+    assert_eq!(ok, 1, "only one add wins: {answered:?}");
+    let skills = command(&mut first, Id::new(), CommandCall::SkillList { bot: None }).await;
+    assert_eq!(
+        skills.as_array().map(Vec::len),
+        Some(1),
+        "the library holds one skill: {skills}"
+    );
+    first.close(None).await.unwrap();
+    second.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instructions_only_space_offers_no_scripts() {
+    let (_dir, running, invite) = running_with_config("[skills]\ninstructions_only = true\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let finished = finish(&mut socket, chat, queued).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    {
+        let requests = recorded.lock().unwrap();
+        let names = tool_names(&requests[0]);
+        assert!(
+            names.iter().any(|name| name == "skill")
+                && !names.iter().any(|name| name == "run_skill_script"),
+            "an instructions-only Space offers the body but no script: {names:?}"
+        );
+    }
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "no card is made for a script the Space will never run"
+    );
+
+    // The refused call is in the record, but it never ran. Turning the
+    // setting off and restarting must still ask for the first real run.
+    let root = test_support::server_home(&running);
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+    std::fs::write(
+        root.join("config.toml"),
+        "[skills]\ninstructions_only = false\n",
+    )
+    .unwrap();
+    let (second_base, second_provider, second_recorded) = scripted_provider_recording(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("ran"),
+    ])
+    .await;
+    let second = crate::start(test_home(&root), 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut second_socket = open_socket(&second, &token).await;
+    command(&mut second_socket, Id::new(), provider_add(second_base)).await;
+    let queued = submit(&mut second_socket, chat, "run it for real", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut second_socket, run, "waiting").await;
+    {
+        let requests = second_recorded.lock().unwrap();
+        // The first request of the run names the tools the Space offers.
+        let names = tool_names(&requests[0]);
+        assert!(
+            names.iter().any(|name| name == "run_skill_script"),
+            "a Space that runs scripts offers the tool: {names:?}"
+        );
+    }
+    let approvals = approvals_in(&mut second_socket, Some(chat)).await;
+    assert_eq!(
+        approvals[0]["reason"], "first_script_run",
+        "a call that never ran leaves the first run to ask: {approvals:?}"
+    );
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut second_socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut second_socket, run).await["status"],
+        "succeeded"
+    );
+    second_socket.close(None).await.unwrap();
+    second_provider.abort();
+    second.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_script_does_not_consume_consent_after_a_switch_to_instructions_only() {
+    let (directory, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("first done"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("second done"),
+    ])
+    .await;
+    let (bot, chat, computer) = tool_bot(&mut socket, base.clone()).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'ran' > marker.txt")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    // A Hosted run starts in the Bot's own directory inside the Space
+    // Computer's Workspace, which is where the script would write.
+    let workspace = hosted_workspace(&running, computer, bot);
+
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+
+    // The Admin turns scripts off while the card waits.
+    let root = test_support::server_home(&running);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    std::fs::write(
+        root.join("config.toml"),
+        "[skills]\ninstructions_only = true\n",
+    )
+    .unwrap();
+    let second = crate::start(test_home(&root), 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut second_socket = open_socket(&second, &token).await;
+    decide_approval(&mut second_socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut second_socket, run).await["status"],
+        "succeeded",
+        "the run ends rather than waiting forever"
+    );
+    assert!(
+        !std::path::Path::new(&workspace).join("marker.txt").exists(),
+        "an answer given before the switch never reaches a script"
+    );
+    // The withheld call recorded no identity, so the answer consumed no
+    // first run, and the card, the action's start, and its result name one
+    // action: a policy refusal does not replace the approved identifier.
+    let events = second
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let of_run = |kind: EventKind| -> Vec<Value> {
+        events
+            .iter()
+            .filter(|event| event.kind == kind && event.data["run"] == json!(run))
+            .map(|event| event.data.clone())
+            .collect()
+    };
+    let actions = started_actions(&second, run).await;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].data["skill"], json!(null));
+    assert_eq!(actions[0].data["tool"], "run_skill_script");
+    let requested = of_run(EventKind::ApprovalRequested);
+    let finished = of_run(EventKind::ActionFinished);
+    assert_eq!(requested.len(), 1);
+    assert_eq!(finished.len(), 1);
+    assert_eq!(
+        requested[0]["action"], actions[0].data["action"],
+        "the card names the action that started"
+    );
+    assert_eq!(
+        finished[0]["action"], actions[0].data["action"],
+        "the result names the action that started"
+    );
+
+    // Turning scripts back on asks again for the still-unrun script.
+    second_socket.close(None).await.unwrap();
+    second.shutdown().await;
+    std::fs::write(
+        root.join("config.toml"),
+        "[skills]\ninstructions_only = false\n",
+    )
+    .unwrap();
+    let third = crate::start(test_home(&root), 0).await.unwrap();
+    let token = sign_in(&third, "Ada").await;
+    let mut third_socket = open_socket(&third, &token).await;
+    let queued = submit(&mut third_socket, chat, "run it again", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut third_socket, run, "waiting").await;
+    let approvals = approvals_in(&mut third_socket, Some(chat)).await;
+    assert_eq!(
+        approvals.last().unwrap()["reason"],
+        "first_script_run",
+        "the withheld answer consumed no consent: {approvals:?}"
+    );
+    let approval: Id =
+        serde_json::from_value(approvals.last().unwrap()["approval"].clone()).unwrap();
+    decide_approval(&mut third_socket, approval, true, true).await;
+    assert_eq!(
+        wait_run(&mut third_socket, run).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(&workspace).join("marker.txt")).unwrap(),
+        "ran"
+    );
+    let _ = directory;
+    third_socket.close(None).await.unwrap();
+    provider_task.abort();
+    third.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_enables_one_skill_under_each_name() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let document = "---\nname: hello\ndescription: Say hello.\n---\nRun it.";
+    let shared = command(
+        &mut socket,
+        Id::new(),
+        add_skill(None, document, &[("hello.sh", "printf 'a'")]),
+    )
+    .await;
+    let shared: Id = serde_json::from_value(shared["skill"].clone()).unwrap();
+    let own = command(
+        &mut socket,
+        Id::new(),
+        add_skill(Some(bot), document, &[("hello.sh", "printf 'b'")]),
+    )
+    .await;
+    let own: Id = serde_json::from_value(own["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill: shared },
+    )
+    .await;
+    // A script call resolves one enabled skill, so a second enabled skill
+    // under the same name is refused where it is enabled.
+    let (code, message) = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill: own },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(
+        message.contains("already has a skill under this name"),
+        "{message}"
+    );
+
+    let queued = submit(&mut socket, chat, "run it", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let actions = started_actions(&running, run).await;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].data["skill"],
+        json!(shared),
+        "the call ran the one enabled skill"
+    );
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_account_cannot_add_a_skill_to_another_library() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin_socket, _token) = admin(&running, &invite).await;
+    let created = command(&mut admin_socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let grace_token = add_joined_account(&running, "Grace").await;
+    let mut grace = open_socket(&running, &grace_token).await;
+
+    let before = staged_blob_count(&running);
+    let (code, message) = try_command(
+        &mut grace,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: shared\ndescription: One skill.\n---\nBody.",
+            &[("run.sh", "printf 'x'")],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::Forbidden, "{message}");
+    let (code, message) = try_command(
+        &mut grace,
+        Id::new(),
+        add_skill(
+            Some(bot),
+            "---\nname: shared\ndescription: One skill.\n---\nBody.",
+            &[("run.sh", "printf 'x'")],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::Forbidden, "{message}");
+    assert_eq!(
+        staged_blob_count(&running),
+        before,
+        "a refused add stores no bytes"
+    );
+    let skills = command(&mut grace, Id::new(), CommandCall::SkillList { bot: None }).await;
+    assert_eq!(skills, json!([]), "the refused adds recorded nothing");
+    admin_socket.close(None).await.unwrap();
+    grace.close(None).await.unwrap();
+    running.shutdown().await;
+}

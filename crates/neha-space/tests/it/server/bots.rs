@@ -1,0 +1,100 @@
+//! Bot creation, pictures, and listing.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_created_bot_keeps_the_chosen_picture() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: Some(neha::surface::BotPicture {
+                shape: neha::surface::BotPictureShape::Sparkle,
+                colour: neha::surface::BotPictureColour::Violet,
+                value: Some(20),
+            }),
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        created["bot"]["picture"],
+        serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(
+        listed[0]["picture"],
+        serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let picture = &created["bot"]["picture"];
+    let value = picture["value"].as_u64().expect("a stored d20 result");
+    assert!((1..=20).contains(&value), "the Space rolls a face: {value}");
+    assert!(
+        picture["colour"].is_string(),
+        "the Space stores a colour: {picture}"
+    );
+
+    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(
+        listed[0]["picture"], *picture,
+        "the result survives the list"
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_picture_result_outside_the_d20_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    for value in [0, 21] {
+        let refused = try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::BotCreate(BotCreate {
+                name: "Scout".to_owned(),
+                computer: None,
+                thinking: None,
+                model: None,
+                picture: Some(neha::surface::BotPicture {
+                    shape: neha::surface::BotPictureShape::Sparkle,
+                    colour: neha::surface::BotPictureColour::Violet,
+                    value: Some(value),
+                }),
+            }),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+            "a d20 result of {value} is not a face"
+        );
+    }
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
