@@ -24,6 +24,7 @@ use axum::http::header::HOST;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::time::Timestamp;
 use serde::Serialize;
@@ -35,6 +36,7 @@ use tokio::time::Duration;
 use tower::ServiceExt as _;
 
 use crate::home::Home;
+use crate::identity::MAX_DISPLAY_NAME_CHARS;
 use crate::proxy::TrustedProxies;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
 
@@ -632,7 +634,16 @@ impl Hosting {
         account: &HostAccount,
         session: &HostSession,
         token: &str,
+        local_name: Option<&str>,
     ) -> Result<String, HostingError> {
+        let local_name = match local_name.map(str::trim) {
+            Some(name) if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_CHARS => {
+                return Err(HostingError::Message(
+                    "a display name is 1 to 64 characters".to_owned(),
+                ));
+            }
+            name => name,
+        };
         if !store::canonical_invitation_token(token) {
             return Err(HostingError::NotFound(
                 "the invitation is not valid or has expired",
@@ -668,13 +679,19 @@ impl Hosting {
                 .server
                 .provision_delegated_member(
                     &self.subject(invitation.space_id, account.id),
-                    &account.display_name,
+                    local_name.unwrap_or(account.display_name.as_str()),
                 )
                 .await
                 .map_err(|error| {
-                    HostingError::Unavailable(format!(
-                        "the Space member could not be provisioned: {error}"
-                    ))
+                    // Member creation's only conflict is the display-name
+                    // uniqueness violation; the Account may retry with another.
+                    if error.code() == ErrorCode::Conflict {
+                        HostingError::SpaceNameTaken
+                    } else {
+                        HostingError::Unavailable(format!(
+                            "the Space member could not be provisioned: {error}"
+                        ))
+                    }
                 })?;
             self.enter_space(account, session, invitation.space_id)
                 .await
@@ -1838,6 +1855,9 @@ pub enum HostingError {
     /// A Space could not be opened.
     #[error("{0}")]
     Unavailable(String),
+    /// Another Space Member already uses the requested display name.
+    #[error("display name is taken")]
+    SpaceNameTaken,
     /// The configuration or request is unusable.
     #[error("{0}")]
     Message(String),

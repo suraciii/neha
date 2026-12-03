@@ -1601,6 +1601,13 @@ const en = {
   "host.space_invite.login_hint":
     "Sign in with an existing Account. If you do not have one, ask the Operator for an Account invitation.",
   "host.space_invite.current": "Signed in as {email}",
+  "host.space_invite.name": "Name in this Space",
+  "host.space_invite.name_hint":
+    "Use 1 to 64 characters. This changes your name in this Space only.",
+  "host.space_invite.name_invalid": "Enter a name with 1 to 64 characters.",
+  "host.space_invite.name_taken":
+    "This Space already has a member with that name. Choose another name.",
+  "host.space_invite.retry_name": "Retry",
   "host.space_invite.join": "Join Space",
   "host.space_invite.joining": "Joining…",
   "host.space_invite.opening": "Opening the Space…",
@@ -3178,6 +3185,11 @@ const zh: Record<MessageKey, string> = {
   "host.space_invite.login_hint":
     "请使用已有账号登录。如果还没有账号，请先让 Operator 发送账号邀请。",
   "host.space_invite.current": "已登录：{email}",
+  "host.space_invite.name": "你在这个 Space 的名称",
+  "host.space_invite.name_hint": "请输入 1 到 64 个字符。这只会改变你在这个 Space 中的名称。",
+  "host.space_invite.name_invalid": "请输入 1 到 64 个字符的名称。",
+  "host.space_invite.name_taken": "这个 Space 已有同名成员，换一个名字",
+  "host.space_invite.retry_name": "重试",
   "host.space_invite.join": "加入 Space",
   "host.space_invite.joining": "正在加入…",
   "host.space_invite.opening": "正在打开 Space…",

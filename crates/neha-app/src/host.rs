@@ -1,9 +1,10 @@
 //! The deployment root: sign in once, list Spaces, and open one.
 
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use reqwest::header::{COOKIE, ORIGIN, REFERER, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -564,8 +565,16 @@ pub async fn lookup_space_invitation(deployment: &str, token: &str) -> Result<Sp
 }
 
 /// Accepts a Space invitation and returns the one-time Space handoff URL.
-pub async fn accept_space_invitation(credential: &HostCredential, token: &str) -> Result<String> {
+pub async fn accept_space_invitation(
+    credential: &HostCredential,
+    token: &str,
+    local_name: Option<&str>,
+) -> Result<String> {
     let origin = origin(&credential.url)?;
+    let mut body = serde_json::json!({"token": token});
+    if let Some(local_name) = local_name {
+        body["display_name"] = serde_json::json!(local_name);
+    }
     let response = client()
         .post(format!(
             "{}/api/host/space-invitations/accept",
@@ -573,7 +582,7 @@ pub async fn accept_space_invitation(credential: &HostCredential, token: &str) -
         ))
         .header(ORIGIN, origin)
         .header(COOKIE, cookie_header(&credential.url, &credential.token))
-        .json(&serde_json::json!({"token": token}))
+        .json(&body)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -704,6 +713,34 @@ fn space_cookie(response: &reqwest::Response, space_id: &str) -> Option<String> 
         })
 }
 
+/// A deployment's non-success response, kept typed so a caller can handle a
+/// specific protocol failure without parsing an error's display text.
+#[derive(Debug)]
+pub(crate) struct HostRefusal {
+    status: reqwest::StatusCode,
+    code: String,
+    message: String,
+}
+
+impl HostRefusal {
+    /// Whether the Account must retry with a different Space display name.
+    pub(crate) fn is_space_name_taken(&self) -> bool {
+        self.status == reqwest::StatusCode::CONFLICT && self.code == "name_taken"
+    }
+}
+
+impl fmt::Display for HostRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the deployment refused ({}): {}",
+            self.code, self.message
+        )
+    }
+}
+
+impl std::error::Error for HostRefusal {}
+
 async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
     let status = response.status();
     if status.is_success() {
@@ -715,5 +752,10 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
         .as_str()
         .or(status.canonical_reason())
         .unwrap_or("no message");
-    bail!("the deployment refused ({code}): {message}");
+    Err(HostRefusal {
+        status,
+        code: code.to_owned(),
+        message: message.to_owned(),
+    }
+    .into())
 }

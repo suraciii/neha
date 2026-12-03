@@ -19,6 +19,7 @@ interface AdminAccount extends Account {
 
 interface Space {
   id: string;
+  owner_account_id: string;
   address: string;
   name: string;
   status: string;
@@ -99,6 +100,7 @@ class HostError extends Error {
   constructor(
     message: string,
     readonly status = 0,
+    readonly code = "",
   ) {
     super(message);
     this.name = "HostError";
@@ -172,11 +174,15 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     value = null;
   }
   if (!response.ok) {
+    let code = "";
     const message =
       value && typeof value === "object" && "message" in value
         ? String((value as { message?: unknown }).message ?? "")
         : "";
-    throw new HostError(message || t("host.error.generic"), response.status);
+    if (value && typeof value === "object" && "code" in value) {
+      code = String((value as { code?: unknown }).code ?? "");
+    }
+    throw new HostError(message || t("host.error.generic"), response.status, code);
   }
   return value as T;
 }
@@ -230,6 +236,9 @@ export default function HostApp() {
     "invalid" | "failed" | null
   >(null);
   const [spaceInviteLookupAttempt, setSpaceInviteLookupAttempt] = createSignal(0);
+  const [spaceInviteNeedsName, setSpaceInviteNeedsName] = createSignal(false);
+  const [spaceInviteName, setSpaceInviteName] = createSignal("");
+  const [spaceInviteNameError, setSpaceInviteNameError] = createSignal<string | null>(null);
 
   const [resetEmail, setResetEmail] = createSignal("");
   const [resetCode, setResetCode] = createSignal("");
@@ -244,10 +253,17 @@ export default function HostApp() {
   const [emailVerificationError, setEmailVerificationError] = createSignal<string | null>(null);
 
   const account = () => config()?.account ?? null;
+  const ownedSpaceCount = () =>
+    spaces().filter((space) => space.owner_account_id === account()?.id).length;
+
+  function ownsSpace(space: Space): boolean {
+    return space.owner_account_id === account()?.id;
+  }
 
   let inviteUrlInput: HTMLInputElement | undefined;
   let spaceInviteUrlInput: HTMLInputElement | undefined;
   let spaceInviteTrigger: HTMLButtonElement | undefined;
+  let spaceInviteNameInput: HTMLInputElement | undefined;
   let inviteCodeInput: HTMLInputElement | undefined;
   let emailCodeInput: HTMLInputElement | undefined;
   let resetCodeInput: HTMLInputElement | undefined;
@@ -456,7 +472,7 @@ export default function HostApp() {
   }
 
   function generateSpaceInvitation(space: Space, event: MouseEvent) {
-    if (busy()) return;
+    if (busy() || !ownsSpace(space) || space.status !== "active") return;
     spaceInviteTrigger = event.currentTarget as HTMLButtonElement;
     setGeneratedSpaceInvitation(null);
     setSpaceInvitationCopied(false);
@@ -801,12 +817,28 @@ export default function HostApp() {
     const value = spaceInviteToken();
     if (!value || !spaceInviteLookup()) return;
     void withBusy(async () => {
+      const named = spaceInviteNeedsName();
+      const localName = spaceInviteName().trim();
+      if (named && ([...localName].length < 1 || [...localName].length > 64)) {
+        setSpaceInviteNameError(t("host.space_invite.name_invalid"));
+        return;
+      }
+      setSpaceInviteNameError(null);
       let answer: { url: string };
       try {
         answer = await call<{ url: string }>("POST", "/api/host/space-invitations/accept", {
           token: value,
+          ...(named ? { display_name: localName } : {}),
         });
       } catch (reason) {
+        if (reason instanceof HostError && reason.status === 409 && reason.code === "name_taken") {
+          if (!spaceInviteNeedsName()) {
+            setSpaceInviteName(account()?.display_name.trim() ?? "");
+          }
+          setSpaceInviteNameError(t("host.space_invite.name_taken"));
+          setSpaceInviteNeedsName(true);
+          return;
+        }
         if (
           reason instanceof HostError &&
           (reason.status === 400 || reason.status === 404 || reason.status === 410)
@@ -818,6 +850,9 @@ export default function HostApp() {
         if (reason instanceof HostError && reason.status === 401) {
           setConfig((current) => (current ? { ...current, account: null } : current));
           setPassword("");
+          setSpaceInviteNeedsName(false);
+          setSpaceInviteName("");
+          setSpaceInviteNameError(null);
           return;
         }
         throw reason;
@@ -827,6 +862,13 @@ export default function HostApp() {
       }
       setNotice(t("host.space_invite.opening"));
       window.location.assign(answer.url);
+    }).finally(() => {
+      if (spaceInviteNeedsName() && spaceInviteNameError()) {
+        queueMicrotask(() => {
+          spaceInviteNameInput?.focus();
+          spaceInviteNameInput?.select();
+        });
+      }
     });
   }
 
@@ -863,12 +905,14 @@ export default function HostApp() {
   }
 
   function rename(space: Space) {
+    if (busy() || !ownsSpace(space) || space.status !== "active") return;
     setRenaming(space.id);
     setRenameTo(space.name);
   }
 
   function submitRename(event: SubmitEvent, space: Space) {
     event.preventDefault();
+    if (busy() || !ownsSpace(space) || space.status !== "active") return;
     void withBusy(async () => {
       await call("PATCH", `/api/host/spaces/${space.id}`, { name: renameTo().trim() });
       setRenaming(null);
@@ -938,6 +982,9 @@ export default function HostApp() {
       const generation = ++spaceInviteLookupGeneration;
       setSpaceInviteLookup(null);
       setSpaceInviteLookupError(null);
+      setSpaceInviteNeedsName(false);
+      setSpaceInviteName("");
+      setSpaceInviteNameError(null);
       if (!isJoining || !value) {
         setSpaceInviteLookupBusy(false);
         return;
@@ -1439,6 +1486,45 @@ export default function HostApp() {
                                           email: account()?.email ?? "",
                                         })}
                                       </p>
+                                      <Show when={spaceInviteNeedsName()}>
+                                        <label class="field" for="host-space-invite-name">
+                                          <span class="field__label">
+                                            {t("host.space_invite.name")}
+                                          </span>
+                                          <input
+                                            id="host-space-invite-name"
+                                            ref={(element) => {
+                                              spaceInviteNameInput = element;
+                                            }}
+                                            class="input"
+                                            type="text"
+                                            value={spaceInviteName()}
+                                            onInput={(event) => {
+                                              setSpaceInviteName(event.currentTarget.value);
+                                              setSpaceInviteNameError(null);
+                                            }}
+                                            autocomplete="off"
+                                            minlength={1}
+                                            aria-describedby="host-space-invite-name-hint"
+                                            aria-invalid={
+                                              spaceInviteNameError() ? "true" : undefined
+                                            }
+                                            disabled={busy()}
+                                            required
+                                          />
+                                          <span
+                                            id="host-space-invite-name-hint"
+                                            class="field__hint"
+                                          >
+                                            {t("host.space_invite.name_hint")}
+                                          </span>
+                                        </label>
+                                        <Show when={spaceInviteNameError()}>
+                                          <p class="host__error" role="alert">
+                                            {spaceInviteNameError()}
+                                          </p>
+                                        </Show>
+                                      </Show>
                                       <button
                                         class="btn btn--primary"
                                         type="submit"
@@ -1446,7 +1532,9 @@ export default function HostApp() {
                                       >
                                         {busy()
                                           ? t("host.space_invite.joining")
-                                          : t("host.space_invite.join")}
+                                          : spaceInviteNeedsName()
+                                            ? t("host.space_invite.retry_name")
+                                            : t("host.space_invite.join")}
                                       </button>
                                     </form>
                                   </Show>
@@ -1722,7 +1810,7 @@ export default function HostApp() {
                 </h1>
                 <span class="host__muted">
                   {t("host.spaces.quota", {
-                    used: spaces().length,
+                    used: ownedSpaceCount(),
                     total: account()?.space_quota ?? 0,
                   })}
                 </span>
@@ -1835,30 +1923,39 @@ export default function HostApp() {
                           </Show>
                         </div>
                         <Show
-                          when={renaming() === space.id}
+                          when={
+                            renaming() === space.id && ownsSpace(space) && space.status === "active"
+                          }
                           fallback={
                             <div class="host__space-actions">
-                              <button
-                                class="btn btn--quiet"
-                                type="button"
-                                onClick={(event) => generateSpaceInvitation(space, event)}
-                                disabled={busy()}
-                                aria-label={t("host.space_invite.invite_aria", {
-                                  name: space.name,
-                                })}
-                              >
-                                {generatingSpaceInvitation() === space.id
-                                  ? t("host.space_invite.generating")
-                                  : t("host.space_invite.invite")}
-                              </button>
-                              <button
-                                class="btn btn--quiet"
-                                type="button"
-                                onClick={() => rename(space)}
-                                disabled={busy()}
-                              >
-                                {t("host.spaces.rename")}
-                              </button>
+                              <Show when={!ownsSpace(space)}>
+                                <span class="host__badge">
+                                  {t("host.space_invite.role.member")}
+                                </span>
+                              </Show>
+                              <Show when={ownsSpace(space)}>
+                                <button
+                                  class="btn btn--quiet"
+                                  type="button"
+                                  onClick={(event) => generateSpaceInvitation(space, event)}
+                                  disabled={busy() || space.status !== "active"}
+                                  aria-label={t("host.space_invite.invite_aria", {
+                                    name: space.name,
+                                  })}
+                                >
+                                  {generatingSpaceInvitation() === space.id
+                                    ? t("host.space_invite.generating")
+                                    : t("host.space_invite.invite")}
+                                </button>
+                                <button
+                                  class="btn btn--quiet"
+                                  type="button"
+                                  onClick={() => rename(space)}
+                                  disabled={busy() || space.status !== "active"}
+                                >
+                                  {t("host.spaces.rename")}
+                                </button>
+                              </Show>
                               <button
                                 class="btn btn--primary"
                                 type="button"

@@ -242,22 +242,8 @@ impl SpaceServer {
         subject: &str,
         display_name: &str,
     ) -> Result<crate::identity::Account, ApiError> {
-        if let Some(account) = self
-            .identity
-            .delegated_account(DELEGATED_ISSUER, subject)
+        self.provision_delegated(subject, display_name, Role::Owner)
             .await
-            .map_err(identity_error)?
-        {
-            return Ok(account);
-        }
-        let account = self
-            .identity
-            .create_delegated_account(DELEGATED_ISSUER, subject, display_name, Role::Owner)
-            .await
-            .map_err(identity_error)?;
-        super::sessions::append_join(self, &account).await?;
-
-        Ok(account)
     }
 
     /// Creates the Member Membership an invited delegated Account first joins.
@@ -269,22 +255,54 @@ impl SpaceServer {
         subject: &str,
         display_name: &str,
     ) -> Result<crate::identity::Account, ApiError> {
+        self.provision_delegated(subject, display_name, Role::Member)
+            .await
+    }
+
+    /// Creates one delegated Membership and repairs a join interrupted before
+    /// its event reached the record. The lock covers both steps so a concurrent
+    /// retry cannot observe an account whose join is still missing.
+    async fn provision_delegated(
+        &self,
+        subject: &str,
+        display_name: &str,
+        role: Role,
+    ) -> Result<crate::identity::Account, ApiError> {
+        let _provisioning = self.provisioning.lock().await;
         if let Some(account) = self
             .identity
             .delegated_account(DELEGATED_ISSUER, subject)
             .await
             .map_err(identity_error)?
         {
+            self.ensure_delegated_join(&account).await?;
             return Ok(account);
         }
         let account = self
             .identity
-            .create_delegated_account(DELEGATED_ISSUER, subject, display_name, Role::Member)
+            .create_delegated_account(DELEGATED_ISSUER, subject, display_name, role)
             .await
             .map_err(identity_error)?;
-        super::sessions::append_join(self, &account).await?;
+        self.ensure_delegated_join(&account).await?;
 
         Ok(account)
+    }
+
+    /// Adds the roster entry for an account only when it is still missing.
+    async fn ensure_delegated_join(
+        &self,
+        account: &crate::identity::Account,
+    ) -> Result<(), ApiError> {
+        let joined = self
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("the Space state is locked"))?
+            .users
+            .contains_key(&account.id);
+        if joined {
+            return Ok(());
+        }
+        super::sessions::append_join(self, account).await
     }
 }
 

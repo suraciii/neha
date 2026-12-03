@@ -451,6 +451,8 @@ fn changes_local_identity(command: &CommandCall) -> bool {
             | CommandCall::InvitationList
             | CommandCall::InvitationRevoke { .. }
             | CommandCall::DeviceApprove { .. }
+            | CommandCall::UserTransfer { .. }
+            | CommandCall::UserSetRole { .. }
     )
 }
 

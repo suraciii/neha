@@ -32,6 +32,9 @@ pub(super) enum SpaceCommand {
     Accept {
         /// The invitation link or its token.
         link_or_token: String,
+        /// Your display name in this Space; defaults to the deployment Account name.
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Rename a Space; its address stays.
     Rename {
@@ -50,7 +53,10 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
         SpaceCommand::Create { name, address } => create(&name, address.as_deref()).await,
         SpaceCommand::Use { space } => open(&space).await,
         SpaceCommand::Invite { space } => invite(&space).await,
-        SpaceCommand::Accept { link_or_token } => accept(&link_or_token).await,
+        SpaceCommand::Accept {
+            link_or_token,
+            name,
+        } => accept(&link_or_token, name.as_deref()).await,
         SpaceCommand::Rename { space, name } => rename(&space, &name).await,
         SpaceCommand::Logout => logout().await,
     }
@@ -114,7 +120,8 @@ async fn invite(target: &str) -> Result<()> {
     Ok(())
 }
 
-async fn accept(link_or_token: &str) -> Result<()> {
+async fn accept(link_or_token: &str, name: Option<&str>) -> Result<()> {
+    let name = local_display_name(name)?;
     let credential = HostCredential::load()?;
     let token = invitation_token(link_or_token, &credential.url)?;
     let invitation = host::lookup_space_invitation(&credential.url, &token).await?;
@@ -125,13 +132,31 @@ async fn accept(link_or_token: &str) -> Result<()> {
     );
     println!("Inviter: {}", crate::cli::escape_text(&invitation.inviter));
     println!("Role: {}", crate::cli::escape_text(&invitation.role));
-    let _url = host::accept_space_invitation(&credential, &token).await?;
+    let _url = host::accept_space_invitation(&credential, &token, name.as_deref())
+        .await
+        .map_err(|error| match error.downcast_ref::<host::HostRefusal>() {
+            Some(refusal) if refusal.is_space_name_taken() => {
+                anyhow::anyhow!("这个 Space 已有同名成员；用 --name 换一个名字")
+            }
+            _ => error,
+        })?;
     println!("Accepted. Open this invitation page in your browser to enter the Space:");
     println!(
         "{}/space-invite#{token}",
         credential.url.trim_end_matches('/')
     );
     Ok(())
+}
+
+/// Validates and trims the optional display name before any request is sent.
+fn local_display_name(name: Option<&str>) -> Result<Option<String>> {
+    let Some(name) = name.map(str::trim) else {
+        return Ok(None);
+    };
+    if name.is_empty() || name.chars().count() > 64 {
+        bail!("a display name is 1 to 64 characters");
+    }
+    Ok(Some(name.to_owned()))
 }
 
 async fn rename(target: &str, name: &str) -> Result<()> {
@@ -234,8 +259,19 @@ mod tests {
         assert!(matches!(
             command,
             Top::Space {
-                command: SpaceCommand::Accept { link_or_token }
-            } if link_or_token == "one-time-token"
+                command: SpaceCommand::Accept { link_or_token, name }
+            } if link_or_token == "one-time-token" && name.is_none()
+        ));
+
+        let command =
+            Cli::try_parse_from(["neha", "space", "accept", "one-time-token", "--name", "Ada"])
+                .unwrap()
+                .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Accept { link_or_token, name }
+            } if link_or_token == "one-time-token" && name.as_deref() == Some("Ada")
         ));
     }
 

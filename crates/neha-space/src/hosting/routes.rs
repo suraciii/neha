@@ -170,6 +170,11 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
             HostingError::Forbidden(message) => Self::forbidden(message),
             HostingError::NotFound(message) => Self::not_found(message),
+            HostingError::SpaceNameTaken => Self {
+                status: StatusCode::CONFLICT,
+                code: "name_taken",
+                message: "choose another name for this Space".to_owned(),
+            },
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
             }
@@ -303,6 +308,13 @@ struct VerifyInvitationRequest {
 #[derive(Deserialize)]
 struct AcceptInvitationRequest {
     token: String,
+}
+
+#[derive(Deserialize)]
+struct AcceptSpaceInvitationRequest {
+    token: String,
+    #[serde(default)]
+    display_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -747,11 +759,16 @@ async fn accept_space_invitation(
     State(hosting): State<Arc<Hosting>>,
     headers: HeaderMap,
     authed: HostAuthed,
-    Json(request): Json<AcceptInvitationRequest>,
+    Json(request): Json<AcceptSpaceInvitationRequest>,
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let url = hosting
-        .accept_space_invitation(&authed.account, &authed.session, &request.token)
+        .accept_space_invitation(
+            &authed.account,
+            &authed.session,
+            &request.token,
+            request.display_name.as_deref(),
+        )
         .await?;
     Ok(Json(json!({"url": url})))
 }

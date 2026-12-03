@@ -6,10 +6,17 @@ use std::time::Duration;
 use axum::Json;
 use axum::Router;
 use axum::routing::post;
+use futures_util::{SinkExt as _, StreamExt as _};
+use neha::error::ErrorCode;
 use neha::id::Id;
+use neha::record::{Author, EventKind};
+use neha::seq::Seq;
+use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::{Config, HostAccount, Hosting, Mailer, RunningHosting};
 
@@ -325,13 +332,44 @@ impl Fixture {
     }
 
     async fn accept_space_invitation(&self, cookie: &str, token: &str) -> reqwest::Response {
+        self.accept_space_invitation_named(cookie, token, None)
+            .await
+    }
+
+    async fn accept_space_invitation_named(
+        &self,
+        cookie: &str,
+        token: &str,
+        display_name: Option<&str>,
+    ) -> reqwest::Response {
+        let mut body = json!({"token": token});
+        if let Some(display_name) = display_name {
+            body["display_name"] = json!(display_name);
+        }
         self.post(
             "/api/host/space-invitations/accept",
             DOMAIN,
             Some(cookie),
-            json!({"token": token}),
+            body,
         )
         .await
+    }
+}
+
+type SpaceSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn next_space_frame(socket: &mut SpaceSocket) -> ServerFrame {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("a Space frame within ten seconds")
+            .expect("the Space socket stays open")
+            .expect("a WebSocket frame");
+        let Message::Text(text) = message else {
+            continue;
+        };
+        return serde_json::from_str(text.as_str()).expect("a Space frame");
     }
 }
 
@@ -886,6 +924,366 @@ async fn an_existing_account_accepts_a_space_invitation_and_becomes_a_member() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn a_space_invitation_can_retry_with_another_display_name() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Names").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let created = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&created);
+    let (first, first_cookie) = fixture.account_cookie("first@example.com", 1).await;
+    let (second, second_cookie) = fixture.account_cookie("second@example.com", 1).await;
+
+    let too_long = "x".repeat(65);
+    for invalid in ["", "   ", too_long.as_str()] {
+        let rejected = fixture
+            .accept_space_invitation_named(&first_cookie, &token, Some(invalid))
+            .await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            fixture
+                ._running
+                .hosting
+                .store()
+                .space_membership(space_key, first.id)
+                .await
+                .expect("the Membership"),
+            None,
+            "an invalid display name must not consume the invitation"
+        );
+    }
+
+    let accepted = fixture.accept_space_invitation(&first_cookie, &token).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the first handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (first_host, first_space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let first_me = fixture
+        .get("/api/me", &first_host, Some(&first_space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the first Space Member");
+    assert_eq!(first_me["display_name"], json!("Member"));
+
+    let second_invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let second_token = space_invitation_token(&second_invitation);
+    let conflict = fixture
+        .accept_space_invitation(&second_cookie, &second_token)
+        .await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        conflict.json::<Value>().await.expect("the name conflict"),
+        json!({
+            "code": "name_taken",
+            "message": "choose another name for this Space",
+        })
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_membership(space_key, second.id)
+            .await
+            .expect("the committed Membership")
+            .as_deref(),
+        Some("member")
+    );
+
+    let retried = fixture
+        .accept_space_invitation_named(&second_cookie, &second_token, Some("  Second Member  "))
+        .await;
+    assert_eq!(retried.status(), StatusCode::OK);
+    let retried = retried.json::<Value>().await.expect("the retried handoff");
+    let handoff = reqwest::Url::parse(retried["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (second_host, second_space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let second_me = fixture
+        .get("/api/me", &second_host, Some(&second_space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the second Space Member");
+    assert_eq!(second_me["display_name"], json!("Second Member"));
+    assert_eq!(second_me["role"], json!("member"));
+
+    let host_me = fixture
+        .get("/api/host/me", DOMAIN, Some(&second_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Host Account");
+    assert_eq!(host_me["display_name"], json!("Member"));
+}
+
+#[tokio::test]
+async fn delegated_member_provisioning_is_idempotent_and_repairs_a_missing_join() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let owner = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Host Owner");
+    let owner_id: Id = owner["id"]
+        .as_str()
+        .expect("an Account id")
+        .parse()
+        .expect("an Account identifier");
+    let space = fixture.create_space(&root_cookie, "Provisioning").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    fixture.enter_space(&root_cookie, space_id, address).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_key)
+        .cloned()
+        .expect("the open Space");
+    let server = &runtime.server;
+    let owner_subject = fixture._running.hosting.subject(space_key, owner_id);
+    let local_owner = server
+        .identity
+        .delegated_account(crate::server::DELEGATED_ISSUER, &owner_subject)
+        .await
+        .expect("the delegated Owner")
+        .expect("the Owner Membership");
+    let owner_joins = join_count(server, local_owner.id).await;
+    assert_eq!(owner_joins, 1);
+    let owner_again = server
+        .provision_delegated_owner(&owner_subject, "Owner")
+        .await
+        .expect("the repeated Owner provision");
+    assert_eq!(owner_again.id, local_owner.id);
+    assert_eq!(join_count(server, local_owner.id).await, owner_joins);
+
+    let accounts_before = server.identity.account_ids().await.expect("the Accounts");
+    let (first, second) = tokio::join!(
+        server.provision_delegated_member("concurrent-subject", "Concurrent Member"),
+        server.provision_delegated_member("concurrent-subject", "Concurrent Member"),
+    );
+    let first = first.expect("the first provision");
+    let second = second.expect("the second provision");
+    assert_eq!(first.id, second.id);
+    assert_eq!(
+        server
+            .identity
+            .account_ids()
+            .await
+            .expect("the Accounts")
+            .len(),
+        accounts_before.len() + 1
+    );
+    assert_eq!(join_count(server, first.id).await, 1);
+    assert_eq!(
+        server
+            .state
+            .lock()
+            .expect("the Space state")
+            .user_order
+            .iter()
+            .filter(|user| **user == first.id)
+            .count(),
+        1
+    );
+
+    let interrupted = server
+        .identity
+        .create_delegated_account(
+            crate::server::DELEGATED_ISSUER,
+            "interrupted-subject",
+            "Interrupted Member",
+            neha::role::Role::Member,
+        )
+        .await
+        .expect("the identity created before an interrupted join");
+    assert!(
+        !server
+            .state
+            .lock()
+            .expect("the Space state")
+            .users
+            .contains_key(&interrupted.id)
+    );
+    assert_eq!(join_count(server, interrupted.id).await, 0);
+
+    let repaired = server
+        .provision_delegated_member("interrupted-subject", "Interrupted Member")
+        .await
+        .expect("the repaired provision");
+    assert_eq!(repaired.id, interrupted.id);
+    assert!(
+        server
+            .state
+            .lock()
+            .expect("the Space state")
+            .users
+            .contains_key(&interrupted.id)
+    );
+    assert_eq!(join_count(server, interrupted.id).await, 1);
+    let retried = server
+        .provision_delegated_member("interrupted-subject", "Interrupted Member")
+        .await
+        .expect("the repeated repaired provision");
+    assert_eq!(retried.id, interrupted.id);
+    assert_eq!(join_count(server, interrupted.id).await, 1);
+}
+
+async fn join_count(server: &crate::server::SpaceServer, account: Id) -> usize {
+    server
+        .store
+        .events_from(Seq::ZERO, 1000)
+        .await
+        .expect("the Space record")
+        .events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::UserJoined
+                && matches!(event.author, Author::User(author) if author == account)
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn delegated_spaces_reject_ownership_and_role_commands_over_the_socket() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Authority").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let (space_host, owner_cookie) = fixture.enter_space(&root_cookie, space_id, address).await;
+    let created = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&created);
+    let (_member, member_cookie) = fixture
+        .account_cookie_named("socket-member@example.com", "Socket Member", 1)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &token)
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the Member handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (member_host, member_space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let member_me = fixture
+        .get("/api/me", &member_host, Some(&member_space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Space Member");
+    let member_id: Id = member_me["id"]
+        .as_str()
+        .expect("a Membership id")
+        .parse()
+        .expect("a Membership identifier");
+
+    let socket_url = format!(
+        "{}/api/socket",
+        fixture.base.replacen("http://", "ws://", 1)
+    );
+    let mut request = socket_url
+        .into_client_request()
+        .expect("a Space socket request");
+    request
+        .headers_mut()
+        .insert("host", space_host.parse().expect("the Space host"));
+    request
+        .headers_mut()
+        .insert("cookie", owner_cookie.parse().expect("the Owner session"));
+    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("the Owner socket");
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: Vec::new(),
+                time_zone: None,
+            })
+            .expect("a hello frame")
+            .into(),
+        ))
+        .await
+        .expect("the hello");
+    assert!(matches!(
+        next_space_frame(&mut socket).await,
+        ServerFrame::Hello { .. }
+    ));
+
+    for command in [
+        CommandCall::UserTransfer { user: member_id },
+        CommandCall::UserSetRole {
+            user: member_id,
+            role: neha::role::Role::Admin,
+        },
+    ] {
+        let id = Id::new();
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Command { id, command })
+                    .expect("a command frame")
+                    .into(),
+            ))
+            .await
+            .expect("the command");
+        loop {
+            match next_space_frame(&mut socket).await {
+                ServerFrame::Accepted { .. } | ServerFrame::Committed { .. } => {}
+                ServerFrame::Error {
+                    id: answered,
+                    code,
+                    message,
+                } => {
+                    assert_eq!(answered, Some(id));
+                    assert_eq!(code, ErrorCode::Forbidden);
+                    assert_eq!(
+                        message,
+                        "this Space signs in through its Account; manage credentials there"
+                    );
+                    break;
+                }
+                ServerFrame::Confirmed { .. } => panic!("a delegated authority command succeeded"),
+                ServerFrame::Hello { .. }
+                | ServerFrame::Event { .. }
+                | ServerFrame::Snapshot { .. }
+                | ServerFrame::Heartbeat { .. }
+                | ServerFrame::ProtocolError { .. } => {}
+            }
+        }
+    }
+
+    let member_after = fixture
+        .get("/api/me", &member_host, Some(&member_space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Member after the refused commands");
+    assert_eq!(member_after["role"], json!("member"));
+    let owner_after = fixture
+        .get("/api/me", &space_host, Some(&owner_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Owner after the refused commands");
+    assert_eq!(owner_after["role"], json!("owner"));
 }
 
 #[tokio::test]

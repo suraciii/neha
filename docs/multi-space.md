@@ -214,7 +214,9 @@ the fragment and hands the browser to the Space only after acceptance.
 The invited person opens the link, signs in to the deployment if needed, and
 chooses **Join Space**. The deployment then creates the Membership, consumes
 the invitation, creates the Space's delegated Member, and hands the browser
-to the Space. A person who already belongs to the Space joins without using
+to the Space. If the Space already has a Member with that display name, the
+person chooses another name for this Space; the deployment Account keeps its
+own name. A person who already belongs to the Space joins without using
 the invitation. The link does not grant a Space quota.
 
 This first step admits an existing Account. Creating an Account from the same
@@ -252,6 +254,11 @@ The commands are also available as `neha operator accounts`,
 - A Space invitation cannot yet create a new Account; the person must accept
   an Account invitation first. Removing a Member and leaving a Space arrive
   with the next Slice.
+- A hosted Space refuses ownership transfer and role changes: the deployment
+  owns the Account directory and has no way to follow a transfer yet. A
+  single-Space deployment keeps both.
+- A Space invitation cannot yet be revoked; an unused link stays valid for
+  seven days.
 - Deleting a Space and restoring one from backup arrive with later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and

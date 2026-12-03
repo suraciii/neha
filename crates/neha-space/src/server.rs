@@ -185,6 +185,8 @@ pub struct SpaceServer {
     trusted_proxies: Option<TrustedProxies>,
     /// The installed browser clients' push subscriptions.
     pub(crate) push: std::sync::Arc<crate::push::Push>,
+    /// Serializes delegated Membership creation and its join-event repair.
+    provisioning: tokio::sync::Mutex<()>,
 }
 
 impl Deref for SpaceServer {

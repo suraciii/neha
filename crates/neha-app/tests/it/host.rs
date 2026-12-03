@@ -2123,7 +2123,10 @@ async fn space_invitation_lookup(
         body.clone(),
     )
     .await;
-    if body["token"].as_str() != Some("space-token") {
+    if !matches!(
+        body["token"].as_str(),
+        Some("space-token" | "conflict-token")
+    ) {
         return host_not_found("the invitation is not valid or has expired");
     }
     Json(json!({
@@ -2152,8 +2155,19 @@ async fn space_invitation_accept(
     {
         return host_refused();
     }
-    if body["token"].as_str() != Some("space-token") {
+    let token = body["token"].as_str().unwrap_or_default();
+    if !matches!(token, "space-token" | "conflict-token") {
         return host_not_found("the invitation is not valid or has expired");
+    }
+    if token == "conflict-token" && body["display_name"].as_str().is_none() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "code": "name_taken",
+                "message": "choose another name for this Space",
+            })),
+        )
+            .into_response();
     }
     Json(json!({
         "url": format!("{}/__auth?code=handoff-code", host.origin),
@@ -2319,6 +2333,110 @@ async fn space_invitation_cli_invites_looks_up_and_accepts_without_opening_the_s
             }),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_invitation_cli_handles_name_conflicts_and_validates_local_names() {
+    let (server, _, requests) = space_invitation_server().await;
+    let directory = tempfile::tempdir().expect("a member directory");
+    let member = directory.path().join("member.json");
+    saved_deployment_with_token(&member, &server, "member-token", false);
+
+    let conflict = cli(&member, &["space", "accept", "conflict-token"], None);
+    assert!(!conflict.status.success(), "{conflict:?}");
+    let stderr = String::from_utf8_lossy(&conflict.stderr);
+    assert!(
+        stderr.contains("这个 Space 已有同名成员；用 --name 换一个名字"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&conflict.stdout);
+    assert!(!stdout.contains("Accepted."), "{stdout}");
+    assert!(!stdout.contains("Open this invitation page"), "{stdout}");
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![
+            json!({
+                "method": "POST",
+                "path": "/api/host/space-invitations/lookup",
+                "body": {"token": "conflict-token"},
+                "origin": null,
+                "cookie": null,
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/space-invitations/accept",
+                "body": {"token": "conflict-token"},
+                "origin": server,
+                "cookie": "neha_host=member-token",
+            }),
+        ]
+    );
+
+    let longest = "x".repeat(64);
+    for (argument, expected) in [
+        ("  Local Member  ", "Local Member"),
+        (longest.as_str(), longest.as_str()),
+    ] {
+        let accepted = cli(
+            &member,
+            &["space", "accept", "conflict-token", "--name", argument],
+            None,
+        );
+        assert!(
+            accepted.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&accepted.stdout),
+            String::from_utf8_lossy(&accepted.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&accepted.stdout);
+        assert!(stdout.contains("Accepted."), "{stdout}");
+        assert!(
+            stdout.contains(&format!("{server}/space-invite#conflict-token")),
+            "{stdout}"
+        );
+        assert_eq!(
+            take_space_invitation_requests(&requests).await,
+            vec![
+                json!({
+                    "method": "POST",
+                    "path": "/api/host/space-invitations/lookup",
+                    "body": {"token": "conflict-token"},
+                    "origin": null,
+                    "cookie": null,
+                }),
+                json!({
+                    "method": "POST",
+                    "path": "/api/host/space-invitations/accept",
+                    "body": {"token": "conflict-token", "display_name": expected},
+                    "origin": server,
+                    "cookie": "neha_host=member-token",
+                }),
+            ]
+        );
+    }
+
+    let too_long = "x".repeat(65);
+    for invalid in ["", "   ", too_long.as_str()] {
+        let rejected = cli(
+            &member,
+            &["space", "accept", "space-token", "--name", invalid],
+            None,
+        );
+        assert!(!rejected.status.success(), "{rejected:?}");
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            stderr.contains("a display name is 1 to 64 characters"),
+            "{stderr}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&rejected.stdout).contains("Accepted."),
+            "{rejected:?}"
+        );
+        assert!(
+            take_space_invitation_requests(&requests).await.is_empty(),
+            "an invalid local name must not send a request"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
