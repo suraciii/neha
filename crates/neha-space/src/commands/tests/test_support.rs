@@ -1,0 +1,442 @@
+//! Shared fixtures and helpers for command-family tests.
+
+pub(super) use super::super::fixtures::*;
+use super::super::*;
+pub(super) use crate::config::PluginsConfig;
+pub(super) use crate::state::{AccessView, VaultView};
+pub(super) use crate::store::AppendRequest;
+pub(super) use neha::error::ErrorCode;
+pub(super) use neha::id::Id;
+pub(super) use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+pub(super) use neha::record::{
+    Author, Event, EventDraft, EventKind, KIND_VERSION, MemoryAdded, SkillLibrary,
+};
+pub(super) use neha::seq::Seq;
+pub(super) use neha::time::Timestamp;
+pub(super) use neha::vault::{MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultKind};
+pub(super) use neha_loop::Recorder;
+pub(super) use serde_json::{Value, json};
+pub(super) use std::collections::HashMap;
+pub(super) use std::sync::Mutex;
+
+use crate::store::Projection as _;
+
+pub(super) fn event(
+    kind: EventKind,
+    author: Author,
+    acting: Option<Id>,
+    data: serde_json::Value,
+    seq: i64,
+) -> Event {
+    Event {
+        seq: Seq::from_i64(seq).unwrap(),
+        kind,
+        version: KIND_VERSION,
+        at: Timestamp::from_microseconds(0).unwrap(),
+        author,
+        acting,
+        command: Some(Id::new()),
+        data,
+    }
+}
+
+/// Applies a run whose first step completed and whose second step may
+/// have been recorded before the Space stopped.
+#[allow(clippy::type_complexity)]
+pub(super) fn recovering_state(
+    first_calls: serde_json::Value,
+    first_actions: &[(Id, &str, serde_json::Value)],
+    second: Option<(serde_json::Value, Vec<(Id, &str, serde_json::Value, bool)>)>,
+) -> (State, crate::state::RunView) {
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let bot_author = Author::Bot(bot);
+    let first_call_count = first_calls.as_array().map_or(0, Vec::len);
+    let mut events = vec![
+        event(
+            EventKind::UserJoined,
+            Author::User(user),
+            None,
+            json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        ),
+        event(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            None,
+            json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+            2,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(user),
+            None,
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+            3,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(user),
+            None,
+            json!({"chat": chat, "owner": user, "bot": bot}),
+            4,
+        ),
+        event(
+            EventKind::MessageAdded,
+            Author::User(user),
+            Some(user),
+            json!({"message": message, "chat": chat, "text": "go", "run": run}),
+            5,
+        ),
+        event(
+            EventKind::RunQueued,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": command, "message": message}),
+            6,
+        ),
+        event(
+            EventKind::RunStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": command, "message": message}),
+            7,
+        ),
+        event(
+            EventKind::RunReply,
+            bot_author,
+            Some(user),
+            json!({"run": run, "step": 1, "content": "first", "calls": first_calls.clone(), "usage": null}),
+            8,
+        ),
+    ];
+    let mut seq = 9;
+    for (action, tool, arguments) in first_actions {
+        events.push(event(
+            EventKind::ActionStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "step": 1, "action": action, "tool": tool, "arguments": arguments}),
+            seq,
+        ));
+        seq += 1;
+        events.push(event(
+            EventKind::ActionFinished,
+            bot_author,
+            Some(user),
+            json!({"run": run, "step": 1, "action": action, "tool": tool, "status": "succeeded", "output": "ok"}),
+            seq,
+        ));
+        seq += 1;
+    }
+    events.push(event(
+        EventKind::RunStep,
+        bot_author,
+        Some(user),
+        json!({"run": run, "step": 1, "tool_calls": first_call_count}),
+        seq,
+    ));
+    seq += 1;
+    if let Some((second_calls, second_actions)) = second {
+        let refused: Vec<bool> = second_calls
+            .as_array()
+            .map(|calls| {
+                calls
+                    .iter()
+                    .map(|call| !call["refused"].is_null())
+                    .collect()
+            })
+            .unwrap_or_default();
+        events.push(event(
+            EventKind::RunReply,
+            bot_author,
+            Some(user),
+            json!({"run": run, "step": 2, "content": "second", "calls": second_calls, "usage": null}),
+            seq,
+        ));
+        seq += 1;
+        for (index, (action, tool, arguments, finished)) in second_actions.into_iter().enumerate() {
+            events.push(event(
+                EventKind::ActionStarted,
+                bot_author,
+                Some(user),
+                json!({"run": run, "step": 2, "action": action, "tool": tool, "arguments": arguments}),
+                seq,
+            ));
+            seq += 1;
+            if finished {
+                // A refused call never ran; the loop recorded the refusal
+                // as its failed action so the Model could read it.
+                let (status, output) = if refused.get(index).copied().unwrap_or(false) {
+                    ("failed", "the tool is not offered")
+                } else {
+                    ("succeeded", "ok")
+                };
+                events.push(event(
+                    EventKind::ActionFinished,
+                    bot_author,
+                    Some(user),
+                    json!({"run": run, "step": 2, "action": action, "tool": tool, "status": status, "output": output}),
+                    seq,
+                ));
+                seq += 1;
+            }
+        }
+    }
+    let mut state = State::default();
+    for event in &events {
+        state.apply(event).expect("the fabricated record applies");
+    }
+    let run = state.runs.get(&run).expect("the run").clone();
+    (state, run)
+}
+
+/// The request a run makes, as the memory prompt and the tools read it.
+pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRun {
+    let bot = state.bots[&bot].clone();
+    let chat = state.chats[&chat].clone();
+    PendingRun {
+        run: Id::new(),
+        chat: crate::state::ConversationView::Chat(chat),
+        bot: bot.clone(),
+        computer: bot.computer,
+        acting,
+        message: Id::new(),
+        command: Id::new(),
+        settles_command: true,
+        allow_silent: false,
+        origin: neha::record::RunOrigin::User,
+        standing_work: None,
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone: None,
+        cwd: None,
+        access: AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            cwd_writable: false,
+        },
+        once_grant: None,
+        model: ModelView {
+            id: Id::new(),
+            provider: Id::new(),
+            name: "model".to_owned(),
+            context_limit: 1000,
+            max_output: 100,
+            reads_images: false,
+            thinks: false,
+            tools: true,
+            thinking: None,
+            thinking_levels: Vec::new(),
+            is_default: false,
+        },
+        provider: ProviderView {
+            id: Id::new(),
+            protocol: "chat_completions".to_owned(),
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            vendor: None,
+        },
+        api_key: "key".to_owned(),
+        thinking: None,
+        recovery: None,
+    }
+}
+
+/// Builds the redacting runtime the fixture run's actions go through.
+pub(super) fn vault_runtime<'a>(
+    space: &'a TestSpace,
+    (owner, bot, chat, run): (Id, Id, Id, Id),
+    workspace: &std::path::Path,
+) -> super::super::RedactingRuntime<'a> {
+    let (access, computer, bot_name) = {
+        let state = space.state.lock().unwrap();
+        let request = pending(&state, bot, chat, owner);
+        (
+            request.access,
+            state.bots[&bot].computer,
+            request.bot.name.clone(),
+        )
+    };
+    let log = super::super::RunLog {
+        store: &space.store,
+        state: &space.state,
+        events: &space.events,
+        runs: &space.runs,
+        links: &space.links,
+        blobs: &space.blobs,
+        approvals: &space.approvals,
+        expiry: space.expiry.clone(),
+        standing: &space.standing,
+        bot,
+        acting: owner,
+        run,
+        chat,
+        cwd: None,
+        access,
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        parts: super::super::PromptParts {
+            bot_name,
+            bot,
+            chat,
+            run,
+            acting: owner,
+            skills: String::new(),
+        },
+    };
+    static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
+    let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
+    super::super::RedactingRuntime {
+        inner: super::super::RunRuntime::Managed(
+            neha_computer::LocalRuntime::new(workspace).unwrap(),
+        ),
+        secret: None,
+        system_env: Vec::new(),
+        computer,
+        state: &space.state,
+        store: &space.store,
+        home: &space.home,
+        blobs: &space.blobs,
+        bot,
+        run,
+        instructions_only: false,
+        acting: owner,
+        secrets: Some(&space.secrets),
+        groups,
+        deps: None,
+        log: Some(log),
+        mcp: super::super::McpCatalog::default(),
+        screens: &space.screens,
+        standing_aside: Mutex::new(None),
+        plane: None,
+    }
+}
+
+/// Opens a Space with one owner, one Bot, one Chat, and one started run.
+pub(super) async fn vault_recorder_space() -> (TestSpace, Id, Id, Id, Id) {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "vault-recorder",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    (space, owner, bot, chat, run)
+}
+
+/// Records one plan write the projection accepts, and the reply whose call
+/// asked for the list it writes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_plan(
+    state: &mut State,
+    bot: Id,
+    run: Id,
+    acting: Id,
+    step: u32,
+    call: &str,
+    entries: Value,
+    seq: i64,
+) {
+    state
+        .apply(&event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            Some(acting),
+            json!({
+                "run": run,
+                "step": step,
+                "content": null,
+                "calls": [{
+                    "call": call,
+                    "tool": "plan",
+                    "arguments": {"entries": entries.clone()},
+                    "refused": null,
+                }],
+                "usage": null,
+            }),
+            seq,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::RunPlanned,
+            Author::Bot(bot),
+            Some(acting),
+            json!({"run": run, "step": step, "call": call, "entries": entries}),
+            seq + 1,
+        ))
+        .unwrap();
+}
