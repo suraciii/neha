@@ -85,6 +85,19 @@ pub struct HostSpace {
     pub status: String,
 }
 
+/// The public facts a Space invitation reveals before it is accepted.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpaceInvitationInfo {
+    /// The Space's readable name.
+    pub space_name: String,
+    /// The Space's subdomain prefix.
+    pub space_address: String,
+    /// The inviting Owner's display name.
+    pub inviter: String,
+    /// The role the invitation grants.
+    pub role: String,
+}
+
 /// One Space in the Operator's deployment directory.
 #[derive(Clone, Debug, Deserialize)]
 pub struct HostAdminSpace {
@@ -506,6 +519,74 @@ pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result
         .context("the deployment could not be reached")?;
     accepted(response).await?;
     Ok(())
+}
+
+/// Creates a one-time invitation to an existing deployment Account.
+pub async fn create_space_invitation(credential: &HostCredential, id: &str) -> Result<String> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/spaces/{id}/invitations",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    body["url"]
+        .as_str()
+        .context("the deployment did not answer with an invitation link")
+        .map(str::to_owned)
+}
+
+/// Looks up the public facts behind a Space invitation token.
+pub async fn lookup_space_invitation(deployment: &str, token: &str) -> Result<SpaceInvitationInfo> {
+    let response = client()
+        .post(format!("{deployment}/api/host/space-invitations/lookup"))
+        .json(&serde_json::json!({"token": token}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Accepts a Space invitation and returns the one-time Space handoff URL.
+pub async fn accept_space_invitation(credential: &HostCredential, token: &str) -> Result<String> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/space-invitations/accept",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"token": token}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    body["url"]
+        .as_str()
+        .context("the deployment did not answer with a handoff")
+        .map(str::to_owned)
 }
 
 /// Opens one Space and returns the credential the Space accepts.

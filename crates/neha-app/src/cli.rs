@@ -79,7 +79,7 @@ enum Top {
         #[arg(long)]
         device_code: bool,
     },
-    /// List, create, select, rename, or leave Spaces on a deployment.
+    /// List, create, select, invite to, or rename Spaces on a deployment.
     Space {
         #[command(subcommand)]
         command: spaces::SpaceCommand,

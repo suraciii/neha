@@ -1,6 +1,6 @@
-//! The multi-Space deployment commands: list, create, use, rename, sign out.
+//! The multi-Space deployment commands: list, create, use, invite, rename, sign out.
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 
 use crate::client;
@@ -23,6 +23,16 @@ pub(super) enum SpaceCommand {
         /// The address, identifier, or name from `neha space list`.
         space: String,
     },
+    /// Create a one-time invitation to a Space you own.
+    Invite {
+        /// The Space address or identifier from `neha space list`.
+        space: String,
+    },
+    /// Accept a Space invitation and print the browser handoff URL.
+    Accept {
+        /// The invitation link or its token.
+        link_or_token: String,
+    },
     /// Rename a Space; its address stays.
     Rename {
         /// The address, identifier, or name from `neha space list`.
@@ -39,6 +49,8 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
         SpaceCommand::List => list().await,
         SpaceCommand::Create { name, address } => create(&name, address.as_deref()).await,
         SpaceCommand::Use { space } => open(&space).await,
+        SpaceCommand::Invite { space } => invite(&space).await,
+        SpaceCommand::Accept { link_or_token } => accept(&link_or_token).await,
         SpaceCommand::Rename { space, name } => rename(&space, &name).await,
         SpaceCommand::Logout => logout().await,
     }
@@ -89,6 +101,36 @@ async fn open(target: &str) -> Result<()> {
     Ok(())
 }
 
+async fn invite(target: &str) -> Result<()> {
+    let credential = HostCredential::load()?;
+    let spaces = host::spaces(&credential).await?;
+    let space = pick(&spaces, target)?;
+    let url = host::create_space_invitation(&credential, &space.id).await?;
+    println!("Invitation: {url}");
+    println!(
+        "The link admits one deployment Account to {} and is shown only once.",
+        crate::cli::escape_text(&space.name)
+    );
+    Ok(())
+}
+
+async fn accept(link_or_token: &str) -> Result<()> {
+    let credential = HostCredential::load()?;
+    let token = invitation_token(link_or_token, &credential.url)?;
+    let invitation = host::lookup_space_invitation(&credential.url, &token).await?;
+    println!(
+        "Space: {} ({})",
+        crate::cli::escape_text(&invitation.space_name),
+        crate::cli::escape_text(&invitation.space_address)
+    );
+    println!("Inviter: {}", crate::cli::escape_text(&invitation.inviter));
+    println!("Role: {}", crate::cli::escape_text(&invitation.role));
+    let url = host::accept_space_invitation(&credential, &token).await?;
+    println!("Accepted. Open this URL in your browser to enter the Space:");
+    println!("{url}");
+    Ok(())
+}
+
 async fn rename(target: &str, name: &str) -> Result<()> {
     let credential = HostCredential::load()?;
     let spaces = host::spaces(&credential).await?;
@@ -126,4 +168,109 @@ fn pick<'a>(spaces: &'a [HostSpace], target: &str) -> Result<&'a HostSpace> {
         .collect::<Vec<_>>()
         .join(", ");
     bail!("no Space named {target}; choose one of: {names}")
+}
+
+/// Reads the bearer token from a raw token or a Space invitation URL.
+fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
+    if !link_or_token.contains('#') && !link_or_token.contains("://") {
+        let token = link_or_token.trim();
+        if token.is_empty() {
+            bail!("the invitation token is empty");
+        }
+        return Ok(token.to_owned());
+    }
+
+    let url = reqwest::Url::parse(link_or_token).context("the invitation link is not a URL")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        bail!("the invitation link must start with http:// or https://");
+    }
+    if url.path() != "/space-invite" || url.query().is_some() || has_userinfo(link_or_token) {
+        bail!("the link is not a Space invitation link");
+    }
+    let expected =
+        reqwest::Url::parse(deployment).context("the saved deployment URL is not valid")?;
+    if url.origin() != expected.origin() {
+        bail!("the invitation belongs to another deployment");
+    }
+    let token = url
+        .fragment()
+        .filter(|token| !token.is_empty())
+        .context("the invitation link has no token")?;
+    Ok(token.to_owned())
+}
+
+/// Detects userinfo before URL normalization can discard an empty one.
+fn has_userinfo(link: &str) -> bool {
+    link.split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .is_some_and(|authority| authority.contains('@'))
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{SpaceCommand, invitation_token};
+    use crate::cli::{Cli, Top};
+
+    #[test]
+    fn space_invitation_commands_parse() {
+        let command = Cli::try_parse_from(["neha", "space", "invite", "work"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Invite { space }
+            } if space == "work"
+        ));
+
+        let command = Cli::try_parse_from(["neha", "space", "accept", "one-time-token"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Accept { link_or_token }
+            } if link_or_token == "one-time-token"
+        ));
+    }
+
+    #[test]
+    fn a_space_invitation_token_comes_from_a_scoped_link_or_the_token_itself() {
+        assert_eq!(
+            invitation_token(" raw-token ", "https://neha.example").unwrap(),
+            "raw-token"
+        );
+        assert_eq!(
+            invitation_token(
+                "https://neha.example/space-invite#one-time-token",
+                "https://neha.example"
+            )
+            .unwrap(),
+            "one-time-token"
+        );
+        for link in [
+            "https://neha.example/space-invite",
+            "https://neha.example/space-invite#",
+            "https://neha.example/space-invite?token=one-time-token#one-time-token",
+            "https://user@neha.example/space-invite#one-time-token",
+            "https://@neha.example/space-invite#one-time-token",
+            "https://neha.example/invite#one-time-token",
+            "ftp://neha.example/space-invite#one-time-token",
+        ] {
+            assert!(
+                invitation_token(link, "https://neha.example").is_err(),
+                "{link}"
+            );
+        }
+        assert!(
+            invitation_token(
+                "https://other.example/space-invite#one-time-token",
+                "https://neha.example"
+            )
+            .is_err()
+        );
+        assert!(invitation_token("  ", "https://neha.example").is_err());
+    }
 }

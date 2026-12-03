@@ -44,6 +44,8 @@ A password-reset page sends a code to the email and sets a new password with it.
 
 The invitation page shows the quota change before accepting and says when no change is needed.
 
+A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. The invited Account signs in, confirms the Space and Member role, and joins. A person who already belongs joins without using the link.
+
 An Operator opens `/admin` for Invitations, Accounts, and Spaces. The Accounts and Spaces views show metadata only and MAY freeze or resume an Account or a Space after a confirmation. An Operator's own row and another Operator's row offer no freeze action.
 
 ## The desktop entry

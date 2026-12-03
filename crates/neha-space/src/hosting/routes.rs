@@ -44,6 +44,18 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/spaces", get(spaces).post(create_space))
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
+        .route(
+            "/api/host/spaces/{id}/invitations",
+            post(create_space_invitation),
+        )
+        .route(
+            "/api/host/space-invitations/lookup",
+            post(lookup_space_invitation),
+        )
+        .route(
+            "/api/host/space-invitations/accept",
+            post(accept_space_invitation),
+        )
         .route("/api/host/admin/accounts", get(admin_accounts))
         .route("/api/host/admin/accounts/{id}", patch(set_account_disabled))
         .route("/api/host/admin/spaces", get(admin_spaces))
@@ -656,7 +668,10 @@ async fn spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
-    let spaces = hosting.store().spaces_for_owner(authed.account.id).await?;
+    let spaces = hosting
+        .store()
+        .spaces_for_account(authed.account.id)
+        .await?;
     Ok(Json(json!({"spaces": spaces})))
 }
 
@@ -706,6 +721,41 @@ async fn enter(
     Ok(Json(json!({"url": url})))
 }
 
+async fn create_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let (url, invitation) = hosting.create_space_invitation(&authed.account, id).await?;
+    Ok(Json(json!({"url": url, "invitation": invitation})))
+}
+
+async fn lookup_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    Json(request): Json<LookupInvitation>,
+) -> Result<Json<Value>, HostApiError> {
+    let invitation = hosting.lookup_space_invitation(&request.token).await?;
+    Ok(Json(json!(invitation)))
+}
+
+async fn accept_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<AcceptInvitationRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let url = hosting
+        .accept_space_invitation(&authed.account, &authed.session, &request.token)
+        .await?;
+    Ok(Json(json!({"url": url})))
+}
+
 async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response {
     let Some(configured) = hosting.ui() else {
         return HostApiError::not_found("no browser client is configured").into_response();
@@ -718,6 +768,7 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         || requested == "setup"
         || requested == "login"
         || requested == "invite"
+        || requested == "space-invite"
         || requested == "admin"
         || requested == "reset"
     {

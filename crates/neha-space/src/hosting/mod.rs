@@ -26,6 +26,7 @@ use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
 use neha::time::Timestamp;
+use serde::Serialize;
 use serde_json::json;
 use sha2::Sha256;
 use tokio::net::TcpListener;
@@ -37,7 +38,9 @@ use crate::home::Home;
 use crate::proxy::TrustedProxies;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
 
-pub use store::{HostAccount, HostError, HostInvitation, HostSession, HostSpace, HostStore};
+pub use store::{
+    HostAccount, HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation, HostStore,
+};
 
 use address::validate;
 
@@ -69,6 +72,8 @@ const HANDOFF_TTL: Duration = Duration::from_secs(120);
 const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long one Account invitation lives.
 const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long one Space invitation lives.
+const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long one email verification or password-reset code lives.
 const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The self-test mode's answer to a password-reset request.
@@ -104,6 +109,19 @@ pub struct Mailer {
     pub token: Option<String>,
     /// The From address the gateway uses.
     pub from: String,
+}
+
+/// The public facts a Space invitation reveals before it is accepted.
+#[derive(Clone, Debug, Serialize)]
+pub struct SpaceInvitationInfo {
+    /// The Space's readable name.
+    pub space_name: String,
+    /// The Space's subdomain prefix.
+    pub space_address: String,
+    /// The inviting Owner's display name.
+    pub inviter: String,
+    /// The role the invitation grants.
+    pub role: &'static str,
 }
 
 /// A running multi-Space deployment.
@@ -488,7 +506,13 @@ impl Hosting {
             .space(id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.owner_account_id != account.id || space.status != "active" {
+        if space.status != "active"
+            || self
+                .store
+                .space_membership(space.id, account.id)
+                .await?
+                .is_none()
+        {
             return Err(HostingError::NotFound("no such Space"));
         }
         let code = store::random_token();
@@ -503,6 +527,147 @@ impl Hosting {
             "{}/__auth?code={code}",
             self.space_origin(&space.address)
         ))
+    }
+
+    /// Creates one invitation to an existing Account to join an owned Space.
+    pub async fn create_space_invitation(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+    ) -> Result<(String, HostSpaceInvitation), HostingError> {
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.owner_account_id != account.id || space.status != "active" {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        let (token, invitation) = self
+            .store
+            .create_space_invitation(account.id, space_id, SPACE_INVITATION_TTL)
+            .await?;
+        Ok((
+            format!("{}/space-invite#{token}", self.config.origin),
+            invitation,
+        ))
+    }
+
+    /// Returns the public facts a live Space invitation reveals.
+    pub async fn lookup_space_invitation(
+        &self,
+        token: &str,
+    ) -> Result<SpaceInvitationInfo, HostingError> {
+        if !store::canonical_invitation_token(token) {
+            return Err(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ));
+        }
+        let (space_id, created_by, expires_at, used) = self
+            .store
+            .space_invitation_info(token)
+            .await?
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        if used || expires_at <= Timestamp::now().as_microseconds() {
+            return Err(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ));
+        }
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .filter(|space| space.status == "active")
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        let inviter = self
+            .store
+            .account(created_by)
+            .await?
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        Ok(SpaceInvitationInfo {
+            space_name: space.name,
+            space_address: space.address,
+            inviter: inviter.display_name,
+            role: "member",
+        })
+    }
+
+    /// Accepts a Space invitation and finishes the delegated handoff.
+    ///
+    /// Membership and consumption commit before the Space opens. If opening or
+    /// provisioning then fails, the same Account can retry the consumed token:
+    /// the store recognizes its existing Membership and the handoff remains
+    /// idempotent.
+    pub async fn accept_space_invitation(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
+        token: &str,
+    ) -> Result<String, HostingError> {
+        if !store::canonical_invitation_token(token) {
+            return Err(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ));
+        }
+        let space_id = self
+            .store
+            .space_invitation_info(token)
+            .await?
+            .map(|(space_id, _, _, _)| space_id)
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .filter(|space| space.status == "active")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        let (invitation, _) = self
+            .store
+            .accept_space_invitation(token, account.id)
+            .await?;
+        let result = async {
+            let runtime = self.space(&space.address).await.map_err(|status| {
+                if status == StatusCode::NOT_FOUND {
+                    HostingError::NotFound("no such Space")
+                } else {
+                    HostingError::Unavailable("the Space could not be opened".to_owned())
+                }
+            })?;
+            runtime
+                .server
+                .provision_delegated_member(
+                    &self.subject(invitation.space_id, account.id),
+                    &account.display_name,
+                )
+                .await
+                .map_err(|error| {
+                    HostingError::Unavailable(format!(
+                        "the Space member could not be provisioned: {error}"
+                    ))
+                })?;
+            self.enter_space(account, session, invitation.space_id)
+                .await
+        }
+        .await;
+        if let Err(error) = &result {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space_invitation.accept_incomplete",
+                space = %invitation.space_id,
+                account = %account.id,
+                error = %error,
+                "Membership was saved; retrying the invitation is safe"
+            );
+        }
+        result
     }
 
     /// Returns the local path of a Space.
@@ -1442,7 +1607,14 @@ impl DelegatedAuth for Hosting {
             else {
                 return Ok(None);
             };
-            if space.status != "active" || space.owner_account_id != session.account_id {
+            if space.status != "active"
+                || self
+                    .store
+                    .space_membership(space.id, session.account_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+            {
                 return Ok(None);
             }
             let Some(account) = self
@@ -1496,7 +1668,14 @@ impl DelegatedAuth for Hosting {
             else {
                 return Ok(None);
             };
-            if space.status != "active" || space.owner_account_id != handoff.account_id {
+            if space.status != "active"
+                || self
+                    .store
+                    .space_membership(space.id, handoff.account_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+            {
                 return Ok(None);
             }
             let Some(account) = self
@@ -1572,30 +1751,36 @@ impl DelegatedAuth for Hosting {
         caller: Id,
     ) -> crate::server::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
         Box::pin(async move {
-            // Slice 1 has one owner per Space; find the account whose subject
-            // matches. The host transaction checks the caller and returns the
-            // rows it removed, so a session that appeared after the read is
-            // never left out of the broadcast. Slice 2 replaces this with the
-            // membership directory.
-            for space in self
+            // Find the Account whose pairwise subject matches. The host
+            // transaction checks the caller and returns the rows it removed,
+            // so a session that appeared after the read is never left out of
+            // the broadcast.
+            let spaces = self
                 .store
                 .all_spaces()
                 .await
                 .map_err(|error| error.to_string())?
-            {
-                if space.status != "active" {
-                    continue;
-                }
-                if self.subject(space.id, space.owner_account_id) == subject {
-                    let revoked = self
-                        .store
-                        .revoke_all_for_caller(space.owner_account_id, caller)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    if let Some(ids) = &revoked {
-                        self.notify_revoked(ids).await;
+                .into_iter()
+                .filter(|space| space.status == "active")
+                .collect::<Vec<_>>();
+            for space in spaces {
+                for account in self
+                    .store
+                    .space_member_accounts(space.id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
+                    if self.subject(space.id, account) == subject {
+                        let revoked = self
+                            .store
+                            .revoke_all_for_caller(account, caller)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        if let Some(ids) = &revoked {
+                            self.notify_revoked(ids).await;
+                        }
+                        return Ok(revoked);
                     }
-                    return Ok(revoked);
                 }
             }
             Ok(None)

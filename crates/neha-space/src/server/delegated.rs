@@ -259,6 +259,33 @@ impl SpaceServer {
 
         Ok(account)
     }
+
+    /// Creates the Member Membership an invited delegated Account first joins.
+    ///
+    /// A retried call answers the Membership already bound to the subject, so
+    /// finishing a handoff after a transient failure makes no second Member.
+    pub(crate) async fn provision_delegated_member(
+        &self,
+        subject: &str,
+        display_name: &str,
+    ) -> Result<crate::identity::Account, ApiError> {
+        if let Some(account) = self
+            .identity
+            .delegated_account(DELEGATED_ISSUER, subject)
+            .await
+            .map_err(identity_error)?
+        {
+            return Ok(account);
+        }
+        let account = self
+            .identity
+            .create_delegated_account(DELEGATED_ISSUER, subject, display_name, Role::Member)
+            .await
+            .map_err(identity_error)?;
+        super::sessions::append_join(self, &account).await?;
+
+        Ok(account)
+    }
 }
 
 #[derive(Deserialize)]

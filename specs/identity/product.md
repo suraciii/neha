@@ -36,6 +36,8 @@ An Operator MAY make an Account invitation with a Space quota. It admits one Acc
 
 An existing Account MAY accept it to raise its quota. An invitation whose quota the Account already meets is not used. A quota invitation never makes its holder an Operator.
 
+A Space Owner MAY make a Space invitation for one Account. It admits that Account as a Member, lasts seven days, and is used once; a person who already belongs joins without using it. It grants no Space quota.
+
 An Operator MAY freeze an Account that is not an Operator. A frozen Account ends every Session at once, refuses sign-in, and keeps its Memberships and data. Resuming it allows sign-in again.
 
 An Operator MAY freeze a Space. A frozen Space answers no request except the not-found page, keeps its data, address, and Owner's Space quota, and MAY be resumed. An Operator MUST NOT freeze itself or another Operator.
