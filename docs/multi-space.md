@@ -227,6 +227,18 @@ Space quota; the deployment's Space limit still applies to every Member.
 --email <email> --name <name> [--local-name <name>] [--code <code>]` creates
 one.
 
+## Deleting a Space
+
+A Space Owner may delete an owned Space from Your Spaces or with
+`neha space delete <address> --name <name>`. The Owner types the exact Space
+name; the deployment then stops serving it, removes it from every directory,
+and releases the Owner's Space quota at once. Its address stays sealed, so a
+new Space cannot reuse it.
+
+The data stays in cold retention for seven days for Operator-assisted
+recovery, then the deployment removes it. This first step has no self-service
+restore and no Operator command to release a sealed address yet.
+
 ## Operator administration
 
 An Operator opens `/admin` for three metadata views: Invitations, Accounts, and
@@ -262,6 +274,8 @@ The commands are also available as `neha operator accounts`,
   single-Space deployment keeps both.
 - A Space invitation cannot yet be revoked; an unused link stays valid for
   seven days.
+- A deleted Space's address stays sealed; an Operator cannot release it yet.
+- Self-service restore during the seven-day retention is not here yet.
 - Deleting a Space and restoring one from backup arrive with later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and

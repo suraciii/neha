@@ -1,6 +1,6 @@
-//! The multi-Space deployment commands: list, create, use, invite, join, rename, sign out.
+//! The multi-Space deployment commands: list, create, use, invite, join, rename, delete, sign out.
 
-use std::io::{BufRead as _, IsTerminal as _, Write as _};
+use std::io::{BufRead, IsTerminal as _, Write};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
@@ -62,6 +62,14 @@ pub(super) enum SpaceCommand {
         /// The new name.
         name: String,
     },
+    /// Delete a Space you own; its address stays permanently reserved.
+    Delete {
+        /// The address or identifier from `neha space list`.
+        space: String,
+        /// The exact Space name; a terminal prompts when this is omitted.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// End the deployment session and forget every saved Space.
     Logout,
 }
@@ -93,6 +101,7 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
             .await
         }
         SpaceCommand::Rename { space, name } => rename(&space, &name).await,
+        SpaceCommand::Delete { space, name } => delete(&space, name.as_deref()).await,
         SpaceCommand::Logout => logout().await,
     }
 }
@@ -425,6 +434,86 @@ async fn rename(target: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+async fn delete(target: &str, name: Option<&str>) -> Result<()> {
+    if name.is_none() && !std::io::stdin().is_terminal() {
+        bail!(
+            "Space deletion is not confirmed: stdin is not a terminal; pass --name <space-name> to delete without a prompt"
+        );
+    }
+    let credential = HostCredential::load()?;
+    let spaces = host::spaces(&credential).await?;
+    let space = pick(&spaces, target)?;
+    if space.owner_account_id != credential.account.id {
+        bail!(
+            "only the Owner can delete {} ({}); this Account is not its Owner",
+            crate::cli::escape_text(&space.name),
+            crate::cli::escape_text(&space.address)
+        );
+    }
+    match name {
+        Some(name) => confirm_space_name(name, space)?,
+        None => {
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            let stdout = std::io::stdout();
+            let mut output = stdout.lock();
+            confirm_space_delete(space, &mut input, &mut output)?;
+        }
+    }
+    host::delete_space(&credential, &space.id, &space.name).await?;
+    println!(
+        "Deleted {} ({}).",
+        crate::cli::escape_text(&space.name),
+        crate::cli::escape_text(&space.address)
+    );
+    println!("Its Space quota was released.");
+    println!("Its data will be permanently removed after 7 days.");
+    println!(
+        "Its address {} is permanently sealed and cannot be reused.",
+        crate::cli::escape_text(&space.address)
+    );
+    Ok(())
+}
+
+/// Prints what deletion removes and asks for the exact Space name.
+fn confirm_space_delete(
+    space: &HostSpace,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    writeln!(
+        output,
+        "Delete {} ({})?",
+        crate::cli::escape_text(&space.name),
+        crate::cli::escape_text(&space.address)
+    )?;
+    writeln!(
+        output,
+        "Its quota is released immediately, its data is permanently removed after 7 days, and its address stays sealed."
+    )?;
+    write!(output, "Type the Space name to confirm: ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+        bail!("Space deletion is not confirmed: no Space name was entered");
+    }
+    let answer = answer.strip_suffix('\n').unwrap_or(&answer);
+    let answer = answer.strip_suffix('\r').unwrap_or(answer);
+    confirm_space_name(answer, space)
+}
+
+/// Accepts only the Space's exact name as confirmation.
+fn confirm_space_name(name: &str, space: &HostSpace) -> Result<()> {
+    if name != space.name {
+        bail!(
+            "the name {} does not exactly match {}; the Space was not deleted",
+            crate::cli::escape_text(name),
+            crate::cli::escape_text(&space.name)
+        );
+    }
+    Ok(())
+}
+
 async fn logout() -> Result<()> {
     let credential = HostCredential::load()?;
     host::logout(&credential).await?;
@@ -485,8 +574,58 @@ fn has_userinfo(link: &str) -> bool {
 mod tests {
     use clap::Parser as _;
 
-    use super::{SpaceCommand, invitation_token};
+    use super::{HostSpace, SpaceCommand, confirm_space_delete, invitation_token};
     use crate::cli::{Cli, Top};
+
+    #[test]
+    fn space_delete_parses_an_optional_name_confirmation() {
+        let command = Cli::try_parse_from(["neha", "space", "delete", "work", "--name", "Work"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Delete { space, name }
+            } if space == "work" && name.as_deref() == Some("Work")
+        ));
+
+        let command = Cli::try_parse_from(["neha", "space", "delete", "work"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Delete { space, name }
+            } if space == "work" && name.is_none()
+        ));
+    }
+
+    #[test]
+    fn interactive_space_delete_requires_the_exact_name() {
+        let space = HostSpace {
+            id: "space-id".to_owned(),
+            address: "work".to_owned(),
+            name: "Work".to_owned(),
+            owner_account_id: "owner-account".to_owned(),
+            status: "active".to_owned(),
+        };
+        let mut output = Vec::new();
+        confirm_space_delete(&space, &mut "Work\r\n".as_bytes(), &mut output).unwrap();
+        let prompted = String::from_utf8(output).unwrap();
+        assert!(
+            prompted.contains("Type the Space name to confirm"),
+            "{prompted}"
+        );
+        assert!(prompted.contains("7 days"), "{prompted}");
+        assert!(prompted.contains("address stays sealed"), "{prompted}");
+
+        for answer in ["work\n", " Work \n", "yes\n", ""] {
+            assert!(
+                confirm_space_delete(&space, &mut answer.as_bytes(), &mut Vec::new()).is_err(),
+                "{answer:?} must not confirm deletion"
+            );
+        }
+    }
 
     #[test]
     fn space_invitation_commands_parse() {

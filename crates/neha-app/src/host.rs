@@ -82,6 +82,9 @@ pub struct HostSpace {
     pub address: String,
     /// The name a person reads.
     pub name: String,
+    /// The Account that owns it; older deployments omit this field.
+    #[serde(default)]
+    pub owner_account_id: String,
     /// `active`, `creating`, or another deployment state.
     pub status: String,
 }
@@ -511,6 +514,22 @@ pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!("{}/api/host/spaces/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"name": name}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Deletes one Space its Owner owns, reserving its address permanently.
+pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/spaces/{id}/delete", credential.url))
         .header(ORIGIN, origin)
         .header(COOKIE, cookie_header(&credential.url, &credential.token))
         .json(&serde_json::json!({"name": name}))

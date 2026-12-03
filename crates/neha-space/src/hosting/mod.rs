@@ -76,6 +76,8 @@ const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long one Space invitation lives.
 const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long a deleted Space stays on disk before its cold data is purged.
+const SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long one email verification or password-reset code lives.
 const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The self-test mode's answer to a password-reset request.
@@ -349,6 +351,17 @@ impl Hosting {
             )
             .await;
         });
+        let maintenance = Arc::clone(&hosting);
+        tokio::spawn(async move {
+            if let Err(error) = maintenance.purge_expired_spaces().await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_failed",
+                    error = %error,
+                    "expired Spaces could not be purged"
+                );
+            }
+        });
 
         Ok(RunningHosting {
             addr,
@@ -511,12 +524,72 @@ impl Hosting {
             .store
             .space(id)
             .await?
-            .ok_or_else(|| HostingError::Message("no such Space".to_owned()))?;
+            .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
+            .ok_or(HostingError::NotFound("no such Space"))?;
         if space.owner_account_id != account.id {
             return Err(HostingError::Message("no such Space".to_owned()));
         }
         self.store.rename_space(id, name).await?;
         Ok(())
+    }
+
+    /// Deletes one Space its Owner owns, stopping it before the deletion commits.
+    pub async fn delete_space(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        id: Id,
+        confirm_name: &str,
+    ) -> Result<HostSpace, HostingError> {
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .filter(|space| {
+                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.owner_account_id != account.id {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        if confirm_name.trim() != space.name {
+            return Err(HostingError::ConfirmationMismatch);
+        }
+
+        self.stop_space_runtime(id).await;
+        let (deleted, late_runtime) = {
+            let mut spaces = self.spaces.lock().await;
+            let late_runtime = spaces.remove(&id);
+            if let Some(runtime) = &late_runtime {
+                runtime.server.close();
+            }
+            let deleted = self
+                .store
+                .delete_space(id, Timestamp::now().as_microseconds())
+                .await;
+            (deleted, late_runtime)
+        };
+        if let Some(runtime) = late_runtime
+            && let Err(error) = Self::park_workers(&runtime).await
+        {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.delete_workers_failed",
+                space = %id,
+                error = %error,
+                "a deleted Space could not stop every worker; they will stop in the background"
+            );
+        }
+        let deleted = deleted?;
+        if let Err(error) = self.purge_expired_spaces().await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.purge_failed",
+                space = %id,
+                error = %error,
+                "expired Spaces could not be purged after a deletion"
+            );
+        }
+        Ok(deleted)
     }
 
     /// Makes a one-time handoff URL for one Space.
@@ -888,6 +961,60 @@ impl Hosting {
     /// Returns the local path of a Space.
     pub fn space_path(&self, id: Id) -> PathBuf {
         self.config.root.join("spaces").join(id.to_string())
+    }
+
+    /// Purges deleted Spaces after their cold-retention period and removes their
+    /// directories. Address reservations deliberately survive the purge.
+    pub async fn purge_expired_spaces(&self) -> Result<Vec<(Id, String)>, HostingError> {
+        let now = Timestamp::now().as_microseconds();
+        let before =
+            now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
+        let purged = self.store.purge_deleted_spaces(before).await?;
+        let spaces_root = self.config.root.join("spaces");
+        for (id, _) in &purged {
+            let path = self.space_path(*id);
+            if path.parent() != Some(spaces_root.as_path()) {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_path_refused",
+                    space = %id,
+                    path = %path.display(),
+                    "a purged Space directory was outside the Spaces root"
+                );
+                continue;
+            }
+            if let Err(error) = tokio::fs::remove_dir_all(&path).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_directory_failed",
+                    space = %id,
+                    path = %path.display(),
+                    error = %error,
+                    "a purged Space directory could not be removed"
+                );
+            }
+        }
+        Ok(purged)
+    }
+
+    /// Removes a Space from the serving maps and stops its runtime and workers.
+    async fn stop_space_runtime(&self, id: Id) {
+        self.opening.lock().await.remove(&id);
+        let runtime = self.spaces.lock().await.remove(&id);
+        if let Some(runtime) = runtime {
+            runtime.server.close();
+            if let Err(error) = Self::park_workers(&runtime).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.delete_workers_failed",
+                    space = %id,
+                    error = %error,
+                    "a deleted Space could not stop every worker; they will stop in the background"
+                );
+            }
+        }
     }
 
     async fn open_space(
@@ -1434,6 +1561,7 @@ impl Hosting {
             .store
             .space(id)
             .await?
+            .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
             .ok_or(HostingError::NotFound("no such Space"))?;
         if !matches!(space.status.as_str(), "active" | "disabled") {
             return Err(HostingError::Message(
@@ -2091,6 +2219,9 @@ pub enum HostingError {
     /// The requested Account, Space, or invitation does not exist.
     #[error("{0}")]
     NotFound(&'static str),
+    /// The confirmation did not name the Space exactly.
+    #[error("the Space name does not match")]
+    ConfirmationMismatch,
     /// Too many sign-in attempts.
     #[error("too many sign-in attempts")]
     RateLimited,

@@ -22,7 +22,7 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// What can go wrong in the deployment database.
 #[derive(Debug, Error)]
@@ -42,6 +42,9 @@ pub enum HostError {
     /// The Space address is already used.
     #[error("that Space address is taken")]
     AddressTaken,
+    /// The requested Space does not exist.
+    #[error("no such Space")]
+    SpaceNotFound,
     /// The Account is frozen.
     #[error("this Account is not active")]
     AccountDisabled,
@@ -172,6 +175,8 @@ pub struct HostSpace {
     pub status: String,
     /// When it was made.
     pub created_at: i64,
+    /// When it was deleted, or `None` while it is available.
+    pub deleted_at: Option<i64>,
 }
 
 /// One invitation to join a Space, without its token.
@@ -224,6 +229,7 @@ impl HostSpace {
             owner_account_id: owner.parse().map_err(|_| sqlx::Error::RowNotFound)?,
             status: row.try_get("status")?,
             created_at: row.try_get("created_at")?,
+            deleted_at: row.try_get("deleted_at")?,
         })
     }
 }
@@ -1280,7 +1286,7 @@ impl HostStore {
     pub async fn spaces_for_account(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
             "SELECT s.* FROM spaces s \
-             WHERE s.status IN ('active', 'disabled') AND \
+             WHERE s.deleted_at IS NULL AND s.status IN ('active', 'disabled') AND \
                    (s.owner_account_id = ? OR EXISTS (\
                         SELECT 1 FROM space_members m \
                         WHERE m.space_id = s.id AND m.account_id = ?)) \
@@ -1300,7 +1306,8 @@ impl HostStore {
     pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
             "SELECT * FROM spaces WHERE owner_account_id = ? \
-             AND status IN ('active', 'disabled') ORDER BY created_at DESC",
+             AND deleted_at IS NULL AND status IN ('active', 'disabled') \
+             ORDER BY created_at DESC",
         )
         .bind(account.to_string())
         .fetch_all(&self.pool)
@@ -1770,17 +1777,22 @@ impl HostStore {
 
     /// Returns every Space address, for an address suggestion.
     pub async fn addresses(&self) -> Result<Vec<String>, HostError> {
-        let rows = sqlx::query_scalar::<_, String>("SELECT address FROM spaces")
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT address FROM spaces UNION SELECT address FROM sealed_addresses",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows)
     }
 
-    /// Returns every Space, whatever its state.
+    /// Returns every Space that has not been deleted, whatever its state.
     pub async fn all_spaces(&self) -> Result<Vec<HostSpace>, HostError> {
-        let rows = sqlx::query("SELECT * FROM spaces ORDER BY created_at")
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT * FROM spaces WHERE deleted_at IS NULL AND status != 'deleted' \
+             ORDER BY created_at",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter()
             .map(HostSpace::from_row)
             .collect::<Result<_, _>>()
@@ -1834,6 +1846,93 @@ impl HostStore {
             .map_err(Into::into)
     }
 
+    /// Deletes one Space logically and permanently reserves its address.
+    pub async fn delete_space(&self, id: Id, now: i64) -> Result<HostSpace, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let connection = &mut *transaction;
+        let result = async {
+            let row = sqlx::query("SELECT * FROM spaces WHERE id = ? AND deleted_at IS NULL")
+                .bind(id.to_string())
+                .fetch_optional(&mut *connection)
+                .await?
+                .ok_or(HostError::SpaceNotFound)?;
+            let mut space = HostSpace::from_row(&row)?;
+            let updated = sqlx::query(
+                "UPDATE spaces SET status = 'deleted', deleted_at = ? \
+                 WHERE id = ? AND deleted_at IS NULL",
+            )
+            .bind(now)
+            .bind(id.to_string())
+            .execute(&mut *connection)
+            .await?;
+            if updated.rows_affected() == 0 {
+                return Err(HostError::SpaceNotFound);
+            }
+            sqlx::query(
+                "INSERT OR IGNORE INTO sealed_addresses (address, sealed_at) VALUES (?, ?)",
+            )
+            .bind(&space.address)
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+            space.status = "deleted".to_owned();
+            space.deleted_at = Some(now);
+            Ok(space)
+        }
+        .await;
+        match result {
+            Ok(space) => {
+                transaction.commit().await?;
+                Ok(space)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Purges Spaces whose cold-retention period ended, keeping their addresses
+    /// sealed. Returns the identifiers and addresses whose directories should
+    /// also be removed.
+    pub async fn purge_deleted_spaces(&self, before: i64) -> Result<Vec<(Id, String)>, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let rows = sqlx::query(
+            "SELECT id, address FROM spaces \
+             WHERE deleted_at IS NOT NULL AND deleted_at <= ? ORDER BY deleted_at, id",
+        )
+        .bind(before)
+        .fetch_all(&mut *transaction)
+        .await?;
+        let mut purged = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let address: String = row.try_get("address")?;
+            let deleted = sqlx::query(
+                "DELETE FROM spaces WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at <= ?",
+            )
+            .bind(&id)
+            .bind(before)
+            .execute(&mut *transaction)
+            .await?;
+            if deleted.rows_affected() > 0 {
+                purged.push((
+                    id.parse()
+                        .map_err(|_| HostError::Invalid("bad Space id".to_owned()))?,
+                    address,
+                ));
+            }
+        }
+        transaction.commit().await?;
+        Ok(purged)
+    }
+
     /// Reserves a Space row before its home is made.
     pub async fn insert_space(
         &self,
@@ -1849,6 +1948,9 @@ impl HostStore {
             .await?;
         let connection = &mut *transaction;
         let result = async {
+            if sealed_address_in(connection, address).await? {
+                return Err(HostError::AddressTaken);
+            }
             let inserted = sqlx::query(
                 "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
                  VALUES (?, ?, ?, ?, 'creating', ?)",
@@ -1884,6 +1986,7 @@ impl HostStore {
                 owner_account_id: owner,
                 status: "creating".to_owned(),
                 created_at,
+                deleted_at: None,
             })
         }
         .await;
@@ -1921,7 +2024,8 @@ impl HostStore {
         let result = async {
             let owned: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM spaces \
-                 WHERE owner_account_id = ? AND status IN ('active', 'creating', 'disabled')",
+                 WHERE owner_account_id = ? AND deleted_at IS NULL \
+                 AND status IN ('active', 'creating', 'disabled')",
             )
             .bind(owner.to_string())
             .fetch_one(&mut *connection)
@@ -1931,13 +2035,17 @@ impl HostStore {
             }
             if let Some(max) = deployment_max {
                 let total: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM spaces WHERE status IN ('active', 'creating', 'disabled')",
+                    "SELECT COUNT(*) FROM spaces WHERE deleted_at IS NULL \
+                     AND status IN ('active', 'creating', 'disabled')",
                 )
                 .fetch_one(&mut *connection)
                 .await?;
                 if total >= i64::from(max) {
                     return Err(HostError::Capacity);
                 }
+            }
+            if sealed_address_in(connection, address).await? {
+                return Err(HostError::AddressTaken);
             }
             let inserted = sqlx::query(
                 "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
@@ -1974,6 +2082,7 @@ impl HostStore {
                 owner_account_id: owner,
                 status: "creating".to_owned(),
                 created_at,
+                deleted_at: None,
             })
         }
         .await;
@@ -2005,10 +2114,13 @@ impl HostStore {
 
     /// Marks a reserved Space active.
     pub async fn activate_space(&self, id: Id) -> Result<(), HostError> {
-        sqlx::query("UPDATE spaces SET status = 'active' WHERE id = ?")
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE spaces SET status = 'active' \
+             WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -2019,28 +2131,33 @@ impl HostStore {
                 "a Space status must be active or disabled".to_owned(),
             ));
         }
-        let updated = sqlx::query("UPDATE spaces SET status = ? WHERE id = ?")
-            .bind(status)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
+        let updated =
+            sqlx::query("UPDATE spaces SET status = ? WHERE id = ? AND deleted_at IS NULL")
+                .bind(status)
+                .bind(id.to_string())
+                .execute(&self.pool)
+                .await?;
         Ok(updated.rows_affected() > 0)
     }
 
     /// Renames one Space.
     pub async fn rename_space(&self, id: Id, name: &str) -> Result<(), HostError> {
-        sqlx::query("UPDATE spaces SET name = ? WHERE id = ? AND status != 'deleted'")
-            .bind(name)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE spaces SET name = ? \
+             WHERE id = ? AND deleted_at IS NULL AND status != 'deleted'",
+        )
+        .bind(name)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
-    /// Counts the active Spaces one account owns.
+    /// Counts the available Spaces one account owns.
     pub async fn active_owned(&self, account: Id) -> Result<u32, HostError> {
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM spaces WHERE owner_account_id = ? AND status IN ('active', 'disabled')",
+            "SELECT COUNT(*) FROM spaces WHERE owner_account_id = ? AND deleted_at IS NULL \
+             AND status IN ('active', 'disabled')",
         )
         .bind(account.to_string())
         .fetch_one(&self.pool)
@@ -2216,11 +2333,21 @@ impl HostStore {
 
     /// Returns whether a Space address is free.
     pub async fn address_free(&self, address: &str) -> Result<bool, HostError> {
-        let taken: Option<i64> = sqlx::query_scalar("SELECT 1 FROM spaces WHERE address = ?")
-            .bind(address)
-            .fetch_optional(&self.pool)
-            .await?;
+        let taken: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM spaces WHERE address = ? \
+             UNION ALL SELECT 1 FROM sealed_addresses WHERE address = ? LIMIT 1",
+        )
+        .bind(address)
+        .bind(address)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(taken.is_none())
+    }
+
+    /// Returns whether a deleted Space permanently reserved an address.
+    pub async fn sealed_address(&self, address: &str) -> Result<bool, HostError> {
+        let mut connection = self.pool.acquire().await?;
+        sealed_address_in(&mut connection, address).await
     }
 }
 
@@ -2261,6 +2388,17 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
             .execute(&mut *transaction)
             .await?;
         }
+        if version < 7 {
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('spaces')")
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            if !columns.iter().any(|column| column == "deleted_at") {
+                sqlx::query("ALTER TABLE spaces ADD COLUMN deleted_at INTEGER")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
@@ -2272,7 +2410,7 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
     Ok(())
 }
 
-const SCHEMA: [&str; 14] = [
+const SCHEMA: [&str; 15] = [
     "CREATE TABLE IF NOT EXISTS accounts (\
         id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -2284,9 +2422,11 @@ const SCHEMA: [&str; 14] = [
         account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
         created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS spaces (\
-        id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
-        name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
-        status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER)",
+         id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
+         name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
+         status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS sealed_addresses (\
+         address TEXT PRIMARY KEY, sealed_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_sessions (\
         id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
         space_id TEXT NOT NULL, account_id TEXT NOT NULL, \
@@ -2355,6 +2495,19 @@ async fn space_membership_in(
     .fetch_optional(&mut *connection)
     .await?;
     Ok(role)
+}
+
+/// Reads the permanent address reservation inside the caller's transaction.
+async fn sealed_address_in(
+    connection: &mut SqliteConnection,
+    address: &str,
+) -> Result<bool, HostError> {
+    let sealed: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM sealed_addresses WHERE address = ?")
+            .bind(address)
+            .fetch_optional(&mut *connection)
+            .await?;
+    Ok(sealed.is_some())
 }
 
 /// Normalizes and checks an email address.
@@ -2520,7 +2673,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let account = store
             .account(id)
             .await
@@ -2610,7 +2763,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2698,7 +2851,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2791,7 +2944,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2897,7 +3050,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2948,6 +3101,131 @@ mod tests {
                 .spaces_for_account(account_id)
                 .await
                 .expect("the legacy Owner's Spaces")
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_v6_database_gains_cold_retention_without_losing_spaces_or_sessions() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(host.join("host.db"))
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("a v6 database");
+        sqlx::query(
+            "CREATE TABLE accounts (\
+                 id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+                 display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+                 is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+                 status TEXT NOT NULL DEFAULT 'active', \
+                 email_verified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v6 Accounts table");
+        sqlx::query(
+            "CREATE TABLE sessions (\
+                 id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+                 account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+                 created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v6 Sessions table");
+        sqlx::query(
+            "CREATE TABLE spaces (\
+                 id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
+                 name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
+                 status TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v6 Spaces table");
+        let account_id = neha::id::Id::new();
+        let session_id = neha::id::Id::new();
+        let space_id = neha::id::Id::new();
+        let token_hash = [17_u8; 32];
+        let now = neha::time::Timestamp::now().as_microseconds();
+        sqlx::query(
+            "INSERT INTO accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+             VALUES (?, 'owner@example.com', 'Owner', 'hash', 1, 3, ?)",
+        )
+        .bind(account_id.to_string())
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Account");
+        sqlx::query(
+            "INSERT INTO sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES (?, ?, ?, 'browser', '', ?, ?)",
+        )
+        .bind(session_id.to_string())
+        .bind(token_hash.as_slice())
+        .bind(account_id.to_string())
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Session");
+        sqlx::query(
+            "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
+             VALUES (?, 'legacy', 'Legacy', ?, 'active', ?)",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Space");
+        sqlx::query("PRAGMA user_version = 6")
+            .execute(&pool)
+            .await
+            .expect("the v6 version");
+        pool.close().await;
+
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the migrated store");
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the schema version");
+        assert_eq!(version, 7);
+        let (account, session) = store
+            .authenticate(&token_hash)
+            .await
+            .expect("the migrated Session")
+            .expect("the live Session");
+        assert_eq!(account.id, account_id);
+        assert_eq!(session.id, session_id);
+        let space = store
+            .space(space_id)
+            .await
+            .expect("the Space")
+            .expect("the Space");
+        assert_eq!(space.address, "legacy");
+        assert_eq!(space.status, "active");
+        assert_eq!(space.deleted_at, None);
+        assert!(
+            !store
+                .sealed_address("legacy")
+                .await
+                .expect("the address reservation")
+        );
+        assert_eq!(
+            store
+                .spaces_for_owner(account_id)
+                .await
+                .expect("the Owner's Spaces")
                 .len(),
             1
         );

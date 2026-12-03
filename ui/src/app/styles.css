@@ -1367,6 +1367,15 @@ code,
   gap: var(--sp-2);
 }
 
+.host__space-delete-form {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.host__space-delete-actions {
+  flex-wrap: wrap;
+}
+
 .group-members__section {
   display: grid;
   gap: 2px;
@@ -6861,6 +6870,14 @@ html.spaces-page body {
 
   .host .input {
     font-size: 16px;
+  }
+
+  .host__space-delete .confirm-dialog__body {
+    padding-bottom: calc(var(--sp-5) + var(--safe-bottom));
+  }
+
+  .host__space-delete-actions .btn {
+    flex: 1 1 140px;
   }
 
   .host__email-field {

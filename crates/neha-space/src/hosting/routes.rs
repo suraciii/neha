@@ -44,6 +44,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/spaces", get(spaces).post(create_space))
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
+        .route("/api/host/spaces/{id}/delete", post(delete_space))
         .route(
             "/api/host/spaces/{id}/invitations",
             post(create_space_invitation),
@@ -180,6 +181,7 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::AddressTaken) => {
                 Self::forbidden("that Space address is taken")
             }
+            HostingError::Host(super::HostError::SpaceNotFound) => Self::not_found("no such Space"),
             HostingError::Host(super::HostError::Quota) => {
                 Self::forbidden("this Account has no Space left to create")
             }
@@ -192,6 +194,11 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
             HostingError::Forbidden(message) => Self::forbidden(message),
             HostingError::NotFound(message) => Self::not_found(message),
+            HostingError::ConfirmationMismatch => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "confirmation_mismatch",
+                message: "the Space name does not match".to_owned(),
+            },
             HostingError::SpaceNameTaken => Self::name_taken(),
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
@@ -303,6 +310,11 @@ struct CreateSpaceRequest {
 
 #[derive(Deserialize)]
 struct RenameSpaceRequest {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct DeleteSpaceRequest {
     name: String,
 }
 
@@ -776,6 +788,23 @@ async fn enter(
         .enter_space(&authed.account, &authed.session, id)
         .await?;
     Ok(Json(json!({"url": url})))
+}
+
+async fn delete_space(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DeleteSpaceRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting
+        .delete_space(&authed.account, id, &request.name)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn create_space_invitation(
