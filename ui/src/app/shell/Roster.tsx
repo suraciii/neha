@@ -104,6 +104,9 @@ interface RosterProps {
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  // The phone keeps the language switch in the header, where it is visible
+  // without scrolling to the foot. The wide roster keeps it beside Plugins.
+  mobile?: boolean;
 }
 
 // The desktop app's create-page colour order; the derivation owns the other
@@ -699,6 +702,9 @@ export default function Roster(props: RosterProps) {
             </Show>
           </button>
         </Show>
+        <Show when={props.mobile}>
+          <LocaleSwitch class="locale-switch--head" />
+        </Show>
         <Show when={props.canCreateBot && !naming()}>
           <button
             class="roster__new"
@@ -923,7 +929,9 @@ export default function Roster(props: RosterProps) {
             {t("roster.plugins")}
           </button>
           <div class="roster__quiet">
-            <LocaleSwitch class="locale-switch--foot" />
+            <Show when={!props.mobile}>
+              <LocaleSwitch class="locale-switch--foot" />
+            </Show>
             <NotificationSetting />
           </div>
         </div>

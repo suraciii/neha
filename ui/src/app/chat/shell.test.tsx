@@ -40,19 +40,24 @@ function usersOnlyGroup(): Group {
 }
 
 describe("the Chat shell", () => {
-  it.each(["provider", "conversation"] as const)(
-    "shows setup instead of a conversation when the Space has no %s",
-    async (missing) => {
-      if (missing === "provider") space.providers = [];
-      else space.chats = [];
-      const view = renderApp();
+  it("shows setup when the Space has no conversation", async () => {
+    space.chats = [];
+    const view = renderApp();
 
-      await waitFor(() => expect(view.container.querySelector(".setup")).toBeTruthy());
-      expect(shellClass(view)).toBe("app app--setup");
-      expect(view.container.querySelector(".select-chat")).toBeNull();
-      expect(view.container.querySelector(".chat-pane")).toBeNull();
-    },
-  );
+    await waitFor(() => expect(view.container.querySelector(".setup")).toBeTruthy());
+    expect(shellClass(view)).toBe("app app--setup");
+    expect(view.container.querySelector(".select-chat")).toBeNull();
+    expect(view.container.querySelector(".chat-pane")).toBeNull();
+  });
+
+  it("keeps an existing Chat when the Space has no Provider", async () => {
+    space.providers = [];
+    const view = renderApp();
+
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    expect(shellClass(view)).toBe("app app--detail app--chat");
+    expect(view.container.querySelector(".setup")).toBeNull();
+  });
 
   it("opens a Users-only Group as a Chat surface even when the Space lists no Bots", async () => {
     space.chats = [];

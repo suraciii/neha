@@ -288,6 +288,7 @@ export function useView() {
     // the next test would find a fresh browser.
     flush(() => setTheme("system"));
     localStorage.removeItem(THEME_STORAGE_KEY);
+    history.replaceState(null, "", "/");
     viewportListeners.clear();
     Object.defineProperty(window, "matchMedia", { writable: true, value: viewportQuery });
   });

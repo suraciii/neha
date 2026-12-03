@@ -101,6 +101,13 @@ describe("the Chat conversation surface", () => {
     );
   });
 
+  it("lands at the newest Message without animating the initial scroll", () => {
+    // The stream's programmatic foot placement is a landing, not a transition.
+    // CSS smooth scrolling also animates `scrollTop` assignments, so a long
+    // Chat visibly runs from its first Message to its newest on every open.
+    expect(rule(view, ".chat__stream")).not.toMatch(/scroll-behavior:\s*smooth/);
+  });
+
   it("keeps the composer in the stream's reading column at every width", () => {
     // One gutter token drives both the stream's padding and the composer's
     // width, so the pill's edges are the row's edges wherever the column caps.

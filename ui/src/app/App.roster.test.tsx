@@ -158,9 +158,11 @@ describe("App roster", () => {
     expect(rosterRows(view).every((row) => row.querySelector(".bav") !== null)).toBe(true);
     // One row says the latest Message and the time it landed; the other has no
     // Message yet and offers to start the Chat.
-    expect(rowPreview(view, "Quill")).toBe("The report is ready.");
-    expect(rosterRow(view, "Quill").querySelector(".roster__time")?.textContent).toBe(
-      timeOfDay("2026-01-01T09:30:00.000Z"),
+    await waitFor(() => expect(rowPreview(view, "Quill")).toBe("The report is ready."));
+    await waitFor(() =>
+      expect(rosterRow(view, "Quill").querySelector(".roster__time")?.textContent).toBe(
+        timeOfDay("2026-01-01T09:30:00.000Z"),
+      ),
     );
     expect(rowPreview(view, "Scout")).toBe("Start a Chat with Scout");
     // The row of the Chat on screen reads as the current one.

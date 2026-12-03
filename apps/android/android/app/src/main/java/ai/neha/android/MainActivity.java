@@ -30,9 +30,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
-import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 import java.util.ArrayList;
 import java.util.List;
@@ -63,6 +61,10 @@ public class MainActivity extends BridgeActivity {
     private WebView space;
     private FrameLayout authLayer;
     private WebView auth;
+    private boolean spaceCommitted;
+    private String committedSpaceUrl;
+    private boolean spaceRequested;
+    private String pendingSpaceUrl;
     private String lastRequested;
     private String lastSpaceUrl;
     private ValueCallback<Uri[]> pendingFileChooser;
@@ -114,14 +116,14 @@ public class MainActivity extends BridgeActivity {
         // Android may stop the process while the app is in the background; the
         // session cookie must survive that.
         CookieManager.getInstance().flush();
-        if (space != null && space.getVisibility() == View.VISIBLE) space.onPause();
+        if (space != null && space.getVisibility() != View.GONE) space.onPause();
         if (auth != null) auth.onPause();
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        if (space != null && space.getVisibility() == View.VISIBLE) space.onResume();
+        if (space != null && spaceRequested && space.getVisibility() != View.GONE) space.onResume();
         if (auth != null) auth.onResume();
     }
 
@@ -166,7 +168,6 @@ public class MainActivity extends BridgeActivity {
         space.setWebViewClient(new SpaceWebViewClient(this));
         space.setWebChromeClient(new SpaceWebChromeClient(this));
         space.setDownloadListener(this::download);
-        applySystemBarInsets(space);
 
         ViewGroup content = findViewById(android.R.id.content);
         if (content == null) return;
@@ -174,7 +175,10 @@ public class MainActivity extends BridgeActivity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        space.setVisibility(View.GONE);
+        // INVISIBLE keeps the WebView attached and measured while the address
+        // page remains visible; a GONE WebView is not guaranteed a first-frame
+        // callback when it later becomes visible.
+        space.setVisibility(View.INVISIBLE);
     }
 
     /** Shows the Space. Only the Space WebView ever receives this address. */
@@ -183,8 +187,20 @@ public class MainActivity extends BridgeActivity {
             lastRequested = url;
             if (space == null || local == null) return;
             closeAuth();
-            local.setVisibility(View.GONE);
-            space.setVisibility(View.VISIBLE);
+            spaceRequested = true;
+            pendingSpaceUrl = url;
+            // Keep the address or previous page visible until the Space has a
+            // committed first frame. Showing an empty WebView first is the
+            // white flash the user sees when entering a Space.
+            boolean sameDocument = sameDocument(committedSpaceUrl, url);
+            if (spaceCommitted || sameDocument) {
+                local.setVisibility(View.GONE);
+                space.setVisibility(View.VISIBLE);
+                spaceCommitted = true;
+            } else {
+                local.setVisibility(View.VISIBLE);
+                space.setVisibility(View.INVISIBLE);
+            }
             space.onResume();
             space.loadUrl(url);
         });
@@ -194,10 +210,7 @@ public class MainActivity extends BridgeActivity {
     void showChooser() {
         runOnUiThread(() -> {
             closeAuth();
-            if (space != null) {
-                space.setVisibility(View.GONE);
-                space.onPause();
-            }
+            leaveSpace();
             if (local == null) {
                 finish();
                 return;
@@ -211,10 +224,8 @@ public class MainActivity extends BridgeActivity {
     void showError() {
         runOnUiThread(() -> {
             closeAuth();
-            if (space != null) {
-                space.setVisibility(View.GONE);
-                space.onPause();
-            }
+            leaveSpace();
+            committedSpaceUrl = null;
             if (local == null) {
                 finish();
                 return;
@@ -240,6 +251,9 @@ public class MainActivity extends BridgeActivity {
     void openInSpace(String url) {
         runOnUiThread(() -> {
             if (space == null) return;
+            spaceRequested = true;
+            pendingSpaceUrl = url;
+            spaceCommitted = true;
             space.setVisibility(View.VISIBLE);
             space.onResume();
             space.loadUrl(url);
@@ -253,8 +267,47 @@ public class MainActivity extends BridgeActivity {
             && (SpaceAddress.sameOrigin(url, origin) || SpaceAddress.canonicalLocalRedirect(origin, url));
     }
 
+    boolean isSpaceRequested() {
+        return spaceRequested;
+    }
+
+    boolean isPendingSpace(String url) {
+        return spaceRequested && url != null && url.equals(pendingSpaceUrl);
+    }
+
+    boolean isSpaceRequest(String url) {
+        return spaceRequested && isSpaceAddress(url);
+    }
+
+    private static boolean sameDocument(String current, String next) {
+        if (current == null || next == null) return false;
+        // Only an already committed document may hand over immediately. A
+        // failed document can retain the same URL in a hidden WebView, and a
+        // retry must keep the local error page until the new request commits.
+        if (current.equals(next)) return false;
+        return documentUrl(current).equals(documentUrl(next));
+    }
+
+    private static String documentUrl(String value) {
+        int fragment = value.indexOf('#');
+        return fragment >= 0 ? value.substring(0, fragment) : value;
+    }
+
+    /** Cancels the Space handoff before a bundled local screen takes over. */
+    private void leaveSpace() {
+        spaceRequested = false;
+        pendingSpaceUrl = null;
+        spaceCommitted = false;
+        if (space != null) {
+            space.stopLoading();
+            space.setVisibility(View.GONE);
+            space.onPause();
+        }
+    }
+
     void onSpacePageStarted(String url) {
-        if (url == null) return;
+        if (!spaceRequested || url == null || !isSpaceAddress(url)) return;
+        pendingSpaceUrl = url;
         String origin = new SpaceStore(this).origin();
         if (origin != null && SpaceAddress.sameOrigin(url, origin)) {
             // Keep the address the load was asked for until it succeeds: an
@@ -265,7 +318,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     void onSpacePageFinished(String url) {
-        if (url == null) return;
+        if (!isPendingSpace(url)) return;
         String origin = new SpaceStore(this).origin();
         if (origin == null) return;
         if (SpaceAddress.sameOrigin(url, origin)) {
@@ -283,11 +336,26 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /** Reveals the Space only after its first frame is committed. */
+    void onSpacePageCommitVisible(String url) {
+        if (!isPendingSpace(url)) return;
+        runOnUiThread(() -> {
+            if (space == null || local == null) return;
+            spaceCommitted = true;
+            committedSpaceUrl = url;
+            space.setVisibility(View.VISIBLE);
+            local.setVisibility(View.GONE);
+            ViewCompat.requestApplyInsets(space);
+        });
+    }
+
     void restoreSpace(WebView view) {
         String target = lastSpaceUrl != null ? lastSpaceUrl : new SpaceStore(this).origin();
         if (target == null) {
             showChooser();
         } else {
+            spaceRequested = true;
+            pendingSpaceUrl = target;
             view.loadUrl(target);
         }
     }
@@ -333,7 +401,6 @@ public class MainActivity extends BridgeActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             ));
-            applySystemBarInsets(layer);
             Button close = new Button(this);
             close.setText("Close");
             close.setAllCaps(false);
@@ -475,19 +542,6 @@ public class MainActivity extends BridgeActivity {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    /** Keeps the Space's page below the status bar and above the gesture bar. */
-    private void applySystemBarInsets(View view) {
-        ViewCompat.setOnApplyWindowInsetsListener(view, (target, insets) -> {
-            Insets bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-            );
-            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            target.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
-            return insets;
-        });
-        ViewCompat.requestApplyInsets(view);
     }
 
     /**

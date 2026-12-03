@@ -146,7 +146,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
 
   return (
-    <div class="chat__stream" ref={timeline.setStream}>
+    <div class="chat__stream" ref={timeline.setStream} onScroll={timeline.onScroll}>
       <Show
         // A retired Card's hidden row is still a row: the stream stays while
         // the app answers the host's teardown request.

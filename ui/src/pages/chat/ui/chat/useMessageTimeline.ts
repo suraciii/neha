@@ -6,6 +6,10 @@ import type { ChatStatusView } from "./status";
 type MessageTimelineProps = Pick<
   ChatViewProps,
   | "account"
+  | "activity"
+  | "activities"
+  | "conversationId"
+  | "conversationLoaded"
   | "messages"
   | "status"
   | "focus"
@@ -15,6 +19,7 @@ type MessageTimelineProps = Pick<
   | "questions"
   | "retiring"
   | "onRetired"
+  | "stopped"
 >;
 
 // The stream's row identity, scroll anchor, and waiting-card position. The
@@ -22,7 +27,7 @@ type MessageTimelineProps = Pick<
 // composer can release a notification anchor after a send.
 export function createMessageTimeline(
   props: MessageTimelineProps,
-  status: Pick<ChatStatusView, "approvalCards" | "waiting">,
+  status: Pick<ChatStatusView, "approvalCards" | "waiting" | "takeover">,
 ) {
   // The rows the stream renders. A row follows its Message object: a refresh
   // that answers with the same record keeps the object, so the row — and the
@@ -63,21 +68,56 @@ export function createMessageTimeline(
   // run back to the newest Message until the reader sends one of their own.
   const [anchored, setAnchored] = createSignal<string | null>(null);
   let stream: HTMLDivElement | undefined;
+  // A new Conversation lands once at its newest Message. After that, only a
+  // reader already at the foot is carried along; scrolling up to read history
+  // is never interrupted by a new Message or a status change.
+  let landed = false;
+  let followFoot = true;
+  let landedConversation: string | null = null;
   const setStream = (element: HTMLDivElement | undefined) => {
     stream = element;
   };
 
   createEffect(
-    () => ({ count: props.messages.length, status: props.status }),
-    () => {
-      // A Chat that opened at a Message holds at it; a reply for another request
+    () => ({
+      conversation: props.conversationId,
+      count: props.messages.length,
+      cards:
+        status.approvalCards().length +
+        props.credentials.length +
+        Object.keys(props.questions).length +
+        (status.takeover() === null ? 0 : 1) +
+        (props.activity === null ? 0 : 1) +
+        (props.stopped === null ? 0 : 1) +
+        (props.activities?.length ?? 0),
+      focused: props.focus !== null || props.focusMessage !== null,
+      anchored: anchored(),
+    }),
+    (state) => {
+      if (state.conversation !== landedConversation) {
+        landedConversation = state.conversation;
+        landed = false;
+        followFoot = true;
+      }
+      // A named Message or Card owns the landing. A reply for another request
       // must not pull the stream to the foot underneath the reader.
-      if (props.focusMessage !== null || anchored() !== null) return;
-      queueMicrotask(() => {
-        if (stream) stream.scrollTop = stream.scrollHeight;
-      });
+      if ((state.count === 0 && state.cards === 0) || state.focused || state.anchored !== null) {
+        return;
+      }
+      if (!landed || followFoot) {
+        queueMicrotask(() => {
+          if (!stream) return;
+          stream.scrollTop = stream.scrollHeight;
+          landed = true;
+        });
+      }
     },
   );
+
+  function onScroll() {
+    if (!stream) return;
+    followFoot = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 24;
+  }
 
   // An id comes from a URL, so compare it as a value instead of interpolating
   // it into a selector.
@@ -124,13 +164,14 @@ export function createMessageTimeline(
   createEffect(
     () => ({
       card: props.focus,
+      ready: props.conversationLoaded,
       count:
         status.approvalCards().length +
         props.credentials.length +
         Object.keys(props.questions).length,
     }),
-    ({ card: wanted }) => {
-      if (!wanted) return;
+    ({ card: wanted, ready }) => {
+      if (!wanted || !ready) return;
       const at = status.waiting().findIndex((approval) => approval.approval === wanted);
       if (at !== -1) {
         setCurrentAt(at);
@@ -144,8 +185,15 @@ export function createMessageTimeline(
           findAttribute("data-approval", wanted) ??
           findAttribute("data-request", wanted) ??
           findAttribute("data-question", wanted);
-        if (!card) return;
+        if (!card) {
+          props.onFocused();
+          return;
+        }
         if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
+        // The Card is this open's destination. Once the route clears its focus,
+        // the ordinary foot follower must not immediately scroll away from it.
+        landed = true;
+        followFoot = false;
         // Request Cards carry tabindex -1, so the reader lands on the Card the
         // notification named rather than only scrolling past it.
         card.focus();
@@ -181,15 +229,22 @@ export function createMessageTimeline(
 
   // A notification that named a Message opens the Chat at that Message.
   createEffect(
-    () => ({ message: props.focusMessage, count: props.messages.length }),
-    ({ message }) => {
-      if (!message) return;
+    () => ({
+      message: props.focusMessage,
+      ready: props.conversationLoaded,
+      count: props.messages.length,
+    }),
+    ({ message, ready }) => {
+      if (!message || !ready) return;
       // The rows render in the same turn the Message's arrival schedules this
       // effect, so the lookup waits for that render rather than reading the
       // stream before it holds the row.
       queueMicrotask(() => {
         const row = findAttribute("data-message", message);
-        if (!row) return;
+        if (!row) {
+          props.onFocused();
+          return;
+        }
         if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "center" });
         row.focus();
         setAnchored(message);
@@ -209,6 +264,11 @@ export function createMessageTimeline(
 
   function joinFoot() {
     setAnchored(null);
+    followFoot = true;
+    landed = true;
+    queueMicrotask(() => {
+      if (stream) stream.scrollTop = stream.scrollHeight;
+    });
   }
 
   return {
@@ -216,6 +276,7 @@ export function createMessageTimeline(
     retiringRow,
     removeRow,
     setStream,
+    onScroll,
     position,
     current,
     show,

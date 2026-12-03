@@ -31,6 +31,13 @@
 
 :root {
   color-scheme: light;
+  /* One safe-area vocabulary for the browser and installed client. The signed-in
+     shell owns these insets once; fixed overlays own them separately. Android's
+     shell zeroes the values after applying the same insets natively. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
   --font-sans:
     "Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "Geist Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace;
@@ -370,7 +377,7 @@ code,
 /* ---------------------------------------------------------------- auth --- */
 
 .auth {
-  min-height: 100%;
+  min-height: var(--viewport-height, 100%);
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(420px, 0.95fr);
   background: var(--bg);
@@ -684,6 +691,7 @@ code,
   height: var(--viewport-height, 100%);
   display: grid;
   grid-template-columns: 316px minmax(0, 1fr);
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   background: var(--bg);
 }
 
@@ -1296,7 +1304,7 @@ code,
   gap: var(--sp-4);
   min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-4) var(--sp-5) calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  padding: var(--sp-4) var(--sp-5) var(--sp-5);
 }
 
 .group-sheet__members {
@@ -1933,6 +1941,7 @@ button.page-card:active {
 .page-viewer {
   position: fixed;
   inset: 0;
+  height: var(--viewport-height, 100%);
   z-index: 30;
   display: flex;
   flex-direction: column;
@@ -1947,8 +1956,8 @@ button.page-card:active {
   align-items: center;
   gap: var(--sp-3);
   min-height: 56px;
-  padding: calc(8px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px))
-    8px calc(20px + env(safe-area-inset-left, 0px));
+  padding: calc(8px + var(--safe-top)) calc(20px + var(--safe-right)) 8px
+    calc(20px + var(--safe-left));
   border-bottom: 1px solid var(--line);
   background: var(--bg);
 }
@@ -2051,7 +2060,7 @@ button.page-card:active {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--safe-bottom);
 }
 
 .page-viewer__frame {
@@ -2177,8 +2186,8 @@ button.page-card:active {
    actions become icons, so the title keeps its room. */
 @media (max-width: 900px) {
   .page-viewer__head {
-    padding-right: calc(12px + env(safe-area-inset-right, 0px));
-    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + var(--safe-right));
+    padding-left: calc(12px + var(--safe-left));
   }
 
   .page-viewer__action {
@@ -2819,7 +2828,7 @@ button.page-card:active {
   flex: none;
   width: min(100% - 40px, 880px);
   margin: 0 auto;
-  padding-top: calc(var(--sp-2) + env(safe-area-inset-top, 0px));
+  padding-top: var(--sp-2);
 }
 
 .library__head .btn {
@@ -3923,6 +3932,7 @@ textarea.library__script__content {
 .dialog-layer {
   position: fixed;
   inset: 0;
+  height: var(--viewport-height, 100%);
   z-index: 40;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -4699,13 +4709,24 @@ textarea.library__script__content {
 }
 
 .boot {
-  height: 100%;
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  height: var(--viewport-height, 100%);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--sp-3);
+  padding: var(--sp-6);
+  padding-top: calc(var(--sp-6) + var(--safe-top));
+  padding-right: calc(var(--sp-6) + var(--safe-right));
+  padding-bottom: calc(var(--sp-6) + var(--safe-bottom));
+  padding-left: calc(var(--sp-6) + var(--safe-left));
+  background: var(--bg);
   color: var(--ink-3);
   font-size: var(--text-sm);
+  text-align: center;
 }
 .boot__mark {
   width: 30px;
@@ -4722,14 +4743,50 @@ textarea.library__script__content {
   fill: currentColor;
 }
 
+.boot__line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.boot__label,
+.boot__detail {
+  color: var(--ink-3);
+}
+
+.boot__detail {
+  max-width: 38ch;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.boot__spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--ink);
+  border-radius: 50%;
+  animation: boot-spin 800ms linear infinite;
+}
+
+@keyframes boot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .offline {
-  height: 100%;
+  height: var(--viewport-height, 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--sp-3);
-  padding: var(--sp-7) var(--sp-6) calc(32px + env(safe-area-inset-bottom, 0px));
+  padding: calc(var(--sp-7) + var(--safe-top)) calc(var(--sp-6) + var(--safe-right))
+    calc(32px + var(--safe-bottom)) calc(var(--sp-6) + var(--safe-left));
   text-align: center;
 }
 .offline__title {
@@ -4775,25 +4832,23 @@ textarea.library__script__content {
      surface opened from it fills the viewport alone with a Back action. */
   .app {
     grid-template-columns: minmax(0, 1fr);
-    padding-left: env(safe-area-inset-left);
-    padding-right: env(safe-area-inset-right);
   }
   /* An installed window owns the status bar and the notch. The roster is the
      phone's home surface: a white ground, one floating search pill, and the
      reference's taller rows without a divider anywhere. */
   .roster__head {
-    padding: calc(var(--sp-1) + env(safe-area-inset-top, 0px)) var(--sp-3) var(--sp-2);
+    padding: var(--sp-1) var(--sp-3) var(--sp-2);
   }
   .spacechip {
     height: 44px;
   }
   .roster__foot {
-    padding: 2px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    padding: 2px 12px 10px;
   }
   /* A management page's head carries the Back action, and a viewport that shows
      one surface at a time has nothing else to reach it by. */
   .page__head {
-    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    padding-top: 10px;
   }
   /* iOS zooms a focused field under 16px, then leaves the page scrolled. */
   .input,
@@ -4873,6 +4928,15 @@ textarea.library__script__content {
   .locale-switch--foot {
     height: 36px;
   }
+  .locale-switch--head {
+    height: 36px;
+    min-height: 36px;
+    margin-inline-start: auto;
+    padding-inline: 10px;
+  }
+  .roster__new {
+    margin-inline-start: 0;
+  }
   .chip--button {
     height: 40px;
     padding: 0 14px;
@@ -4902,7 +4966,7 @@ textarea.library__script__content {
      scrim with rounded top corners, and their header floats as a title pill
      beside the close circle. */
   .dialog-layer {
-    padding: calc(env(safe-area-inset-top, 0px) + 8px) 0 0;
+    padding: calc(var(--safe-top) + 8px) var(--safe-right) var(--safe-bottom) var(--safe-left);
     background: var(--scrim);
   }
   .dialog {
@@ -4950,7 +5014,7 @@ textarea.library__script__content {
     padding: var(--sp-3) var(--sp-4) 0;
   }
   .search__body {
-    padding: var(--sp-3) var(--sp-4) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+    padding: var(--sp-3) var(--sp-4) var(--sp-6);
   }
   .search__select {
     min-height: 40px;
@@ -4977,7 +5041,7 @@ textarea.library__script__content {
     padding-inline: var(--sp-3);
   }
   .settings__pane {
-    padding: 0 var(--sp-4) calc(var(--sp-8) + env(safe-area-inset-bottom, 0px));
+    padding: 0 var(--sp-4) var(--sp-8);
   }
   /* A row's words take their own line before its action: side by side, a long
      Computer line and its button crowd each other on a phone. */
@@ -5088,7 +5152,7 @@ textarea.library__script__content {
   }
   .bot-panel .page__head {
     gap: 8px;
-    padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 4px;
+    padding: 8px 14px 4px;
     border-bottom: 0;
     background: transparent;
   }
@@ -5132,7 +5196,7 @@ textarea.library__script__content {
     border: 0;
   }
   .bot-tabpanel {
-    padding: var(--sp-4) 14px calc(var(--sp-8) + env(safe-area-inset-bottom, 0px));
+    padding: var(--sp-4) 14px var(--sp-8);
   }
   .bot-section__foot .btn {
     width: 100%;
@@ -5163,8 +5227,8 @@ textarea.library__script__content {
     /* A taller form scrolls the page instead of being clipped; the horizontal
        overflow stays hidden so the decoration never widens the page. */
     overflow-x: hidden;
-    padding: calc(20px + env(safe-area-inset-top, 0px)) 16px
-      calc(20px + env(safe-area-inset-bottom, 0px));
+    padding: calc(20px + var(--safe-top)) calc(16px + var(--safe-right))
+      calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
   }
   /* Two zero-height anchors sit in the page's column, one before the mark and
      one after the form. A picture in the top band hangs above its anchor, and
@@ -5278,8 +5342,8 @@ textarea.library__script__content {
     background: transparent;
   }
   .auth__locale {
-    top: calc(env(safe-area-inset-top, 0px) + 10px);
-    right: 14px;
+    top: calc(var(--safe-top) + 10px);
+    right: calc(14px + var(--safe-right));
   }
   .auth__card h2 {
     text-align: center;

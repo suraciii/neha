@@ -65,6 +65,32 @@ describe("App startup", () => {
     }
   });
 
+  it("returns to Boot while a signed-in workspace is loading", async () => {
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    vi.spyOn(api, "login").mockResolvedValue(space.account);
+    const view = render(() => <App />);
+    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    const release = space.holdCommand("bot_list");
+    try {
+      flush(() => {
+        fireEvent.input(element(view, 'input[name="display_name"]'), {
+          target: { value: "Ada" },
+        });
+        fireEvent.input(element(view, 'input[name="password"]'), {
+          target: { value: "password1" },
+        });
+      });
+      flush(() => fireEvent.click(button(view, "Sign in")));
+      await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
+      expect(view.container.querySelector(".boot")).toBeTruthy();
+      expect(view.container.querySelector(".app")).toBeNull();
+      expect(view.container.querySelector(".setup")).toBeNull();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+  });
+
   it("shows an invitation even when the browser is already signed in", async () => {
     history.replaceState({}, "", "/invite#secret1");
     const view = renderApp();
@@ -94,5 +120,61 @@ describe("App startup", () => {
     // The lists loaded: the Chat they named is open and nothing failed.
     expect(view.container.querySelector("form.composer")).toBeTruthy();
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("keeps the opening surface until the Space's workspace has loaded", async () => {
+    const release = space.holdCommand("bot_list");
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
+      // The account is known, but the lists are not. Painting the signed-in
+      // frame now would show first-run setup before the real roster arrives.
+      expect(view.container.querySelector(".boot")).toBeTruthy();
+      expect(view.container.querySelector(".app")).toBeNull();
+      expect(view.container.querySelector(".setup")).toBeNull();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    expect(view.container.querySelector(".boot")).toBeNull();
+  });
+
+  it("restores a phone's Chat before painting its roster", async () => {
+    history.replaceState({ chat: space.chat.id, view: "chats" }, "");
+    mobile();
+    const release = space.holdCommand("bot_list");
+    const view = renderApp();
+    try {
+      try {
+        await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
+        expect(view.container.querySelector(".boot")).toBeTruthy();
+        expect(view.container.querySelector(".roster")).toBeNull();
+      } finally {
+        release();
+      }
+      await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+      expect(view.container.querySelector(".boot")).toBeNull();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("does not wait for Conversation previews before painting the first Chat", async () => {
+    space.chats = [space.chat, space.otherChat];
+    let releasePreview = () => {};
+    const preview = new Promise<void>((resolve) => {
+      releasePreview = resolve;
+    });
+    space.chatDelay = async (id) => {
+      if (id === space.otherChat.id) await preview;
+    };
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+      expect(view.container.querySelector(".boot")).toBeNull();
+    } finally {
+      releasePreview();
+      space.chatDelay = null;
+    }
   });
 });

@@ -176,7 +176,7 @@ A Question follows the Group's visibility rule. Every member sees the Question C
 
 The browser client installs from its Space's public origin as a web app. An installed client opens in its own window and keeps the same pages, record, and session as the browser.
 
-An installed client respects the device's safe areas and keeps the composer above the on-screen keyboard. On a phone, the system Back action closes an open Chat before it leaves the client.
+An installed client respects the device's safe areas and keeps the composer above the on-screen keyboard. On a phone, the system Back action closes an open viewer or sheet before it closes an open Chat and leaves the client.
 
 An installed client keeps its shell when the Space cannot be reached and offers to retry. The shell holds no copy of the record.
 

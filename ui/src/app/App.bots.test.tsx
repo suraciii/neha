@@ -173,7 +173,7 @@ describe("App bots", () => {
 
     // The form is gone, and the roster the create was asked from holds the new
     // Bot alongside the one it had.
-    expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
+    await waitFor(() => expect(view.container.querySelector('[name="bot_name"]')).toBeNull());
     const names = () =>
       Array.from(view.container.querySelectorAll(".roster__name")).map((row) => row.textContent);
     await waitFor(() => expect(names()).toEqual(["Nova", "Scout"]));

@@ -26,6 +26,11 @@ import type { GroupAction } from "../GroupActionDialog";
 // The Chat page's view contract. The page owns the record, drafts, and command
 // lifecycle; the view owns only the interaction state of one mounted Chat.
 export interface ChatViewProps {
+  // The Conversation this mounted view belongs to. The timeline resets its
+  // landing and follow state when this identity changes.
+  conversationId: string;
+  // The first authoritative Message and Card read has landed.
+  conversationLoaded: boolean;
   account: Account;
   // The Space's Users, so the Page viewer may offer the owner the people a
   // Page can be shared with.
