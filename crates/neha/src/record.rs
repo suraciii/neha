@@ -20,11 +20,22 @@ use crate::vault::{self, VaultBots, VaultKind};
 
 mod data {
     mod approvals;
+    mod board;
+    mod group;
     mod standing;
 
     pub(crate) use approvals::decode_approval_requested;
     pub use approvals::{
         ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope, Caution,
+    };
+    pub use board::{
+        BoardCreated, BoardDeleted, BoardUpdated, TaskCreated, TaskState, TaskStateChanged,
+        TaskUpdated,
+    };
+    pub use group::{
+        GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated, GroupDeleted,
+        GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
+        GroupPrincipal, GroupRole, GroupStateChanged,
     };
     pub use standing::{
         MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
@@ -37,12 +48,16 @@ mod data {
 
 use data::decode_approval_requested;
 pub use data::{
-    ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope, Caution,
-    MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
-    StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
-    StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
-    StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-    StandingWorkUpdate, parse_standing_time,
+    ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope,
+    BoardCreated, BoardDeleted, BoardUpdated, Caution, GroupBoardSet, GroupBotSubscription,
+    GroupBotSubscriptionSet, GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet,
+    GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
+    GroupStateChanged, MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES,
+    MIN_STANDING_INTERVAL_SECONDS, StandingDaily, StandingMonthly, StandingOutcome,
+    StandingSchedule, StandingSkipReason, StandingTrigger, StandingWatch, StandingWeekday,
+    StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused, StandingWorkFingerprint,
+    StandingWorkFired, StandingWorkRemoved, StandingWorkUpdate, TaskCreated, TaskState,
+    TaskStateChanged, TaskUpdated, parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -809,15 +824,15 @@ mod tests {
         APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotAccess, BotAccessChanged, BotMoved,
         BotRenamed, BotUpdated, CardData, Compacted, ComputerKind, ComputerSharing,
         ComputerUpdated, EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError,
-        GroupMemberRef, Handoff, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS,
-        MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
-        MAX_PLUGIN_SKIPPED_LINES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
-        MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PlanEntry, PlanState,
-        PluginReported, QuestionDecided, QuestionDecision, QuestionInput, QuestionRequested,
-        RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep, RunWaitReason,
-        RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillLibrary, SkillScript,
-        SkippedCall, TakeoverAnswer, VaultAnswered, VaultDeclined, VaultKind, VaultRemoved,
-        VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+        Handoff, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_PLAN_ENTRIES,
+        MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
+        MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered,
+        MemoryRemoved, MessageAdded, PlanEntry, PlanState, PluginReported, QuestionDecided,
+        QuestionDecision, QuestionInput, QuestionRequested, RunAccess, RunPlanned, RunQueued,
+        RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl,
+        ScreenControlAction, SkillAdded, SkillLibrary, SkillScript, SkippedCall, TakeoverAnswer,
+        VaultAnswered, VaultDeclined, VaultKind, VaultRemoved, VaultRequested, VaultSaved,
+        VaultUpdated, VaultUsed,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
@@ -1168,31 +1183,6 @@ mod tests {
             }),
         };
         assert!(message.validate().is_ok());
-    }
-
-    #[test]
-    fn group_members_and_events_keep_their_wire_shape() {
-        let user = Id::new();
-        let bot = Id::new();
-        let member = GroupMemberRef::Bot { id: bot };
-        assert_eq!(
-            serde_json::to_value(member).unwrap(),
-            serde_json::json!({"kind": "bot", "id": bot})
-        );
-        assert_eq!(
-            serde_json::from_value::<GroupMemberRef>(serde_json::json!({
-                "kind": "user", "id": user
-            }))
-            .unwrap(),
-            GroupMemberRef::User { id: user }
-        );
-        for kind in [
-            EventKind::GroupCreated,
-            EventKind::GroupMemberAdded,
-            EventKind::GroupMemberRemoved,
-        ] {
-            assert_eq!(kind.class(), EventClass::Authority);
-        }
     }
 
     #[test]
@@ -4849,382 +4839,6 @@ pub struct ChatCreated {
     pub owner: Id,
     /// The Bot the Chat is with.
     pub bot: Id,
-}
-
-/// A User or Bot member of a Group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum GroupMemberRef {
-    /// A User member.
-    User { id: Id },
-    /// A Bot member.
-    Bot { id: Id },
-}
-
-impl GroupMemberRef {
-    /// Returns the member id whichever kind it names.
-    #[must_use]
-    pub const fn id(self) -> Id {
-        match self {
-            Self::User { id } | Self::Bot { id } => id,
-        }
-    }
-}
-
-/// The data of `neha.group.created`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupCreated {
-    /// The Group identifier.
-    pub group: Id,
-    /// The User who owns the Group.
-    pub owner: Id,
-    /// The Group's name.
-    pub name: String,
-}
-
-/// The data of `neha.group.member_added`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupMemberAdded {
-    /// The Group.
-    pub group: Id,
-    /// The User or Bot that joined.
-    pub member: GroupMemberRef,
-    /// The User who added the member.
-    pub added_by: Id,
-}
-
-/// The data of `neha.group.member_removed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupMemberRemoved {
-    /// The Group.
-    pub group: Id,
-    /// The User or Bot that left.
-    pub member: GroupMemberRef,
-    /// The User who removed the member.
-    pub removed_by: Id,
-}
-
-/// Who a Group's role applies to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum GroupPrincipal {
-    /// One User.
-    User { id: Id },
-    /// One Bot.
-    Bot { id: Id },
-    /// Every User in the Space, but no Bot.
-    Everyone,
-}
-
-impl GroupPrincipal {
-    /// Returns the Group member this principal names, when it names one.
-    #[must_use]
-    pub const fn as_member(self) -> Option<GroupMemberRef> {
-        match self {
-            Self::User { id } => Some(GroupMemberRef::User { id }),
-            Self::Bot { id } => Some(GroupMemberRef::Bot { id }),
-            Self::Everyone => None,
-        }
-    }
-}
-
-/// The part of a Group a principal may use.
-///
-/// The roles are ordered: `Manage` includes `Post`, and `Post` includes
-/// `Read`. An owner holds `Manage` implicitly and the record never grants or
-/// revokes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum GroupRole {
-    /// Read the Group's record.
-    Read,
-    /// Read it and post in it.
-    Post,
-    /// Read, post, and manage its members, Bots, and Board.
-    Manage,
-}
-
-impl GroupRole {
-    /// Whether this role includes another.
-    #[must_use]
-    pub const fn includes(self, other: Self) -> bool {
-        (self as u8) >= (other as u8)
-    }
-}
-
-/// The data of `neha.group.grant_set`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupGrantSet {
-    /// The Group.
-    pub group: Id,
-    /// The principal the role applies to.
-    pub principal: GroupPrincipal,
-    /// The role it holds.
-    pub role: GroupRole,
-}
-
-impl GroupGrantSet {
-    /// Checks the role the principal may hold.
-    pub fn validate(&self) -> Result<(), EventDataError> {
-        let allowed = match self.principal {
-            GroupPrincipal::User { .. } => true,
-            GroupPrincipal::Bot { .. } => self.role == GroupRole::Post,
-            GroupPrincipal::Everyone => self.role != GroupRole::Manage,
-        };
-        if !allowed {
-            return Err(EventDataError::Data(
-                "a Bot holds Post and everyone holds Read or Post".to_owned(),
-            ));
-        }
-
-        Ok(())
-    }
-}
-
-/// The data of `neha.group.grant_revoked`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupGrantRevoked {
-    /// The Group.
-    pub group: Id,
-    /// The principal whose role is revoked.
-    pub principal: GroupPrincipal,
-}
-
-impl GroupGrantRevoked {
-    /// Checks the principal a revocation may name.
-    pub fn validate(&self) -> Result<(), EventDataError> {
-        Ok(())
-    }
-}
-
-/// How a Bot answers new Messages in one Group.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum GroupBotSubscription {
-    /// It answers an address or a Reply that names it.
-    #[default]
-    Mentions,
-    /// It also answers every new Thread.
-    NewThreads,
-}
-
-/// The data of `neha.group.bot_subscription_set`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupBotSubscriptionSet {
-    /// The Group.
-    pub group: Id,
-    /// The Bot whose subscription changed.
-    pub bot: Id,
-    /// How it answers new Messages.
-    pub subscription: GroupBotSubscription,
-}
-
-/// The data of `neha.group.deleted`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupDeleted {
-    /// The deleted Group.
-    pub group: Id,
-    /// The Group Owner who deleted it.
-    pub deleted_by: Id,
-    /// The User members who could read it before deletion.
-    pub members: Vec<Id>,
-    /// Whether everyone in the Space could read it before deletion.
-    #[serde(default)]
-    #[ts(as = "Option<bool>")]
-    #[ts(optional)]
-    pub was_public: bool,
-}
-
-/// One Task's lifecycle state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum TaskState {
-    /// Its dependencies are not complete.
-    Waiting,
-    /// It may be claimed and run.
-    Ready,
-    /// A Bot is working on it.
-    Claimed,
-    /// Its Run waits for a Question or Approval.
-    Blocked,
-    /// Its Run finished successfully.
-    Completed,
-    /// Its Run failed.
-    Failed,
-    /// A User canceled it.
-    Canceled,
-}
-
-/// The data of `neha.task.created`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct TaskCreated {
-    /// The Task.
-    pub task: Id,
-    /// The Group the Task belongs to.
-    pub group: Id,
-    /// The Message that heads the Task's Thread.
-    pub root_message: Id,
-    /// The User the Task belongs to.
-    pub owner: Id,
-    /// A named Bot, when the Task names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub assignee: Option<Id>,
-    /// The labels a Board matches.
-    #[serde(default)]
-    pub tags: Vec<String>,
-    /// Tasks that must complete first.
-    #[serde(default)]
-    pub needs: Vec<Id>,
-    /// The state the Task starts in.
-    pub state: TaskState,
-}
-
-/// The data of `neha.task.updated`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct TaskUpdated {
-    /// The Task.
-    pub task: Id,
-    /// The new named Bot, when the change names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub assignee: Option<Id>,
-    /// Whether the change removes the current assignee.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub clear_assignee: Option<bool>,
-    /// The new labels, when the change replaces them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub tags: Option<Vec<String>>,
-    /// The new dependency list, when the change replaces it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub needs: Option<Vec<Id>>,
-}
-
-/// The data of `neha.task.state_changed`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct TaskStateChanged {
-    /// The Task.
-    pub task: Id,
-    /// Its new state.
-    pub state: TaskState,
-    /// The Run bound to the Task, when a state names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub run: Option<Id>,
-    /// The Bot that claimed it, when a state names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub bot: Option<Id>,
-    /// The User or Bot that changed it.
-    pub by: Id,
-    /// Why it changed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub reason: Option<String>,
-}
-
-/// The data of `neha.board.created`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct BoardCreated {
-    /// The Board.
-    pub board: Id,
-    /// The User who owns it.
-    pub owner: Id,
-    /// Its name.
-    pub name: String,
-    /// The Bots that may claim its Tasks.
-    pub claimants: Vec<Id>,
-    /// The labels its Tasks match.
-    pub tags: Vec<String>,
-}
-
-/// The data of `neha.board.updated`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct BoardUpdated {
-    /// The Board.
-    pub board: Id,
-    /// Its new name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub name: Option<String>,
-    /// Its new claimants.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub claimants: Option<Vec<Id>>,
-    /// Its new labels.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub tags: Option<Vec<String>>,
-}
-
-/// The data of `neha.board.deleted`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct BoardDeleted {
-    /// The Board.
-    pub board: Id,
-    /// The Board's owner, for the deletion's audience.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub owner: Option<Id>,
-    /// The Groups the Board was attached to, for the deletion's audience.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub groups: Vec<Id>,
-}
-
-/// The data of `neha.group.board_set`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupBoardSet {
-    /// The Group.
-    pub group: Id,
-    /// The Board it uses, or none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub board: Option<Id>,
-}
-
-/// The data of the wire-only `neha.group.state_changed` projection.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
-#[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
-pub struct GroupStateChanged {
-    /// The Group whose aggregate state changed.
-    pub group: Id,
 }
 
 /// The chain projection of a Bot Message that hands work to another Bot.

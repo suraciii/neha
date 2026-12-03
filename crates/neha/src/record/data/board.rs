@@ -1,0 +1,159 @@
+//! Task and Board event data and wire vocabulary.
+
+use ts_rs::TS;
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::Id;
+
+/// One Task's lifecycle state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    /// Its dependencies are not complete.
+    Waiting,
+    /// It may be claimed and run.
+    Ready,
+    /// A Bot is working on it.
+    Claimed,
+    /// Its Run waits for a Question or Approval.
+    Blocked,
+    /// Its Run finished successfully.
+    Completed,
+    /// Its Run failed.
+    Failed,
+    /// A User canceled it.
+    Canceled,
+}
+
+/// The data of `neha.task.created`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct TaskCreated {
+    /// The Task.
+    pub task: Id,
+    /// The Group the Task belongs to.
+    pub group: Id,
+    /// The Message that heads the Task's Thread.
+    pub root_message: Id,
+    /// The User the Task belongs to.
+    pub owner: Id,
+    /// A named Bot, when the Task names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub assignee: Option<Id>,
+    /// The labels a Board matches.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Tasks that must complete first.
+    #[serde(default)]
+    pub needs: Vec<Id>,
+    /// The state the Task starts in.
+    pub state: TaskState,
+}
+
+/// The data of `neha.task.updated`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct TaskUpdated {
+    /// The Task.
+    pub task: Id,
+    /// The new named Bot, when the change names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub assignee: Option<Id>,
+    /// Whether the change removes the current assignee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clear_assignee: Option<bool>,
+    /// The new labels, when the change replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tags: Option<Vec<String>>,
+    /// The new dependency list, when the change replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub needs: Option<Vec<Id>>,
+}
+
+/// The data of `neha.task.state_changed`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct TaskStateChanged {
+    /// The Task.
+    pub task: Id,
+    /// Its new state.
+    pub state: TaskState,
+    /// The Run bound to the Task, when a state names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run: Option<Id>,
+    /// The Bot that claimed it, when a state names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot: Option<Id>,
+    /// The User or Bot that changed it.
+    pub by: Id,
+    /// Why it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+/// The data of `neha.board.created`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardCreated {
+    /// The Board.
+    pub board: Id,
+    /// The User who owns it.
+    pub owner: Id,
+    /// Its name.
+    pub name: String,
+    /// The Bots that may claim its Tasks.
+    pub claimants: Vec<Id>,
+    /// The labels its Tasks match.
+    pub tags: Vec<String>,
+}
+
+/// The data of `neha.board.updated`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardUpdated {
+    /// The Board.
+    pub board: Id,
+    /// Its new name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    /// Its new claimants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub claimants: Option<Vec<Id>>,
+    /// Its new labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tags: Option<Vec<String>>,
+}
+
+/// The data of `neha.board.deleted`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardDeleted {
+    /// The Board.
+    pub board: Id,
+    /// The Board's owner, for the deletion's audience.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub owner: Option<Id>,
+    /// The Groups the Board was attached to, for the deletion's audience.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Id>,
+}
