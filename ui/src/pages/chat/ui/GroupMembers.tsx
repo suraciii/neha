@@ -14,6 +14,11 @@ interface GroupMembersProps {
   bots: Bot[];
   onChange: (member: Group["members"][number]["member"], add: boolean) => Promise<string | null>;
   onChangeGrant: (principal: GroupPrincipal, role: GroupRole | null) => Promise<string | null>;
+  onChangeSubscription: (
+    bot: string,
+    subscription: "mentions" | "new_threads",
+  ) => Promise<string | null>;
+  onOpenThreads: () => void;
   onClose: () => void;
 }
 
@@ -102,6 +107,19 @@ export default function GroupMembers(props: GroupMembersProps) {
     return refused;
   }
 
+  async function subscription(
+    bot: string,
+    value: "mentions" | "new_threads",
+  ): Promise<string | null> {
+    if (busy()) return null;
+    setBusy(true);
+    setError(null);
+    const refused = await props.onChangeSubscription(bot, value);
+    setBusy(false);
+    if (refused) setError(refused);
+    return refused;
+  }
+
   return (
     <div class="dialog-layer">
       <div
@@ -113,6 +131,9 @@ export default function GroupMembers(props: GroupMembersProps) {
       >
         <header class="dialog__head">
           <h2 class="dialog__title">{t("group.members.title", { name: props.group.name })}</h2>
+          <button class="btn btn--quiet" type="button" onClick={props.onOpenThreads}>
+            {t("group.threads.label")}
+          </button>
           <button
             class="dialog__close"
             type="button"
@@ -175,7 +196,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                 </div>
               )}
             </For>
-            <Show when={props.group.owner === props.account.id && availableUsers().length > 0}>
+            <Show when={canManage() && availableUsers().length > 0}>
               <div class="group-members__add">
                 <select
                   class="input"
@@ -231,6 +252,34 @@ export default function GroupMembers(props: GroupMembersProps) {
                     </Show>
                   </span>
                   <span class="roster__badge">{roleLabel(roleOf(known))}</span>
+                  <Show
+                    when={canManage()}
+                    fallback={
+                      <span class="roster__badge">
+                        {known.subscription === "new_threads"
+                          ? t("group.members.subscription.new")
+                          : t("group.members.subscription.mentions")}
+                      </span>
+                    }
+                  >
+                    <select
+                      class="input group-members__role-select"
+                      aria-label={t("group.members.subscriptionFor", {
+                        name: botOf(known.member.id)?.name ?? t("group.member"),
+                      })}
+                      value={known.subscription ?? "mentions"}
+                      disabled={busy()}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        if (value === "mentions" || value === "new_threads") {
+                          void subscription(known.member.id, value);
+                        }
+                      }}
+                    >
+                      <option value="mentions">{t("group.members.subscription.mentions")}</option>
+                      <option value="new_threads">{t("group.members.subscription.new")}</option>
+                    </select>
+                  </Show>
                   <Show when={canRevokeBot(known.member.id)}>
                     <button
                       class="btn btn--quiet"
@@ -257,7 +306,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                 </div>
               )}
             </For>
-            <Show when={availableBots().length > 0}>
+            <Show when={canManage() && availableBots().length > 0}>
               <div class="group-members__add">
                 <select
                   class="input"
@@ -329,6 +378,18 @@ export default function GroupMembers(props: GroupMembersProps) {
                 </div>
               </section>
             )}
+          </Show>
+          <Show when={canManage() && !props.group.everyone}>
+            <section class="group-members__section">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={busy()}
+                onClick={() => void grant({ kind: "everyone" }, "read")}
+              >
+                {t("group.members.makePublic")}
+              </button>
+            </section>
           </Show>
           <Show when={error()}>
             {(said) => (

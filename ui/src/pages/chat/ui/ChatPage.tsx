@@ -102,6 +102,11 @@ export interface ChatPageProps {
     principal: GroupPrincipal,
     role: GroupRole | null,
   ) => Promise<string | null>;
+  changeGroupSubscription: (
+    group: Group,
+    bot: string,
+    subscription: "mentions" | "new_threads",
+  ) => Promise<string | null>;
   leaveGroup: (group: Group) => Promise<string | null>;
   deleteGroup: (group: Group) => Promise<string | null>;
   stopRun: () => Promise<void>;
@@ -155,6 +160,7 @@ export default function ChatPage(props: ChatPageProps) {
     sendMessage,
     changeGroupMember,
     changeGroupGrant,
+    changeGroupSubscription,
     leaveGroup,
     deleteGroup,
     stopRun,
@@ -376,6 +382,11 @@ export default function ChatPage(props: ChatPageProps) {
                   const shownGroup = group();
                   if (retiring() || shownGroup === null) return Promise.resolve(null);
                   return changeGroupGrant(shownGroup, principal, role);
+                }}
+                onChangeSubscription={(bot, subscription) => {
+                  const shownGroup = group();
+                  if (retiring() || shownGroup === null) return Promise.resolve(null);
+                  return changeGroupSubscription(shownGroup, bot, subscription);
                 }}
                 onGroupAction={(action) => {
                   const shownGroup = group();

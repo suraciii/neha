@@ -140,6 +140,11 @@ export interface ChatViewProps {
     add: boolean,
   ) => Promise<string | null>;
   onChangeGrant?: (principal: GroupPrincipal, role: GroupRole | null) => Promise<string | null>;
+  onChangeSubscription?: (
+    bot: string,
+    subscription: "mentions" | "new_threads",
+  ) => Promise<string | null>;
+  onOpenThreads?: () => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;

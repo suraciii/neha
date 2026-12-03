@@ -2161,10 +2161,14 @@ export class FakeCommands {
         return { group: known.id, deleted: true, user: account.id } as T;
       }
       case "conversation_read": {
-        const asked = args as { conversation: string };
+        const asked = args as { conversation: string; thread?: string };
         return JSON.parse(
           JSON.stringify(
-            space.groupMessages.filter((message) => message.chat === asked.conversation),
+            space.groupMessages.filter(
+              (message) =>
+                message.chat === asked.conversation &&
+                (asked.thread === undefined || message.thread_id === asked.thread),
+            ),
           ),
         ) as T;
       }

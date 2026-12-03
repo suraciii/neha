@@ -229,7 +229,6 @@ export default function ChatView(props: ChatViewProps) {
         groupNotifications={groupNotifications}
         onJumpToWait={timeline.jumpToWait}
         onOpenMembers={openMembers}
-        onOpenThreads={openThreads}
         onGroupAction={openGroupAction}
       />
 
@@ -258,6 +257,10 @@ export default function ChatView(props: ChatViewProps) {
         membersOpen={membersOpen()}
         threadsOpen={threadsOpen()}
         groupAction={groupAction()}
+        onOpenThreads={() => {
+          if (membersOpen()) closeMembers();
+          openThreads();
+        }}
         onCloseMembers={closeMembers}
         onCloseThreads={closeThreads}
         onCloseGroupAction={closeGroupAction}

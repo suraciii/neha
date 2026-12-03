@@ -10,6 +10,7 @@ type MessageTimelineProps = Pick<
   | "activities"
   | "conversationId"
   | "conversationLoaded"
+  | "group"
   | "messages"
   | "status"
   | "focus"
@@ -36,16 +37,20 @@ export function createMessageTimeline(
   // here until its app answers the host's teardown request (or the bounded wait
   // ends), hidden and in its place.
   const [rows, setRows] = createSignal<ChatRow[]>([]);
+  const visible = () =>
+    props.group
+      ? props.messages.filter((message) => !message.thread_id || message.thread_id === message.id)
+      : props.messages;
   // The Message ids the Chat holds now. A row whose id is gone is being retired:
   // its app is asked to tear down, and only its own answer lets the row leave.
-  const present = createMemo(() => new Set(props.messages.map((message) => message.id)));
+  const present = createMemo(() => new Set(visible().map((message) => message.id)));
   const retiringRow = (row: ChatRow) => row.app && !present().has(row.id);
 
   createEffect(
     // The compute phase reads the store's list inside tracking and hands the
     // effect phase plain values, so the row bookkeeping never touches a proxy.
     () =>
-      props.messages.map((message) => ({
+      visible().map((message) => ({
         message,
         id: message.id,
         app: message.card?.kind === "app",
@@ -82,7 +87,7 @@ export function createMessageTimeline(
     () => ({
       conversation: props.conversationId,
       ready: props.conversationLoaded,
-      count: props.messages.length,
+      count: visible().length,
       cards:
         status.approvalCards().length +
         props.credentials.length +
@@ -234,7 +239,7 @@ export function createMessageTimeline(
     () => ({
       message: props.focusMessage,
       ready: props.conversationLoaded,
-      count: props.messages.length,
+      count: visible().length,
     }),
     ({ message, ready }) => {
       if (!message || !ready) return;

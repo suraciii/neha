@@ -520,7 +520,12 @@ describe("App Groups", () => {
     expect(linus?.value).toBe("read");
     expect(row("Scout")?.textContent).toContain("Post");
     expect(row("Scout")?.textContent).not.toContain("Manage");
-    expect(row("Scout")?.querySelector("select")).toBeNull();
+    const scoutSubscription = row("Scout")?.querySelector<HTMLSelectElement>("select");
+    expect(scoutSubscription?.value).toBe("mentions");
+    expect([...(scoutSubscription?.options ?? [])].map((option) => option.value)).toEqual([
+      "mentions",
+      "new_threads",
+    ]);
     const everyone = row("Everyone")?.querySelector<HTMLSelectElement>("select");
     expect(everyone?.value).toBe("post");
     expect([...(everyone?.options ?? [])].map((option) => option.value)).toEqual(["read", "post"]);
@@ -561,7 +566,11 @@ describe("App Groups", () => {
     ];
     space.groupThreads = threads;
     const view = await openGroup();
-    flush(() => fireEvent.click(element(view, ".chat__group-threads")));
+    flush(() => fireEvent.click(element(view, ".chat__name--group")));
+    const members = element<HTMLElement>(view, ".group-sheet");
+    const threadsButton = [...members.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")][0];
+    if (!threadsButton) throw new Error("no Group threads control");
+    flush(() => fireEvent.click(threadsButton));
     const sheet = view.container.querySelector<HTMLElement>(".group-threads");
     if (!sheet) throw new Error("no Group threads sheet");
 
@@ -570,6 +579,64 @@ describe("App Groups", () => {
     expect(sheet.textContent).toContain("3 replies");
     expect(sheet.textContent).toContain("Working");
     expect(sheet.textContent).toContain("2 participants");
+  });
+
+  it("opens a Thread and reads its replies without flattening the Group stream", async () => {
+    const root = groupMessage("t1", "Kickoff notes", "user", "u3");
+    const reply: Message = {
+      ...groupMessage("r1", "Thread reply", "bot", "b1"),
+      thread_id: "t1",
+    };
+    space.groupMessages = [root, reply];
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: { kind: "user", id: "u3" },
+          preview: "Kickoff notes",
+          created: "2026-01-01T09:00:00.000Z",
+          created_seq: "1",
+          reply_count: 1,
+          participants: [{ kind: "user", id: "u3" }],
+          last_activity: "2026-01-01T09:05:00.000Z",
+          last_activity_seq: "2",
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([root, reply]);
+    expect(element(view, ".chat__stream").textContent).not.toContain("Thread reply");
+    flush(() => fireEvent.click(element(view, ".chat__name--group")));
+    const members = element<HTMLElement>(view, ".group-sheet");
+    const threadsButton = [...members.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")][0];
+    if (!threadsButton) throw new Error("no Group threads control");
+    flush(() => fireEvent.click(threadsButton));
+    await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
+    const sheet = element<HTMLElement>(view, ".group-threads");
+    await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
+    const row = sheet.querySelector<HTMLButtonElement>(".group-threads__row");
+    if (!row) throw new Error("no Thread row");
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(sheet.textContent).toContain("Thread reply"));
+    expect(space.frames).toContainEqual({
+      name: "conversation_read",
+      args: { conversation: "g1", thread: "t1" },
+    });
+  });
+
+  it("offers no Leave in a public Group", async () => {
+    const group: Group = {
+      ...groupFixture(),
+      owner: "u3",
+      everyone: "read",
+      members: [
+        { member: { kind: "user", id: "u3" }, role: "manage" },
+        { member: { kind: "user", id: "u1" }, role: "read" },
+      ],
+    };
+    const view = await openGroup([], group);
+    expect(view.container.querySelector(".chat__group-action")).toBeNull();
   });
 
   it("closes the Group members sheet before the Chat on a phone Back", async () => {

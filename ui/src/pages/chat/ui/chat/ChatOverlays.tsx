@@ -15,6 +15,9 @@ type ChatOverlaysProps = Pick<
   | "commands"
   | "onChangeMember"
   | "onChangeGrant"
+  | "onChangeSubscription"
+  | "onSend"
+  | "onOpenThreads"
   | "onGroupAction"
 > & {
   membersOpen: boolean;
@@ -60,6 +63,10 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
             onChangeGrant={(principal, role) =>
               props.onChangeGrant?.(principal, role) ?? Promise.resolve(null)
             }
+            onChangeSubscription={(bot, subscription) =>
+              props.onChangeSubscription?.(bot, subscription) ?? Promise.resolve(null)
+            }
+            onOpenThreads={props.onOpenThreads ?? (() => {})}
             onClose={props.onCloseMembers}
           />
         )}
@@ -67,7 +74,19 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
 
       <Show when={props.group && props.threadsOpen ? props.group : null}>
         {(group) => (
-          <GroupThreads group={group()} commands={props.commands} onClose={props.onCloseThreads} />
+          <GroupThreads
+            group={group()}
+            commands={props.commands}
+            onSend={async (text, thread) => {
+              const outcome = await props.onSend(
+                text,
+                null,
+                thread ? { replyTo: thread } : undefined,
+              );
+              return outcome === "sent" ? null : t("group.threads.sendFailed");
+            }}
+            onClose={props.onCloseThreads}
+          />
         )}
       </Show>
     </>

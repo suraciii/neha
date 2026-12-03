@@ -186,6 +186,7 @@ export default function App() {
     chatStatus,
     changeGroupMember,
     changeGroupGrant,
+    changeGroupSubscription,
     closeBotPage,
     closeChat,
     connectVendor,
@@ -619,6 +620,7 @@ export default function App() {
                   sendMessage={sendMessage}
                   changeGroupMember={changeGroupMember}
                   changeGroupGrant={changeGroupGrant}
+                  changeGroupSubscription={changeGroupSubscription}
                   leaveGroup={leaveGroup}
                   deleteGroup={deleteGroup}
                   stopRun={stopRun}

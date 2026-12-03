@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { Commands, Group, ThreadSummary } from "@/shared/api";
+import type { Commands, Group, Message, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
@@ -9,18 +9,28 @@ import Icon from "@/shared/ui/Icon";
 interface GroupThreadsProps {
   group: Group;
   commands: Commands;
+  // Starts a root Message when `thread` is null, or replies in that Thread.
+  onSend: (text: string, thread: string | null) => Promise<string | null>;
   onClose: () => void;
 }
 
-// The Group's Threads, read from the Space when the sheet opens. A row returns
-// to the Group stream; the Message shape this page holds cannot filter a Thread.
+// The Group's Threads, read from the Space when the sheet opens. A Thread opens
+// in place: its root preview and every reply are read through the Thread filter
+// of `conversation_read`, so the Group stream stays a list of Thread roots.
 export default function GroupThreads(props: GroupThreadsProps) {
   const [threads, setThreads] = createSignal<ThreadSummary[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
+  const [selected, setSelected] = createSignal<ThreadSummary | null>(null);
+  const [messages, setMessages] = createSignal<Message[]>([]);
+  const [threadLoading, setThreadLoading] = createSignal(false);
+  const [text, setText] = createSignal("");
+  const [sending, setSending] = createSignal(false);
   let generation = 0;
   let panel: HTMLDivElement | undefined;
   let close: HTMLButtonElement | undefined;
+  let back: HTMLButtonElement | undefined;
+  let composer: HTMLTextAreaElement | undefined;
   const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   createEffect(
@@ -47,6 +57,51 @@ export default function GroupThreads(props: GroupThreadsProps) {
     }
   }
 
+  async function open(summary: ThreadSummary) {
+    setSelected(summary);
+    setThreadLoading(true);
+    setError(null);
+    try {
+      const answer = await props.commands.command<Message[]>("conversation_read", {
+        conversation: props.group.id,
+        thread: summary.thread.id,
+      });
+      setMessages(answer);
+    } catch (reason) {
+      setError(messageFor(reason));
+    } finally {
+      setThreadLoading(false);
+      back?.focus();
+    }
+  }
+
+  function closeThread() {
+    setSelected(null);
+    setMessages([]);
+    setText("");
+    composer?.blur();
+  }
+
+  async function send() {
+    const body = text().trim();
+    if (body === "" || sending()) return;
+    setSending(true);
+    setError(null);
+    const refused = await props.onSend(body, selected()?.thread.id ?? null);
+    setSending(false);
+    if (refused) {
+      setError(refused);
+      return;
+    }
+    setText("");
+    if (selected()) {
+      await open(selected()!);
+      await load(props.group.id);
+    } else {
+      props.onClose();
+    }
+  }
+
   onSettled(() => {
     close?.focus();
     const remove = openShortcutLayer({ id: "group-threads", close: props.onClose });
@@ -70,6 +125,10 @@ export default function GroupThreads(props: GroupThreadsProps) {
     t(count === 1 ? "group.threads.participant.one" : "group.threads.participant.other", {
       count,
     });
+  const authorLabel = (message: Message) => {
+    if (message.author.kind === "bot") return t("group.member");
+    return t("group.member");
+  };
 
   return (
     <div class="dialog-layer">
@@ -81,7 +140,16 @@ export default function GroupThreads(props: GroupThreadsProps) {
         aria-label={t("group.threads.title", { name: props.group.name })}
       >
         <header class="dialog__head">
-          <h2 class="dialog__title">{t("group.threads.title", { name: props.group.name })}</h2>
+          <Show when={selected()}>
+            <button class="btn btn--quiet" type="button" ref={back} onClick={closeThread}>
+              {t("group.threads.back")}
+            </button>
+          </Show>
+          <h2 class="dialog__title">
+            {selected()
+              ? selected()!.thread.preview
+              : t("group.threads.title", { name: props.group.name })}
+          </h2>
           <button
             class="dialog__close"
             type="button"
@@ -107,15 +175,58 @@ export default function GroupThreads(props: GroupThreadsProps) {
               </div>
             )}
           </Show>
-          <Show when={!error() && loading()}>
+          <Show when={selected()}>
+            {(summary) => (
+              <>
+                <p class="group-threads__root">{summary().thread.preview}</p>
+                <Show when={threadLoading()}>
+                  <p class="group-threads__empty" role="status">
+                    {t("common.loading")}
+                  </p>
+                </Show>
+                <Show when={!threadLoading() && messages().length === 0}>
+                  <p class="group-threads__empty">{t("group.threads.noReplies")}</p>
+                </Show>
+                <ul class="group-threads__messages">
+                  <For each={messages()}>
+                    {(message) => (
+                      <li class="group-threads__message">
+                        <span class="group-threads__author">{authorLabel(message)}</span>
+                        <span>{message.text}</span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+                <div class="group-threads__composer">
+                  <textarea
+                    class="input"
+                    ref={composer}
+                    rows={2}
+                    value={text()}
+                    placeholder={t("group.threads.reply")}
+                    onInput={(event) => setText(event.currentTarget.value)}
+                  />
+                  <button
+                    class="btn btn--primary"
+                    type="button"
+                    disabled={sending() || text().trim() === ""}
+                    onClick={() => void send()}
+                  >
+                    {sending() ? t("group.threads.sending") : t("group.threads.replyAction")}
+                  </button>
+                </div>
+              </>
+            )}
+          </Show>
+          <Show when={!selected() && !error() && loading()}>
             <p class="group-threads__empty" role="status">
               {t("common.loading")}
             </p>
           </Show>
-          <Show when={!error() && !loading() && threads().length === 0}>
+          <Show when={!selected() && !error() && !loading() && threads().length === 0}>
             <p class="group-threads__empty">{t("group.threads.empty")}</p>
           </Show>
-          <Show when={!error() && !loading() && threads().length > 0}>
+          <Show when={!selected() && !error() && !loading() && threads().length > 0}>
             <ul class="group-threads__list">
               <For each={threads()}>
                 {(summary) => (
@@ -123,8 +234,8 @@ export default function GroupThreads(props: GroupThreadsProps) {
                     <button
                       class="group-threads__row"
                       type="button"
-                      aria-label={t("group.threads.return", { preview: summary.thread.preview })}
-                      onClick={props.onClose}
+                      aria-label={t("group.threads.openRow", { preview: summary.thread.preview })}
+                      onClick={() => void open(summary)}
                     >
                       <span class="group-threads__preview">{summary.thread.preview}</span>
                       <span class="group-threads__meta">
@@ -137,6 +248,23 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 )}
               </For>
             </ul>
+            <div class="group-threads__composer">
+              <textarea
+                class="input"
+                rows={2}
+                value={text()}
+                placeholder={t("group.threads.new")}
+                onInput={(event) => setText(event.currentTarget.value)}
+              />
+              <button
+                class="btn btn--primary"
+                type="button"
+                disabled={sending() || text().trim() === ""}
+                onClick={() => void send()}
+              >
+                {sending() ? t("group.threads.sending") : t("group.threads.newAction")}
+              </button>
+            </div>
           </Show>
         </div>
       </div>
