@@ -140,6 +140,12 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
 [Notification](../messaging/notification/product.md) covers what starts one and how a User controls it.
 
+## Acceptance
+
+- An Account makes two Spaces; each answers on its own address and keeps its own Record, Files, and master key.
+- The CLI signs in once, lists both Spaces, and switches the selected Space without a second password.
+- With a Supervisor configured, a Hosted Computer's worker mounts only that Computer's Workspace in its Space.
+
 ## Gaps
 
 - Removing a User from a Space, leaving one, and deleting a Space are not yet specified.
