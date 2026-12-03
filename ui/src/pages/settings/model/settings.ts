@@ -26,6 +26,7 @@ import type {
   VaultUpdateResult,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
+import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
@@ -240,6 +241,32 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  async function connectProvider(input: CustomProviderInput): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command<unknown>("provider_add", {
+        protocol: input.protocol,
+        base_url: input.baseUrl,
+        api_key: input.apiKey,
+        models: [
+          {
+            name: input.model,
+            context_limit: input.contextLimit,
+            max_output: input.maxOutput,
+            reads_images: false,
+          },
+        ],
+        default_model: input.model,
+      });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function replaceProviderKey(provider: string, apiKey: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -318,7 +345,12 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       const answer = await commands.command<CatalogRefreshResult>("catalog_refresh");
-      patch({ catalog: answer.status, managing: false });
+      const vendors = await commands.command<CatalogVendor[]>("catalog_list");
+      patch({
+        catalog: answer.status,
+        vendors,
+        managing: false,
+      });
       return true;
     } catch (reason) {
       patch({ manageError: reason, managing: false });
@@ -903,6 +935,7 @@ export function createSettings(deps: SettingsDeps) {
     approveDevice,
     setDeviceCode,
     connectVendor,
+    connectProvider,
     replaceProviderKey,
     removeProvider,
     refreshProviderModels,

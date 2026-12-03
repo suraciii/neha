@@ -1276,8 +1276,10 @@ export const space = {
   // asked for.
   memoryHolds: [] as { release: () => void }[],
   // The Providers the Space connected and refreshed, the keys it replaced, the
-  // Providers it removed, and the Models made default.
+  // Providers it removed, the Models made default, and every manual Provider
+  // added with the complete arguments it sent.
   connects: [] as unknown[],
+  providerAdds: [] as unknown[],
   refreshes: [] as string[],
   replaces: [] as { provider: string; api_key: string }[],
   removals: [] as string[],
@@ -1286,6 +1288,9 @@ export const space = {
   holds: {} as Record<string, Promise<void>[]>,
   // The catalog reads the Space was asked for.
   catalogRefreshes: 0,
+  // Whether the next refresh replaced the catalog. An unchanged refresh still
+  // leaves the directory available to read again.
+  catalogRefreshChanged: true,
   // A command the Space refuses, with the error it answers. A test sets one to
   // see what the page does when the Space says no.
   refuse: {} as Record<string, Error | undefined>,
@@ -1495,9 +1500,11 @@ export const space = {
     space.ruleRemoves = [];
     space.memoryRemoves = [];
     space.connects = [];
+    space.providerAdds = [];
     space.refreshes = [];
     space.defaults = [];
     space.catalogRefreshes = 0;
+    space.catalogRefreshChanged = true;
     space.account.is_admin = true;
     space.account.role = "owner";
     space.users = defaultUsers();
@@ -2941,7 +2948,7 @@ export class FakeCommands {
           age_seconds: 1,
           stale: false,
         };
-        return { status: { ...space.catalog }, changed: true } as T;
+        return { status: { ...space.catalog }, changed: space.catalogRefreshChanged } as T;
       }
       case "provider_add": {
         // The browser's onboarding connects a manual Provider: a current Space
@@ -2950,13 +2957,20 @@ export class FakeCommands {
         const asked = args as {
           protocol: string;
           base_url: string;
+          api_key: string;
           models: {
             name: string;
             context_limit: number;
             max_output: number;
             reads_images?: boolean;
           }[];
+          default_model?: string | null;
         };
+        space.providerAdds.push(asked);
+        const defaultIndex =
+          asked.default_model === undefined || asked.default_model === null
+            ? 0
+            : asked.models.findIndex((spec) => spec.name === asked.default_model);
         const provider: Provider = {
           id: `v${space.providers.length + 1}`,
           protocol: asked.protocol,
@@ -2974,11 +2988,22 @@ export class FakeCommands {
           tools: true,
           thinking: null,
           thinking_levels: [],
-          is_default: index === 0,
+          is_default: index === defaultIndex,
         }));
+        // A Provider write makes one of its Models the Space default, so the
+        // previous default loses that marker in the same answer.
         space.providers = [...space.providers, provider];
-        space.models = [...space.models, ...added];
+        space.models = [
+          ...space.models.map((known) =>
+            known.is_default ? { ...known, is_default: false } : known,
+          ),
+          ...added,
+        ];
+        // The fake answers reads synchronously. Let the first-Bot offer change
+        // the lists before this event asks the client to read them, so its
+        // workspace read sees the same state an asynchronous Space would.
         ensureInitialBot();
+        emit("neha.provider.added", { provider: provider.id });
         return { provider: provider.id, protocol: provider.protocol, models: added } as T;
       }
       case "provider_connect": {

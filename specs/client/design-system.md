@@ -127,6 +127,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and end-aligned actions | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
+| Default Model picker | Default Model trigger, search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
 | Roster | The desktop app's Space chip, New Bot, New Group, Search entry, Chat rows followed by Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
@@ -165,6 +166,16 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Package page | Back, icon, title, facts, preview image, contents rows | Compatible, incompatible, loading, failed | [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
 | Browse list | Tabs, search, index warning, category groups, entry rows | Loading, empty, no match, index unavailable | [PluginBrowseView.tsx](../../ui/src/pages/library/ui/PluginBrowseView.tsx) |
 The Approval Card's fields and answers are owned by [the message specification](../messaging/message/product.md). This page owns their visual presentation.
+
+#### Default Model picker
+
+The picker opens above the Models section while the Settings dialog stays behind it.
+
+- Search filters both Model and Provider names.
+- Up and Down move the active Model, and Enter chooses it.
+- Opening moves focus to search. Escape or choosing a Model closes the picker and returns focus to the Default Model control.
+- Escape closes only the picker first; the next Escape closes the Settings dialog.
+- Each Model row has a 40px minimum touch target.
 
 #### The Space chip
 

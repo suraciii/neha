@@ -117,6 +117,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onRevoke={settings.revokeComputer}
         onApproveDevice={settings.approveDevice}
         onConnect={settings.connectVendor}
+        onProvider={settings.connectProvider}
         onReplaceKey={settings.replaceProviderKey}
         onRemove={settings.removeProvider}
         onRefresh={settings.refreshProviderModels}

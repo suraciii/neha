@@ -135,6 +135,7 @@ function defaults(): Props {
     onRevoke: async () => true,
     onApproveDevice: async () => true,
     onConnect: async () => true,
+    onProvider: async () => true,
     onRefresh: async () => true,
     onReplaceKey: async () => true,
     onRemove: async () => true,

@@ -3,7 +3,7 @@
 // editor; the Space's default Model is the one value the section states at the
 // top. Adding a Provider is one action under the list, never a form that sits
 // open beside it.
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type {
   CatalogStatus,
   CatalogVendor,
@@ -15,7 +15,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
-import ProviderConnectForm from "@/shared/ui/ProviderConnectForm";
+import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import CatalogSection from "./settings/CatalogSection";
 
 const USAGE_GUIDE =
@@ -72,6 +72,7 @@ export interface ModelSectionProps {
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
   }) => Promise<boolean>;
+  onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onRemove: (provider: string) => Promise<boolean>;
@@ -89,6 +90,10 @@ export default function ModelSection(props: ModelSectionProps) {
   const [adding, setAdding] = createSignal(false);
   // Whether the default Model's chooser is open.
   const [picking, setPicking] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  // Escape and a committed choice return focus to the value that opened the
+  // chooser. A write disables that value for a moment, so the return waits.
+  const [restoreFocus, setRestoreFocus] = createSignal(false);
   // The Provider whose key is being replaced, the draft key, and the Provider
   // an Admin armed with a first press. Removing one drops every Model it
   // offers, so it asks twice.
@@ -98,24 +103,78 @@ export default function ModelSection(props: ModelSectionProps) {
   // What the last accepted action did, so a quiet write still answers.
   const [note, setNote] = createSignal<string | null>(null);
 
+  let trigger: HTMLButtonElement | undefined;
+  let picker: HTMLDivElement | undefined;
+  let search: HTMLInputElement | undefined;
+
   // The default Model's chooser covers the section while it is open, so Escape
   // closes it before it reaches the dialog that holds it.
   let removePicker: (() => void) | null = null;
-  function showPicker(open: boolean) {
+  function showPicker(open: boolean, restore = false) {
+    if (open === picking()) return;
+    setRestoreFocus(false);
     setPicking(open);
     if (open) {
-      removePicker = openShortcutLayer({ id: "model-picker", close: () => showPicker(false) });
+      setQuery("");
+      removePicker = openShortcutLayer({
+        id: "model-picker",
+        close: () => showPicker(false, true),
+      });
+      queueMicrotask(() => {
+        if (picking()) search?.focus();
+      });
     } else {
       removePicker?.();
       removePicker = null;
+      if (restore) setRestoreFocus(true);
     }
   }
   onCleanup(() => removePicker?.());
+
+  createEffect(
+    () => restoreFocus() && !picking() && !props.busy,
+    (canRestore) => {
+      if (!canRestore) return;
+      queueMicrotask(() => {
+        if (!restoreFocus() || picking() || props.busy) return;
+        setRestoreFocus(false);
+        if (trigger?.isConnected) trigger.focus();
+      });
+    },
+  );
+
+  // A press outside dismisses the chooser without taking the focus away from
+  // the control the User pressed. It also cancels a return that is waiting for
+  // an in-flight write to finish.
+  onSettled(() => {
+    const dismiss = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (trigger?.contains(target) || picker?.contains(target)) return;
+      if (picking()) showPicker(false);
+      else if (restoreFocus()) setRestoreFocus(false);
+    };
+    document.addEventListener("mousedown", dismiss);
+    return () => document.removeEventListener("mousedown", dismiss);
+  });
 
   const defaultModel = createMemo(() => props.models.find((model) => model.is_default));
 
   const modelsOf = (provider: string) =>
     props.models.filter((model) => model.provider === provider);
+
+  const filteredGroups = createMemo(() => {
+    const needle = query().trim().toLowerCase();
+    return props.providers.flatMap((provider) => {
+      const name = providerName(provider, props.vendors);
+      const models = modelsOf(provider.id).filter(
+        (model) =>
+          model.name.trim().toLowerCase().includes(needle) ||
+          name.trim().toLowerCase().includes(needle),
+      );
+      return models.length === 0 ? [] : [{ name, models }];
+    });
+  });
 
   async function refresh(provider: string) {
     if (props.busy) return;
@@ -148,10 +207,61 @@ export default function ModelSection(props: ModelSectionProps) {
   }
 
   async function makeDefault(model: string) {
-    if (props.busy) return;
+    if (props.busy || !picking()) return;
     setNote(null);
-    showPicker(false);
+    showPicker(false, true);
     if (await props.onDefault(model)) setNote(t("settings.models.setDefault.done"));
+  }
+
+  function enabledRadios(): HTMLInputElement[] {
+    return Array.from(
+      picker?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ?? [],
+    );
+  }
+
+  function pickerKeyDown(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    const target = event.target;
+    if (target instanceof HTMLInputElement && target.type === "search") {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const radios = enabledRadios();
+        const next = event.key === "ArrowDown" ? radios[0] : radios.at(-1);
+        if (!next) return;
+        event.preventDefault();
+        next.focus();
+        return;
+      }
+      if (event.key === "Enter") {
+        const matches = filteredGroups().reduce((count, group) => count + group.models.length, 0);
+        const only = enabledRadios()[0];
+        if (matches !== 1 || !only) return;
+        event.preventDefault();
+        void makeDefault(only.value);
+      }
+      return;
+    }
+    if (!(target instanceof HTMLInputElement) || target.type !== "radio" || target.disabled) {
+      return;
+    }
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      void makeDefault(target.value);
+      return;
+    }
+    const step =
+      event.key === "ArrowDown" || event.key === "ArrowRight"
+        ? 1
+        : event.key === "ArrowUp" || event.key === "ArrowLeft"
+          ? -1
+          : 0;
+    if (step === 0) return;
+    // The browser's own radio handling checks the next row, which would save
+    // while the User is only moving through the choices. Move focus instead.
+    event.preventDefault();
+    const radios = enabledRadios();
+    const at = radios.indexOf(target);
+    if (at === -1) return;
+    radios[(at + step + radios.length) % radios.length]?.focus();
   }
 
   return (
@@ -159,51 +269,81 @@ export default function ModelSection(props: ModelSectionProps) {
       <div class="model-head">
         <h2 class="settings-section__title">{t("settings.section.models")}</h2>
         <button
+          ref={trigger}
           class="model-default"
           type="button"
           aria-haspopup="dialog"
           aria-expanded={picking() ? "true" : "false"}
-          disabled={!props.admin || props.models.length === 0}
-          onClick={() => showPicker(!picking())}
+          disabled={!props.admin || props.models.length === 0 || props.busy}
+          onClick={() => showPicker(!picking(), true)}
         >
           <span class="model-default__label">{t("settings.models.default")}</span>
           <span>{defaultModel()?.name ?? t("settings.models.default.none")}</span>
           <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
         </button>
         <Show when={picking()}>
-          <div class="model-picker" role="dialog" aria-label={t("settings.models.default.title")}>
+          <div
+            ref={picker}
+            class="model-picker"
+            role="dialog"
+            aria-label={t("settings.models.default.title")}
+            tabindex="-1"
+            onKeyDown={pickerKeyDown}
+          >
             <p class="model-picker__title">{t("settings.models.default.title")}</p>
-            <div
-              class="model-picker__list"
-              role="radiogroup"
-              aria-label={t("settings.models.default.title")}
+            <input
+              ref={search}
+              class="input model-picker__search"
+              type="search"
+              name="default_model_search"
+              aria-label={t("settings.models.default.search")}
+              placeholder={t("settings.models.default.search")}
+              autocomplete="off"
+              value={query()}
+              onInput={(event) => setQuery(event.currentTarget.value)}
+            />
+            <Show
+              when={filteredGroups().length > 0}
+              fallback={
+                <p class="model-picker__empty" role="status">
+                  {t("settings.models.default.empty", { query: query().trim() })}
+                </p>
+              }
             >
-              <For each={props.providers}>
-                {(provider) => (
-                  <Show when={modelsOf(provider.id).length > 0}>
-                    <p class="model-picker__group">{providerName(provider, props.vendors)}</p>
-                    <For each={modelsOf(provider.id)}>
-                      {(model) => (
-                        <label
-                          class={`model-picker__row${model.is_default ? " is-active" : ""}`}
-                          title={model.tools ? undefined : t("settings.models.setDefault.noTools")}
-                        >
-                          <input
-                            type="radio"
-                            name="default_model"
-                            value={model.id}
-                            checked={model.is_default}
-                            disabled={!model.tools || props.busy}
-                            onChange={() => void makeDefault(model.id)}
-                          />
-                          <span>{model.name}</span>
-                        </label>
-                      )}
-                    </For>
-                  </Show>
-                )}
-              </For>
-            </div>
+              <div
+                class="model-picker__list"
+                role="radiogroup"
+                aria-label={t("settings.models.default.title")}
+              >
+                <For each={filteredGroups()}>
+                  {(group) => (
+                    <>
+                      <p class="model-picker__group">{group.name}</p>
+                      <For each={group.models}>
+                        {(model) => (
+                          <label
+                            class={`model-picker__row${model.is_default ? " is-active" : ""}`}
+                            title={
+                              model.tools ? undefined : t("settings.models.setDefault.noTools")
+                            }
+                          >
+                            <input
+                              type="radio"
+                              name="default_model"
+                              value={model.id}
+                              checked={model.is_default}
+                              disabled={!model.tools || props.busy}
+                              onChange={() => void makeDefault(model.id)}
+                            />
+                            <span>{model.name}</span>
+                          </label>
+                        )}
+                      </For>
+                    </>
+                  )}
+                </For>
+              </div>
+            </Show>
           </div>
         </Show>
       </div>
@@ -429,13 +569,22 @@ export default function ModelSection(props: ModelSectionProps) {
         >
           <div class="model-add">
             <span class="model-add__title">{t("settings.providers.add")}</span>
-            <p class="caption">{t("settings.providers.addHint")}</p>
             <ProviderConnectForm
               vendors={props.vendors}
               busy={props.busy}
+              cancelInCustom
               onConnect={async (input) => {
                 setNote(null);
                 const done = await props.onConnect(input);
+                if (done) {
+                  setAdding(false);
+                  setNote(t("settings.providers.added"));
+                }
+                return done;
+              }}
+              onProvider={async (input) => {
+                setNote(null);
+                const done = await props.onProvider(input);
                 if (done) {
                   setAdding(false);
                   setNote(t("settings.providers.added"));

@@ -79,6 +79,20 @@ describe("i18n", () => {
     expect(t("search.empty", { query: "预算" })).toBe("没有匹配“预算”的结果。");
   });
 
+  it("names both Provider connection modes and the Default Model picker", () => {
+    expect(t("settings.providers.empty.text")).toContain("catalog");
+    expect(t("settings.providers.empty.text")).toContain("custom endpoint");
+    expect(t("settings.models.default.search")).toBe("Search Models and Providers");
+    expect(t("settings.models.default.empty", { query: "Quill" })).toBe(
+      "No Model matches ‘Quill’.",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.providers.empty.text")).toContain("模型目录");
+    expect(t("settings.providers.empty.text")).toContain("自定义 API 端点");
+    expect(t("settings.models.default.search")).toBe("搜索模型和提供商");
+    expect(t("settings.models.default.empty", { query: "Quill" })).toBe("没有匹配‘Quill’的模型。");
+  });
+
   it("names the Space's Members, Invitations, and the role each holds", () => {
     expect(t("settings.section.members")).toBe("Members");
     expect(t("settings.section.invitations")).toBe("Invitations");
