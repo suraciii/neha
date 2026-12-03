@@ -22,17 +22,21 @@ use neha_computer::{ActionResult, ActionStatus, ComputerRuntime, Picture, ToolOu
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::model::{Continuation, Message, Model, ModelFailure, ModelRequest, ToolSpec};
+use crate::model::{Continuation, Message, Model, ToolSpec};
 use crate::tools::{self, SpaceCall};
 
 mod calls;
 mod projection;
+mod request;
 mod resume;
 
 pub use calls::call_id;
-use calls::{StepCall, model_calls, screen_input, step_calls};
-use projection::{Anchor, fingerprinted, may_compact, project, prompt_tokens, with_system};
+use calls::{StepCall, screen_input};
+use projection::Anchor;
 pub use projection::{chars_of, context_threshold, estimate_tokens, message_chars};
+#[cfg(test)]
+use request::final_reply;
+use request::{RequestConfig, RequestState, RequestStep, budget_outcome, request_step};
 use resume::{PreparedStep, prepare_resume};
 
 /// What the Model reads for a call the run did not execute because a User
@@ -820,156 +824,25 @@ where
             // recorded again; its finished calls already have their results.
             Some(resume) => prepare_resume(resume, &tools, &mut messages)?,
             None => {
-                // A Message that steered this Run joins the request at its
-                // step boundary, after the results of the step before it. The
-                // reply records the Messages it read, so a steer that lands
-                // after this request stays for the next step.
-                let steers = recorder.steers().await?;
-                for steer in &steers {
-                    messages.push(Message::user(steer.text.clone()));
-                }
-                let consumed_steers: Vec<Id> =
-                    steers.into_iter().map(|steer| steer.message).collect();
-                // The instruction is rebuilt for every request: a record
-                // operation between two steps changes what the next one reads.
-                if let Some(system) = recorder.instruction().await? {
-                    messages[0] = Message::system(system);
-                }
-                // The request is a projection: old tool results become
-                // placeholders, and a conversation that still does not fit is
-                // compacted once. The loop's own Messages keep the original
-                // text; only the copy sent to the Model is trimmed.
-                let mut projection = project(&messages, &tools, anchor, context_window, max_output);
-                if !compacted
-                    && context_threshold(context_window, max_output)
-                        .is_some_and(|threshold| projection.estimate >= threshold)
-                    && let Some(compaction) = recorder.compact(step, &messages).await?
-                {
-                    compacted = true;
-                    messages = with_system(&messages, compaction);
-                    projection = project(&messages, &tools, None, context_window, max_output);
-                }
-                // The step's setup waited on the record: a stop that landed
-                // while it did must not reach the Provider.
-                if recorder.cancelled().await {
-                    return Ok(RunOutcome::Cancelled);
-                }
-                // The reply this request produces is bound to the observation
-                // the run holds now, before any of its actions runs.
-                runtime.begin_decision();
-                let reply = loop {
-                    // Compaction and a context-too-large retry can both wait
-                    // on the record. Recheck immediately before every request,
-                    // including the retried one, rather than only at step top.
-                    if let Some(outcome) = budget_outcome(recorder, usage).await {
-                        return Ok(outcome);
-                    }
-                    match model
-                        .complete(ModelRequest {
-                            messages: projection.messages.clone(),
-                            tools: tools.clone(),
-                            max_output,
-                            thinking,
-                            continuation: continuation.clone(),
-                            allow_empty: allow_empty || runtime.may_finish_silently(),
-                        })
-                        .await
-                    {
-                        Ok(reply) => break reply,
-                        Err(failure) => {
-                            if failure.budget_exceeded {
-                                return Ok(RunOutcome::Reply {
-                                    text: failure.detail,
-                                    usage: usage + failure.usage,
-                                    succeeded: false,
-                                });
-                            }
-                            // A Provider that reports the input as too long
-                            // gets one compaction and one retry, and only a
-                            // projection strictly shorter than the refused one
-                            // is retried: the same text would be refused again.
-                            if failure.context_too_large
-                                && !compacted
-                                && may_compact(context_window, max_output)
-                                && let Some(compaction) = recorder.compact(step, &messages).await?
-                            {
-                                compacted = true;
-                                messages = with_system(&messages, compaction);
-                                let candidate =
-                                    project(&messages, &tools, None, context_window, max_output);
-                                if chars_of(&candidate.messages) < chars_of(&projection.messages) {
-                                    projection = candidate;
-                                    continue;
-                                }
-                            }
-                            return Ok(failure_outcome(&failure, usage));
-                        }
-                    }
+                let config = RequestConfig {
+                    step,
+                    tools: &tools,
+                    max_output,
+                    context_window,
+                    thinking,
+                    allow_empty,
+                    allow_silent,
                 };
-                // The anchor names the exact Messages the request sent: a
-                // projection that replaced old results with placeholders is
-                // fingerprinted as sent, so a later request with the original
-                // text is not mistaken for the same prefix.
-                anchor = Some(Anchor {
-                    tokens: prompt_tokens(reply.usage),
-                    prefix: projection.messages.iter().map(fingerprinted).collect(),
-                });
-                usage += reply.usage;
-                if reply.tool_calls.is_empty() {
-                    // A step with no actions completes when the Model answers,
-                    // but its reply still belongs in the record.
-                    recorder
-                        .reply(
-                            step,
-                            reply.content.clone(),
-                            Vec::new(),
-                            reply.usage,
-                            consumed_steers.clone(),
-                            reply.continuation.clone(),
-                        )
-                        .await?;
-                    recorder.step(step, reply.usage, 0, Vec::new()).await?;
-                    return Ok(final_reply(
-                        reply.content,
-                        usage,
-                        allow_silent || runtime.may_finish_silently(),
-                    ));
-                }
-                let calls = step_calls(step, &reply.tool_calls, &tools)?;
-                // The assistant turn the Model sees must answer under the same
-                // tool-call identifiers the record keeps. A provider may send
-                // a blank identifier; the stable fallback replaces it, and a
-                // provider-native continuation that still holds the raw id
-                // cannot pair with the normalized turn, so it is dropped.
-                let normalized = calls
-                    .iter()
-                    .zip(&reply.tool_calls)
-                    .any(|(call, original)| call.recorded.call != original.id);
-                let reply_continuation = if normalized { None } else { reply.continuation };
-                recorder
-                    .reply(
-                        step,
-                        reply.content.clone(),
-                        calls.iter().map(|call| call.recorded.clone()).collect(),
-                        reply.usage,
-                        consumed_steers,
-                        reply_continuation.clone(),
-                    )
-                    .await?;
-                continuation = reply_continuation;
-                messages.push(Message::assistant_with_calls(
-                    reply.content,
-                    model_calls(&calls),
-                ));
-                PreparedStep {
-                    calls,
-                    reply_usage: reply.usage,
-                    from: 0,
-                    approved: None,
-                    all_done: false,
-                    handoff: false,
-                    resumed_skips: Vec::new(),
-                    replayed_observed: false,
+                let state = RequestState {
+                    messages: &mut messages,
+                    usage: &mut usage,
+                    anchor: &mut anchor,
+                    compacted: &mut compacted,
+                    continuation: &mut continuation,
+                };
+                match request_step(runtime, model, recorder, config, state).await? {
+                    RequestStep::Finished(outcome) => return Ok(outcome),
+                    RequestStep::Ready(prepared) => prepared,
                 }
             }
         };
@@ -1316,19 +1189,6 @@ where
     }
 }
 
-/// Returns the terminal outcome for an exhausted Run budget, if one is reached.
-async fn budget_outcome<Rec>(recorder: &mut Rec, usage: Usage) -> Option<RunOutcome>
-where
-    Rec: Recorder + Send,
-{
-    let budget = recorder.budget_exceeded().await?;
-    Some(RunOutcome::Reply {
-        text: budget.message(),
-        usage,
-        succeeded: false,
-    })
-}
-
 /// Runs one memory call and returns what the Model reads.
 ///
 /// A call the loop refused never runs, but its refusal is still a memory tool
@@ -1386,32 +1246,6 @@ where
             "a plan call asked for something else".to_owned(),
         )),
         Err(refusal) => Ok(ToolOutput::full(refusal.clone())),
-    }
-}
-
-/// The outcome of a final reply.
-fn final_reply(content: Option<String>, usage: Usage, allow_silent: bool) -> RunOutcome {
-    let text = content.unwrap_or_default();
-    if text.trim().is_empty() && !allow_silent {
-        RunOutcome::Reply {
-            text: "The Model returned an empty reply.".to_owned(),
-            usage,
-            succeeded: false,
-        }
-    } else {
-        RunOutcome::Reply {
-            text,
-            usage,
-            succeeded: true,
-        }
-    }
-}
-
-fn failure_outcome(failure: &ModelFailure, usage: Usage) -> RunOutcome {
-    RunOutcome::Reply {
-        text: format!("I could not answer: {}", failure.detail),
-        usage: usage + failure.usage,
-        succeeded: false,
     }
 }
 
