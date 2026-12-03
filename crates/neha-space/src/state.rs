@@ -2386,7 +2386,11 @@ impl State {
                 thread: self
                     .runs
                     .get(&view.run)
-                    .and_then(|run| self.messages.iter().find(|message| message.id == run.message))
+                    .and_then(|run| {
+                        self.messages
+                            .iter()
+                            .find(|message| message.id == run.message)
+                    })
                     .map(|message| message.thread_id.unwrap_or(message.id)),
                 bot: view.bot,
                 computer: view.computer,
