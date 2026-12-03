@@ -144,7 +144,7 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
 - An Account makes two Spaces; each answers on its own address and keeps its own Record, Files, and master key.
 - The CLI signs in once, lists both Spaces, and switches the selected Space without a second password.
-- A Hosted Computer runs in a worker container bound to its Space, and a Bot's shell reaches that Space only.
+- With a Supervisor configured, a Hosted Computer's worker mounts only that Computer's Workspace in its Space.
 
 ## Gaps
 
