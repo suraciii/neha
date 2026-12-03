@@ -117,6 +117,16 @@ pub(super) enum PasswordSubcommand {
     },
 }
 
+#[derive(Subcommand)]
+pub(super) enum EmailCommand {
+    /// Verify this deployment Account's email address.
+    Verify {
+        /// Read the six-digit code from this argument instead of the terminal.
+        #[arg(long, hide = true)]
+        code: Option<String>,
+    },
+}
+
 pub(super) async fn join(link: &str, name: &str) -> Result<()> {
     client::split_invite(link)?;
     let password = read_secret("Password: ", "NEHA_PASSWORD")?;
@@ -544,6 +554,35 @@ pub(super) async fn password(command: Option<PasswordSubcommand>) -> Result<()> 
     Ok(())
 }
 
+pub(super) async fn email(command: EmailCommand) -> Result<()> {
+    let EmailCommand::Verify { code } = command;
+    let mut credential = HostCredential::load()?;
+    if credential.account.email_verified {
+        println!(
+            "{} is already verified; no email verification is needed.",
+            credential.account.email
+        );
+        return Ok(());
+    }
+
+    host::request_email_verification(&credential).await?;
+    println!("Sent a verification code to {}.", credential.account.email);
+    std::io::stdout()
+        .flush()
+        .context("cannot write the verification prompt")?;
+    let code = read_secret_input(
+        "Email verification code: ",
+        "NEHA_EMAIL_CODE",
+        code.as_deref(),
+        "email verification",
+    )?;
+    credential.account = host::verify_email(&credential, &code).await?;
+    credential.save()?;
+    println!("Verified {}.", credential.account.email);
+
+    Ok(())
+}
+
 /// Resets a deployment Account password, then forgets the sessions it revoked.
 async fn reset_password(email: &str, server: Option<&str>, code: Option<&str>) -> Result<()> {
     let server = match server {
@@ -556,8 +595,13 @@ async fn reset_password(email: &str, server: Option<&str>, code: Option<&str>) -
     };
     host::request_password_reset(&server, email).await?;
     println!("If an Account exists for {email}, its reset code was sent by email.");
-    let code = read_reset_input("Email code: ", "NEHA_RESET_CODE", code)?;
-    let new = read_reset_input("New password: ", "NEHA_NEW_PASSWORD", None)?;
+    let code = read_secret_input("Email code: ", "NEHA_RESET_CODE", code, "password reset")?;
+    let new = read_secret_input(
+        "New password: ",
+        "NEHA_NEW_PASSWORD",
+        None,
+        "password reset",
+    )?;
     host::reset_password(&server, email, &code, &new).await?;
     HostCredential::forget().context(
         "the password changed, but the saved deployment credential could not be removed",
@@ -572,9 +616,14 @@ async fn reset_password(email: &str, server: Option<&str>, code: Option<&str>) -
     Ok(())
 }
 
-/// Reads a reset secret without echoing it on a terminal; a pipe also works for
+/// Reads a secret without echoing it on a terminal; a pipe also works for
 /// scripts. An explicit code wins over the environment, as it does for input.
-fn read_reset_input(prompt: &str, variable: &str, explicit: Option<&str>) -> Result<String> {
+fn read_secret_input(
+    prompt: &str,
+    variable: &str,
+    explicit: Option<&str>,
+    purpose: &str,
+) -> Result<String> {
     if let Some(value) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
         return Ok(value.to_owned());
     }
@@ -588,7 +637,7 @@ fn read_reset_input(prompt: &str, variable: &str, explicit: Option<&str>) -> Res
         std::io::stdout().flush()?;
         let mut line = String::new();
         if std::io::stdin().lock().read_line(&mut line)? == 0 {
-            bail!("no password reset input was provided");
+            bail!("no {purpose} input was provided");
         }
         return Ok(line
             .strip_suffix('\n')
@@ -597,7 +646,7 @@ fn read_reset_input(prompt: &str, variable: &str, explicit: Option<&str>) -> Res
             .to_owned());
     }
 
-    rpassword::prompt_password(prompt).context("cannot read the password reset input")
+    rpassword::prompt_password(prompt).with_context(|| format!("cannot read the {purpose} input"))
 }
 
 fn print_sessions(result: &Value) -> Result<()> {

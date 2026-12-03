@@ -29,6 +29,9 @@ pub struct HostAccount {
     pub id: String,
     /// The address the person signs in with.
     pub email: String,
+    /// Whether the Account has verified control of its email address.
+    #[serde(default)]
+    pub email_verified: bool,
     /// The name the account shows.
     pub display_name: String,
     /// Whether the account runs the deployment.
@@ -192,6 +195,41 @@ pub async fn reset_password(url: &str, email: &str, code: &str, password: &str) 
         .context("the deployment could not be reached")?;
     accepted(response).await?;
     Ok(())
+}
+
+/// Requests a one-time code to verify the signed-in Account's email.
+pub async fn request_email_verification(credential: &HostCredential) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/email/verify/request", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Verifies the signed-in Account's email with a one-time code.
+pub async fn verify_email(credential: &HostCredential, code: &str) -> Result<HostAccount> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/email/verify", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"code": code}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not return the Account")
 }
 
 /// Ends the deployment session.

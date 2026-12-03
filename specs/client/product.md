@@ -38,7 +38,9 @@ Opening a Space hands the browser a one-time code at that address; the Space exc
 
 An Operator sees an Operator panel on the deployment page. It makes Account invitations with a Space quota, shows each invitation's state, and revokes a pending one. An Account opens `/invite#<token>` to create a new Account with that quota or to accept it as the signed-in Account.
 
-When the deployment sends email, the invitation page asks for a six-digit code before creating the Account. A password-reset page sends a code to the email and sets a new password with it. A deployment without email delivery says so instead of pretending to send a message.
+When the deployment sends email, the invitation page asks for a six-digit code before creating the Account. A signed-in Account whose email is unverified sees a prompt to verify it before using password reset.
+
+A password-reset page sends a code to the email and sets a new password with it. A deployment without email delivery says so instead of pretending to send a message.
 
 The invitation page shows the quota change before accepting and says when no change is needed.
 

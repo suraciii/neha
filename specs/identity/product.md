@@ -26,7 +26,9 @@ An Account's display name supplies the first display name of each Membership. A 
 
 When a deployment can send email, redeeming an Account invitation requires a six-digit code sent to the chosen email. The code lasts five minutes, MAY be tried five times, and is used once.
 
-An Account MAY request a password-reset code for its email. A correct code and a new password change the password and end every Session. The answer to a reset request is the same whether the email belongs to an Account or not.
+An Account MUST verify an email before it can use password reset. A signed-in Account MAY verify from the root session. An email address that an invitation verified is already verified.
+
+An Account MAY request a password-reset code for its verified email. A correct code and a new password change the password and end every Session. The answer to a reset request is the same whether the email belongs to an Account or not.
 
 A deployment without email delivery refuses password reset.
 

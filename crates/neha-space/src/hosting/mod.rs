@@ -814,6 +814,42 @@ impl Hosting {
         .await
     }
 
+    /// Sends a one-time code that verifies an existing Account's email.
+    pub async fn send_account_email_code(
+        &self,
+        source: IpAddr,
+        account: &HostAccount,
+    ) -> Result<(), HostingError> {
+        if !self.verification_required() {
+            return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
+        }
+        self.reserve_code_request(source, &account.email).await?;
+        let code = self
+            .store
+            .create_email_code("account", &account.email, EMAIL_CODE_TTL)
+            .await?;
+        self.send_mail(
+            &account.email,
+            "Your Neha email verification code",
+            &format!(
+                "Use this code to verify your Neha Account email address:\n\n{code}\n\nThe code expires in 5 minutes."
+            ),
+        )
+        .await
+    }
+
+    /// Verifies an existing Account's email with a one-time code.
+    pub async fn verify_account_email(
+        &self,
+        account: &HostAccount,
+        code: &str,
+    ) -> Result<HostAccount, HostingError> {
+        self.store
+            .verify_account_email(account.id, &account.email, code)
+            .await?
+            .ok_or_else(Self::invalid_email_code)
+    }
+
     /// Delivers one message through the configured HTTP gateway.
     async fn send_mail(&self, to: &str, subject: &str, text: &str) -> Result<(), HostingError> {
         let mailer = self
@@ -1039,14 +1075,7 @@ impl Hosting {
             ));
         }
         let email = store::normalize_email(email)?;
-        if self.verification_required()
-            && !self
-                .store
-                .consume_email_code("invite", &email, code.unwrap_or_default())
-                .await?
-        {
-            return Err(Self::invalid_email_code());
-        }
+        let require_code = self.verification_required();
         let permit = Arc::clone(&self.password_work)
             .acquire_owned()
             .await
@@ -1062,7 +1091,15 @@ impl Hosting {
         let session_hash = store::hash_token(&session_token);
         let account = self
             .store
-            .redeem_account_invitation(token, &email, display_name, &hash, &session_hash)
+            .redeem_account_invitation(
+                token,
+                &email,
+                display_name,
+                &hash,
+                &session_hash,
+                code,
+                require_code,
+            )
             .await?;
         Ok((account, session_token))
     }
@@ -1100,7 +1137,10 @@ impl Hosting {
         }
         let email = store::normalize_email(email)?;
         self.reserve_code_request(source, &email).await?;
-        if self.store.account_by_email(&email).await?.is_none() {
+        let Some((account, _)) = self.store.account_by_email(&email).await? else {
+            return Ok(());
+        };
+        if !account.email_verified {
             return Ok(());
         }
         let code = self
@@ -1147,15 +1187,15 @@ impl Hosting {
                 "a password is at least 8 characters".to_owned(),
             ));
         }
-        if !self.store.consume_email_code("reset", &email, code).await? {
-            return Err(Self::invalid_email_code());
-        }
         let account = self
             .store
             .account_by_email(&email)
             .await?
             .map(|(account, _)| account)
             .ok_or_else(Self::invalid_email_code)?;
+        if !account.email_verified {
+            return Err(Self::invalid_email_code());
+        }
         let permit = Arc::clone(&self.password_work)
             .acquire_owned()
             .await
@@ -1169,7 +1209,7 @@ impl Hosting {
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
         let revoked = self
             .store
-            .reset_password(account.id, &hash)
+            .reset_password(account.id, &email, code, &hash)
             .await?
             .ok_or_else(Self::invalid_email_code)?;
         self.notify_revoked(&revoked).await;

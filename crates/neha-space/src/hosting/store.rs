@@ -12,7 +12,7 @@ use neha::id::Id;
 use neha::time::Timestamp;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
 use thiserror::Error;
 
@@ -22,7 +22,7 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// What can go wrong in the deployment database.
 #[derive(Debug, Error)]
@@ -69,6 +69,8 @@ pub struct HostAccount {
     pub id: Id,
     /// The address the User signs in with.
     pub email: String,
+    /// Whether the Account has verified control of its email address.
+    pub email_verified: bool,
     /// The name the Account shows.
     pub display_name: String,
     /// Whether the account runs the deployment.
@@ -87,6 +89,7 @@ impl HostAccount {
         Ok(Self {
             id: id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
             email: row.try_get("email")?,
+            email_verified: row.try_get::<i64, _>("email_verified")? != 0,
             display_name: row.try_get("display_name")?,
             is_operator: row.try_get::<i64, _>("is_operator")? != 0,
             space_quota: u32::try_from(row.try_get::<i64, _>("space_quota")?).unwrap_or(0),
@@ -279,6 +282,7 @@ impl HostStore {
         Ok(HostAccount {
             id,
             email,
+            email_verified: false,
             display_name: display_name.to_owned(),
             is_operator,
             space_quota,
@@ -349,6 +353,7 @@ impl HostStore {
             Ok(HostAccount {
                 id,
                 email: email.clone(),
+                email_verified: false,
                 display_name: display_name.to_owned(),
                 is_operator: true,
                 space_quota,
@@ -460,51 +465,64 @@ impl HostStore {
         code: &str,
     ) -> Result<bool, HostError> {
         let email = normalize_email(email)?;
-        let code_hash = hash_email_code(purpose, &email, code);
         let now = Timestamp::now().as_microseconds();
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
-        let row = sqlx::query(
-            "SELECT id, code_hash, attempts, expires_at FROM email_codes \
-             WHERE purpose = ? AND email = ? AND used_at IS NULL \
-             ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        )
-        .bind(purpose)
-        .bind(&email)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        let valid = if let Some(row) = row {
-            let attempts: i64 = row.try_get("attempts")?;
-            let expires_at: i64 = row.try_get("expires_at")?;
-            if attempts >= 5 || expires_at <= now {
-                false
-            } else {
-                let id: String = row.try_get("id")?;
-                let stored_hash: Vec<u8> = row.try_get("code_hash")?;
-                use subtle::ConstantTimeEq as _;
-                if bool::from(stored_hash.as_slice().ct_eq(code_hash.as_slice())) {
-                    sqlx::query("UPDATE email_codes SET used_at = ? WHERE id = ?")
-                        .bind(now)
-                        .bind(id)
-                        .execute(&mut *transaction)
-                        .await?;
-                    true
-                } else {
-                    sqlx::query("UPDATE email_codes SET attempts = ? WHERE id = ?")
-                        .bind(attempts + 1)
-                        .bind(id)
-                        .execute(&mut *transaction)
-                        .await?;
-                    false
-                }
-            }
-        } else {
-            false
-        };
+        let valid = verify_code_tx(&mut transaction, purpose, &email, code, now).await?;
         transaction.commit().await?;
         Ok(valid)
+    }
+
+    /// Verifies and spends one Account email code inside the caller's write
+    /// transaction, so a later business failure rolls the spend back.
+    pub async fn verify_account_email(
+        &self,
+        account_id: Id,
+        email: &str,
+        code: &str,
+    ) -> Result<Option<HostAccount>, HostError> {
+        let email = normalize_email(email)?;
+        let now = Timestamp::now().as_microseconds();
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let result = async {
+            let exists: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM accounts WHERE id = ? AND email = ?")
+                    .bind(account_id.to_string())
+                    .bind(&email)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+            if !verify_code_tx(&mut transaction, "account", &email, code, now).await? {
+                return Ok(None);
+            }
+            sqlx::query("UPDATE accounts SET email_verified = 1 WHERE id = ?")
+                .bind(account_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            let row = sqlx::query("SELECT * FROM accounts WHERE id = ?")
+                .bind(account_id.to_string())
+                .fetch_one(&mut *transaction)
+                .await?;
+            Ok(Some(HostAccount::from_row(&row)?))
+        }
+        .await;
+        match result {
+            Ok(account) => {
+                transaction.commit().await?;
+                Ok(account)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
     }
 
     /// Sets one Account's password hash, returning whether the Account exists.
@@ -526,41 +544,70 @@ impl HostStore {
     pub(crate) async fn reset_password(
         &self,
         account_id: Id,
+        email: &str,
+        code: &str,
         password_hash: &str,
     ) -> Result<Option<Vec<Id>>, HostError> {
+        let email = normalize_email(email)?;
+        let now = Timestamp::now().as_microseconds();
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
-        let updated = sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
-            .bind(password_hash)
+        let result = async {
+            let verified: Option<i64> = sqlx::query_scalar(
+                "SELECT email_verified FROM accounts WHERE id = ? AND email = ?",
+            )
             .bind(account_id.to_string())
-            .execute(&mut *transaction)
+            .bind(&email)
+            .fetch_optional(&mut *transaction)
             .await?;
-        if updated.rows_affected() == 0 {
-            return Ok(None);
+            if verified != Some(1)
+                || !verify_code_tx(&mut transaction, "reset", &email, code, now).await?
+            {
+                return Ok(None);
+            }
+            let updated = sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
+                .bind(password_hash)
+                .bind(account_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            if updated.rows_affected() == 0 {
+                return Ok(None);
+            }
+            let rows =
+                sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE account_id = ?")
+                    .bind(account_id.to_string())
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            let mut revoked = Vec::with_capacity(rows.len());
+            for id in rows {
+                revoked.push(
+                    id.parse()
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+                );
+            }
+            sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
+                .bind(account_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+                .bind(account_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            Ok(Some(revoked))
         }
-        let rows = sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE account_id = ?")
-            .bind(account_id.to_string())
-            .fetch_all(&mut *transaction)
-            .await?;
-        let mut revoked = Vec::with_capacity(rows.len());
-        for id in rows {
-            revoked.push(
-                id.parse()
-                    .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
-            );
+        .await;
+        match result {
+            Ok(revoked) => {
+                transaction.commit().await?;
+                Ok(revoked)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
         }
-        sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
-            .bind(account_id.to_string())
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query("DELETE FROM sessions WHERE account_id = ?")
-            .bind(account_id.to_string())
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
-        Ok(Some(revoked))
     }
 
     /// Returns one account by identifier.
@@ -689,6 +736,7 @@ impl HostStore {
     }
 
     /// Creates an Account from one invitation and consumes it atomically.
+    #[allow(clippy::too_many_arguments)]
     pub async fn redeem_account_invitation(
         &self,
         token: &str,
@@ -696,6 +744,8 @@ impl HostStore {
         display_name: &str,
         password_hash: &str,
         session_hash: &[u8; 32],
+        email_code: Option<&str>,
+        require_code: bool,
     ) -> Result<HostAccount, HostError> {
         HostStore::validate_signup(email, display_name)?;
         let email = normalize_email(email)?;
@@ -719,16 +769,32 @@ impl HostStore {
                 ))?;
             let quota = u32::try_from(quota)
                 .map_err(|_| HostError::Invitation("the invitation quota is invalid"))?;
+            if require_code
+                && !verify_code_tx(
+                    &mut *connection,
+                    "invite",
+                    &email,
+                    email_code.unwrap_or_default(),
+                    now,
+                )
+                .await?
+            {
+                return Err(HostError::Invalid(
+                    "the email code is not valid or has expired".to_owned(),
+                ));
+            }
             let inserted = sqlx::query(
                 "INSERT INTO accounts \
-                 (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
-                 VALUES (?, ?, ?, ?, 0, ?, ?)",
+                 (id, email, display_name, password_hash, is_operator, space_quota, \
+                  email_verified, created_at) \
+                 VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
             )
             .bind(id.to_string())
             .bind(&email)
             .bind(display_name)
             .bind(password_hash)
             .bind(i64::from(quota))
+            .bind(i64::from(require_code))
             .bind(now)
             .execute(&mut *connection)
             .await;
@@ -770,6 +836,7 @@ impl HostStore {
             Ok(HostAccount {
                 id,
                 email,
+                email_verified: require_code,
                 display_name: display_name.to_owned(),
                 is_operator: false,
                 space_quota: quota,
@@ -1579,6 +1646,13 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
                 .execute(&mut *transaction)
                 .await?;
         }
+        if version < 5 {
+            sqlx::query(
+                "ALTER TABLE accounts ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&mut *transaction)
+            .await?;
+        }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
@@ -1595,7 +1669,8 @@ const SCHEMA: [&str; 10] = [
         id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
         is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
-        status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL)",
+        status TEXT NOT NULL DEFAULT 'active', email_verified INTEGER NOT NULL DEFAULT 0, \
+        created_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS sessions (\
         id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
         account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
@@ -1688,6 +1763,56 @@ fn hash_email_code(purpose: &str, email: &str, code: &str) -> [u8; 32] {
     hash.finalize().into()
 }
 
+/// Verifies and spends the newest live code for one purpose and address.
+///
+/// The caller owns the transaction. In particular, a business failure after a
+/// successful verification must roll back the `used_at` update with the rest
+/// of its writes.
+async fn verify_code_tx(
+    connection: &mut SqliteConnection,
+    purpose: &str,
+    email: &str,
+    code: &str,
+    now: i64,
+) -> Result<bool, HostError> {
+    let email = normalize_email(email)?;
+    let code_hash = hash_email_code(purpose, &email, code);
+    let row = sqlx::query(
+        "SELECT id, code_hash, attempts, expires_at FROM email_codes \
+         WHERE purpose = ? AND email = ? AND used_at IS NULL \
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(purpose)
+    .bind(&email)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let attempts: i64 = row.try_get("attempts")?;
+    let expires_at: i64 = row.try_get("expires_at")?;
+    if attempts >= 5 || expires_at <= now {
+        return Ok(false);
+    }
+    let id: String = row.try_get("id")?;
+    let stored_hash: Vec<u8> = row.try_get("code_hash")?;
+    use subtle::ConstantTimeEq as _;
+    if !bool::from(stored_hash.as_slice().ct_eq(code_hash.as_slice())) {
+        sqlx::query("UPDATE email_codes SET attempts = ? WHERE id = ?")
+            .bind(attempts + 1)
+            .bind(id)
+            .execute(&mut *connection)
+            .await?;
+        return Ok(false);
+    }
+    sqlx::query("UPDATE email_codes SET used_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(id)
+        .execute(&mut *connection)
+        .await?;
+    Ok(true)
+}
+
 /// Returns whether a string has the exact shape of an invitation token.
 pub(crate) fn canonical_invitation_token(token: &str) -> bool {
     token.len() == 43
@@ -1748,7 +1873,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let account = store
             .account(id)
             .await
@@ -1758,6 +1883,7 @@ mod tests {
         assert!(account.is_operator);
         assert_eq!(account.space_quota, 3);
         assert_eq!(account.status, "active");
+        assert!(!account.email_verified);
         let (_token, invitation) = store
             .create_account_invitation(id, 5, std::time::Duration::from_secs(60))
             .await
@@ -1837,7 +1963,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -1845,6 +1971,7 @@ mod tests {
             .expect("the live Session");
         assert_eq!(account.id, account_id);
         assert_eq!(account.status, "active");
+        assert!(!account.email_verified);
         assert_eq!(session.id, session_id);
         assert_eq!(
             store.session_ids(account_id).await.expect("sessions"),
@@ -1924,13 +2051,14 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
             .expect("the migrated Session")
             .expect("the live Session");
         assert_eq!(account.id, account_id);
+        assert!(!account.email_verified);
         assert_eq!(session.id, session_id);
         let code = store
             .create_email_code("reset", "member@example.com", Duration::from_secs(60))
@@ -1942,6 +2070,337 @@ mod tests {
                 .await
                 .expect("the email code")
         );
+    }
+
+    #[tokio::test]
+    async fn a_v4_database_gains_email_verification_and_keeps_accounts_and_sessions() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(host.join("host.db"))
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("a v4 database");
+        sqlx::query(
+            "CREATE TABLE accounts (\
+                 id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+                 display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+                 is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+                 status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v4 Accounts table");
+        sqlx::query(
+            "CREATE TABLE sessions (\
+                 id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+                 account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+                 created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v4 Sessions table");
+        let account_id = neha::id::Id::new();
+        let session_id = neha::id::Id::new();
+        let token_hash = [11_u8; 32];
+        let now = neha::time::Timestamp::now().as_microseconds();
+        sqlx::query(
+            "INSERT INTO accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+             VALUES (?, 'member@example.com', 'Member', 'hash', 0, 2, ?)",
+        )
+        .bind(account_id.to_string())
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Account");
+        sqlx::query(
+            "INSERT INTO sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES (?, ?, ?, 'browser', '', ?, ?)",
+        )
+        .bind(session_id.to_string())
+        .bind(token_hash.as_slice())
+        .bind(account_id.to_string())
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Session");
+        sqlx::query("PRAGMA user_version = 4")
+            .execute(&pool)
+            .await
+            .expect("the v4 version");
+        pool.close().await;
+
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the migrated store");
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the schema version");
+        assert_eq!(version, 5);
+        let (account, session) = store
+            .authenticate(&token_hash)
+            .await
+            .expect("the migrated Session")
+            .expect("the live Session");
+        assert_eq!(account.id, account_id);
+        assert_eq!(account.status, "active");
+        assert!(!account.email_verified);
+        assert_eq!(session.id, session_id);
+    }
+
+    #[tokio::test]
+    async fn a_failed_invitation_redemption_rolls_back_its_email_code() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let existing = store
+            .create_account("member@example.com", "Member", "hash", false, 1)
+            .await
+            .expect("an existing Account");
+        let (token, _) = store
+            .create_account_invitation(existing.id, 2, std::time::Duration::from_secs(60))
+            .await
+            .expect("an invitation");
+        let code = store
+            .create_email_code("invite", "member@example.com", Duration::from_secs(60))
+            .await
+            .expect("an email code");
+
+        let refused = store
+            .redeem_account_invitation(
+                &token,
+                "member@example.com",
+                "Duplicate",
+                "new-hash",
+                &[3_u8; 32],
+                Some(&code),
+                true,
+            )
+            .await;
+        assert!(matches!(refused, Err(HostError::EmailTaken)), "{refused:?}");
+        let used_at: Option<i64> = sqlx::query_scalar(
+            "SELECT used_at FROM email_codes WHERE purpose = 'invite' AND email = ?",
+        )
+        .bind("member@example.com")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the email code state");
+        assert_eq!(used_at, None);
+        assert!(
+            store
+                .consume_email_code("invite", "member@example.com", &code)
+                .await
+                .expect("the rolled-back code")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invitation_race_rolls_back_the_losing_email_code() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", false, 1)
+            .await
+            .expect("the inviter");
+        let (token, _) = store
+            .create_account_invitation(owner.id, 2, std::time::Duration::from_secs(60))
+            .await
+            .expect("an invitation");
+        let first_code = store
+            .create_email_code("invite", "first@example.com", Duration::from_secs(60))
+            .await
+            .expect("the first code");
+        let second_code = store
+            .create_email_code("invite", "second@example.com", Duration::from_secs(60))
+            .await
+            .expect("the second code");
+
+        let (first, second) = tokio::join!(
+            store.redeem_account_invitation(
+                &token,
+                "first@example.com",
+                "First",
+                "first-hash",
+                &[1_u8; 32],
+                Some(&first_code),
+                true,
+            ),
+            store.redeem_account_invitation(
+                &token,
+                "second@example.com",
+                "Second",
+                "second-hash",
+                &[2_u8; 32],
+                Some(&second_code),
+                true,
+            ),
+        );
+        let winner = match (first, second) {
+            (Ok(account), Err(HostError::Invitation(_))) => account,
+            (Err(HostError::Invitation(_)), Ok(account)) => account,
+            other => panic!("one invitation redemption must win: {other:?}"),
+        };
+        assert!(winner.email_verified);
+        let first_used: Option<i64> = sqlx::query_scalar(
+            "SELECT used_at FROM email_codes WHERE purpose = 'invite' AND email = ?",
+        )
+        .bind("first@example.com")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the first code state");
+        let second_used: Option<i64> = sqlx::query_scalar(
+            "SELECT used_at FROM email_codes WHERE purpose = 'invite' AND email = ?",
+        )
+        .bind("second@example.com")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the second code state");
+        assert_eq!(first_used.is_some(), winner.email == "first@example.com");
+        assert_eq!(second_used.is_some(), winner.email == "second@example.com");
+        assert_eq!(store.all_accounts().await.expect("Accounts").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn password_reset_requires_verification_and_commits_attempts_and_revocation() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let account = store
+            .create_account("member@example.com", "Member", "old-hash", false, 1)
+            .await
+            .expect("an Account");
+        let session = store
+            .create_session(account.id, "browser", "", &[4_u8; 32])
+            .await
+            .expect("a root Session");
+        let space = neha::id::Id::new();
+        let _space_token = store
+            .issue_space_session(space, account.id, session.id)
+            .await
+            .expect("a Space Session");
+        let code = store
+            .create_email_code("reset", "member@example.com", Duration::from_secs(60))
+            .await
+            .expect("a reset code");
+
+        let unverified = store
+            .reset_password(account.id, "member@example.com", &code, "new-hash")
+            .await
+            .expect("an unverified reset");
+        assert_eq!(unverified, None);
+        let used_at: Option<i64> = sqlx::query_scalar(
+            "SELECT used_at FROM email_codes WHERE purpose = 'reset' AND email = ?",
+        )
+        .bind("member@example.com")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the reset code state");
+        assert_eq!(used_at, None);
+
+        let verification = store
+            .create_email_code("account", "member@example.com", Duration::from_secs(60))
+            .await
+            .expect("a verification code");
+        let verified = store
+            .verify_account_email(account.id, "member@example.com", &verification)
+            .await
+            .expect("email verification")
+            .expect("the verified Account");
+        assert!(verified.email_verified);
+
+        let wrong = store
+            .reset_password(account.id, "member@example.com", "wrong", "new-hash")
+            .await
+            .expect("a wrong reset code");
+        assert_eq!(wrong, None);
+        let attempts: i64 = sqlx::query_scalar(
+            "SELECT attempts FROM email_codes WHERE purpose = 'reset' AND email = ?",
+        )
+        .bind("member@example.com")
+        .fetch_one(&store.pool)
+        .await
+        .expect("the reset attempts");
+        assert_eq!(attempts, 1);
+        let (unchanged, hash) = store
+            .account_by_email("member@example.com")
+            .await
+            .expect("the Account")
+            .expect("the Account");
+        assert_eq!(hash, "old-hash");
+        assert!(unchanged.email_verified);
+        assert_eq!(
+            store.session_ids(account.id).await.expect("sessions"),
+            [session.id]
+        );
+
+        let revoked = store
+            .reset_password(account.id, "member@example.com", &code, "new-hash")
+            .await
+            .expect("a valid reset")
+            .expect("the revoked Sessions");
+        assert_eq!(revoked, [session.id]);
+        let (_, hash) = store
+            .account_by_email("member@example.com")
+            .await
+            .expect("the Account")
+            .expect("the Account");
+        assert_eq!(hash, "new-hash");
+        assert!(
+            store
+                .session_ids(account.id)
+                .await
+                .expect("sessions")
+                .is_empty()
+        );
+        let space_sessions: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_sessions WHERE account_id = ?")
+                .bind(account.id.to_string())
+                .fetch_one(&store.pool)
+                .await
+                .expect("the Space Sessions");
+        assert_eq!(space_sessions, 0);
+    }
+
+    #[tokio::test]
+    async fn checked_session_creation_rejects_a_changed_password_hash() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let account = store
+            .create_account("member@example.com", "Member", "old-hash", false, 1)
+            .await
+            .expect("an Account");
+        assert!(
+            store
+                .set_password_hash(account.id, "new-hash")
+                .await
+                .expect("the password")
+        );
+        let refused = store
+            .create_session_checked(account.id, "old-hash", "browser", "", &[5_u8; 32])
+            .await;
+        assert!(
+            matches!(refused, Err(HostError::AccountDisabled)),
+            "{refused:?}"
+        );
+        let session = store
+            .create_session_checked(account.id, "new-hash", "browser", "", &[6_u8; 32])
+            .await
+            .expect("the current password hash");
+        assert_eq!(session.account_id, account.id);
     }
 
     #[tokio::test]

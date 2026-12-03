@@ -454,7 +454,7 @@ At a terminal, `neha chat send` prints a waiting Question and says that a new `n
 
 Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standing Work. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
 
-`neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the saved deployment and Space credentials because every Session ends.
+`neha email verify` sends a code to the signed-in deployment Account's email and verifies it. `neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the saved deployment and Space credentials because every Session ends.
 
 ## Operator invitations
 

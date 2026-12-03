@@ -826,6 +826,129 @@ impl PasswordResetHost {
     }
 }
 
+#[derive(Clone)]
+struct EmailVerificationHost {
+    origin: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    request_status: StatusCode,
+    verify_status: StatusCode,
+}
+
+fn email_verification_router(host: EmailVerificationHost) -> Router {
+    Router::new()
+        .route(
+            "/api/host/email/verify/request",
+            post(email_verification_request),
+        )
+        .route("/api/host/email/verify", post(email_verification_verify))
+        .with_state(host)
+}
+
+async fn email_verification_server(
+    request_status: StatusCode,
+    verify_status: StatusCode,
+) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("an email-verification listener");
+    let address = listener.local_addr().expect("an address");
+    let origin = format!("http://{address}");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(
+        axum::serve(
+            listener,
+            email_verification_router(EmailVerificationHost {
+                origin: origin.clone(),
+                requests: Arc::clone(&requests),
+                request_status,
+                verify_status,
+            }),
+        )
+        .into_future(),
+    );
+    (origin, requests)
+}
+
+async fn email_verification_request(
+    State(host): State<EmailVerificationHost>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record_email_verification("POST", "/api/host/email/verify/request", &headers, body)
+        .await;
+    if !host.write_allowed(&headers) {
+        return host_refused();
+    }
+    if !host.request_status.is_success() {
+        return (
+            host.request_status,
+            Json(json!({
+                "code": "unavailable",
+                "message": "email delivery is not configured",
+            })),
+        )
+            .into_response();
+    }
+    Json(json!({"sent": true})).into_response()
+}
+
+async fn email_verification_verify(
+    State(host): State<EmailVerificationHost>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record_email_verification("POST", "/api/host/email/verify", &headers, body)
+        .await;
+    if !host.write_allowed(&headers) {
+        return host_refused();
+    }
+    if !host.verify_status.is_success() {
+        return (
+            host.verify_status,
+            Json(json!({
+                "code": "invalid_argument",
+                "message": "the email code is not valid or has expired",
+            })),
+        )
+            .into_response();
+    }
+    Json(json!({
+        "id": "owner-account",
+        "email": "owner@example.com",
+        "email_verified": true,
+        "display_name": "Owner",
+        "is_operator": true,
+        "space_quota": 3,
+        "status": "active",
+        "created_at": CREATED_AT,
+    }))
+    .into_response()
+}
+
+impl EmailVerificationHost {
+    fn write_allowed(&self, headers: &HeaderMap) -> bool {
+        host_authenticated(headers)
+            && headers.get(ORIGIN).and_then(|value| value.to_str().ok())
+                == Some(self.origin.as_str())
+    }
+
+    async fn record_email_verification(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &HeaderMap,
+        body: Value,
+    ) {
+        self.requests.lock().await.push(json!({
+            "method": method,
+            "path": path,
+            "body": body,
+            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
+            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+        }));
+    }
+}
+
 fn saved_deployment(credential: &Path, server: &str) -> (PathBuf, PathBuf) {
     let state = credential.with_file_name(format!(
         "{}.deployment",
@@ -1035,6 +1158,164 @@ async fn deployment_password_reset_reads_stdin_and_reports_an_invalid_code() {
         "an invalid code keeps the saved deployment session"
     );
     assert!(spaces.join("saved.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_email_verification_updates_the_saved_account_and_skips_a_verified_one() {
+    let (server, requests) = email_verification_server(StatusCode::OK, StatusCode::OK).await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let (host, spaces) = saved_deployment(&credential, &server);
+
+    let verified = Command::new(BIN)
+        .args(["email", "verify", "--code", "123456"])
+        .env("NEHA_CREDENTIAL", &credential)
+        .env_remove("NEHA_EMAIL_CODE")
+        .output()
+        .expect("the email-verification CLI runs");
+    assert!(
+        verified.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&verified.stdout),
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&verified.stdout);
+    assert!(
+        stdout.contains("Sent a verification code to owner@example.com."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Verified owner@example.com."), "{stdout}");
+    assert_eq!(
+        *requests.lock().await,
+        vec![
+            json!({
+                "method": "POST",
+                "path": "/api/host/email/verify/request",
+                "body": {},
+                "origin": server,
+                "cookie": "neha_host=host-token",
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/email/verify",
+                "body": {"code": "123456"},
+                "origin": server,
+                "cookie": "neha_host=host-token",
+            }),
+        ]
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(&host).expect("the saved deployment credential"))
+            .expect("the saved deployment JSON");
+    assert_eq!(saved["account"]["email_verified"], json!(true));
+    assert_eq!(saved["account"]["id"], json!("owner-account"));
+    assert_eq!(saved["account"]["email"], json!("owner@example.com"));
+    assert_eq!(saved["url"], json!(server));
+    assert_eq!(saved["token"], json!("host-token"));
+    assert!(spaces.join("saved.json").exists());
+
+    let already = cli(&credential, &["email", "verify"], None);
+    assert!(already.status.success(), "{already:?}");
+    assert!(
+        String::from_utf8_lossy(&already.stdout).contains("already verified"),
+        "{already:?}"
+    );
+    assert_eq!(
+        requests.lock().await.len(),
+        2,
+        "an already verified Account sends no request"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_email_verification_reads_the_environment_code() {
+    let (server, requests) = email_verification_server(StatusCode::OK, StatusCode::OK).await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let (host, _) = saved_deployment(&credential, &server);
+
+    let verified = Command::new(BIN)
+        .args(["email", "verify"])
+        .env("NEHA_CREDENTIAL", &credential)
+        .env("NEHA_EMAIL_CODE", "654321")
+        .output()
+        .expect("the email-verification CLI runs");
+    assert!(verified.status.success(), "{verified:?}");
+    assert_eq!(
+        *requests.lock().await,
+        vec![
+            json!({
+                "method": "POST",
+                "path": "/api/host/email/verify/request",
+                "body": {},
+                "origin": server,
+                "cookie": "neha_host=host-token",
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/email/verify",
+                "body": {"code": "654321"},
+                "origin": server,
+                "cookie": "neha_host=host-token",
+            }),
+        ]
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(&host).expect("the saved deployment credential"))
+            .expect("the saved deployment JSON");
+    assert_eq!(saved["account"]["email_verified"], json!(true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_email_verification_reports_an_unconfigured_mailer_unchanged() {
+    let (server, requests) =
+        email_verification_server(StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK).await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let (host, spaces) = saved_deployment(&credential, &server);
+    let before = std::fs::read(&host).expect("the saved deployment credential");
+
+    let refused = Command::new(BIN)
+        .args(["email", "verify", "--code", "123456"])
+        .env("NEHA_CREDENTIAL", &credential)
+        .env_remove("NEHA_EMAIL_CODE")
+        .output()
+        .expect("the email-verification CLI runs");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("the deployment refused (unavailable): email delivery is not configured"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        *requests.lock().await,
+        vec![json!({
+            "method": "POST",
+            "path": "/api/host/email/verify/request",
+            "body": {},
+            "origin": server,
+            "cookie": "neha_host=host-token",
+        })]
+    );
+    assert_eq!(
+        std::fs::read(&host).expect("the saved deployment credential"),
+        before,
+        "a failed request leaves the saved deployment credential unchanged"
+    );
+    assert!(spaces.join("saved.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_email_verification_requires_a_saved_deployment() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    std::fs::write(&credential, b"{}").expect("a non-deployment credential");
+
+    let refused = cli(&credential, &["email", "verify", "--code", "123456"], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("not signed in to a deployment"), "{stderr}");
+    assert!(stderr.contains("neha login --email"), "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

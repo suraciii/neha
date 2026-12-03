@@ -115,7 +115,7 @@ NEHA_HOME/
 ```
 
 A deployment upgrading from the first multi-Space build migrates `host.db` from
-version 2 to 3 in place (and a version 1 database to 3); an older binary refuses the newer database by design.
+version 4 to 5 in place (and older versions to 5); an older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 
@@ -171,6 +171,19 @@ used once. Without `NEHA_MAIL_URL`, a deployment is in self-test mode: Account
 invitations need no email code and password reset reports that email delivery
 is not configured.
 
+An email address proves ownership only after an Account verifies it. Accounts
+made in self-test mode, and the first Operator, start unverified; they can
+verify from their signed-in root session (or `neha email verify`) before using
+password reset. An
+invitation redemption that required a code marks the new Account verified.
+
+A reset request says `sent` even when delivery fails, so it never reveals
+whether an email belongs to an Account; an Operator reads the
+`hosting.email.failed` event. An invitation code is consumed in the same
+transaction that creates the Account, so a failed redemption does not spend
+it. Sending more than three codes to one address, or ten from one source, in
+fifteen minutes is refused. A sender that is unreachable may delay a code.
+
 ## Account invitations
 
 An Operator makes an Account invitation from the Operator panel on the root
@@ -208,6 +221,8 @@ The commands are also available as `neha operator accounts`,
 
 - A frozen Space stays in Your Spaces marked paused and cannot be opened. It
   still counts against its Owner's Space quota.
+- An Account made without email verification cannot use password reset until
+  it verifies from a signed-in root session.
 - Freezing an Account ends its Sessions but does not yet pause its Standing
   Work or an already running Worker.
 - Freezing a Space guarantees it stops serving. Stopping its Workers is
