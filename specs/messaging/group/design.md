@@ -37,6 +37,8 @@ Group commands check Group Grants. Chat commands keep Bot Access checks, and rev
 
 `neha.group.member_added` and `neha.group.member_removed` remain readable historical Events. Replay translates them into Post Grant changes; new writes use Grant Events.
 
+A replayed Bot member starts with the `mentions` subscription; the legacy global `response_mode` never becomes a Thread subscription.
+
 ## Events
 
 | Kind | Class | Data |

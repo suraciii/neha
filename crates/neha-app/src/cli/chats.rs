@@ -773,8 +773,22 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     subscription,
                 },
         } => {
-            let (_, bots) = resolve_group_members(&credential, &[], &[bot]).await?;
-            let bot = *bots.first().context("no Bot in the answer")?;
+            let shown = client::command(&credential, CommandCall::GroupShow { group }).await?;
+            let direct = bot.parse::<Id>().ok().filter(|id| {
+                shown["members"].as_array().is_some_and(|members| {
+                    members.iter().any(|member| {
+                        member["member"]["kind"] == "bot"
+                            && member["member"]["id"] == id.to_string()
+                    })
+                })
+            });
+            let bot = match direct {
+                Some(id) => id,
+                None => {
+                    let (_, bots) = resolve_group_members(&credential, &[], &[bot]).await?;
+                    *bots.first().context("no Bot in the answer")?
+                }
+            };
             client::command(
                 &credential,
                 CommandCall::GroupBotSubscribe {

@@ -1615,6 +1615,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const data = event.data;
     const id = typeof data.group === "string" ? data.group : null;
     if (!id) return false;
+    if (
+      event.kind === "neha.group.grant_set" ||
+      event.kind === "neha.group.grant_revoked" ||
+      event.kind === "neha.group.bot_subscription_set"
+    ) {
+      // Grants and subscriptions are authority events: re-read the roster and
+      // the active Group so a lost Read closes it and a new Grant appears.
+      void refreshGroups();
+      return true;
+    }
     if (event.kind === "neha.group.deleted") {
       forgetGroup(id);
       if (chatState.activeGroup?.id === id) backToList();

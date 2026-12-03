@@ -352,28 +352,52 @@ pub(crate) fn event_for_account(
         && let Some(conversation) = conversation_of_event(&event, view)
         && view.known_groups.contains(&conversation)
     {
-        event.data = match event.kind {
-            EventKind::ApprovalRequested => serde_json::json!({
-                "approval": event.data.get("approval"),
-                "conversation": conversation,
-                "bot": event.data.get("bot"),
-                "tool": event.data.get("tool"),
-                "cautions": event.data.get("cautions"),
-                "waiting_on": event.data.get("acting"),
-                "decided": null,
-                "can_answer": false,
-            }),
-            EventKind::ApprovalDecided => serde_json::json!({
-                "approval": event.data.get("approval"),
-                "conversation": conversation,
-                "allow": event.data.get("allow"),
-                "decided": event.data.get("allow"),
-                "can_answer": false,
-            }),
-            _ => unreachable!(),
-        };
+        event.data = approval_audience_data(
+            event.kind,
+            &event.data,
+            conversation,
+            view.posting_groups.contains(&conversation),
+        );
     }
     Some(event)
+}
+
+/// The Approval shape a Group reader other than the Acting User receives.
+fn approval_audience_data(
+    kind: EventKind,
+    data: &Value,
+    conversation: Id,
+    can_answer: bool,
+) -> Value {
+    let field = |key: &str| data.get(key).cloned().unwrap_or(Value::Null);
+    match kind {
+        EventKind::ApprovalRequested => serde_json::json!({
+            "approval": field("approval"),
+            "conversation": conversation,
+            "bot": field("bot"),
+            "computer": field("computer"),
+            "action": field("action"),
+            "tool": field("tool"),
+            "arguments": field("arguments"),
+            "summary": field("summary"),
+            "reason": field("reason"),
+            "cautions": field("cautions"),
+            "lasting_scope": field("lasting_scope"),
+            "cwd": field("cwd"),
+            "waiting_on": field("acting"),
+            "decided": Value::Null,
+            "expires_at": field("expires_at"),
+            "expired": data.get("expired").cloned().unwrap_or(Value::Bool(false)),
+            "can_answer": can_answer,
+        }),
+        EventKind::ApprovalDecided => serde_json::json!({
+            "approval": field("approval"),
+            "conversation": conversation,
+            "decided": field("allow"),
+            "can_answer": false,
+        }),
+        _ => data.clone(),
+    }
 }
 
 fn frame_fits(frame: &ServerFrame) -> bool {
@@ -556,6 +580,8 @@ pub(crate) struct Visibility {
     pub(crate) readable_chats: HashSet<Id>,
     /// The Groups the account currently belongs to.
     pub(crate) readable_groups: HashSet<Id>,
+    /// The Groups the account may write in.
+    pub(crate) posting_groups: HashSet<Id>,
     /// Every Group the projection knows.
     pub(crate) known_groups: HashSet<Id>,
     /// The Runs the account acts for.
@@ -607,6 +633,16 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .filter(|group| state.user_in_group(group.id, account))
                 .map(|group| group.id)
                 .collect(),
+            posting_groups: state
+                .groups
+                .values()
+                .filter(|group| {
+                    state
+                        .group_role(group.id, account)
+                        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                })
+                .map(|group| group.id)
+                .collect(),
             known_groups: state.groups.keys().copied().collect(),
             approval_conversations: state
                 .approvals
@@ -631,6 +667,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             usable_bots: HashSet::new(),
             readable_chats: HashSet::new(),
             readable_groups: HashSet::new(),
+            posting_groups: HashSet::new(),
             known_groups: HashSet::new(),
             readable_runs: HashSet::new(),
             approval_conversations: HashMap::new(),

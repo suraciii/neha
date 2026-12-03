@@ -163,8 +163,10 @@ fn resolve_group_addresses(
             }
         }
     }
-    let mut named_all = false;
     for (name, members) in names {
+        if name == "all" {
+            continue;
+        }
         let needle = format!("@{name}");
         let mut found = false;
         for (at, _) in text.match_indices(&needle) {
@@ -176,9 +178,6 @@ fn resolve_group_addresses(
         if !found {
             continue;
         }
-        if name == "all" {
-            named_all = true;
-        }
         if members.len() != 1 {
             continue;
         }
@@ -188,10 +187,9 @@ fn resolve_group_addresses(
             bots.push(id);
         }
     }
-    if !named_all
-        && text
-            .match_indices("@all")
-            .any(|(at, text)| mention_at(text, at, text.len()))
+    if text
+        .match_indices("@all")
+        .any(|(at, text)| mention_at(text, at, text.len()))
     {
         all_bots = true;
         for member in members {

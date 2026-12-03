@@ -2845,6 +2845,22 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
             .0,
         ErrorCode::Forbidden
     );
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::GroupMemberRemove {
+                group,
+                member: GroupMemberRef::User {
+                    id: fixture.member_id,
+                },
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden,
+        "member_remove cannot become a public leave"
+    );
 
     // Revoking everyone closes the Group again.
     command(
@@ -2869,6 +2885,29 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
         .0,
         ErrorCode::NotFound
     );
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupGrantSet {
+            group,
+            principal: neha::record::GroupPrincipal::Everyone,
+            role: neha::record::GroupRole::Post,
+        },
+    )
+    .await;
+    let retry = Id::new();
+    let grant = CommandCall::GroupGrantSet {
+        group,
+        principal: neha::record::GroupPrincipal::Everyone,
+        role: neha::record::GroupRole::Post,
+    };
+    let first = try_command_with_id(&mut fixture.owner, retry, grant.clone())
+        .await
+        .unwrap();
+    let second = try_command_with_id(&mut fixture.owner, retry, grant)
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first["user"], json!(fixture.owner_id));
 
     command(
         &mut fixture.owner,
@@ -2889,6 +2928,19 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
     assert_eq!(bot["subscription"], "new_threads");
 
     command(&mut fixture.owner, CommandCall::GroupDelete { group }).await;
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap();
+    let deleted = events
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::GroupDeleted)
+        .unwrap();
+    assert_eq!(deleted.data["was_public"], true);
     assert_eq!(
         try_command(&mut fixture.owner, CommandCall::GroupShow { group })
             .await
@@ -3125,8 +3177,8 @@ async fn group_addresses_resolve_unique_names_all_replies_and_users() {
         .unwrap();
     assert_eq!(addressed["mentions"], json!([fixture.member_id]));
 
-    // Once a member is named `all`, the handwritten alias names only it. The
-    // structured picker address still chooses every Bot.
+    // A member named `all` never captures the structured address: `@all` still
+    // names every Bot, including that member.
     let created = command(
         &mut fixture.owner,
         CommandCall::BotCreate(BotCreate {
@@ -3157,16 +3209,16 @@ async fn group_addresses_resolve_unique_names_all_replies_and_users() {
     .await;
     let alias = group_send(
         &mut fixture.owner,
-        group_message(fixture.group, "@all now names a member"),
+        group_message(fixture.group, "@all now names every Bot"),
     )
     .await;
-    assert_eq!(queued_bots(&alias), vec![all_bot]);
-    let mut picker = group_message(fixture.group, "every Bot from the picker");
-    picker.all_bots = true;
-    let picker = group_send(&mut fixture.owner, picker).await;
     let mut every_bot = fixture.bots.clone();
     every_bot.push(all_bot);
     every_bot.sort_unstable();
+    assert_eq!(queued_bots(&alias), every_bot);
+    let mut picker = group_message(fixture.group, "every Bot from the picker");
+    picker.all_bots = true;
+    let picker = group_send(&mut fixture.owner, picker).await;
     assert_eq!(queued_bots(&picker), every_bot);
 
     _outsider.close(None).await.unwrap();
@@ -6058,8 +6110,8 @@ async fn delivery_mute_replay_does_not_require_current_group_membership() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn delivery_named_all_member_receives_only_its_own_address() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+async fn delivery_named_all_user_is_not_addressed_by_the_structured_alias() {
+    let (mut fixture, _outsider) = group_fixture(&[], vec![]).await;
     let secret = make_invite(&mut fixture.owner).await;
     let (_all_user, all_id, all_token) = member_socket(&fixture.running, &secret, "all").await;
     command(
@@ -6087,7 +6139,7 @@ async fn delivery_named_all_member_receives_only_its_own_address() {
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((all_device.count(), owner_device.count()), (1, 0));
+    assert_eq!((all_device.count(), owner_device.count()), (0, 0));
     all_device.task.abort();
     owner_device.task.abort();
     fixture.close().await;

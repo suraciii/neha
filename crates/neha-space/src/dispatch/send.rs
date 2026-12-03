@@ -20,7 +20,7 @@ use std::sync::Mutex;
 
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, GroupBotSubscription, GroupMemberRef, InFlightMode,
+    Author, EventDraft, EventKind, GroupBotSubscription, GroupMemberRef, GroupRole, InFlightMode,
 };
 use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
 use serde_json::{Value, json};
@@ -179,6 +179,18 @@ pub(crate) async fn message_send(
         }
         for bot in &lock_bots {
             plan.gate(context.runs, *bot).await;
+        }
+        if is_group {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            if !state
+                .group_role(arguments.chat, account.id)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+            {
+                return Err(ApiError::forbidden("a Group reader cannot post"));
+            }
         }
         let current = {
             let state = context
@@ -526,9 +538,14 @@ fn pending_question_candidates(
         .questions_in(chat)
         .into_iter()
         .filter(|question| {
-            question.acting == account
-                && question.pending()
-                && state.can_use_bot(question.bot, account).is_some()
+            let eligible = if state.groups.contains_key(&chat) {
+                state
+                    .group_role(chat, account)
+                    .is_some_and(|role| role.includes(GroupRole::Post))
+            } else {
+                question.acting == account && state.can_use_bot(question.bot, account).is_some()
+            };
+            eligible && question.pending()
         })
         .filter_map(|question| {
             let run = state.runs.get(&question.run)?;

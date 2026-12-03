@@ -3124,7 +3124,22 @@ impl State {
         } else if working {
             ChatStatus::Working
         } else {
-            ChatStatus::Idle
+            let latest = self
+                .runs
+                .values()
+                .filter(|run| run.chat == group)
+                .filter(|run| {
+                    self.messages
+                        .iter()
+                        .find(|message| message.id == run.message)
+                        .is_some_and(|message| message.thread_id == Some(thread))
+                })
+                .max_by_key(|run| run.seq);
+            if latest.is_some_and(|run| run.status == RunStatus::Failed) {
+                ChatStatus::Failed
+            } else {
+                ChatStatus::Idle
+            }
         }
     }
 
@@ -3363,15 +3378,7 @@ impl Projection for State {
                     }
                 };
                 let subscription = match data.member {
-                    GroupMemberRef::Bot { id } => Some(
-                        if self.bots.get(&id).is_some_and(|bot| {
-                            bot.response_mode == neha::surface::BotResponseMode::All
-                        }) {
-                            GroupBotSubscription::NewThreads
-                        } else {
-                            GroupBotSubscription::Mentions
-                        },
-                    ),
+                    GroupMemberRef::Bot { .. } => Some(GroupBotSubscription::Mentions),
                     GroupMemberRef::User { .. } => None,
                 };
                 if let Some(group) = self.groups.get_mut(&data.group) {
@@ -3765,8 +3772,8 @@ mod tests {
     use neha::id::Id;
     use neha::memory::MemoryKind;
     use neha::record::{
-        ActionStatus, Author, BotAccess, ComputerSharing, Event, EventKind, GroupRole,
-        KIND_VERSION, McpScope, McpTransport, PageAccess, RunWaitReason, TakeoverAnswer,
+        ActionStatus, Author, BotAccess, ComputerSharing, Event, EventKind, GroupBotSubscription,
+        GroupRole, KIND_VERSION, McpScope, McpTransport, PageAccess, RunWaitReason, TakeoverAnswer,
     };
     use neha::seq::Seq;
     use neha::time::Timestamp;
@@ -4319,6 +4326,48 @@ mod tests {
                 .group_role(group, outsider)
                 .unwrap()
                 .includes(GroupRole::Post)
+        );
+    }
+
+    #[test]
+    fn an_old_all_response_mode_replays_as_mentions() {
+        let owner = Id::new();
+        let mut state = State::default();
+        a_user(&mut state, owner, 1);
+        let bot = a_bot(&mut state, owner, 2);
+        state
+            .apply(&event(
+                EventKind::BotUpdated,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "response_mode": "all"}),
+                4,
+            ))
+            .unwrap();
+        let group = Id::new();
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+                5,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "member": {"kind": "bot", "id": bot},
+                    "added_by": owner,
+                }),
+                6,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.bot_subscription(group, bot),
+            Some(GroupBotSubscription::Mentions),
+            "an old global all mode does not become a new_threads subscription"
         );
     }
 

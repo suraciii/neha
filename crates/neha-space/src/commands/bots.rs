@@ -810,6 +810,8 @@ pub(super) async fn bot_sharing(
     // A Bot's global access no longer changes Group Grants or ends Group work.
     // The decision lock still orders the read with an Approval answer.
     let _decisions = context.approvals.lock().await;
+    let _admit = context.runs.admit(arguments.bot).await;
+    let _gate = context.runs.gate(arguments.bot).await;
     let (result, access, changed) = {
         let state = context
             .state

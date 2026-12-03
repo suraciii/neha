@@ -284,6 +284,17 @@ pub(super) async fn group_leave(
     .await
 }
 
+/// The Users whose effective Group role falls below Post after a change.
+enum StopGroup {
+    /// One explicit User Grant.
+    User(Id),
+    /// The Everyone Grant; explicit Post holders keep their work.
+    Everyone {
+        owner: Id,
+        explicit_post: HashSet<Id>,
+    },
+}
+
 /// Ends every active Run in a Group that matches, under the Bots' gates.
 ///
 /// The returned guards stay alive until the caller records the grant change,
@@ -368,7 +379,7 @@ async fn remove_group_member(
     }
     let _decisions = context.approvals.lock().await;
     let _group = context.groups.lock_many(&[group]).await;
-    let bots = {
+    let (bots, keep_post) = {
         let state = context
             .state
             .lock()
@@ -390,6 +401,11 @@ async fn remove_group_member(
             GroupMemberRef::User { id } => {
                 if view.owner == id {
                     return Err(ApiError::forbidden("the Group Owner cannot leave"));
+                }
+                if id == account.id && view.public() {
+                    return Err(ApiError::forbidden(
+                        "a public Group has no leave; mute it instead",
+                    ));
                 }
                 if self_leave {
                     if id != account.id {
@@ -433,7 +449,10 @@ async fn remove_group_member(
         }
         bots.sort_unstable();
         bots.dedup();
-        bots
+        let keep_post = view
+            .everyone
+            .is_some_and(|role| role.includes(GroupRole::Post));
+        (bots, keep_post)
     };
     let mut admits = Vec::new();
     for bot in &bots {
@@ -457,7 +476,7 @@ async fn remove_group_member(
             .chat_active_runs(group)
             .into_iter()
             .filter(|run| match member {
-                GroupMemberRef::User { id } => run.acting == id,
+                GroupMemberRef::User { id } => run.acting == id && !keep_post,
                 GroupMemberRef::Bot { id } => run.bot == id,
             })
             .cloned()
@@ -956,7 +975,7 @@ pub(super) async fn group_grant_set(
         if !held.includes(GroupRole::Manage) {
             return Err(ApiError::forbidden("only a Group manager sets a role"));
         }
-        let mut affected: Option<HashSet<Id>> = None;
+        let mut affected: Option<StopGroup> = None;
         match principal {
             GroupPrincipal::User { id } => {
                 if id == view.owner {
@@ -973,7 +992,7 @@ pub(super) async fn group_grant_set(
                     .is_some_and(|before| before.includes(GroupRole::Post))
                     && !after.includes(GroupRole::Post)
                 {
-                    affected = Some(std::iter::once(id).collect());
+                    affected = Some(StopGroup::User(id));
                 }
             }
             GroupPrincipal::Bot { id } => {
@@ -1018,27 +1037,29 @@ pub(super) async fn group_grant_set(
                             _ => None,
                         })
                         .collect::<HashSet<_>>();
-                    let users = state
-                        .chat_active_runs(group)
-                        .into_iter()
-                        .filter(|run| {
-                            run.acting != view.owner && !explicit_post.contains(&run.acting)
-                        })
-                        .map(|run| run.acting)
-                        .collect::<HashSet<_>>();
-                    if !users.is_empty() {
-                        affected = Some(users);
-                    }
+                    affected = Some(StopGroup::Everyone {
+                        owner: view.owner,
+                        explicit_post,
+                    });
                 }
             }
         }
         affected
     };
     let (mut drafts, confirmations, _guards) = match &affected {
-        Some(users) if !users.is_empty() => {
-            end_group_runs(context, group, |run| users.contains(&run.acting)).await?
+        Some(StopGroup::User(id)) => {
+            end_group_runs(context, group, |run| run.acting == *id).await?
         }
-        _ => (Vec::new(), Vec::new(), Vec::new()),
+        Some(StopGroup::Everyone {
+            owner,
+            explicit_post,
+        }) => {
+            end_group_runs(context, group, |run| {
+                run.acting != *owner && !explicit_post.contains(&run.acting)
+            })
+            .await?
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
     let draft = EventDraft::new(
         EventKind::GroupGrantSet,
@@ -1050,7 +1071,12 @@ pub(super) async fn group_grant_set(
         })
         .map_err(json_error)?,
     );
-    let result = json!({"group": group, "principal": principal, "role": role});
+    let result = json!({
+        "group": group,
+        "principal": principal,
+        "role": role,
+        "user": account.id,
+    });
     drafts.push(draft);
     let appended = append_confirming(
         context.store,
@@ -1163,23 +1189,27 @@ async fn revoke_everyone(
                     _ => None,
                 })
                 .collect::<HashSet<_>>();
-            let users = state
-                .chat_active_runs(group)
-                .into_iter()
-                .filter(|run| run.acting != view.owner && !explicit_post.contains(&run.acting))
-                .map(|run| run.acting)
-                .collect::<HashSet<_>>();
-            if !users.is_empty() {
-                affected = Some(users);
-            }
+            affected = Some(StopGroup::Everyone {
+                owner: view.owner,
+                explicit_post,
+            });
         }
         affected
     };
     let (mut drafts, confirmations, _guards) = match &affected {
-        Some(users) if !users.is_empty() => {
-            end_group_runs(context, group, |run| users.contains(&run.acting)).await?
+        Some(StopGroup::Everyone {
+            owner,
+            explicit_post,
+        }) => {
+            end_group_runs(context, group, |run| {
+                run.acting != *owner && !explicit_post.contains(&run.acting)
+            })
+            .await?
         }
-        _ => (Vec::new(), Vec::new(), Vec::new()),
+        Some(StopGroup::User(id)) => {
+            end_group_runs(context, group, |run| run.acting == *id).await?
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
     let draft = EventDraft::new(
         EventKind::GroupGrantRevoked,
@@ -1190,7 +1220,11 @@ async fn revoke_everyone(
         })
         .map_err(json_error)?,
     );
-    let result = json!({"group": group, "principal": {"kind": "everyone"}});
+    let result = json!({
+        "group": group,
+        "principal": {"kind": "everyone"},
+        "user": account.id,
+    });
     drafts.push(draft);
     let appended = append_confirming(
         context.store,
@@ -1258,7 +1292,12 @@ pub(super) async fn group_bot_subscribe(
         })
         .map_err(json_error)?,
     );
-    let result = json!({"group": group, "bot": bot, "subscription": subscription});
+    let result = json!({
+        "group": group,
+        "bot": bot,
+        "subscription": subscription,
+        "user": account.id,
+    });
     let appended = append(
         context.store,
         context.state,
