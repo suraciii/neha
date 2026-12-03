@@ -1,0 +1,205 @@
+//! Approval decisions for Computer actions, scripts, and screens.
+//!
+//! The policy reads the projection and returns what the recorder must persist.
+//! MCP first-call consent, Space management, and recovery identity checks keep
+//! their own entry points.
+
+use neha::id::Id;
+use neha::record::{ApprovalReason, ApprovalScope, RuleEffect};
+use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
+
+use crate::approvals::{
+    ScriptCall, ambiguous_rule_at, decisive_rule, grant_folder, lasting_scope_at,
+    persistable_grant, rule_matches_at, rule_specificity, script_call,
+};
+use crate::state::{RuleView, State};
+
+use super::{LoopError, RunLog};
+
+/// The card data an ordinary approval decision needs.
+pub(super) struct ApprovalCard {
+    pub(super) bot: Id,
+    pub(super) computer: Id,
+    pub(super) chat: Id,
+    pub(super) reason: ApprovalReason,
+    pub(super) ambiguous: bool,
+    pub(super) rule: Option<Id>,
+    pub(super) lasting_scope: Option<ApprovalScope>,
+    pub(super) grant_folder: Option<String>,
+    pub(super) dispatched: Dispatched,
+}
+
+/// What one ordinary Computer action's approval check decided.
+pub(super) enum ApprovalPlan {
+    /// The action may start with the identities the decision resolved.
+    Allow(Dispatched),
+    /// The action cannot run, and its failed result says why.
+    Refuse(String),
+    /// The action waits for the User; the recorder writes the card.
+    Wait(ApprovalCard),
+}
+
+/// Decides one ordinary Computer, script, or screen action from the projection.
+pub(super) fn plan_approval(
+    state: &State,
+    log: &RunLog<'_>,
+    call: &LoopCall,
+) -> Result<ApprovalPlan, LoopError> {
+    let run = state
+        .runs
+        .get(&log.run)
+        .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?
+        .clone();
+    let bot = state
+        .bots
+        .get(&run.bot)
+        .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?
+        .clone();
+    // The run keeps the Computer it began on, so the first use counts on that
+    // machine even after a move.
+    let computer = run.computer.unwrap_or(bot.computer);
+    let local = state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| view.kind == "local");
+    let first_use = local && !state.first_use_allowed(bot.id, log.acting, computer);
+    // A skill's script asks before its first run for the Bot and the acting
+    // User, whatever Computer runs it. A call that names no script the Bot has
+    // cannot run at all: it fails here, before a card could consume a Computer's
+    // first use or a script's.
+    let script = match script_call(state, bot.id, call) {
+        Ok(script) => script,
+        Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
+    };
+    let script_first = script.as_ref().is_some_and(|script| {
+        !state.script_run_allowed(bot.id, log.acting, script.skill, &script.name)
+    });
+    let tool_rules: Vec<RuleView> = state
+        .rules_of(bot.id)
+        .into_iter()
+        .filter(|rule| rule.user == log.acting && rule.tool == call.tool)
+        .cloned()
+        .collect();
+    let matching: Vec<RuleView> = tool_rules
+        .iter()
+        .filter(|rule| rule_matches_at(rule, call, log.cwd.as_deref(), script.as_ref()))
+        .cloned()
+        .collect();
+    // A screen action is a Hosted Computer's own desktop: the tools are offered
+    // there only, and only to a Model that reads images. It asks until this run's
+    // consent or a lasting screen rule covers it, and it is the one Hosted action
+    // that asks.
+    let screen = state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| view.kind == "hosted")
+        && neha_loop::tools::is_screen(&call.tool);
+    // A screen action runs only on the consent this run recorded, or on a lasting
+    // rule the answer to that consent wrote. A rule that merely shares a screen
+    // tool's name is no consent.
+    let screen_allowed = screen
+        && (state.screen_run_allowed(log.run)
+            || matching
+                .iter()
+                .any(|rule| rule.screen && rule.effect == RuleEffect::Allow));
+    let identity = script.as_ref().map(ScriptCall::identity);
+    if screen_allowed {
+        // An answer to this run's first screen use covers the rest of the run,
+        // and a lasting answer's rule covers later runs: one card per run, not
+        // one per action, until the rule is removed.
+        return Ok(ApprovalPlan::Allow(Dispatched {
+            script: identity,
+            mcp: None,
+        }));
+    }
+    if !local && call.tool != neha_loop::tools::RUN_SKILL_SCRIPT && !screen {
+        // A Hosted Computer has no fence yet (M2-B), so the actions it runs never
+        // ask. Its first screen use is the one exception, and a call the Space
+        // answers itself has its own approvals whatever Computer the Bot works
+        // on.
+        return Ok(ApprovalPlan::Allow(Dispatched {
+            script: identity,
+            mcp: None,
+        }));
+    }
+    let grant = grant_folder(&log.access, log.cwd.as_deref(), call);
+    // An Ask rule for this skill's script asks for itself, so the answer can name
+    // it and cover it; the first run asks by itself otherwise.
+    let ask_rule_names_it = matching
+        .iter()
+        .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
+    let (reason, rule, ambiguous) = if screen {
+        // A screen action with no consent to run on asks again: the same consent
+        // question every run, never a fall-through to a rule or the Hosted
+        // Computer's early allow.
+        (ApprovalReason::FirstScreenUse, None, false)
+    } else if grant.is_some() {
+        (ApprovalReason::Grant, None, false)
+    } else if first_use {
+        // The first use of a Local Computer always asks, whatever rules exist: a
+        // lasting allow cannot cover it.
+        (ApprovalReason::FirstUseLocal, None, false)
+    } else if script_first && !ask_rule_names_it {
+        (ApprovalReason::FirstScriptRun, None, false)
+    } else if ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref()) {
+        // A form a prefix rule cannot judge is never allowed by a rule: with any
+        // rule for its tool it goes to the User instead. No rule actually
+        // matched, so none is named or removed later.
+        (ApprovalReason::Rule, None, true)
+    } else {
+        match decisive_rule(&matching) {
+            Some(Decision::Wait) => {
+                let rule = matching
+                    .iter()
+                    .filter(|rule| rule.effect == RuleEffect::Ask)
+                    .max_by_key(|rule| rule_specificity(rule))
+                    .map(|rule| rule.rule);
+                (ApprovalReason::Rule, rule, false)
+            }
+            Some(Decision::Allow) | None => {
+                return Ok(ApprovalPlan::Allow(Dispatched {
+                    script: identity,
+                    mcp: None,
+                }));
+            }
+        }
+    };
+    let lasting_scope = match reason {
+        ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref()),
+        ApprovalReason::Grant => {
+            if first_use {
+                // The first use of a Local Computer always asks; the owner can
+                // allow this one action, but no lasting answer is offered on the
+                // first card.
+                None
+            } else {
+                grant
+                    .as_ref()
+                    .filter(|(folder, _)| persistable_grant(folder))
+                    .map(|(folder, _)| ApprovalScope::Grant {
+                        folder: folder.clone(),
+                    })
+            }
+        }
+        ApprovalReason::FirstUseLocal => None,
+        ApprovalReason::FirstScreenUse => Some(ApprovalScope::Screen {}),
+        ApprovalReason::FirstScriptRun => lasting_scope_at(call, log.cwd.as_deref()),
+        ApprovalReason::FirstMcpCall => None,
+        ApprovalReason::SpaceManagement => None,
+    };
+
+    Ok(ApprovalPlan::Wait(ApprovalCard {
+        bot: bot.id,
+        computer,
+        chat: run.chat,
+        reason,
+        ambiguous,
+        rule,
+        lasting_scope,
+        grant_folder: grant.map(|(folder, _)| folder),
+        dispatched: Dispatched {
+            script: identity,
+            mcp: None,
+        },
+    }))
+}
