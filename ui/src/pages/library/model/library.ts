@@ -16,6 +16,7 @@ import type {
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { orderBots } from "@/shared/lib/botOrder";
 import { messageFor } from "@/shared/lib/errors";
 
 // How often the page asks what became of a started browser sign-in, and how
@@ -301,11 +302,7 @@ export function createLibrary(deps: LibraryDeps) {
       // see the server and skill lists the read replaced.
       reads.push(
         commands.command<Bot[]>("bot_list").then((listed) => {
-          setBots(
-            listed
-              .map((bot) => ({ ...bot }))
-              .sort((left, right) => left.id.localeCompare(right.id)),
-          );
+          setBots(orderBots(listed.map((bot) => ({ ...bot }))));
         }),
       );
       await Promise.all(reads);

@@ -185,6 +185,10 @@ describe("who may use a Bot", () => {
     // The name is text, not a form, and the access is the owner's answer.
     expect(view.container.querySelector('input[name="bot_name"]')).toBeNull();
     expect(panelText(view, "Identity")).toContain("Aria");
+    expect(view.container.querySelector('input[name="bot_primary"]')).toBeNull();
+    expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
+    expect(panelText(view, "Identity")).not.toContain("Primary Bot");
+    expect(panelText(view, "Identity")).not.toContain("Manage Bots & Groups");
     expect(panelText(view, "Access")).toContain("Named Users: Ada");
     // The Model and thinking level are read-only: the rows state what the Bot
     // uses and no chooser opens from them.
@@ -210,6 +214,7 @@ describe("who may use a Bot", () => {
 
     // A shared Bot's page never asks for the owner-only reads or writes.
     expect(space.asked).not.toContain("bot_update");
+    expect(space.asked).not.toContain("user_primary_bot_set");
     expect(space.asked).not.toContain("bot_sharing");
     expect(space.asked).not.toContain("rule_list");
     expect(space.asked).not.toContain("skill_list");

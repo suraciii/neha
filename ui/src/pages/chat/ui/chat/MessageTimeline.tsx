@@ -525,6 +525,7 @@ const suggestions = [
   "chat.suggestion.hello",
   "chat.suggestion.work",
   "chat.suggestion.plan",
+  "chat.suggestion.delegate",
 ] as const;
 
 // The boundary a Chat's compaction left. The mark starts closed and shows no

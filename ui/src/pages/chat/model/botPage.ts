@@ -42,6 +42,7 @@ export interface BotPageSnapshot extends BotPageRead {
 
 export type BotPageWrite =
   | "bot_update"
+  | "user_primary_bot_set"
   | "bot_sharing"
   | "bot_move"
   | "rule_add"
@@ -181,6 +182,41 @@ export function createBotPage(deps: BotPageDeps) {
       // may have moved on while the second read was on its way.
       if (gen !== pageGen) return false;
       const read = await readPage(id);
+      if (gen !== pageGen) return false;
+      adopt(read, "shell");
+      await refreshBots();
+      return true;
+    } catch (reason) {
+      if (gen !== pageGen) return false;
+      updateSettings({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  // The Primary Bot is a User setting, but the details panel is where the owner
+  // changes it. The page and the roster read the same projection after the write.
+  async function setPrimaryBot(bot: string | null): Promise<boolean> {
+    const known = pageBot();
+    // A roster row sets the slot without its page being open, and may clear it
+    // while another Bot's page is. The Space checks the target is owned.
+    if (!known) {
+      updateSettings({ managing: true, manageError: null });
+      try {
+        await commands.write("user_primary_bot_set", { bot });
+        updateSettings({ managing: false });
+        await refreshBots();
+        return true;
+      } catch (reason) {
+        updateSettings({ managing: false });
+        return false;
+      }
+    }
+    const gen = pageGen;
+    updateSettings({ managing: true, manageError: null });
+    try {
+      await commands.write("user_primary_bot_set", { bot });
+      if (gen !== pageGen) return false;
+      const read = await readPage(known.id);
       if (gen !== pageGen) return false;
       adopt(read, "shell");
       await refreshBots();
@@ -388,6 +424,7 @@ export function createBotPage(deps: BotPageDeps) {
     closeBotPage,
     invalidateBotReads,
     updateBot,
+    setPrimaryBot,
     updateBotAccess,
     moveBotTo,
     refreshRules,

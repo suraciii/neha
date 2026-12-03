@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import App from "@/app/App";
 import { ApiError, api } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
-import { button, element, mobile, openChat, renderApp, useView } from "@/test/view";
+import { button, drain, element, mobile, openChat, renderApp, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -120,6 +120,31 @@ describe("App startup", () => {
     // The lists loaded: the Chat they named is open and nothing failed.
     expect(view.container.querySelector("form.composer")).toBeTruthy();
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("opens the automatic Neha Chat after the first Provider connection", async () => {
+    space.providers = [];
+    space.models = [];
+    space.chats = [];
+    const view = renderApp();
+
+    await waitFor(() => expect(element(view, 'input[name="base_url"]')).toBeTruthy());
+    flush(() => {
+      fireEvent.input(element(view, 'input[name="base_url"]'), {
+        target: { value: "http://127.0.0.1:8000/v1" },
+      });
+      fireEvent.input(element(view, 'input[name="api_key"]'), { target: { value: "sk-test" } });
+      fireEvent.input(element(view, 'input[name="model"]'), { target: { value: "atlas" } });
+    });
+    await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(false));
+    flush(() => fireEvent.click(button(view, "Connect Provider")));
+
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Neha"));
+    expect(view.container.querySelector(".setup")).toBeNull();
+    expect(view.container.querySelector('input[name="bot_name"]')).toBeNull();
+    expect(space.primaryBot).not.toBeNull();
+    expect(space.chats[0]?.bot).toBe(space.primaryBot);
+    await drain();
   });
 
   it("keeps the opening surface until the Space's workspace has loaded", async () => {
