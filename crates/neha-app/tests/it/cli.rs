@@ -8811,7 +8811,7 @@ fn a_cli_signs_in_with_a_device_code_from_another_terminal() {
         .expect("the line carries a code")
         .to_owned();
     assert!(
-        line.contains(&format!("or enter code {code} under Settings, Devices")),
+        line.contains(&format!("or enter code {code} under Settings → Account")),
         "the code can still be typed: {line}"
     );
 

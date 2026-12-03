@@ -312,7 +312,7 @@ export default function App() {
       // Settings history step rather than being cleared by the sheet's open.
       untrack(() => {
         openSettings();
-        chooseSettingsSection("devices");
+        chooseSettingsSection("account");
       });
     },
   );
@@ -491,7 +491,6 @@ export default function App() {
                 notificationMuted={notificationMuted}
                 notificationBusy={notificationBusy}
                 onNotificationMute={setNotificationMuted}
-                mobile={isMobile()}
               />
               <main class="main">
                 <LibraryPage

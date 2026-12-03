@@ -18,16 +18,16 @@ Progress, steps, stopped runs, and ordinary Group posts send no notification. A 
 
 ## Enable
 
-Notifications need the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host and does not register the service worker, so the notification control does not appear there. The Electron desktop shell does not use Web Push either; use the installed browser app on the public origin.
+Notifications need the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host and does not register the service worker, so Settings → Notifications shows that this client cannot receive them. The Electron desktop shell does not use Web Push either; use the installed browser app on the public origin.
 
 ### Android and desktop browsers
 
 The Android app from [Use Neha on Android](android.md) cannot enable
-notifications: Android's system WebView has no Web Push, so the app offers no
-notification control. Install the browser client instead.
+notifications: Android's system WebView has no Web Push, so Settings → Notifications
+shows that this client cannot receive them. Install the browser client instead.
 
 1. Install Neha from its public origin, or open it in a supported browser.
-2. Open **Notifications** at the foot of the roster.
+2. Open **Settings → Personal → Notifications**.
 3. Choose **Enable notifications**, and allow them in the browser.
 
 ### iPhone and iPad
@@ -37,7 +37,7 @@ Web Push on iOS and iPadOS works only in an app added to the Home Screen (iOS 16
 1. Open the Space in Safari.
 2. Tap Share, then **Add to Home Screen**.
 3. Open Neha from the Home Screen.
-4. Open **Notifications** at the foot of the roster, choose **Enable notifications**, and allow them.
+4. Open **Settings → Personal → Notifications**, choose **Enable notifications**, and allow them.
 
 If you open the Space in Safari instead, Neha shows the Add to Home Screen hint and does not ask for permission.
 
@@ -80,7 +80,7 @@ Subscriptions and the VAPID signing key stay in the Space's home. The key is sea
 
 | What you see | What to check |
 | --- | --- |
-| No **Notifications** control | The Space is not on a public HTTPS origin, the browser does not support Web Push, or this is the Electron desktop shell. |
+| Notifications says this client cannot receive them | The Space is not on a public HTTPS origin, the browser does not support Web Push, or this is the Electron desktop shell. |
 | Add to Home Screen hint on iPhone | Install from Safari's Share menu and open the installed app. |
 | Notifications are blocked | Allow notifications for this site in the browser's settings. |
 | Nothing arrives | Check the Bot, Group, and Space mutes, this device's notification setting, and whether the Space is running. |

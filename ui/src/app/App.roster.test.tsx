@@ -7,6 +7,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Group } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { timeOfDay } from "@/shared/lib/format";
 import { serveFiles, space } from "@/test/fakeSpace";
 import {
@@ -134,6 +135,16 @@ describe("App roster", () => {
     const newBot = element<HTMLButtonElement>(view, ".roster__head .roster__new");
     expect(newBot.getAttribute("aria-label")).toBe("New Bot");
     expect(newBot.getAttribute("aria-keyshortcuts")).toBe("Meta+Alt+N Control+Alt+N");
+  });
+
+  it("keeps language and device push controls out of the roster", async () => {
+    const view = await openChat();
+    const foot = element(view, ".roster__foot");
+    expect(foot.querySelectorAll("button")).toHaveLength(1);
+    expect(foot.textContent?.trim()).toBe("Plugins");
+    expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
+    expect(view.container.querySelector(".roster .notify")).toBeNull();
+    expect(foot.querySelector('button[aria-label="Notifications"]')).toBeNull();
   });
 
   it("lists every Bot in record order, with its picture and its latest Message", async () => {
@@ -620,10 +631,10 @@ describe("App roster", () => {
     waitingIn("h2", "r2", "shell", "printf hi > a.txt");
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
-    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    flush(() => setLocale("zh-CN"));
     expect(rowState(view, "Quill")).toBe("在等你：shell · printf hi > a.txt");
     expect(rowPreview(view, "Scout")).toBe("和 Scout 打个招呼");
-    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    flush(() => setLocale("en-US"));
     await drain();
   });
 });

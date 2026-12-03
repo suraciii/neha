@@ -27,9 +27,7 @@ import BotAvatar, {
   botShape,
 } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { GroupRow, NewGroupSheet } from "./Groups";
-import NotificationSetting from "./NotificationSetting";
 
 // What the main area shows beside the roster: the Chats, a Bot's details panel,
 // or one of the two libraries the Plugins row reaches. The Settings dialog is a
@@ -111,9 +109,6 @@ interface RosterProps {
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
-  // The phone keeps the language switch in the header, where it is visible
-  // without scrolling to the foot. The wide roster keeps it beside Plugins.
-  mobile?: boolean;
 }
 
 // The desktop app's create-page colour order; the derivation owns the other
@@ -716,9 +711,6 @@ export default function Roster(props: RosterProps) {
             </Show>
           </button>
         </Show>
-        <Show when={props.mobile}>
-          <LocaleSwitch class="locale-switch--head" />
-        </Show>
         <Show when={props.canCreateBot && !naming()}>
           <button
             class="roster__new"
@@ -962,23 +954,15 @@ export default function Roster(props: RosterProps) {
       </nav>
 
       <footer class="roster__foot">
-        <div class="roster__utilities">
-          <button
-            class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
-            type="button"
-            aria-current={props.libraryOpen ? "page" : undefined}
-            onClick={props.onPlugins}
-          >
-            <Icon name="server" size="sm" />
-            {t("roster.plugins")}
-          </button>
-          <div class="roster__quiet">
-            <Show when={!props.mobile}>
-              <LocaleSwitch class="locale-switch--foot" />
-            </Show>
-            <NotificationSetting />
-          </div>
-        </div>
+        <button
+          class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
+          type="button"
+          aria-current={props.libraryOpen ? "page" : undefined}
+          onClick={props.onPlugins}
+        >
+          <Icon name="server" size="sm" />
+          {t("roster.plugins")}
+        </button>
       </footer>
       <Show when={newGroupOpen()}>
         <NewGroupSheet

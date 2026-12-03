@@ -4,6 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry, Usage } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { space, usageOf } from "@/test/fakeSpace";
 import { drain, element, openChat, record, useView, type View } from "@/test/view";
 
@@ -143,7 +144,7 @@ describe("App run activity", () => {
       ]),
     );
 
-    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    flush(() => setLocale("zh-CN"));
     expect(usageRows(view).map((row) => row.label)).toEqual([
       "未缓存输入",
       "缓存读取",
@@ -776,7 +777,7 @@ describe("App run activity", () => {
     });
     await waitFor(() => expect(cardText(view)).toContain("shell"));
 
-    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    flush(() => setLocale("zh-CN"));
     expect(cardText(view)).toContain("正在处理");
     expect(cardText(view)).toContain("第 1 步");
     openCard(view);
@@ -988,7 +989,7 @@ describe("App run activity", () => {
     expect(stepRows(view)).toEqual(["Step 1shellRunning"]);
 
     // The plan's copy is in the reader's language too.
-    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    flush(() => setLocale("zh-CN"));
     expect(planRows(view)).toEqual([
       "Read the request完成",
       "Write the report进行中",

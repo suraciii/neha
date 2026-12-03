@@ -4,6 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { MemoryEntry, PlanEntry, Rule } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { botUsageOf, space, usageOf } from "@/test/fakeSpace";
 import {
   drain,
@@ -242,11 +243,11 @@ describe("the Bot details panel", () => {
       },
     ]);
 
-    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    flush(() => setLocale("zh-CN"));
     expect(element(view, ".bot-usage h2").textContent).toBe("用量");
     expect(element(view, ".bot-usage").textContent).toContain("覆盖范围自 2026年1月1日 09:30");
     expect(usageGroups(view).map((group) => group.title)).toEqual([
-      "所有保留的 Run",
+      "所有保留的运行",
       "近 7 天",
       "近 30 天",
     ]);

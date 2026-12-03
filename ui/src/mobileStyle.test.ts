@@ -362,6 +362,13 @@ describe("the phone roster", () => {
     expect(declaration(rule(styles, ".roster"), "background")).toBe("var(--sidebar)");
     expect(declaration(rule(styles, ".roster"), "border-right")).toBe("1px solid var(--line)");
   });
+
+  it("does not reserve New Bot room for the removed roster controls", () => {
+    const newBot = media(styles, PHONE, ".roster__new", true);
+    expect(newBot).not.toMatch(/(?:^|;)\s*margin-inline-start:/);
+    expect(styles).not.toContain(".locale-switch--head");
+    expect(styles).not.toContain(".locale-switch--foot");
+  });
 });
 
 describe("the phone sign-in page", () => {

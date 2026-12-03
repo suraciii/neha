@@ -81,7 +81,9 @@ function changePassword(view: View, current: string, next: string, again = next)
   type(view, "current_password", current);
   type(view, "new_password", next);
   type(view, "new_password_again", again);
-  flush(() => fireEvent.submit(element(view, ".panel__form")));
+  const form = field(view, "current_password").closest("form");
+  if (!form) throw new Error("no password form");
+  flush(() => fireEvent.submit(form));
 }
 
 describe("Settings Account", () => {

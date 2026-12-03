@@ -2,12 +2,13 @@
 // with the page's model behind it. The shell keeps the dialog's phone history,
 // the focus it gives back, and the session's sign-out paths.
 import type { Accessor, StoreSetter } from "solid-js";
-import { Show } from "solid-js";
+import { onSettled, Show } from "solid-js";
 import type { Account, Bot, Commands, Computer, InFlightMode, Model, Provider } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 import { createSettings, type SettingsSection } from "../model/settings";
 import type { SettingsState } from "../model/store";
 import SettingsDialog from "./SettingsDialog";
+import { createDevicePushSetting } from "./settings/DevicePushSetting";
 
 export interface SettingsPageProps {
   commands: Commands;
@@ -48,6 +49,8 @@ export interface SettingsPageProps {
 
 export default function SettingsPage(props: SettingsPageProps) {
   const { commands, setState, account, open, section, mobile } = props;
+  const devicePush = createDevicePushSetting();
+  onSettled(() => void devicePush.initialise());
   const settings = createSettings({
     commands,
     state: props.state,
@@ -82,6 +85,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         invitations={props.state.invitations}
         welcomeBot={props.state.welcomeBot}
         standingWorkPaused={props.state.standingWorkPaused}
+        spaceSettingsLoaded={props.state.spaceSettingsLoaded}
         computersCapability={props.state.computersCapability}
         adminComputers={props.state.adminComputers}
         sessions={props.state.sessions}
@@ -98,6 +102,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         error={props.state.manageError ? messageFor(props.state.manageError) : null}
         onSection={props.onSection}
         onClose={props.onClose}
+        devicePush={devicePush}
         onCreate={settings.createComputer}
         onRename={settings.renameComputer}
         onSetDesktopQuotas={settings.setDesktopQuotas}

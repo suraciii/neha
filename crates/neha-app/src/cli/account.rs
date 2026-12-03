@@ -239,7 +239,7 @@ async fn login_with_device_code(server: String) -> Result<()> {
     let minutes = (started.expires_in / 60).max(1);
     let code = computer_runtime::display_pairing_code(&started.code);
     println!(
-        "To sign in, open {server}/device?code={code} and approve, or enter code {code} under Settings, Devices (expires in {minutes} minutes).",
+        "To sign in, open {server}/device?code={code} and approve, or enter code {code} under Settings → Account (expires in {minutes} minutes).",
     );
     println!("Waiting for approval...");
 
