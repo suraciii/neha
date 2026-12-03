@@ -3236,6 +3236,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         vec![
             GroupReply::Hold("first done".to_owned()),
             GroupReply::Text("second done".to_owned()),
+            GroupReply::Hold("third done".to_owned()),
         ],
     )
     .await;
@@ -3370,6 +3371,61 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         .find(|task| task["task"] == json!(second_task))
         .unwrap();
     assert_eq!(second["state"], "completed");
+    let third = command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "third task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let third_task: Id = serde_json::from_value(third["task"].clone()).unwrap();
+    let third_run = {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let found = {
+                let state = fixture.running.test_fields().state.lock().unwrap();
+                state
+                    .runs
+                    .values()
+                    .find(|run| {
+                        run.bot == bot
+                            && run.chat == fixture.group
+                            && run.id != first_run
+                            && run.id != second_run
+                            && run.status != neha::record::RunStatus::Queued
+                    })
+                    .map(|run| run.id)
+            };
+            if let Some(run) = found {
+                break run;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the third Task never ran"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+    command(
+        &mut fixture.owner,
+        CommandCall::TaskCancel { task: third_task },
+    )
+    .await;
+    {
+        let state = fixture.running.test_fields().state.lock().unwrap();
+        assert_eq!(
+            state.tasks[&third_task].state,
+            neha::record::TaskState::Canceled
+        );
+        assert_eq!(
+            state.runs[&third_run].status,
+            neha::record::RunStatus::Cancelled
+        );
+    }
     fixture.close().await;
 }
 

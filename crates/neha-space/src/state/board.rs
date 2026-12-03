@@ -144,6 +144,16 @@ pub(super) fn apply_updated(
             return Err("a Task's dependencies cannot form a cycle".to_owned());
         }
     }
+    let needs_now = data
+        .needs
+        .clone()
+        .unwrap_or_else(|| state.tasks[&data.task].needs.clone());
+    let needs_complete = needs_now.iter().all(|need| {
+        state
+            .tasks
+            .get(need)
+            .is_some_and(|need| need.state == TaskState::Completed)
+    });
     let task = state
         .tasks
         .get_mut(&data.task)
@@ -156,6 +166,13 @@ pub(super) fn apply_updated(
     }
     if let Some(needs) = data.needs {
         task.needs = needs;
+    }
+    if matches!(task.state, TaskState::Waiting | TaskState::Ready) {
+        task.state = if needs_complete {
+            TaskState::Ready
+        } else {
+            TaskState::Waiting
+        };
     }
     task.changed_seq = event.seq;
     unlock(state);
@@ -297,13 +314,9 @@ pub(super) fn apply_group_board_set(
         .groups
         .get_mut(&data.group)
         .ok_or("a Group Board change names its Group")?;
-    if data
-        .board
-        .is_some_and(|board| !state.boards.contains_key(&board))
-    {
-        return Err("a Group names an existing Board".to_owned());
-    }
-    group.board_id = data.board;
+    // A Board that was deleted between the command's check and this apply
+    // detaches instead of poisoning the record.
+    group.board_id = data.board.filter(|board| state.boards.contains_key(board));
     Ok(())
 }
 

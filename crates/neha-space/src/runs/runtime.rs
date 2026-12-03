@@ -519,6 +519,9 @@ fn completion_drafts(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
+    if let Some(task) = completion_task_draft(state, pending, succeeded)? {
+        drafts.push(task);
+    }
     drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
@@ -544,6 +547,41 @@ fn completion_drafts(
     });
 
     Ok((drafts, result))
+}
+
+/// Records the Task transition that belongs to a finishing Board Run.
+fn completion_task_draft(
+    state: &Mutex<State>,
+    pending: &PendingRun,
+    succeeded: bool,
+) -> Result<Option<EventDraft>, ApiError> {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    let Some(task) = state
+        .tasks
+        .values()
+        .find(|task| task.active_run == Some(pending.run))
+    else {
+        return Ok(None);
+    };
+    let target = if succeeded {
+        neha::record::TaskState::Completed
+    } else {
+        neha::record::TaskState::Failed
+    };
+    Ok(Some(
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::Bot(pending.bot.id),
+            json!({
+                "task": task.task,
+                "state": target,
+                "run": null,
+                "bot": null,
+                "by": task.owner,
+            }),
+        )
+        .acting(pending.acting),
+    ))
 }
 
 /// Constructs the final Bot Message for both live completion and recovery.

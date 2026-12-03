@@ -117,7 +117,12 @@ pub(super) async fn task_create(
         }
         let task = Id::new();
         let message = Id::new();
-        let state = if needs.is_empty() {
+        let state = if needs.iter().all(|need| {
+            state
+                .tasks
+                .get(need)
+                .is_some_and(|task| task.state == TaskState::Completed)
+        }) {
             TaskState::Ready
         } else {
             TaskState::Waiting
@@ -125,7 +130,7 @@ pub(super) async fn task_create(
         (message, task, state)
     };
     let result = json!({"task": task, "message": message, "state": state});
-    let drafts = vec![
+    let mut drafts = vec![
         EventDraft::new(
             EventKind::MessageAdded,
             Author::User(account.id),
@@ -153,6 +158,20 @@ pub(super) async fn task_create(
             .map_err(json_error)?,
         ),
     ];
+    if let Some(assignee) = assignee {
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(account.id),
+            json!({
+                "message": Id::new(),
+                "chat": group,
+                "text": "Assigned to the Bot.",
+                "mentions": [assignee],
+                "all_bots": false,
+                "reply_to": message,
+            }),
+        ));
+    }
     let appended = append(
         context.store,
         context.state,
@@ -282,7 +301,7 @@ pub(super) async fn task_update(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let group = {
+    let (group, root_message) = {
         let state = context
             .state
             .lock()
@@ -318,8 +337,23 @@ pub(super) async fn task_update(
                 ));
             }
         }
-        view.group
+        (view.group, view.root_message)
     };
+    let _group_lock = context.groups.lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    if let Some(needs) = &needs {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if crate::state::forms_cycle(&state, task_id, needs) {
+            return Err(ApiError::invalid_argument(
+                "a Task's dependencies cannot form a cycle",
+            ));
+        }
+    }
     let data = TaskUpdated {
         task: task_id,
         assignee,
@@ -327,16 +361,31 @@ pub(super) async fn task_update(
         needs,
     };
     let result = json!({"task": task_id});
+    let mut drafts = vec![EventDraft::new(
+        EventKind::TaskUpdated,
+        Author::User(account.id),
+        serde_json::to_value(data).map_err(json_error)?,
+    )];
+    if let Some(assignee) = assignee {
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(account.id),
+            json!({
+                "message": Id::new(),
+                "chat": group,
+                "text": "Assigned to the Bot.",
+                "mentions": [assignee],
+                "all_bots": false,
+                "reply_to": root_message,
+            }),
+        ));
+    }
     let appended = append(
         context.store,
         context.state,
         command_id,
         fingerprint,
-        vec![EventDraft::new(
-            EventKind::TaskUpdated,
-            Author::User(account.id),
-            serde_json::to_value(data).map_err(json_error)?,
-        )],
+        drafts,
         Some(result.clone()),
         None,
     )
@@ -344,6 +393,7 @@ pub(super) async fn task_update(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    drop(_group_lock);
     let mut outcome = Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -378,7 +428,14 @@ pub(super) fn task_list(
                 .collect::<Vec<_>>();
             for group in groups {
                 if state.reads_group(group, account.id).is_some() {
-                    tasks.extend(tasks_for_group(state, group, account.id)?);
+                    tasks.extend(
+                        tasks_for_group(state, group, account.id)?
+                            .into_iter()
+                            .filter(|task| {
+                                board.tags.is_empty()
+                                    || task.tags.iter().any(|tag| board.tags.contains(tag))
+                            }),
+                    );
                 }
             }
         } else {
@@ -484,14 +541,41 @@ pub(super) async fn task_cancel(
     account: &Account,
     command_id: Id,
     fingerprint: String,
-    task: Id,
+    task_id: Id,
 ) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let run = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = task(&state, task_id)?;
+        if !can_manage(&state, &view, account.id) {
+            return Err(ApiError::forbidden(
+                "only the Task owner or a Group manager changes it",
+            ));
+        }
+        view.active_run
+    };
+    if let Some(run) = run {
+        let stop = Id::new();
+        super::runs::run_stop(
+            context,
+            account,
+            stop,
+            format!("task.cancel.run:{stop}"),
+            run,
+        )
+        .await?;
+    }
     task_state(
         context,
         account,
         command_id,
         fingerprint,
-        task,
+        task_id,
         TaskState::Canceled,
     )
     .await
@@ -502,17 +586,30 @@ pub(super) async fn task_reopen(
     account: &Account,
     command_id: Id,
     fingerprint: String,
-    task: Id,
+    task_id: Id,
 ) -> Result<Outcome, ApiError> {
-    task_state(
+    let group = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = task(&state, task_id)?;
+        if view.owner != account.id {
+            return Err(ApiError::forbidden("only the Task owner reopens it"));
+        }
+        view.group
+    };
+    let mut outcome = task_state(
         context,
         account,
         command_id,
         fingerprint,
-        task,
+        task_id,
         TaskState::Ready,
     )
-    .await
+    .await?;
+    outcome.queued = schedule_ready(context, group).await?;
+    Ok(outcome)
 }
 
 pub(super) async fn board_create(
@@ -730,13 +827,10 @@ pub(super) async fn group_board_set(
             return Err(ApiError::forbidden("only a Group manager attaches a Board"));
         }
         if let Some(board) = board {
-            let view = state
+            state
                 .boards
                 .get(&board)
                 .ok_or_else(|| ApiError::not_found("no such Board"))?;
-            if view.owner != account.id {
-                return Err(ApiError::forbidden("only the Board owner attaches it"));
-            }
         }
     }
     let result = json!({"group": group, "board": board});
@@ -954,15 +1048,17 @@ pub(crate) async fn create_from_bot(
                 .filter(|task| task.group == group)
                 .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
         }
-        (
-            Id::new(),
-            Id::new(),
-            if needs.is_empty() {
-                TaskState::Ready
-            } else {
-                TaskState::Waiting
-            },
-        )
+        let initial = if needs.iter().all(|need| {
+            state
+                .tasks
+                .get(need)
+                .is_some_and(|task| task.state == TaskState::Completed)
+        }) {
+            TaskState::Ready
+        } else {
+            TaskState::Waiting
+        };
+        (Id::new(), Id::new(), initial)
     };
     let result = json!({"task": task, "message": message});
     let command = Id::new();

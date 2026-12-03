@@ -98,6 +98,17 @@ pub(super) fn may_stop_run(
         return Ok(());
     }
     let bot = state.bots.get(&run.bot).ok_or_else(refused)?;
+    if run.origin == neha::record::RunOrigin::BoardTask {
+        if bot.owner == account {
+            return Ok(());
+        }
+        if state
+            .group_role(run.chat, account)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
+        {
+            return Ok(());
+        }
+    }
     if bot.owner == account && !bot.access.allows(bot.owner, run.acting) {
         return Ok(());
     }
@@ -172,10 +183,10 @@ pub(super) async fn run_stop(
         )),
         // A Run that waits in the queue has not started, so it has no work to
         // stop: it starts or joins the queue when its turn comes.
-        RunStatus::Queued => Err(ApiError::invalid_argument(
-            "the run is queued; it has not started",
-        )),
-        RunStatus::Running | RunStatus::Waiting => {
+        RunStatus::Queued if target.origin != neha::record::RunOrigin::BoardTask => Err(
+            ApiError::invalid_argument("the run is queued; it has not started"),
+        ),
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
             let (drafts, confirmation) = stop_end_events(context, &target)?;
             let appended = append(
                 context.store,
@@ -250,6 +261,33 @@ pub(crate) fn stop_end_events(
             })
             .unwrap_or_default()
     };
+    let task_draft = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(run.id))
+            .map(|task| {
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(run.bot),
+                    json!({
+                        "task": task.task,
+                        "state": neha::record::TaskState::Ready,
+                        "run": null,
+                        "bot": null,
+                        "by": task.owner,
+                    }),
+                )
+                .acting(run.acting)
+            })
+    };
+    if let Some(task) = task_draft {
+        drafts.push(task);
+    }
     drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
