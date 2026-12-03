@@ -1463,6 +1463,9 @@ pub struct State {
     pub group_order: Vec<Id>,
     /// Recorded notification mutes, by User and scope.
     pub notification_mutes: HashMap<(Id, NotificationScope), bool>,
+    /// How each User's Messages behave while a Run is in flight, when the
+    /// User changed the default. A User with no entry steers.
+    pub in_flight_modes: HashMap<Id, neha::record::InFlightMode>,
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
     chat_runs: HashMap<Id, chats::ChatRuns>,
@@ -1476,6 +1479,10 @@ pub struct State {
     pub runs: HashMap<Id, RunView>,
     /// The usage each Run's recorded Model calls have billed.
     run_usage: HashMap<Id, RunUsage>,
+    /// The Messages that steered each Run, in record order. A Message a
+    /// recorded reply consumed is read from that reply, not removed here, so
+    /// a replay rebuilds the same input the Model read.
+    pub(crate) run_steers: HashMap<Id, Vec<Id>>,
     /// The approvals in the order the record asked them.
     pub approvals: Vec<ApprovalView>,
     /// The lasting rules in the order the record added them.
@@ -2433,6 +2440,45 @@ impl State {
         self.replies.get(&run).map_or(&[], Vec::as_slice)
     }
 
+    /// Returns how one User's Messages behave while a Run is in flight.
+    #[must_use]
+    pub fn in_flight_mode(&self, user: Id) -> neha::record::InFlightMode {
+        self.in_flight_modes.get(&user).copied().unwrap_or_default()
+    }
+
+    /// Returns the Messages that steered a Run and that no recorded reply has
+    /// consumed yet, in the record's order.
+    ///
+    /// The finish guard and the next Model request both read this one list, so
+    /// a steer that raced a final answer is never lost and a restart rebuilds
+    /// the same input.
+    #[must_use]
+    pub fn unconsumed_steers(&self, run: Id) -> Vec<Id> {
+        let Some(steered) = self.run_steers.get(&run) else {
+            return Vec::new();
+        };
+        let consumed: std::collections::HashSet<Id> = self
+            .run_replies(run)
+            .iter()
+            .flat_map(|reply| reply.consumed_steers.iter().copied())
+            .collect();
+        steered
+            .iter()
+            .copied()
+            .filter(|message| !consumed.contains(message))
+            .collect()
+    }
+
+    /// Returns whether the Run may end now.
+    ///
+    /// Live completion and recovery both read this guard under the Bot's
+    /// gate: a Run with a steer the Model has not read continues instead of
+    /// writing its end.
+    #[must_use]
+    pub fn can_finish_run(&self, run: Id) -> bool {
+        self.unconsumed_steers(run).is_empty()
+    }
+
     /// Returns the latest approval of one run.
     #[must_use]
     pub fn latest_approval(&self, run: Id) -> Option<&ApprovalView> {
@@ -3158,6 +3204,15 @@ impl Projection for State {
                 self.notification_mutes
                     .insert((data.user, data.scope), data.muted);
             }
+            EventData::UserInFlightMode(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("an in-flight mode is written by a User".to_owned());
+                };
+                if author != data.user || !self.users.contains_key(&author) {
+                    return Err("a User changes only their own in-flight mode".to_owned());
+                }
+                self.in_flight_modes.insert(data.user, data.in_flight_mode);
+            }
             EventData::FileAdded(data) => chats::apply_file_added(self, event, data)?,
             EventData::PageCreated(data) => pages::apply_created(self, event, data)?,
             EventData::PageSaved(data) => pages::apply_saved(self, event, data)?,
@@ -3174,6 +3229,7 @@ impl Projection for State {
             EventData::ActionStarted(data) => runs::apply_action_started(self, event, data)?,
             EventData::ActionFinished(data) => runs::apply_action_finished(self, event, data)?,
             EventData::RunReply(data) => runs::apply_reply(self, event, data)?,
+            EventData::RunSteered(data) => runs::apply_steered(self, event, data)?,
             EventData::ApprovalRequested(data) => approvals::apply_requested(self, event, data)?,
             EventData::ApprovalDecided(data) => approvals::apply_decided(self, event, data)?,
             EventData::ApprovalExpired(data) => approvals::apply_expired(self, event, data)?,
@@ -11471,6 +11527,267 @@ mod tests {
         assert_eq!(
             state.run_usage(run),
             first + duplicate + second + failed_stream
+        );
+    }
+
+    /// Adds a Chat, a User's Message, and a queued-then-started Run.
+    fn a_working_run(state: &mut State, owner: Id, bot: Id, chat: Id, seq: i64) -> (Id, Id) {
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                chat_created(chat, owner, bot),
+                seq,
+            ))
+            .unwrap();
+        let message = Id::new();
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({"message": message, "chat": chat, "text": "first"}),
+                seq + 1,
+            ))
+            .unwrap();
+        let run = Id::new();
+        let command = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "message": message,
+                    "command": command,
+                }),
+                seq + 2,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "message": message,
+                    "command": command,
+                }),
+                seq + 3,
+            ))
+            .unwrap();
+        (run, message)
+    }
+
+    #[test]
+    fn a_steer_binds_to_its_working_run_and_only_its_acting_user() {
+        let mut state = State::default();
+        let owner = Id::new();
+        a_user(&mut state, owner, 1);
+        let bot = a_bot(&mut state, owner, 2);
+        let chat = Id::new();
+        let (run, _) = a_working_run(&mut state, owner, bot, chat, 4);
+        let steer_message = Id::new();
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({"message": steer_message, "chat": chat, "text": "steer"}),
+                8,
+            ))
+            .unwrap();
+        let steer = |seq: i64| {
+            event(
+                EventKind::RunSteered,
+                Author::User(owner),
+                serde_json::json!({"run": run, "message": steer_message}),
+                seq,
+            )
+        };
+        state.apply(&steer(9)).unwrap();
+        assert_eq!(state.unconsumed_steers(run), vec![steer_message]);
+        assert!(!state.can_finish_run(run));
+
+        // One Message steers one Run once.
+        assert!(state.apply(&steer(10)).is_err());
+
+        // A reply consumes what the request read.
+        state
+            .apply(&acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "consumed_steers": [steer_message],
+                    "content": "read",
+                    "calls": [],
+                }),
+                11,
+            ))
+            .unwrap();
+        assert!(state.unconsumed_steers(run).is_empty());
+        assert!(state.can_finish_run(run));
+
+        // A Message is consumed once, and only by a reply of its own Run.
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "run": run,
+                        "step": 2,
+                        "consumed_steers": [steer_message],
+                        "content": "again",
+                        "calls": [],
+                    }),
+                    12,
+                ))
+                .is_err()
+        );
+        assert!(
+            state
+                .apply(&acted_event(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "run": run,
+                        "step": 2,
+                        "consumed_steers": [Id::new()],
+                        "content": "unknown",
+                        "calls": [],
+                    }),
+                    12,
+                ))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_steer_refuses_another_user_a_bot_message_and_an_ended_run() {
+        let mut state = State::default();
+        let owner = Id::new();
+        let other = Id::new();
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, other, 2);
+        let bot = a_bot(&mut state, owner, 3);
+        let chat = Id::new();
+        let (run, _) = a_working_run(&mut state, owner, bot, chat, 5);
+        let message = Id::new();
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(other),
+                serde_json::json!({"message": message, "chat": chat, "text": "not mine"}),
+                10,
+            ))
+            .unwrap();
+
+        // Another User cannot bind their Message to this Run.
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::RunSteered,
+                    Author::User(other),
+                    serde_json::json!({"run": run, "message": message}),
+                    11,
+                ))
+                .is_err()
+        );
+
+        // A Bot Message never steers.
+        let bot_message = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"message": bot_message, "chat": chat, "text": "hello"}),
+                12,
+            ))
+            .unwrap();
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    serde_json::json!({"run": run, "message": bot_message}),
+                    13,
+                ))
+                .is_err()
+        );
+
+        // A Message from another Conversation never steers; the Group path
+        // covers it end to end.
+        // An ended Run is never steered.
+        state
+            .apply(&acted_event(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "status": "succeeded", "reply": null}),
+                17,
+            ))
+            .unwrap();
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    serde_json::json!({"run": run, "message": message}),
+                    18,
+                ))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_user_prefers_steer_until_their_own_event_says_queue() {
+        let mut state = State::default();
+        let owner = Id::new();
+        let other = Id::new();
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, other, 2);
+        assert_eq!(
+            state.in_flight_mode(owner),
+            neha::record::InFlightMode::Steer
+        );
+        state
+            .apply(&event(
+                EventKind::UserInFlightMode,
+                Author::User(owner),
+                serde_json::json!({"user": owner, "in_flight_mode": "queue"}),
+                3,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.in_flight_mode(owner),
+            neha::record::InFlightMode::Queue
+        );
+        assert_eq!(
+            state.in_flight_mode(other),
+            neha::record::InFlightMode::Steer,
+            "one User's preference never changes another's"
+        );
+        // The event may name only its author.
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::UserInFlightMode,
+                    Author::User(owner),
+                    serde_json::json!({"user": other, "in_flight_mode": "steer"}),
+                    4,
+                ))
+                .is_err()
         );
     }
 }

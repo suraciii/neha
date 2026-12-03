@@ -191,6 +191,9 @@ pub enum EventKind {
     /// The Model's reply for one step, with the calls it asked to run.
     #[serde(rename = "neha.run.reply")]
     RunReply,
+    /// A User Message joined the Run that was already working.
+    #[serde(rename = "neha.run.steered")]
+    RunSteered,
     /// A run waits for the acting User to allow or deny an action.
     #[serde(rename = "neha.approval.requested")]
     ApprovalRequested,
@@ -326,6 +329,9 @@ pub enum EventKind {
     /// A User changed a notification mute.
     #[serde(rename = "neha.notification.muted")]
     NotificationMuted,
+    /// A User changed how a Message behaves while its Bot's Run works.
+    #[serde(rename = "neha.user.in_flight_mode")]
+    UserInFlightMode,
 }
 
 impl EventKind {
@@ -375,6 +381,7 @@ impl EventKind {
             Self::ActionStarted => "neha.action.started",
             Self::ActionFinished => "neha.action.finished",
             Self::RunReply => "neha.run.reply",
+            Self::RunSteered => "neha.run.steered",
             Self::ApprovalRequested => "neha.approval.requested",
             Self::ApprovalDecided => "neha.approval.decided",
             Self::ApprovalExpired => "neha.approval.expired",
@@ -420,6 +427,7 @@ impl EventKind {
             Self::StandingWorkFingerprint => "neha.standing_work.fingerprint",
             Self::StandingWorkAutoPaused => "neha.standing_work.auto_paused",
             Self::NotificationMuted => "neha.notification.muted",
+            Self::UserInFlightMode => "neha.user.in_flight_mode",
         }
     }
 
@@ -500,6 +508,7 @@ impl EventKind {
             | Self::ActionStarted
             | Self::ActionFinished
             | Self::RunReply
+            | Self::RunSteered
             | Self::ApprovalRequested
             | Self::ApprovalDecided
             | Self::RuleAdded
@@ -540,6 +549,9 @@ impl EventKind {
             | Self::GroupDeleted => EventClass::Authority,
             Self::GroupStateChanged => EventClass::Presentation,
             Self::NotificationMuted => EventClass::Presentation,
+            // How a Message behaves decides no right to read or act: a reader
+            // that does not know the preference keeps the default and reads on.
+            Self::UserInFlightMode => EventClass::Presentation,
         }
     }
 }
@@ -591,6 +603,7 @@ impl FromStr for EventKind {
             "neha.action.started" => Ok(Self::ActionStarted),
             "neha.action.finished" => Ok(Self::ActionFinished),
             "neha.run.reply" => Ok(Self::RunReply),
+            "neha.run.steered" => Ok(Self::RunSteered),
             "neha.approval.requested" => Ok(Self::ApprovalRequested),
             "neha.approval.decided" => Ok(Self::ApprovalDecided),
             "neha.approval.expired" => Ok(Self::ApprovalExpired),
@@ -636,6 +649,7 @@ impl FromStr for EventKind {
             "neha.standing_work.fingerprint" => Ok(Self::StandingWorkFingerprint),
             "neha.standing_work.auto_paused" => Ok(Self::StandingWorkAutoPaused),
             "neha.notification.muted" => Ok(Self::NotificationMuted),
+            "neha.user.in_flight_mode" => Ok(Self::UserInFlightMode),
             _ => Err(UnknownEventKind(text.to_owned())),
         }
     }
@@ -3451,6 +3465,8 @@ pub enum EventData {
     ActionFinished(ActionFinished),
     /// The Model's reply for one step.
     RunReply(RunReply),
+    /// A User Message joined a working Run.
+    RunSteered(RunSteered),
     /// A run waits for an approval.
     ApprovalRequested(Box<ApprovalRequested>),
     /// The acting User answered an approval.
@@ -3537,6 +3553,8 @@ pub enum EventData {
     StandingWorkAutoPaused(StandingWorkAutoPaused),
     /// A User changed a notification mute.
     NotificationMuted(NotificationMuted),
+    /// A User changed how a Message behaves while a Run works.
+    UserInFlightMode(UserInFlightMode),
 }
 
 /// The first version of every event kind.
@@ -3659,6 +3677,7 @@ impl EventKind {
             }
             Self::ActionFinished => EventData::ActionFinished(decode(data)?),
             Self::RunReply => EventData::RunReply(decode(data)?),
+            Self::RunSteered => EventData::RunSteered(decode(data)?),
             Self::ApprovalRequested => {
                 EventData::ApprovalRequested(Box::new(decode_approval_requested(data)?))
             }
@@ -3789,6 +3808,7 @@ impl EventKind {
             }
             Self::StandingWorkAutoPaused => EventData::StandingWorkAutoPaused(decode(data)?),
             Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
+            Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
         };
 
         Ok(decoded)
@@ -3847,6 +3867,11 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
+            Self::UserInFlightMode => {
+                if !matches!(author, Author::User(_)) || acting.is_some() {
+                    return Err(EventDataError::Author);
+                }
+            }
             Self::StandingWorkAdded | Self::StandingWorkUpdated | Self::StandingWorkRemoved => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
@@ -3888,6 +3913,14 @@ impl EventKind {
             | Self::CredentialExpired
             | Self::QuestionExpired => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            // A steer is the User's own input, not the Bot's: the Run it
+            // names belongs to the User it acts for, and no other author may
+            // bind a Message to it.
+            Self::RunSteered => {
+                if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
             }
@@ -3976,11 +4009,20 @@ impl EventDraft {
         }
         self.kind.validate_author(self.author, self.acting)?;
         self.kind.decode(&self.data)?;
-        if self.kind == EventKind::NotificationMuted {
-            let data: NotificationMuted = decode(&self.data)?;
-            if self.author != Author::User(data.user) {
-                return Err(EventDataError::Author);
+        match self.kind {
+            EventKind::NotificationMuted => {
+                let data: NotificationMuted = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
             }
+            EventKind::UserInFlightMode => {
+                let data: UserInFlightMode = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            _ => {}
         }
 
         Ok(())
@@ -5024,6 +5066,17 @@ pub struct NotificationMuted {
     pub muted: bool,
 }
 
+/// The data of `neha.user.in_flight_mode`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct UserInFlightMode {
+    /// The User whose preference changed.
+    pub user: Id,
+    /// How the next Message behaves while its Bot's Run is working.
+    pub in_flight_mode: InFlightMode,
+}
+
 /// The data of `neha.chat.created`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -5441,6 +5494,43 @@ pub enum RunOrigin {
     StandingWork,
 }
 
+/// How a User Message behaves while the Bot's Run is in flight.
+///
+/// A steer joins the working Run at its next step; a queue starts a new Run
+/// behind the Bot's active Runs. A User's preference applies unless the send
+/// names its own mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum InFlightMode {
+    /// The Message joins the working Run at its next step.
+    #[default]
+    Steer,
+    /// The Message starts a new Run behind the Bot's active Runs.
+    Queue,
+}
+
+impl InFlightMode {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Steer => "steer",
+            Self::Queue => "queue",
+        }
+    }
+
+    /// Reads a wire name.
+    #[must_use]
+    pub fn parse(mode: &str) -> Option<Self> {
+        match mode {
+            "steer" => Some(Self::Steer),
+            "queue" => Some(Self::Queue),
+            _ => None,
+        }
+    }
+}
+
 /// The data of `neha.run.queued`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -5854,6 +5944,14 @@ pub struct RunReply {
     pub run: Id,
     /// The step number, starting at one.
     pub step: u32,
+    /// The steered Messages this reply consumed, in the order the Model read
+    /// them.
+    ///
+    /// A reply recorded before steers existed has none. The projection and the
+    /// recovery replay use the list as the exact input this reply was decided
+    /// from, so a Message that raced the request stays for the next step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_steers: Vec<Id>,
     /// What the Model said, when it said anything.
     #[serde(default)]
     pub content: Option<String>,
@@ -5871,6 +5969,21 @@ pub struct RunReply {
     /// written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<u64>,
+}
+
+/// The data of `neha.run.steered`.
+///
+/// The Message joins the Run the record names, which was the Bot's one
+/// working Run for the Conversation and Acting User. The Run reads it at its
+/// next step.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct RunSteered {
+    /// The working Run the Message joined.
+    pub run: Id,
+    /// The Message that steered it.
+    pub message: Id,
 }
 
 /// The largest number of entries one plan holds.

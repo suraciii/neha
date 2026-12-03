@@ -254,6 +254,7 @@ async fn send_group(socket: &mut Socket, group: Id, text: &str, mentions: Vec<Id
             mentions,
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await
@@ -951,6 +952,7 @@ async fn start_handoff_on(
             mentions: vec![fixture.local.bot],
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -1290,6 +1292,7 @@ async fn an_unaddressed_group_message_answers_the_only_pending_question() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;

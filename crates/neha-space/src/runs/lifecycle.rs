@@ -167,6 +167,10 @@ pub(crate) async fn start_run(
     if !queued {
         return Ok(false);
     }
+    // The Run becomes the Bot's executing Run under the same gate that sees
+    // it start, so a send either queues behind the still-queued Run or steers
+    // this one, never both.
+    runs.set_active(pending.bot.id, pending.run);
     let now = expiry.clock().now();
     let drafts = vec![
         EventDraft::new(
@@ -197,12 +201,19 @@ pub(crate) async fn start_run(
         .acting(pending.acting),
     ];
     let command = Id::new();
-    let appended = append_request(
+    let appended = match append_request(
         store,
         state,
         AppendRequest::new(command, format!("run.start:{}", pending.run), drafts).with_at(now),
     )
-    .await?;
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            runs.clear_active(pending.bot.id, pending.run);
+            return Err(error);
+        }
+    };
     for event in appended.events {
         let _ = events.send(event);
     }

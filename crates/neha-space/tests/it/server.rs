@@ -1123,7 +1123,7 @@ async fn a_subscription_returns_the_record() {
 use neha::error::ErrorCode;
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
-use neha::record::{Author, ComputerSharing, EventDraft, EventKind};
+use neha::record::{Author, ComputerSharing, EventDraft, EventKind, InFlightMode};
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
@@ -4235,6 +4235,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -4289,6 +4290,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -4332,6 +4334,7 @@ async fn a_message_send_replay_changes_nothing() {
         mentions: Vec::new(),
         all_bots: false,
         reply_to: None,
+        in_flight_mode: None,
     });
 
     let first = command(&mut socket, send, message.clone()).await;
@@ -4394,6 +4397,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -4418,6 +4422,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
                     mentions: Vec::new(),
                     all_bots: false,
                     reply_to: None,
+                    in_flight_mode: None,
                 }),
             })
             .unwrap()
@@ -4677,6 +4682,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
                     mentions: Vec::new(),
                     all_bots: false,
                     reply_to: None,
+                    in_flight_mode: None,
                 }),
             })
             .unwrap()
@@ -4738,6 +4744,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -5148,6 +5155,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
                     mentions: Vec::new(),
                     all_bots: false,
                     reply_to: None,
+                    in_flight_mode: None,
                 }),
             })
             .unwrap()
@@ -5257,6 +5265,17 @@ async fn reading_tool_bot(socket: &mut Socket, base: String) -> (Id, Id, Id) {
 
 /// Sends a Message and returns the command's queued run.
 async fn submit(socket: &mut Socket, chat: Id, text: &str, file: Option<Id>) -> Value {
+    submit_mode(socket, chat, text, file, None).await
+}
+
+/// Sends a Message with an optional one-shot in-flight mode.
+async fn submit_mode(
+    socket: &mut Socket,
+    chat: Id,
+    text: &str,
+    file: Option<Id>,
+    in_flight_mode: Option<InFlightMode>,
+) -> Value {
     command(
         socket,
         Id::new(),
@@ -5270,6 +5289,7 @@ async fn submit(socket: &mut Socket, chat: Id, text: &str, file: Option<Id>) -> 
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode,
         }),
     )
     .await
@@ -5332,6 +5352,7 @@ async fn submit_in(socket: &mut Socket, chat: Id, text: &str, cwd: &str) -> Valu
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await
@@ -11471,6 +11492,7 @@ async fn concurrent_requests_keep_their_recorded_order() {
                     mentions: Vec::new(),
                     all_bots: false,
                     reply_to: None,
+                    in_flight_mode: None,
                 }),
             )
             .await
@@ -11569,6 +11591,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -11592,6 +11615,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
                     mentions: Vec::new(),
                     all_bots: false,
                     reply_to: None,
+                    in_flight_mode: None,
                 }),
             })
             .unwrap()
@@ -11647,6 +11671,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
                 mentions: Vec::new(),
                 all_bots: false,
                 reply_to: None,
+                in_flight_mode: Some(InFlightMode::Queue),
             }),
         ),
     )
@@ -11703,6 +11728,7 @@ async fn a_replay_that_misses_the_early_lookup_returns_the_settled_snapshot() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         })
     }
 
@@ -11787,6 +11813,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -11830,6 +11857,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -11885,6 +11913,7 @@ async fn a_shutdown_rejects_a_late_command() {
                     mentions: Vec::new(),
                     all_bots: false,
                     reply_to: None,
+                    in_flight_mode: None,
                 }),
             })
             .unwrap()
@@ -12061,6 +12090,7 @@ async fn an_old_chat_command_settles_when_its_run_ends() {
         mentions: Vec::new(),
         all_bots: false,
         reply_to: None,
+        in_flight_mode: None,
     });
     let fingerprint = command_fingerprint(&call);
     let store = Store::open(&home).await.unwrap();
@@ -13049,6 +13079,7 @@ async fn a_file_stays_with_the_account_of_its_chat() {
                 mentions: Vec::new(),
                 all_bots: false,
                 reply_to: None,
+                in_flight_mode: None,
             }),
         )
         .await,
@@ -15902,6 +15933,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -16067,6 +16099,7 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -16136,6 +16169,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -16235,6 +16269,7 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -29110,6 +29145,7 @@ async fn a_working_directory_needs_the_requests_write_authorization() {
                 mentions: Vec::new(),
                 all_bots: false,
                 reply_to: None,
+                in_flight_mode: None,
             }),
         )
         .await;
@@ -29152,6 +29188,7 @@ async fn a_working_directory_needs_the_requests_write_authorization() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;
@@ -29518,6 +29555,7 @@ async fn a_runs_directory_is_normalized_and_cannot_climb() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         })
     };
 
@@ -41238,7 +41276,14 @@ async fn a_message_sent_while_a_run_works_queues_behind_it() {
     wait_for_requests(&recorded, 1).await;
     wait_status(&mut socket, first, "running").await;
 
-    let second = submit(&mut socket, chat, "changed request", None).await;
+    let second = submit_mode(
+        &mut socket,
+        chat,
+        "changed request",
+        None,
+        Some(InFlightMode::Queue),
+    )
+    .await;
     assert_eq!(second["status"], "queued");
     assert_eq!(
         second["position"], 2,
@@ -41688,6 +41733,7 @@ async fn a_send_records_the_message_and_its_queue_place_without_settling_the_old
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: Some(InFlightMode::Queue),
         }),
     )
     .await;
@@ -41786,6 +41832,7 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
                     mentions: Vec::new(),
                     all_bots: false,
                     reply_to: None,
+                    in_flight_mode: Some(InFlightMode::Queue),
                 }),
             )
             .await;
@@ -41899,6 +41946,1320 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
     provider_task.abort();
+}
+
+// ---- Steer and Queue ----
+
+/// Returns the RunReply events of one Run, in record order.
+fn replies_of_run(events: &[neha::record::Event], run: Id) -> Vec<&neha::record::Event> {
+    events_of_run(events, EventKind::RunReply, run)
+}
+
+/// Reads the text a recorded Provider request carried, in message order.
+fn request_texts(request: &Value) -> Vec<String> {
+    request["messages"]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .filter_map(|message| message["content"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_joins_the_bots_one_working_run() {
+    let (dir, running, invite) = running().await;
+    let (mut local, recorded, gates) = local_bot_recording_gated(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "printf hi"})),
+            hold("the second answer"),
+            text("the answer after the steer"),
+            text("the first answer"),
+        ],
+    )
+    .await;
+    let chat = local.chat;
+
+    // Run A asks for the first Local use, so it waits without holding the
+    // pump. Run B starts behind it and stays in flight.
+    let first = run_of(&submit(&mut local.socket, chat, "first", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut local.socket, first, "waiting").await;
+    let second = run_of(&submit(&mut local.socket, chat, "second", None).await);
+    wait_for_requests(&recorded, 2).await;
+    wait_status(&mut local.socket, second, "running").await;
+
+    // Allowing A makes it Running while the pump still executes B. Only B is
+    // the Bot's working Run, so a Message steers B and not the half-resumed A.
+    let approval: Id = serde_json::from_value(
+        approval_for_run(&mut local.socket, first).await["approval"].clone(),
+    )
+    .unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    wait_status(&mut local.socket, first, "running").await;
+    assert_eq!(
+        show_run(&mut local.socket, second).await["status"],
+        "running",
+        "B is the Run the pump executes"
+    );
+
+    let steered = submit(&mut local.socket, chat, "steer me", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    assert_eq!(steered["run"], json!(second), "{steered}");
+    let steer_message: Id =
+        serde_json::from_value(steered["message"].clone()).expect("the steered Message");
+    assert_eq!(
+        show_run(&mut local.socket, first).await["status"],
+        "running",
+        "the steer leaves A working"
+    );
+
+    // B's held final answer arrives after the steer. The finish guard keeps
+    // the Run alive so its next request reads the Message.
+    gates[0].open();
+    wait_for_requests(&recorded, 3).await;
+    let third = {
+        let recorded = recorded.lock().unwrap();
+        request_texts(&recorded[2]).join("\n")
+    };
+    assert!(
+        third.contains("steer me"),
+        "B's next request reads the steer: {third}"
+    );
+
+    // The resumed A runs its approved action; the test's daemon answers it.
+    let action = match next_host_frame(&mut local.device).await {
+        HostFrame::Action { id, .. } => id,
+        other => panic!("expected the resumed action, got {other:?}"),
+    };
+    reply_action(&mut local.device, action, ActionStatus::Succeeded, "hi").await;
+    wait_for_requests(&recorded, 4).await;
+
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+    local.provider_task.abort();
+
+    let events = record(dir.path()).await;
+    let steers: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunSteered)
+        .collect();
+    assert_eq!(steers.len(), 1, "one Message steered one Run: {steers:?}");
+    assert_eq!(steers[0].data["run"], json!(second));
+    assert_eq!(steers[0].data["message"], json!(steer_message));
+    assert_eq!(
+        events_of_run(&events, EventKind::RunQueued, second).len(),
+        1,
+        "B was queued once and the steer queued nothing"
+    );
+    let second_replies = replies_of_run(&events, second);
+    assert_eq!(second_replies.len(), 2, "{second_replies:?}");
+    assert_eq!(
+        second_replies[0].data.get("consumed_steers"),
+        None,
+        "the held reply was decided before the steer"
+    );
+    assert_eq!(
+        second_replies[1].data["consumed_steers"],
+        json!([steer_message])
+    );
+    let first_replies = replies_of_run(&events, first);
+    assert!(
+        first_replies
+            .iter()
+            .all(|reply| reply.data.get("consumed_steers").is_none()),
+        "the steer belongs to B: {first_replies:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_finds_no_working_run_queues_a_new_one() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("the first answer"), text("the next answer")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let first = run_of(&submit(&mut socket, chat, "first", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, first, "running").await;
+
+    // The Run finishes before the next Message is accepted: the finish clears
+    // the Bot's working marker under its gate, so the send finds no target to
+    // steer and queues exactly as it did before the mode existed.
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    let second = submit(&mut socket, chat, "second", None).await;
+    assert_eq!(second["status"], "queued", "{second}");
+    let second_run = run_of(&second);
+    assert_eq!(
+        wait_run(&mut socket, second_run).await["status"],
+        "succeeded"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+    let events = record(dir.path()).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::RunSteered),
+        "a Run that already ended is never steered"
+    );
+    assert_eq!(
+        events_of_run(&events, EventKind::RunStarted, second_run).len(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_steer_joins_the_run_through_its_continuation() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold("the first answer"),
+        hold("the second answer"),
+        text("the answer after both"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "first", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The first steer races the first final answer and keeps the Run alive.
+    let first = submit(&mut socket, chat, "steer one", None).await;
+    assert_eq!(first["status"], "steered", "{first}");
+    assert_eq!(first["run"], json!(run));
+    let first_message: Id = serde_json::from_value(first["message"].clone()).unwrap();
+    gates[0].open();
+    wait_for_requests(&recorded, 2).await;
+    let second_request = {
+        let recorded = recorded.lock().unwrap();
+        request_texts(&recorded[1])
+    };
+    assert_eq!(
+        second_request.last().map(String::as_str),
+        Some("steer one"),
+        "the continuation reads the first steer: {second_request:?}"
+    );
+
+    // The second steer lands while the continuation's request is in flight.
+    // The Run keeps the Bot's execution place, so this must join the same Run
+    // instead of queueing behind it.
+    let second = submit(&mut socket, chat, "steer two", None).await;
+    assert_eq!(second["status"], "steered", "{second}");
+    assert_eq!(second["run"], json!(run), "the same Run continues");
+    let second_message: Id = serde_json::from_value(second["message"].clone()).unwrap();
+    gates[1].open();
+    wait_for_requests(&recorded, 3).await;
+    let third_request = {
+        let recorded = recorded.lock().unwrap();
+        request_texts(&recorded[2])
+    };
+    assert_eq!(
+        third_request.last().map(String::as_str),
+        Some("steer two"),
+        "the next continuation reads the second steer: {third_request:?}"
+    );
+
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let events = record(dir.path()).await;
+    assert_eq!(
+        events_of_run(&events, EventKind::RunQueued, run).len(),
+        1,
+        "both steers joined the one queued Run"
+    );
+    let steers: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunSteered)
+        .collect();
+    assert_eq!(steers.len(), 2, "{steers:?}");
+    assert!(
+        steers.iter().all(|event| event.data["run"] == json!(run)),
+        "both steers name the same Run: {steers:?}"
+    );
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert_eq!(replies[1].data["consumed_steers"], json!([first_message]));
+    assert_eq!(replies[2].data["consumed_steers"], json!([second_message]));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_users_recorded_preference_makes_the_next_send_queue() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("the first answer"), text("the next answer")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    // A User starts on the default, and the command reads that default.
+    let listed = command(&mut socket, Id::new(), CommandCall::PreferenceList).await;
+    assert_eq!(listed["in_flight_mode"], "steer");
+    let set = Id::new();
+    let saved = command(
+        &mut socket,
+        set,
+        CommandCall::PreferenceSet {
+            in_flight_mode: InFlightMode::Queue,
+        },
+    )
+    .await;
+    assert_eq!(saved["in_flight_mode"], "queue");
+    let listed = command(&mut socket, Id::new(), CommandCall::PreferenceList).await;
+    assert_eq!(listed["in_flight_mode"], "queue");
+
+    // The recorded preference is what a send without an override uses.
+    let first = run_of(&submit(&mut socket, chat, "first", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, first, "running").await;
+    let second = submit(&mut socket, chat, "second", None).await;
+    assert_eq!(second["status"], "queued", "{second}");
+
+    // A replay of the setting answers with the recorded answer.
+    let replayed = command(
+        &mut socket,
+        set,
+        CommandCall::PreferenceSet {
+            in_flight_mode: InFlightMode::Queue,
+        },
+    )
+    .await;
+    assert_eq!(replayed["in_flight_mode"], "queue");
+
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    assert_eq!(
+        wait_run(&mut socket, run_of(&second)).await["status"],
+        "succeeded"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+    let events = record(dir.path()).await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::UserInFlightMode)
+            .count(),
+        1,
+        "the replayed setting writes no second Event"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_that_races_a_wait_is_read_after_the_resume() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool("ask_user", json!({"text": "Continue?"})),
+        text("I read your steer after the answer"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "start", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The steer lands while the request that turns into a wait is in flight.
+    // It binds to the Run, survives the wait, and is read only at the next new
+    // request after the resumed step.
+    let steered = submit(&mut socket, chat, "steer me", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    let steer_message: Id = serde_json::from_value(steered["message"].clone()).unwrap();
+    gates[0].open();
+    wait_status(&mut socket, run, "waiting").await;
+    let question: Id = {
+        let events = live_record(&running).await;
+        let requested = events_of_run(&events, EventKind::QuestionRequested, run);
+        serde_json::from_value(requested.last().unwrap().data["question"].clone()).unwrap()
+    };
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::QuestionDecide {
+            question,
+            decision: neha::record::QuestionDecision::Answered {
+                text: "yes".to_owned(),
+                option: None,
+            },
+        },
+    )
+    .await;
+    wait_for_requests(&recorded, 2).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+
+    let second_request = {
+        let recorded = recorded.lock().unwrap();
+        request_texts(&recorded[1]).join("\n")
+    };
+    assert!(
+        second_request.contains("steer me"),
+        "the resumed Run reads the steer at its next request: {second_request}"
+    );
+    let events = record(dir.path()).await;
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(replies[0].data.get("consumed_steers"), None);
+    assert_eq!(replies[1].data["consumed_steers"], json!([steer_message]));
+    assert_eq!(
+        events_of_run(&events, EventKind::RunFinished, run)[0].data["status"],
+        "succeeded"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_from_another_conversation_or_user_queues() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold("the chat answer"),
+        hold("the group answer"),
+        text("the other user's answer"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Work".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+
+    let first = run_of(&submit(&mut socket, chat, "chat request", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, first, "running").await;
+
+    // The same User and Bot, but another Conversation: no steer.
+    let from_group = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "group request".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
+    assert_eq!(from_group["status"], "queued", "{from_group}");
+    assert_eq!(from_group["position"], 2, "{from_group}");
+
+    // Another User in the same Group: the owner's Run is the Bot's working
+    // Run, but it acts for someone else, so Grace's Message queues.
+    let (grace, grace_token) = add_joined_member(&running, "Grace").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot,
+            access: neha::record::BotAccess::Everyone,
+        }),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupMemberAdd {
+            group,
+            member: neha::record::GroupMemberRef::User { id: grace },
+        },
+    )
+    .await;
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    wait_for_requests(&recorded, 2).await;
+    let owner_group_run = run_of(&from_group);
+    wait_status(&mut socket, owner_group_run, "running").await;
+
+    let mut grace_socket = open_socket(&running, &grace_token).await;
+    let from_grace = command(
+        &mut grace_socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "grace request".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
+    assert_eq!(from_grace["status"], "queued", "{from_grace}");
+    assert_eq!(
+        from_grace["position"], 2,
+        "the owner's group Run holds the place before it: {from_grace}"
+    );
+    let grace_run = run_of(&from_grace);
+    assert_eq!(
+        show_run(&mut grace_socket, grace_run).await["acting"],
+        json!(grace),
+        "the queued Run acts for the User who sent it"
+    );
+
+    // Both group Runs answer in their own order.
+    gates[1].open();
+    assert_eq!(
+        wait_run(&mut socket, owner_group_run).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        wait_run(&mut grace_socket, grace_run).await["status"],
+        "succeeded"
+    );
+
+    grace_socket.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+    let events = record(dir.path()).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::RunSteered),
+        "a Message from another Conversation or User never steers"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_a_run_that_holds_a_pending_steer() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("the held answer"), text("never asked")]).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "start", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run, "running").await;
+    let steered = submit(&mut socket, chat, "steer me", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    gates[0].open();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        1,
+        "a stopped Run reads no steer"
+    );
+    assert_eq!(show_run(&mut socket, run).await["status"], "cancelled");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+    let events = record(dir.path()).await;
+    assert_eq!(
+        stopped_run_finished(&events, run).as_deref(),
+        Some("cancelled")
+    );
+    assert!(
+        events_of_run(&events, EventKind::RunReply, run).is_empty(),
+        "the late answer records no reply"
+    );
+    assert!(
+        events_of_run(&events, EventKind::RunFinished, run).len() == 1,
+        "one end"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::RunSteered || event.data["run"] == json!(run)),
+        "the steer stays bound to the stopped Run"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("the answer after the steer")]).await;
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let provider = Id::new();
+    let model = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let steer_message = Id::new();
+    let run = Id::new();
+    let command_id = Id::new();
+    neha_space::secrets::Secrets::load(&home)
+        .unwrap()
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
+    std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": base,
+                "models": [{
+                    "id": model,
+                    "name": "test-model",
+                    "context_limit": 128_000,
+                    "max_output": 8_192,
+                    "reads_images": false,
+                }],
+                "default_model": model,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": home.workspace_dir(computer).to_string_lossy()}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "first request", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command_id,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command_id,
+                "message": message,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "usage": {"uncached_input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0},
+                "tool_calls": 0,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": "the recorded answer",
+                "calls": [],
+                "usage": null,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": steer_message, "chat": chat, "text": "steer me"}),
+        ),
+        EventDraft::new(
+            EventKind::RunSteered,
+            Author::User(user),
+            json!({"run": run, "message": steer_message}),
+        ),
+    ];
+    store
+        .append(AppendRequest::new(command_id, "seed", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let running = crate::start(home, 0).await.unwrap();
+    for _ in 0..500 {
+        let done = running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .runs
+            .get(&run)
+            .is_some_and(|view| {
+                matches!(
+                    view.status,
+                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                )
+            });
+        if done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    {
+        let state = running.test_fields().state.lock().unwrap();
+        let view = &state.runs[&run];
+        assert_eq!(view.status, neha_space::state::RunStatus::Succeeded);
+        assert_eq!(
+            state.messages.last().unwrap().text,
+            "the answer after the steer"
+        );
+        assert!(state.unconsumed_steers(run).is_empty());
+    }
+    let request = {
+        let recorded = recorded.lock().unwrap();
+        assert_eq!(recorded.len(), 1, "the recovered Run asks once");
+        request_texts(&recorded[0])
+    };
+    assert!(
+        request.iter().any(|text| text == "the recorded answer"),
+        "the replay keeps the recorded answer: {request:?}"
+    );
+    assert!(
+        request.iter().any(|text| text == "steer me"),
+        "the replay adds the steer after it: {request:?}"
+    );
+    assert!(
+        request
+            .iter()
+            .position(|text| text == "the recorded answer")
+            .unwrap()
+            < request.iter().position(|text| text == "steer me").unwrap(),
+        "the steer follows the answer it raced: {request:?}"
+    );
+    running.shutdown().await;
+    provider_task.abort();
+    let events = record(directory.path()).await;
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(replies[1].data["consumed_steers"], json!([steer_message]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_replays_a_consumed_steer_before_its_answer() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("the answer after both")]).await;
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let provider = Id::new();
+    let model = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let first_steer = Id::new();
+    let second_steer = Id::new();
+    let run = Id::new();
+    let command_id = Id::new();
+    neha_space::secrets::Secrets::load(&home)
+        .unwrap()
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
+    std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": base,
+                "models": [{
+                    "id": model,
+                    "name": "test-model",
+                    "context_limit": 128_000,
+                    "max_output": 8_192,
+                    "reads_images": false,
+                }],
+                "default_model": model,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": home.workspace_dir(computer).to_string_lossy()}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "first request", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command_id,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command_id,
+                "message": message,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "usage": {"uncached_input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0},
+                "tool_calls": 0,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": first_steer, "chat": chat, "text": "steer one"}),
+        ),
+        EventDraft::new(
+            EventKind::RunSteered,
+            Author::User(user),
+            json!({"run": run, "message": first_steer}),
+        ),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": "the recorded answer",
+                "calls": [],
+                "usage": null,
+                "consumed_steers": [first_steer],
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": second_steer, "chat": chat, "text": "steer two"}),
+        ),
+        EventDraft::new(
+            EventKind::RunSteered,
+            Author::User(user),
+            json!({"run": run, "message": second_steer}),
+        ),
+    ];
+    store
+        .append(AppendRequest::new(command_id, "seed", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let running = crate::start(home, 0).await.unwrap();
+    for _ in 0..500 {
+        let done = running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .runs
+            .get(&run)
+            .is_some_and(|view| {
+                matches!(
+                    view.status,
+                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                )
+            });
+        if done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    {
+        let request = {
+            let recorded = recorded.lock().unwrap();
+            assert_eq!(recorded.len(), 1, "the recovered Run asks once");
+            request_texts(&recorded[0])
+        };
+        let first = request
+            .iter()
+            .position(|text| text == "steer one")
+            .expect("the consumed steer replays");
+        let answer = request
+            .iter()
+            .position(|text| text == "the recorded answer")
+            .expect("the recorded answer replays");
+        let second = request
+            .iter()
+            .position(|text| text == "steer two")
+            .expect("the pending steer is the next turn");
+        assert!(
+            first < answer,
+            "the consumed steer precedes its answer: {request:?}"
+        );
+        assert!(
+            answer < second,
+            "the pending steer follows the answer: {request:?}"
+        );
+        assert_eq!(
+            request.iter().filter(|text| *text == "steer one").count(),
+            1,
+            "a consumed steer is replayed once, never read again: {request:?}"
+        );
+    }
+    let events = record(directory.path()).await;
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(replies[0].data["consumed_steers"], json!([first_steer]));
+    assert_eq!(replies[1].data["consumed_steers"], json!([second_steer]));
+    assert_eq!(
+        events_of_run(&events, EventKind::RunFinished, run)[0].data["status"],
+        "succeeded"
+    );
+
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("the answer after the steer")]).await;
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let provider = Id::new();
+    let model = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let command_id = Id::new();
+    neha_space::secrets::Secrets::load(&home)
+        .unwrap()
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
+    std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": base,
+                "models": [{
+                    "id": model,
+                    "name": "test-model",
+                    "context_limit": 128_000,
+                    "max_output": 8_192,
+                    "reads_images": false,
+                }],
+                "default_model": model,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": home.workspace_dir(computer).to_string_lossy()}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "first request", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command_id,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command_id,
+                "message": message,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "usage": {"uncached_input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0},
+                "tool_calls": 0,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": "the recorded answer",
+                "calls": [],
+                "usage": null,
+            }),
+        )
+        .acting(user),
+    ];
+    store
+        .append(AppendRequest::new(command_id, "seed", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    // Hold the recovery after it planned the recorded answer's end and before
+    // its gated write, then commit a steer in that interval.
+    let (reached, release) = neha_space::test_support::server::pause_recovered_final_for_test(bot);
+    let running = crate::start(home, 0).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump plans the recovered final answer");
+    let mut socket = open_socket(
+        &running,
+        login_client(&running, "Ada", "cli", "race").await["token"]
+            .as_str()
+            .unwrap(),
+    )
+    .await;
+    let steered = submit(&mut socket, chat, "steer me", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    let steer_message: Id =
+        serde_json::from_value(steered["message"].clone()).expect("the steered Message");
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        0,
+        "planning a recovered final answer asks the Provider nothing"
+    );
+    release.notify_one();
+
+    for _ in 0..500 {
+        let done = running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .runs
+            .get(&run)
+            .is_some_and(|view| {
+                matches!(
+                    view.status,
+                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                )
+            });
+        if done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    {
+        let request = {
+            let recorded = recorded.lock().unwrap();
+            assert_eq!(recorded.len(), 1, "the replanned Run asks once");
+            request_texts(&recorded[0])
+        };
+        assert!(
+            request.iter().any(|text| text == "the recorded answer"),
+            "the replay keeps the recorded answer: {request:?}"
+        );
+        assert_eq!(
+            request.last().map(String::as_str),
+            Some("steer me"),
+            "the steer is the last turn the replayed Run reads: {request:?}"
+        );
+    }
+    let events = record(directory.path()).await;
+    assert_eq!(
+        events_of_run(&events, EventKind::RunFinished, run)[0].data["status"],
+        "succeeded"
+    );
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(replies[1].data["consumed_steers"], json!([steer_message]));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_reads_a_steer_whose_reply_never_landed() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("the answer after the restart")]).await;
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let provider = Id::new();
+    let model = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let steer_message = Id::new();
+    let run = Id::new();
+    let command_id = Id::new();
+    neha_space::secrets::Secrets::load(&home)
+        .unwrap()
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
+    std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": base,
+                "models": [{
+                    "id": model,
+                    "name": "test-model",
+                    "context_limit": 128_000,
+                    "max_output": 8_192,
+                    "reads_images": false,
+                }],
+                "default_model": model,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": home.workspace_dir(computer).to_string_lossy()}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "first request", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command_id,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command_id,
+                "message": message,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": steer_message, "chat": chat, "text": "steer me"}),
+        ),
+        EventDraft::new(
+            EventKind::RunSteered,
+            Author::User(user),
+            json!({"run": run, "message": steer_message}),
+        ),
+    ];
+    store
+        .append(AppendRequest::new(command_id, "seed", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let running = crate::start(home, 0).await.unwrap();
+    for _ in 0..500 {
+        let done = running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .runs
+            .get(&run)
+            .is_some_and(|view| {
+                matches!(
+                    view.status,
+                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                )
+            });
+        if done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    {
+        let state = running.test_fields().state.lock().unwrap();
+        assert_eq!(
+            state.runs[&run].status,
+            neha_space::state::RunStatus::Succeeded
+        );
+        assert_eq!(
+            state.messages.last().unwrap().text,
+            "the answer after the restart"
+        );
+    }
+    let request = {
+        let recorded = recorded.lock().unwrap();
+        assert_eq!(recorded.len(), 1, "the interrupted step asks once");
+        request_texts(&recorded[0])
+    };
+    assert!(
+        request.iter().any(|text| text == "steer me"),
+        "a request that never recorded its reply re-reads the steer: {request:?}"
+    );
+    running.shutdown().await;
+    provider_task.abort();
+    let events = record(directory.path()).await;
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0].data["consumed_steers"], json!([steer_message]));
 }
 
 // A screen is relayed: the Space asks the Computer for it on the control

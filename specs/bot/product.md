@@ -176,11 +176,17 @@ In `all`, a Bot MAY finish without a Message. A silent success writes no empty M
 
 ## Working
 
-A Bot's work is in progress, waiting, or done. While it is in progress, a User can queue another request by sending a Message, and can stop it with Stop.
+A Bot's work is in progress, waiting, or done. While it is in progress, a User can add to it or queue another request by sending a Message, and can stop it with Stop.
 
-A Bot works on one request at a time. A new Message stops the request in progress and becomes the Bot's next work. A Message that arrives while earlier requests wait in the queue joins that queue, and the Chat shows how many requests are ahead of it.
+A Bot works on one request at a time. While it works, a new Message joins that request at its next step: the Bot reads it and carries on with the same work.
 
-In a Group, a new Message queues behind the Bot's active Requests without stopping them. Only the Acting User MAY stop a Request.
+A User can choose to queue a new request instead, in Settings or for one Message; a queued request starts after the Bot's current work. Sending never stops work in progress: only Stop does.
+
+A request that fails or reaches its Action or wall-clock limit ends without reading a Message that was steering it. The Message stays in the Chat, and sending it again starts new work.
+
+While a request waits for an answer, a new Message queues behind the Bot's active requests. The Chat shows how many requests are ahead of it.
+
+In a Group, a new Message steers the Bot's working Request for the same Acting User, exactly as in a Chat; one from another User queues behind it. Sending never stops a Request. Only the Acting User MAY stop a Request.
 
 A Message that answers an open Question follows [Questions](#questions) instead.
 

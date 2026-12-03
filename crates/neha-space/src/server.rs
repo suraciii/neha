@@ -785,6 +785,12 @@ pub mod test_support {
         crate::commands::pause_wait_before_record_for_test(bot)
     }
 
+    /// Installs a pause after a recovered final answer is planned and before
+    /// its gated end is written; returns (reached, release).
+    pub fn pause_recovered_final_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::commands::pause_recovered_final_for_test(bot)
+    }
+
     /// Installs a pause after a run's next screen generation check; returns
     /// (reached, release).
     pub fn pause_after_screen_check_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {

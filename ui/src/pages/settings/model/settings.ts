@@ -13,6 +13,7 @@ import type {
   CatalogVendor,
   Computer,
   CreatedInvitation,
+  InFlightMode,
   Invitation,
   Model,
   Provider,
@@ -39,6 +40,7 @@ export type SettingsSection =
   | "invitations"
   | "devices"
   | "notifications"
+  | "sending"
   | "catalog"
   | "account"
   | "appearance";
@@ -66,6 +68,10 @@ export interface SettingsDeps {
   providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
   loadMutes: () => Promise<void>;
+  // The shell's guarded preference reader/writer: its answers are applied
+  // only if no newer change landed while the command ran.
+  readInFlightMode: () => Promise<void>;
+  writeInFlightMode: (mode: InFlightMode) => Promise<void>;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
 }
@@ -393,6 +399,29 @@ export function createSettings(deps: SettingsDeps) {
         standingWorkPaused: answer.standing_work_paused,
         managing: false,
       });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  // Reads how this User's Messages behave while a Run works. The section
+  // reads it when it opens, so the rest of the dialog never waits for it.
+  async function refreshSendingPreference(): Promise<void> {
+    try {
+      await deps.readInFlightMode();
+    } catch {
+      // A failed read keeps the value the page already shows.
+    }
+  }
+
+  async function setInFlightMode(mode: InFlightMode): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      // The shell arbitrates the answer: a newer streamed change wins.
+      await deps.writeInFlightMode(mode);
+      patch({ managing: false });
       return true;
     } catch (reason) {
       patch({ manageError: reason, managing: false });
@@ -785,6 +814,15 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
+  // The sending preference belongs to the signed-in User, so its section
+  // reads it when it opens.
+  createEffect(
+    () => deps.open() && deps.section() === "sending",
+    (shown) => {
+      if (shown) void refreshSendingPreference();
+    },
+  );
+
   // The dialog reads what it lists when it opens, the way the shell's own
   // openSettings did before the dialog had the handlers.
   createEffect(
@@ -858,6 +896,8 @@ export function createSettings(deps: SettingsDeps) {
     transferSpace,
     setWelcomeBot,
     setStandingWorkPaused,
+    refreshSendingPreference,
+    setInFlightMode,
     startAuthenticator,
     confirmAuthenticator,
     removeAuthenticator,

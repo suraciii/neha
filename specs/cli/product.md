@@ -252,7 +252,11 @@ A Group send follows every Run it started. Without a terminal, a waiting Approva
 
 A waiting Question prints its Card and the commands that answer or skip it.
 
-A `neha chat send` while the Bot works or waits for an Approval or Credential answer queues a new Run behind the active Runs. The existing Run continues, and the command prints its own Run's queue place and the Bot's reply. A Message that answers an open Question settles it instead, and the same Run continues.
+A `neha chat send` while the Bot works joins that Run as a steer, using the caller's recorded preference. `--in-flight-mode queue`, or `--queue`, starts a new Run behind the active Runs instead; `--steer` names steer for one send. The existing Run continues either way, and the command prints `steered` or its Run's queue place and the Bot's reply.
+
+A Message that arrives while the Run waits for an Approval or Credential answer queues, because only the working Run can be steered. A Message that answers an open Question settles it instead, and the same Run continues.
+
+`neha preference show` prints the caller's in-flight mode, and `neha preference set steer|queue` records it. The default is `steer`.
 
 A command waiting on a Run prints `The run was stopped before it finished.` only when the User stops that Run, and exits normally. A send joins the queue behind earlier requests and prints its place.
 

@@ -2395,6 +2395,7 @@ fn group_message(conversation: Id, text: &str) -> MessageSend {
         mentions: Vec::new(),
         all_bots: false,
         reply_to: None,
+        in_flight_mode: None,
     }
 }
 
@@ -3192,6 +3193,96 @@ async fn removing_group_members_and_revoking_access_end_the_affected_runs() {
             .any(|member| { member["member"] == json!({"kind": "bot", "id": fixture.bots[0]}) })
     );
     assert_eq!(group_history(&mut fixture).await, history);
+
+    _outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_members_access_ends_the_run_that_holds_their_steer() {
+    let (mut fixture, mut _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Hold("the held answer".to_owned()),
+            GroupReply::Text("the next answer".to_owned()),
+        ],
+    )
+    .await;
+    let mut addressed = group_message(fixture.group, "work");
+    addressed.mentions.push(fixture.bots[0]);
+    let sent = group_send(&mut fixture.member, addressed.clone()).await;
+    let run: Id = serde_json::from_value(sent["run"].clone()).unwrap();
+    group_run(&mut fixture.member, run, "running").await;
+    // Running alone records the start; the held request proves the answer is
+    // in flight when the steer and the removal land.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.provider.requests() < 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the member's Run asks the Provider");
+
+    // The member's Message joins their own working Run.
+    let steered = group_send(&mut fixture.member, addressed.clone()).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    assert_eq!(steered["run"], json!(run));
+
+    // Removing the member ends the Run. The steer stays bound to it and is
+    // never read: the late Provider answer records no reply.
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberRemove {
+            group: fixture.group,
+            member: GroupMemberRef::User {
+                id: fixture.member_id,
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        group_run(&mut fixture.member, run, "cancelled").await["status"],
+        "cancelled"
+    );
+
+    // A Run queued behind the cancelled one answers only after the pump has
+    // read and discarded the late Provider answer. Its success is the positive
+    // barrier: no sleep and no guess about the pump's progress.
+    let barrier_sent = group_send(&mut fixture.owner, addressed).await;
+    let barrier: Id = serde_json::from_value(barrier_sent["run"].clone()).unwrap();
+    fixture.provider.release(0);
+    assert_eq!(
+        group_run(&mut fixture.owner, barrier, "succeeded").await["status"],
+        "succeeded"
+    );
+    assert_eq!(fixture.provider.requests(), 2);
+
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::RunSteered && event.data["run"] == json!(run)),
+        "the steer is recorded against the Run"
+    );
+    let finishes = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+        .collect::<Vec<_>>();
+    assert_eq!(finishes.len(), 1, "the revoked Run ends once");
+    assert_eq!(finishes[0].data["status"], "cancelled");
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::RunReply && event.data["run"] == json!(run)),
+        "the late answer records no reply"
+    );
 
     _outsider.close(None).await.unwrap();
     fixture.close().await;

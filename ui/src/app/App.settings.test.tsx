@@ -209,6 +209,7 @@ describe("the Settings dialog", () => {
       "Members",
       "Invitations",
       "Devices",
+      "Sending",
       "Notifications",
       "Catalog",
       "Account",
@@ -240,7 +241,7 @@ describe("the Settings dialog", () => {
       { title: "Team", sections: ["Members", "Invitations"] },
       {
         title: "Personal",
-        sections: ["Vault", "Devices", "Notifications", "Account", "Appearance"],
+        sections: ["Vault", "Devices", "Sending", "Notifications", "Account", "Appearance"],
       },
     ]);
     // The first group is the one the wide pane opens on.

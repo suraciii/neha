@@ -23,13 +23,16 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
-import { ApiError, api, Commands } from "@/shared/api";
+import { ApiError, api, Commands, type InFlightMode } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 
 export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
   const [settingsState, setSettingsState] = createStore<SettingsState>(emptySettingsState());
   const [shellState, setShellState] = createStore<ShellState>(emptyShellState());
+  // Moves whenever the recorded sending preference changes, so a read that
+  // started before the change cannot put its older answer back.
+  let inFlightModeVersion = 0;
   // Writes one slice's fields. Solid 2's store setter takes an updater, so a
   // patch is assigned into the draft; the page slice owns the shape.
   function updateChat(patch: Partial<ChatState>) {
@@ -38,6 +41,7 @@ export default function App() {
     });
   }
   function updateSettings(patch: Partial<SettingsState>) {
+    if (patch.inFlightMode !== undefined) inFlightModeVersion += 1;
     setSettingsState((draft) => {
       Object.assign(draft, patch);
     });
@@ -52,6 +56,39 @@ export default function App() {
   const errorText = () => (shellState.error ? messageFor(shellState.error) : null);
 
   const commands = new Commands();
+
+  // One arbiter for every read and write of the signed-in User's sending
+  // preference. A command's answer is applied only when no newer change (a
+  // streamed event, another command, or a local save) landed while it ran.
+  function beginInFlightMode(): { version: number; before: InFlightMode } {
+    return { version: ++inFlightModeVersion, before: settingsState.inFlightMode };
+  }
+  function settleInFlightMode(
+    token: { version: number; before: InFlightMode },
+    mode: InFlightMode,
+  ) {
+    if (token.version !== inFlightModeVersion || settingsState.inFlightMode !== token.before) {
+      return;
+    }
+    updateSettings({ inFlightMode: mode });
+  }
+  // The startup read and the Sending section share this reader, so a delayed
+  // answer from either cannot restore a preference a streamed change replaced.
+  async function readInFlightMode(): Promise<void> {
+    const token = beginInFlightMode();
+    const answer = await commands.command<{ in_flight_mode: InFlightMode }>("preference_list");
+    settleInFlightMode(token, answer.in_flight_mode);
+  }
+  // A write's answer is arbitrated the same way: a change recorded elsewhere
+  // after the write was sent is newer than the write's own snapshot.
+  async function writeInFlightMode(mode: InFlightMode): Promise<void> {
+    const token = beginInFlightMode();
+    const answer = await commands.command<{ in_flight_mode: InFlightMode }>("preference_set", {
+      in_flight_mode: mode,
+    });
+    settleInFlightMode(token, answer.in_flight_mode);
+  }
+
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let session!: ReturnType<typeof createSession>;
   // The one-step device link belongs to the page until a session can show it.
@@ -246,6 +283,19 @@ export default function App() {
     enter,
     leaveSession,
   } = session;
+
+  // The composer reads the User's sending preference from the first Chat, not
+  // only after Settings opened. A reconnect reads it again, so a change made
+  // on another client reaches this one.
+  createEffect(
+    () => ready() && shellState.account !== null,
+    (signedIn) => {
+      if (!signedIn) return;
+      void readInFlightMode().catch(() => {
+        // A failed read keeps the default the composer already shows.
+      });
+    },
+  );
 
   createEffect(
     () => !offline() && shellState.account !== null,
@@ -506,6 +556,7 @@ export default function App() {
                 </Show>
                 <ChatPage
                   account={account}
+                  inFlightMode={settingsState.inFlightMode}
                   users={chatState.users}
                   commands={commands}
                   pageEvents={pageEvents()}
@@ -616,6 +667,8 @@ export default function App() {
                 spaceMuted={notificationMuted({ kind: "space" })}
                 onSpaceMuted={(muted) => setNotificationMuted({ kind: "space" }, muted)}
                 loadMutes={loadMutes}
+                readInFlightMode={readInFlightMode}
+                writeInFlightMode={writeInFlightMode}
               />
             </div>
           )}

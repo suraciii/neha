@@ -708,6 +708,43 @@
   line-height: 1.4;
 }
 
+/* The caption and the one-shot mode it names share one quiet row. */
+.composer__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 6px 6px;
+}
+
+.composer__status .composer__pending,
+.composer__status .composer__queue {
+  margin: 0;
+}
+
+/* The one-shot mode the next Message carries, beside what it will do. */
+.composer__mode {
+  flex: none;
+  padding: 1px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.composer__mode:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.composer__mode:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 /* The field wrapper exists for the phone's `+` beside the pill; above the
    narrow breakpoint it generates no box, and the wide composer keeps one pill
    around the attach control and the field. */
@@ -1246,7 +1283,8 @@
   }
 
   .composer__queue,
-  .composer__pending {
+  .composer__pending,
+  .composer__status {
     margin: 0 8px 6px;
   }
 

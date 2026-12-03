@@ -932,3 +932,131 @@ async fn bot_usage_keeps_billed_replies_of_a_cancelled_waiting_run_and_replays()
     local.provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_is_read_before_the_run_stops_at_its_action_limit() {
+    let mut fixture = fixture(
+        "[limits]\nrun_max_actions = 2\nrun_wall_clock = \"1h\"\n",
+        vec![
+            hold_tool("shell", json!({"command": "printf first"})),
+            tool("shell", json!({"command": "printf second"})),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "first", None).await);
+    wait_requests(&fixture.recorded, 1).await;
+
+    // The steer lands while the first step's reply is in flight, so the next
+    // request reads it before the Run reaches its Action limit.
+    let steered = submit(&mut fixture.socket, fixture.chat, "also check this", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    let steer_message: Id =
+        serde_json::from_value(steered["message"].clone()).expect("the steered Message");
+
+    fixture.gates[0].open();
+    wait_requests(&fixture.recorded, 2).await;
+    let second = {
+        let recorded = fixture.recorded.lock().unwrap();
+        request_texts(&recorded[1]).join("\n")
+    };
+    assert!(
+        second.contains("also check this"),
+        "the second request reads the steer: {second}"
+    );
+
+    // The second Action uses the last place the budget allows; the Run ends
+    // with the budget's failure and still consumes the steer it read.
+    let finished = wait_finished(&mut fixture.socket, run).await;
+    assert_eq!(finished["status"], "failed", "{finished}");
+    let events = fixture.events().await;
+    let finished_event = event(&events, EventKind::RunFinished, run);
+    let error = finished_event.data["error"].as_str().unwrap();
+    assert!(error.contains("Action limit"), "{error}");
+    let reply = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunReply
+                && event.data["run"] == json!(run)
+                && event.data["step"] == json!(2)
+        })
+        .expect("the second step recorded its reply");
+    assert_eq!(reply.data["consumed_steers"], json!([steer_message]));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunQueued
+                && event.data["chat"] == json!(fixture.chat))
+            .count(),
+        1,
+        "the steer joined the working Run and queued nothing"
+    );
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_that_races_a_wall_clock_deadline_is_not_read() {
+    use neha_space::Projection as _;
+
+    let mut fixture = fixture(
+        "[limits]\nrun_wall_clock = \"1m\"\nrun_max_actions = 10\n",
+        vec![hold("the answer")],
+    )
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "run", None).await);
+    wait_requests(&fixture.recorded, 1).await;
+
+    // The steer lands while the final answer is in flight; the deadline then
+    // passes before the guard lets the Run read it.
+    let steered = submit(&mut fixture.socket, fixture.chat, "too late", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    let steer_message: Id = serde_json::from_value(steered["message"].clone()).unwrap();
+    fixture.clock.advance(Duration::from_secs(60));
+    fixture.gates[0].open();
+
+    let finished = wait_finished(&mut fixture.socket, run).await;
+    assert_eq!(finished["status"], "failed", "{finished}");
+    assert_eq!(
+        fixture.recorded.lock().unwrap().len(),
+        1,
+        "the unread steer starts no Provider call"
+    );
+
+    let events = fixture.events().await;
+    let finished_event = event(&events, EventKind::RunFinished, run);
+    let error = finished_event.data["error"].as_str().unwrap();
+    assert!(error.contains("wall-clock limit"), "{error}");
+    assert!(
+        !events.iter().any(|event| {
+            event.kind == EventKind::RunReply
+                && event
+                    .data
+                    .get("consumed_steers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|steers| !steers.is_empty())
+        }),
+        "the deadline ends the Run before the steer is consumed"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunQueued
+                && event.data["chat"] == json!(fixture.chat))
+            .count(),
+        1,
+        "the steer never queued a second Run"
+    );
+
+    let mut replayed = neha_space::State::default();
+    for event in &events {
+        replayed.apply(event).unwrap();
+    }
+    assert_eq!(replayed.unconsumed_steers(run), vec![steer_message]);
+    assert_eq!(
+        finished_event.data["usage"],
+        serde_json::to_value(replayed.run_usage(run)).unwrap(),
+        "the end reports the one billed reply and no extra call"
+    );
+
+    fixture.shutdown().await;
+}

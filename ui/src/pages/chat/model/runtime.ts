@@ -17,6 +17,7 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
+  InFlightMode,
   McpServer,
   MemoryList,
   Message,
@@ -205,7 +206,11 @@ export interface ChatRuntimeDeps {
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
   updateChat: (patch: Partial<ChatState>) => void;
-  updateSettings: (patch: { managing?: boolean; manageError?: unknown }) => void;
+  updateSettings: (patch: {
+    managing?: boolean;
+    manageError?: unknown;
+    inFlightMode?: InFlightMode;
+  }) => void;
   updateShell: (patch: {
     busy?: boolean;
     error?: unknown;
@@ -1684,6 +1689,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrateEvents?.push(event);
     if (notifications.applyEvent(event)) return;
     const data = event.data ?? {};
+    // Another client changed this User's sending preference: the composer
+    // reads the change without waiting for a Settings visit.
+    if (event.kind === "neha.user.in_flight_mode") {
+      const user = typeof data.user === "string" ? data.user : null;
+      const mode = data.in_flight_mode;
+      if (user === account()?.id && (mode === "steer" || mode === "queue")) {
+        updateSettings({ inFlightMode: mode });
+      }
+      return;
+    }
     const chat = typeof data.chat === "string" ? data.chat : null;
     if (event.kind === "neha.group.state_changed") {
       if (typeof data.group === "string") {
@@ -3286,6 +3301,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     text: string,
     file: File | null,
     route?: MessageRoute,
+    inFlightMode?: InFlightMode,
   ): Promise<SendOutcome> {
     const chat = activeConversation();
     if (!chat || chatState.submitting) return "failed";
@@ -3339,6 +3355,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(route?.mentions && route.mentions.length > 0 ? { mentions: route.mentions } : {}),
         ...(route?.allBots ? { all_bots: true } : {}),
         ...(route?.replyTo ? { reply_to: route.replyTo } : {}),
+        ...(inFlightMode ? { in_flight_mode: inFlightMode } : {}),
       });
       // The Space accepted the Message and named every Run it queued or
       // resumed. A queued target carries its place; a resumed Run continues.
@@ -3348,8 +3365,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // into the active projection, and a projected step must not regress.
         if (settledRuns.has(target.run)) continue;
         noteRun(target.run, chat.id, target.bot);
-        const position = target.kind === "queued" ? target.position : undefined;
-        if (target.kind === "queued") seedRun(setChatState, chat.id, target.run, "queued");
+        // A steered Message joined a Run that was already working; it starts
+        // no Run, so the follow state the Run already has stays as it is.
+        if (target.kind !== "queued") continue;
+        const position = target.position;
+        seedRun(setChatState, chat.id, target.run, "queued");
         if (isFollowing(target.run)) {
           advanceRun(target.run, "queued", position);
         } else if (!followed || (!isGroup(chat) && result.targets.length === 1)) {

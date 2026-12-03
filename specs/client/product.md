@@ -327,13 +327,19 @@ A draft is the client's own state, and the Space record holds none. A File picke
 
 A Message the Space refused, or that never left the composer, leaves its draft in the composer. The composer puts the sent text back only while the User has written none since. A Message whose delivery the client cannot confirm is not put back.
 
-While a Run is active, the Chat shows that the Bot is working and its composer stays live. A caption above the composer says that sending a Message queues behind the Bot's work, except when the Run waits for a Question.
+While a Run is active, the Chat shows that the Bot is working and its composer stays live. A caption above the composer says what sending now does: it joins the working Run at its next step, or queues behind it in Queue mode or while the Run waits.
 
-Sending a Message while the Bot works, or while it waits for an Approval or Credential request, queues a new Run behind the active Runs. The existing Run keeps working or waiting, and the Chat follows the new queued Run.
+Except when the Run waits for a Question: then the Message answers it.
+
+The caption offers the other mode for the next Message alone. That choice leaves after the send, and the User's recorded choice applies again.
+
+Sending a Message while the Bot works joins the working Run at its next step, unless the User chose Queue. Sending while it waits for an Approval or Credential request queues a new Run behind the active Runs. The existing Run keeps working or waiting, and the Chat follows the new queued Run when it queues one.
 
 Sending a Message while the Bot waits for a Question answers that Question instead. The same Run continues.
 
 Sending while earlier requests wait in the queue joins that queue instead, and a caption above the composer shows how many requests are ahead, such as `Waiting behind 2 requests`.
+
+A Chat that follows a queued Run still shows the mode control beside that count, so the next Message can join the working predecessor instead.
 
 A Chat shows a Stop control in its header while the Bot works or waits for the User. Choosing it stops the current request; the control says when the stop is on its way. The Stop control answers no waiting Card for the User.
 
@@ -556,6 +562,16 @@ The client states the theme it draws to an embedded Card, so an app paints the s
 ### Notifications
 
 The Notifications section controls the signed-in User's whole-Space mute. The User can mute or unmute the Space there; the roster's Notifications control enables or disables this device.
+
+### Sending
+
+The Sending section chooses how the signed-in User's Messages behave while a Bot's Run works. Steer, the default, joins the working Run at its next step; Queue starts a new Run behind the Bot's active Runs.
+
+The choice belongs to the User, applies to every client, and changes no Run already in flight. An open composer takes a change another client records without a reload. [Bot](../bot/product.md#working) covers what the Bot does with each.
+
+While a Run works, the composer says what the next Message does and offers the other mode for that Message alone. The one-shot choice leaves after the send, and the User's recorded choice applies again. A Run that waits queues the Message instead.
+
+Sending a Message never stops a Run. The Sending section states that only Stop ends one.
 
 ### Vault
 

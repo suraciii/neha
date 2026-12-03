@@ -58,15 +58,38 @@ export default function Composer(props: ComposerProps) {
           </div>
         )}
       </Show>
-      <Show when={status.queueLabel()}>
-        <p class="composer__queue" role="status">
-          {status.queueLabel()}
-        </p>
-      </Show>
-      <Show when={!props.group && props.busy && !status.queueLabel()}>
-        <p class="composer__pending" role="status">
-          {status.sendReason()}
-        </p>
+      <Show when={props.busy}>
+        <div class="composer__status">
+          <Show when={status.queueLabel()}>
+            {(label) => (
+              <p class="composer__queue" role="status">
+                {label()}
+              </p>
+            )}
+          </Show>
+          <Show when={!props.group && !status.queueLabel()}>
+            <p class="composer__pending" role="status">
+              {status.sendReason(composer.mode())}
+            </p>
+          </Show>
+          {/* The mode stays available while the Chat follows a queued sibling:
+              the next Message can still join the working predecessor. */}
+          <button
+            class="composer__mode"
+            type="button"
+            title={t("chat.composer.mode.hint")}
+            aria-label={t("chat.composer.mode", {
+              mode: t(
+                composer.mode() === "queue" ? "settings.sending.queue" : "settings.sending.steer",
+              ),
+            })}
+            aria-pressed={composer.mode() === "queue" ? "true" : "false"}
+            disabled={props.submitting}
+            onClick={composer.toggleMode}
+          >
+            {t(composer.mode() === "queue" ? "settings.sending.queue" : "settings.sending.steer")}
+          </button>
+        </div>
       </Show>
       <div class="composer__pill">
         <button

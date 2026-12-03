@@ -1060,6 +1060,26 @@ impl Recorder for RunRecorder<'_> {
         // or memory write between two steps changes what the next one reads.
         Ok(Some(self.log.parts.system(self.log.state)))
     }
+
+    async fn steers(&mut self) -> Result<Vec<neha_loop::Steer>, LoopError> {
+        let state = self
+            .log
+            .state
+            .lock()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let mut steers = Vec::new();
+        for message in state.unconsumed_steers(self.log.run) {
+            let Some(view) = state.messages.iter().find(|view| view.id == message) else {
+                continue;
+            };
+            steers.push(neha_loop::Steer {
+                message,
+                text: state.model_text(view),
+            });
+        }
+        Ok(steers)
+    }
+
     async fn step(
         &mut self,
         step: u32,
@@ -1087,6 +1107,7 @@ impl Recorder for RunRecorder<'_> {
         content: Option<String>,
         calls: Vec<LoopCall>,
         usage: neha::usage::Usage,
+        steers: Vec<Id>,
         continuation: Option<neha_loop::Continuation>,
     ) -> Result<(), LoopError> {
         self.calls.insert(step, calls.clone());
@@ -1111,19 +1132,20 @@ impl Recorder for RunRecorder<'_> {
                 }),
             })
             .collect();
+        let mut data = json!({
+            "run": self.log.run,
+            "step": step,
+            "content": content,
+            "calls": calls,
+            "usage": usage,
+            "decision": self.log.decision(),
+        });
+        if !steers.is_empty() {
+            data["consumed_steers"] = json!(steers);
+        }
         self.log
             .append_reply(
-                vec![self.log.bot_draft(
-                    EventKind::RunReply,
-                    json!({
-                        "run": self.log.run,
-                        "step": step,
-                        "content": content,
-                        "calls": calls,
-                        "usage": usage,
-                        "decision": self.log.decision(),
-                    }),
-                )],
+                vec![self.log.bot_draft(EventKind::RunReply, data)],
                 step,
                 continuation,
             )

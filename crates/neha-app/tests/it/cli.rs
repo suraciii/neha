@@ -2909,8 +2909,10 @@ async fn a_second_message_queues_behind_the_run_in_progress_and_prints_its_place
         script.requests() >= 1
     });
 
-    // A Message sent while the Run works queues behind it without stopping it.
-    let (second, second_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "second"]);
+    // A Message sent with `--queue` waits behind the working Run without
+    // stopping it.
+    let (second, second_lines, _) =
+        spawn_cli(&home, &credential, &["chat", "send", "--queue", "second"]);
     let mut second_output = String::new();
     read_until(&second_lines, &mut second_output, "queued (position 2)");
     // The first Run keeps its held reply and answers before the second starts.
@@ -2922,7 +2924,8 @@ async fn a_second_message_queues_behind_the_run_in_progress_and_prints_its_place
     });
 
     // A third Message queues behind the second Run the same way.
-    let (third, third_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "third"]);
+    let (third, third_lines, _) =
+        spawn_cli(&home, &credential, &["chat", "send", "--queue", "third"]);
     let mut third_output = String::new();
     read_until(&third_lines, &mut third_output, "queued (position 2)");
     script.release();
@@ -2941,6 +2944,73 @@ async fn a_second_message_queues_behind_the_run_in_progress_and_prints_its_place
         script.requests(),
         3,
         "three Runs asked the Provider once each"
+    );
+
+    drop(server);
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_command_joins_the_run_in_progress() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential: PathBuf = directory.path().join("session").join("credential.json");
+    let (base, script, provider_task) = scripted_provider().await;
+    script.hold("First reply.");
+    script.say("Reply after the steer.");
+
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    run(&home, &credential, &["bot", "create", "Scout"]);
+
+    let (first, first_lines, _) = spawn_cli(&home, &credential, &["chat", "send", "first"]);
+    let mut first_output = String::new();
+    read_until(&first_lines, &mut first_output, "running");
+    wait_until("the first run to ask the Provider", || {
+        script.requests() >= 1
+    });
+
+    // `--steer` joins the working Run; the command says so and then follows
+    // that same Run to its answer.
+    let (second, second_lines, _) =
+        spawn_cli(&home, &credential, &["chat", "send", "--steer", "second"]);
+    let mut second_output = String::new();
+    read_until(&second_lines, &mut second_output, "steered");
+    script.release();
+
+    let (first_ok, first_output) = finish(first, first_lines, first_output);
+    let (second_ok, second_output) = finish(second, second_lines, second_output);
+    assert!(first_ok, "the first send failed:\n{first_output}");
+    assert!(second_ok, "the steered send failed:\n{second_output}");
+    assert!(
+        first_output.contains("Reply after the steer."),
+        "{first_output}"
+    );
+    assert!(
+        second_output.contains("Reply after the steer."),
+        "{second_output}"
+    );
+    assert!(
+        !second_output.contains("queued"),
+        "a steer starts no Run: {second_output}"
+    );
+    assert_eq!(
+        script.requests(),
+        2,
+        "the steered Run asks the Provider once more"
     );
 
     drop(server);
@@ -5051,7 +5121,14 @@ async fn a_local_computers_messages_queue_in_order() {
     let (second, second_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "second"],
+        &[
+            "chat",
+            "send",
+            "--queue",
+            "--chat",
+            &computer.chat,
+            "second",
+        ],
     );
     let mut second_output = String::new();
     read_until(&second_lines, &mut second_output, "queued (position 2)");
@@ -5059,7 +5136,7 @@ async fn a_local_computers_messages_queue_in_order() {
     let (mut third, third_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "third"],
+        &["chat", "send", "--queue", "--chat", &computer.chat, "third"],
     );
     let mut third_output = String::new();
     read_until(&third_lines, &mut third_output, "queued (position 3)");
@@ -6461,7 +6538,14 @@ async fn a_second_action_does_not_ask_after_an_allow() {
     let sent = run(
         &computer.home,
         &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "second"],
+        &[
+            "chat",
+            "send",
+            "--queue",
+            "--chat",
+            &computer.chat,
+            "second",
+        ],
     );
     assert!(
         !sent.contains("is waiting for approval"),
@@ -6779,7 +6863,14 @@ async fn a_waiting_run_keeps_working_after_the_next_message_queues() {
     let (second, second_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "second"],
+        &[
+            "chat",
+            "send",
+            "--queue",
+            "--chat",
+            &computer.chat,
+            "second",
+        ],
     );
     let mut second_output = String::new();
     read_until(&second_lines, &mut second_output, "queued (position 1)");

@@ -58,6 +58,7 @@ A caller declares the Presentation Event kinds it reads as a capability. The Com
 | `vault` | `neha.vault.requested`, `neha.vault.saved`, `neha.vault.answered`, `neha.vault.declined`, `neha.vault.removed`, and `neha.vault.used` |
 | `vault_update` | `neha.vault.updated` |
 | `screen` | `neha.computer.control`, `neha.run.waiting`, `neha.run.resumed` |
+| `in_flight_mode` | `neha.user.in_flight_mode` |
 
 A caller that names the `thinking` capability reads a Model's thinking mapping in Provider Event payloads and the `off` thinking level. A caller that does not receives the shape written before those existed: Provider Model Events carry no mapping, and a Bot set to `off` arrives as a level clear.
 
@@ -140,6 +141,8 @@ Each is an Authority Event, so a reader that does not know one stops and asks fo
 
 A role change names an Admin or Member role, never the Space Owner. The Space Owner authors a role change and a transfer; a transfer makes the receiving User the Space Owner and the transferring User an Admin.
 
+The record also holds `neha.user.in_flight_mode`, the User and how that User's Messages behave while a Bot's Run works. It is a Presentation Event authored by the User it names, and it covers that User alone.
+
 ## Invitation Events
 
 The record holds one kind for a change to the invitation the Space offers:
@@ -158,7 +161,8 @@ The record holds these kinds for approvals and rules:
 
 | Kind | What it records |
 | --- | --- |
-| `neha.run.reply` | A step's reply: its content, calls, and usage |
+| `neha.run.reply` | A step's reply: its content, calls, usage, and the steered Messages it consumed |
+| `neha.run.steered` | A User Message that joined the Bot's one working Run for the Conversation and Acting User |
 | `neha.approval.requested` | The Computer when the action runs on one and otherwise the MCP server, the call's index, the action, its arguments, the summary, the reason, the rule that asked when one did, whether an ambiguous form raised it, the lasting scope, and the cautions the Space names |
 | `neha.approval.decided` | The answer, and the rule a lasting answer added |
 | `neha.rule.added` | A lasting Ask or Allow rule |
@@ -167,6 +171,8 @@ The record holds these kinds for approvals and rules:
 An approval from a genuine Ask rule or a first use has `ambiguous` false, and a genuine Ask rule names the rule that asked; an ambiguous form has `ambiguous` true and an empty `rule`.
 
 Each is an Authority Event, so a reader that does not know one stops and asks for an upgrade.
+
+A `neha.run.steered` Event is authored by the User it came from. Its Run exists, is still working, and acts for that User, and the Message belongs to the Run's Conversation. A reply's `consumed_steers` names exactly the steered Messages its request read, so a replay rebuilds the same input and a Message that raced the request stays for the next step.
 
 ## Bot Events
 
@@ -265,9 +271,15 @@ Each is an Authority Event because it changes who MAY read or act. A Group is re
 
 ## Message admission
 
-A send writes the new Message and its Run queue places in one transaction. It records no end for an existing Run. A crash leaves either the old state or the complete new request.
+A send writes the new Message and its Run places in one transaction. It records no end for an existing Run. A crash leaves either the old state or the complete new request.
 
-The send takes the Bot's gate and reads the active Runs before it records the new queue place. Existing Runs continue their own work.
+The send takes the Bot's gate and reads the active Runs before it records the new place. Existing Runs continue their own work.
+
+A User's preference, or the send's own override, chooses how the Message behaves while its Bot's Run works. In `steer`, the default, the Message joins the Bot's one working Run for the same Conversation and Acting User at its next step.
+
+A Run whose approval was allowed while another Run works is `Running` without being the working Run, so the pump's own working-Run marker, not the status alone, names the steer target. A Message that finds no such target queues a Run behind the Bot's active Runs. A Working Directory, another Conversation, another Acting User, or a Waiting Run queues too.
+
+A quiet Watcher check posts nothing and takes no steer: a Message in its Conversation queues instead.
 
 ## Event visibility
 

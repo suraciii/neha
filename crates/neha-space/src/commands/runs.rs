@@ -1027,7 +1027,7 @@ pub(crate) async fn resume_run(
         .as_ref()
         .is_ok_and(|pending| pending.model.reads_images);
     let pictures = replay_pictures(blobs, run, reads_images).await;
-    let recovery = match prepare_recovery(state, run, &recovered_offered.mcp, &pictures) {
+    let mut recovery = match prepare_recovery(state, run, &recovered_offered.mcp, &pictures) {
         Ok(plan) => plan,
         Err(error) => {
             tracing::warn!(
@@ -1050,97 +1050,147 @@ pub(crate) async fn resume_run(
             return Ok(Finished::Completed(events));
         }
     };
-    match recovery {
-        RecoveryPlan::Final {
-            text,
-            succeeded,
-            usage,
-            record_step,
-            reply_usage,
-        } => {
-            finish_recovered_final(
-                store,
-                state,
-                events,
-                run,
+    loop {
+        match recovery {
+            RecoveryPlan::Final {
                 text,
                 succeeded,
                 usage,
                 record_step,
                 reply_usage,
-            )
-            .await
-        }
-        RecoveryPlan::Continue(plan) => {
-            let ContinuePlan {
-                next_step,
-                history,
-                mut resume,
-                base_usage,
-                unknown,
-            } = *plan;
-            let mut continuation = None;
-            if let Some(waiting) = resume.as_mut() {
-                if let Some(state) = store
-                    .continuation(run.id, waiting.step)
-                    .await
-                    .map_err(store_error)?
+            } => {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::runs::pause_recovered_final(run.bot).await;
+                match finish_recovered_final(
+                    store,
+                    state,
+                    events,
+                    run,
+                    text,
+                    succeeded,
+                    usage,
+                    record_step,
+                    reply_usage,
+                    runs,
+                )
+                .await?
                 {
-                    waiting.continuation = Some(state);
+                    Finished::SteersPending => {
+                        // A steer landed after the plan was made. Replan from the
+                        // record under the new state: the answer is a completed
+                        // step now, and the Run continues to read the Message.
+                        let current = state
+                            .lock()
+                            .map_err(|_| ApiError::internal("state lock"))?
+                            .runs
+                            .get(&run.id)
+                            .cloned()
+                            .ok_or_else(|| ApiError::internal("the run is gone"))?;
+                        let pictures = replay_pictures(blobs, &current, reads_images).await;
+                        recovery = match prepare_recovery(
+                            state,
+                            &current,
+                            &recovered_offered.mcp,
+                            &pictures,
+                        ) {
+                            Ok(RecoveryPlan::Continue(plan)) => RecoveryPlan::Continue(plan),
+                            Ok(_) => {
+                                return Err(ApiError::internal(
+                                    "a steered recovered run was planned as final",
+                                ));
+                            }
+                            Err(error) => {
+                                let events = fail_run(
+                                    store,
+                                    state,
+                                    events,
+                                    &current,
+                                    &format!(
+                                        "I could not continue after the interruption: {error}"
+                                    ),
+                                    &error,
+                                    runs,
+                                )
+                                .await?;
+                                return Ok(Finished::Completed(events));
+                            }
+                        };
+                        continue;
+                    }
+                    finished => return Ok(finished),
                 }
-            } else if unknown.is_none()
-                && next_step > 1
-                && let Some(state) = store
-                    .continuation(run.id, next_step - 1)
-                    .await
-                    .map_err(store_error)?
-            {
-                continuation = Some(state);
             }
-            let pending = match pending {
-                Ok(pending) => pending,
-                Err(error) => {
-                    let events = fail_run(
-                        store,
-                        state,
-                        events,
-                        run,
-                        &format!("I could not continue my run: {error}"),
-                        &error.to_string(),
-                        runs,
-                    )
-                    .await?;
-                    return Ok(Finished::Completed(events));
+            RecoveryPlan::Continue(plan) => {
+                let ContinuePlan {
+                    next_step,
+                    history,
+                    mut resume,
+                    base_usage,
+                    unknown,
+                } = *plan;
+                let mut continuation = None;
+                if let Some(waiting) = resume.as_mut() {
+                    if let Some(state) = store
+                        .continuation(run.id, waiting.step)
+                        .await
+                        .map_err(store_error)?
+                    {
+                        waiting.continuation = Some(state);
+                    }
+                } else if unknown.is_none()
+                    && next_step > 1
+                    && let Some(state) = store
+                        .continuation(run.id, next_step - 1)
+                        .await
+                        .map_err(store_error)?
+                {
+                    continuation = Some(state);
                 }
-            };
-            finish_run_with(
-                store,
-                state,
-                home,
-                blobs,
-                instructions_only,
-                secrets,
-                model,
-                events,
-                tool_timeout,
-                links,
-                screens,
-                approvals,
-                pending,
-                history,
-                continuation,
-                resume,
-                base_usage,
-                Some((next_step, unknown)),
-                std::sync::Arc::new(AtomicBool::new(false)),
-                // The plan named every call with this catalog; the resumed
-                // loop uses the same one instead of discovering again.
-                recovered_offered,
-                runs,
-                expiry,
-                standing,
-            )
-            .await
+                let pending = match pending {
+                    Ok(pending) => pending,
+                    Err(error) => {
+                        let events = fail_run(
+                            store,
+                            state,
+                            events,
+                            run,
+                            &format!("I could not continue my run: {error}"),
+                            &error.to_string(),
+                            runs,
+                        )
+                        .await?;
+                        return Ok(Finished::Completed(events));
+                    }
+                };
+                return finish_run_with(
+                    store,
+                    state,
+                    home,
+                    blobs,
+                    instructions_only,
+                    secrets,
+                    model,
+                    events,
+                    tool_timeout,
+                    links,
+                    screens,
+                    approvals,
+                    pending,
+                    history,
+                    continuation,
+                    resume,
+                    base_usage,
+                    Some((next_step, unknown)),
+                    std::sync::Arc::new(AtomicBool::new(false)),
+                    // The plan named every call with this catalog; the resumed
+                    // loop uses the same one instead of discovering again.
+                    recovered_offered,
+                    runs,
+                    expiry,
+                    standing,
+                )
+                .await;
+            }
         }
     }
 }
@@ -2898,7 +2948,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs).await;
             }
             let Some(link) = links.link(computer) else {
                 let outcome = RunOutcome::Reply {
@@ -2906,7 +2956,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs).await;
             };
             RunRuntime::Remote({
                 let mut runtime = RemoteRuntime::new(
@@ -2933,7 +2983,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs).await;
             }
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
@@ -2960,7 +3010,7 @@ async fn finish_run_with(
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
                     };
-                    return finish_completion(store, state, pending, outcome, runs).await;
+                    return finish_completion(store, state, &pending, outcome, runs).await;
                 }
             }
         }

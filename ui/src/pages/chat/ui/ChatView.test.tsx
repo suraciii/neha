@@ -115,6 +115,7 @@ interface Overrides {
   messages?: Message[];
   approvals?: Approval[];
   status?: ChatStatus;
+  inFlightMode?: "steer" | "queue";
   busy?: boolean;
   canStop?: boolean;
   stopping?: boolean;
@@ -154,6 +155,7 @@ function view(overrides: Overrides = {}) {
     onDeclineCredential: () => undefined,
     submitting: false,
     status: overrides.status ?? ("idle" as ChatStatus),
+    inFlightMode: overrides.inFlightMode ?? ("steer" as const),
     queue: null,
     busy: overrides.busy ?? false,
     canStop: overrides.canStop ?? false,
@@ -335,7 +337,7 @@ describe("ChatView", () => {
     expect(pill.querySelector(".composer__send")).toBeTruthy();
     // The send caption is the pill's neighbour, not a row inside it.
     expect(pill.querySelector(".composer__pending")).toBeNull();
-    expect(element(screen.container, ".composer__pending").parentElement).toBe(
+    expect(element(screen.container, ".composer__status").parentElement).toBe(
       element(screen.container, "form.composer"),
     );
     // The attach control names its action and shows the reference's `+`.
@@ -391,15 +393,23 @@ describe("ChatView", () => {
     expect(routes[0]).toEqual({ mentions: ["b1"], allBots: false, replyTo: "m1" });
   });
 
-  it("stays live while a Run works and says a Message queues behind it", () => {
+  it("stays live while a Run works and says a Message joins it", () => {
     const screen = view({ busy: true, status: "working", canStop: true });
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
 
     expect(input.disabled).toBe(false);
     expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(false);
     expect(screen.container.querySelector(".composer__pending")?.textContent).toBe(
+      "Sending a Message joins Scout's current work.",
+    );
+    // The one-shot control names the mode and switches it for this Message.
+    const mode = element<HTMLButtonElement>(screen.container, ".composer__mode");
+    expect(mode.textContent).toBe("Steer");
+    flush(() => fireEvent.click(mode));
+    expect(screen.container.querySelector(".composer__pending")?.textContent).toBe(
       "Sending a Message queues another request for Scout.",
     );
+    expect(mode.textContent).toBe("Queue");
     // A working Run offers Stop: the one control that ends it.
     const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
     expect(stop.textContent).toContain("Stop");
@@ -811,6 +821,7 @@ describe("ChatView", () => {
           answering={null}
           submitting={false}
           status="idle"
+          inFlightMode="steer"
           queue={null}
           busy={false}
           canStop={false}

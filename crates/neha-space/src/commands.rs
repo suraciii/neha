@@ -78,6 +78,7 @@ mod notifications;
 mod oauth_sign_in;
 mod page;
 mod plugins;
+mod preferences;
 mod providers;
 mod questions;
 mod runs;
@@ -461,6 +462,11 @@ pub async fn execute(
         CommandCall::NotificationList => notification_list(context, account),
         CommandCall::NotificationMute { scope, muted } => {
             notification_mute(context, account, command_id, fingerprint, scope, muted).await
+        }
+        CommandCall::PreferenceList => preferences::preference_list(context, account),
+        CommandCall::PreferenceSet { in_flight_mode } => {
+            preferences::preference_set(context, account, command_id, fingerprint, in_flight_mode)
+                .await
         }
         CommandCall::PresenceReport {
             active,
@@ -2633,6 +2639,13 @@ type WaitPause = (
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_wait_before_record_for_test(bot: Id) -> WaitPause {
     crate::runs::pause_wait_before_record_for_test(bot)
+}
+
+/// Installs a pause after a recovered final answer is planned and before its
+/// gated end is written; returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_recovered_final_for_test(bot: Id) -> WaitPause {
+    crate::runs::pause_recovered_final_for_test(bot)
 }
 
 #[cfg(test)]

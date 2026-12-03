@@ -153,11 +153,20 @@ The Space refuses a second pending Question for the same Run.
 
 ## Stopping
 
-A User's Message that arrives while a Run works or waits queues a new Run behind the Bot's active Runs. It MUST NOT stop any existing Run. A stop command records the stopped end.
+A User's Message never stops a Run. Its in-flight mode decides what it does:
+
+- `steer`, the default, joins the Bot's one working Run for the same Conversation and Acting User.
+- The Run records a `neha.run.steered` Event for the Message and reads it at its next step.
+- A Message that arrives while the Run waits queues instead, because only the working Run is a steer target.
+- `queue` starts a new Run behind the Bot's active Runs.
+
+The mode is the User's recorded preference; a send MAY name `steer` or `queue` for itself alone. A Running Run whose approval was allowed while another Run works is not the working Run, so the pump's working-Run marker names the target.
+
+A Message that finds no unique working Run, names a Working Directory, or comes from another Conversation or Acting User queues. A stop command records the stopped end.
 
 A Message that answers the Bot's open Question settles it instead: the Run resumes with the answer, and no new Run starts for that Bot.
 
-The Message and the new Run's queue place commit in one transaction. A Waiting Run holds no execution place, so a working sibling still runs before the new Run.
+The Message and the Runs or steer it records commit in one transaction. A Waiting Run holds no execution place, so a working sibling still runs before a new Run.
 
 The stopped end is one Event. A historical command that still settles with its Run, a record written before Chat sends settled at append, settles with it; a new Chat send keeps its recorded snapshot. An action still in flight gets an unknown end before it.
 
@@ -166,6 +175,16 @@ The loop checks for a stop before each step and before each Model request. A Mod
 A stopped run's waiting request stops waiting: a client listing requests omits it, and a client answering it is refused. The Record keeps the request and any answer it already carries.
 
 A run that only waits in the queue has no work to stop, so a Message sent to the Chat joins the queue and the Chat offers no Stop control for it. A stop for a run that already ended is refused. Sending the same stop again answers the run's stopped end, so the command runs once.
+
+## Steers
+
+A steer is a User Message bound to one Run by `neha.run.steered`. The Run MUST exist, still work, act for the Message's author, and work in the Message's Conversation; any other Event is refused by the projection.
+
+A step's `neha.run.reply` names the steered Messages its request read in `consumed_steers`. A request interrupted before its reply is recorded consumes nothing, so a restart reads every unconsumed steer again; a request whose reply is recorded keeps the input it read, and a later steer waits for the next step.
+
+A successful answer MAY end a Run only when it has no unconsumed steer. Live completion and startup recovery both check that one guard under the Bot's gate: a steer that raced the final answer keeps the Run working and is read at the next step instead of being lost.
+
+A Run that fails or stops, including one stopped at its Action or wall-clock limit, ends without reading any steer it still holds. The Messages stay in the Conversation, and a later Message queues a new Run.
 
 ## Approvals
 
@@ -356,7 +375,7 @@ A lasting rule from a User does not cover an action the Computer's owner require
 
 A Bot executes one run at a time.
 
-A Message sent while its Run works or waits queues a new Run behind the Bot's active Runs. The Message MUST NOT stop an existing Run. Runs start in the order the Space recorded them.
+A Message sent while its Run works joins it as a steer, unless the User's mode or the send's override is `queue`; a Message sent while the Run waits queues. Either way the Message MUST NOT stop an existing Run. Runs start in the order the Space recorded them.
 
 A Message from the User the Bot acts for that answers the Run's open Question answers it instead of queuing a new Run.
 

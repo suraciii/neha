@@ -20,6 +20,7 @@ mod mcp;
 mod output;
 mod pages;
 mod plugin;
+mod preferences;
 mod providers;
 mod run;
 mod search;
@@ -110,6 +111,11 @@ enum Top {
     },
     /// Change your password.
     Password,
+    /// Read or change how your Messages behave while a Bot works.
+    Preference {
+        #[command(subcommand)]
+        command: preferences::PreferenceCommand,
+    },
     /// Connect or list Providers.
     Provider {
         #[command(subcommand)]
@@ -230,6 +236,7 @@ pub async fn run() -> Result<()> {
         Top::Session { command } => account::session(command).await,
         Top::Logout { all } => account::logout(all).await,
         Top::Password => account::password().await,
+        Top::Preference { command } => preferences::run(command).await,
         Top::Provider { command } => providers::provider(command).await,
         Top::Catalog { command } => providers::catalog(command).await,
         Top::Model { command } => providers::model(command).await,
