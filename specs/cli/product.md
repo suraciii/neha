@@ -52,6 +52,22 @@ The terminal saves its session credential only after the approved token works fo
 
 `neha password` reads the current and new passwords without echoing them, changes the password, and keeps this client signed in while the account's other clients are signed out.
 
+## Multiple Spaces
+
+`neha login --server <root> --email <email>` signs in to a multi-Space deployment. It saves the deployment session, then selects the only active Space when the Account belongs to exactly one.
+
+| Command | What it does |
+| --- | --- |
+| `neha space list` | Prints the Spaces the Account belongs to and marks the selected one |
+| `neha space create <name> [--address <prefix>]` | Creates a Space and makes the caller its Space Owner |
+| `neha space use <address>` | Opens one Space and saves its credential as the selected one |
+| `neha space rename <address> <name>` | Changes the name; the address stays |
+| `neha space logout` | Ends the deployment session and forgets every saved Space |
+
+Each saved Space keeps its own credential. `neha --target <address>` or `NEHA_TARGET=<address>` uses that Space for one command without changing the selected one.
+
+`neha logout` ends the selected Space's session and removes its saved credential. On a deployment it also removes the deployment session.
+
 ## Providers
 
 `neha provider connect <vendor>` connects a vendor the catalog knows, with the vendor's address, protocol, and Models.
@@ -427,4 +443,3 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 ## Gaps
 
 - The command surface is not yet specified; it follows the topics as their product contracts settle.
-- A multi-Space deployment has no user CLI yet: `neha space list`, `create`, `use`, and `rename` arrive with the next Slice.

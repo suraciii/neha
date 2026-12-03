@@ -131,7 +131,7 @@ pub async fn pair(
     // Everything up to the confirmation only reads local files. The User must
     // see the pairing target before any request leaves this machine, and a
     // ticket or session that names a different Space is refused without one.
-    let credential = Credential::load().ok();
+    let credential = Credential::load_untargeted().ok();
     let saved = saved_session_origin(credential.as_ref())?;
     let (ticket, used_ticket_file) = match ticket_file {
         Some(path) => {

@@ -8,6 +8,7 @@ pub mod cli;
 pub mod client;
 pub mod computer;
 pub(crate) mod diag;
+pub(crate) mod host;
 pub(crate) mod signals;
 
 #[cfg(feature = "test-support")]

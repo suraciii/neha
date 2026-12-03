@@ -1,7 +1,7 @@
 //! The CLI's connection to one Space.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -81,6 +81,29 @@ pub struct Credential {
     pub token: String,
     /// The account.
     pub account: SignedIn,
+    /// The deployment's Space identifier, absent for a single-Space save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    /// The Space address on the deployment, absent for a single-Space save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+static TARGET: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+
+/// Narrows every later credential load to one saved Space.
+pub fn set_target(target: Option<String>) {
+    let lock = TARGET.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut current) = lock.lock() {
+        *current = target;
+    }
+}
+
+fn target() -> Option<String> {
+    TARGET
+        .get()
+        .and_then(|lock| lock.lock().ok())
+        .and_then(|current| current.clone())
 }
 
 impl Credential {
@@ -93,7 +116,22 @@ impl Credential {
         crate::computer::migrate_legacy_credential()?;
         let path = crate::computer::credential_path()?;
 
+        if let Some(target) = target() {
+            return Self::load_space(&target);
+        }
+        if let Some(id) = current_space_id()? {
+            let path = spaces_directory()?.join(format!("{id}.json"));
+            if path.exists() {
+                return Self::load_from(&path);
+            }
+        }
         Self::load_from(&path)
+    }
+
+    /// Loads the single Space credential, ignoring a deployment target.
+    pub fn load_untargeted() -> Result<Self> {
+        crate::computer::migrate_legacy_credential()?;
+        Self::load_from(&crate::computer::credential_path()?)
     }
 
     /// Loads a credential from one resolved path.
@@ -115,7 +153,119 @@ impl Credential {
         write_private(
             &crate::computer::credential_path()?,
             &serde_json::to_vec(self)?,
-        )
+        )?;
+        let current = current_space_path()?;
+        match fs::remove_file(current) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("cannot clear the selected Space"),
+        }
+    }
+
+    /// Saves this Space credential and selects it.
+    pub fn save_space(&self) -> Result<()> {
+        let id = self
+            .space_id
+            .as_deref()
+            .context("the Space credential names no Space")?;
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            bail!("the Space identifier is not usable");
+        }
+        crate::computer::migrate_legacy_credential()?;
+        let directory = spaces_directory()?;
+        fs::create_dir_all(&directory)
+            .with_context(|| format!("cannot create {}", directory.display()))?;
+        write_private(
+            &directory.join(format!("{id}.json")),
+            &serde_json::to_vec(self)?,
+        )?;
+        write_private(&current_space_path()?, id.as_bytes())
+    }
+
+    /// Loads one saved Space by id, address, URL, or host.
+    pub fn load_space(target: &str) -> Result<Self> {
+        let directory = spaces_directory()?;
+        if target
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            let exact = directory.join(format!("{target}.json"));
+            if exact.exists() {
+                return Self::load_from(&exact);
+            }
+        }
+        let entries = fs::read_dir(&directory).with_context(|| {
+            format!(
+                "no saved Spaces at {}; run `neha space use <address>`",
+                directory.display()
+            )
+        })?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(credential) = Self::load_from(&path) else {
+                continue;
+            };
+            let same = credential.space_id.as_deref() == Some(target)
+                || credential.address.as_deref() == Some(target)
+                || credential.url.trim_end_matches('/') == target.trim_end_matches('/')
+                || reqwest::Url::parse(&credential.url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .is_some_and(|host| host == target);
+            if same {
+                return Ok(credential);
+            }
+        }
+        bail!("no saved Space named {target}; run `neha space list`")
+    }
+
+    /// Removes this saved credential and, when it is the selected one, the pointer.
+    pub fn forget(&self) -> Result<()> {
+        if let Some(id) = &self.space_id {
+            let path = spaces_directory()?.join(format!("{id}.json"));
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+                }
+            }
+            if current_space_id()?.as_deref() == Some(id.as_str()) {
+                match fs::remove_file(current_space_path()?) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error).context("cannot clear the selected Space"),
+                }
+            }
+        } else {
+            forget_credential()?;
+        }
+        Ok(())
+    }
+}
+
+fn spaces_directory() -> Result<PathBuf> {
+    let path = crate::computer::credential_path()?;
+    let parent = path.parent().context("the session path has no directory")?;
+    Ok(parent.join("spaces"))
+}
+
+fn current_space_path() -> Result<PathBuf> {
+    let path = crate::computer::credential_path()?;
+    let parent = path.parent().context("the session path has no directory")?;
+    Ok(parent.join("current-space"))
+}
+
+/// Returns the Space id the last `space use` selected.
+pub fn current_space_id() -> Result<Option<String>> {
+    let path = current_space_path()?;
+    match fs::read_to_string(&path) {
+        Ok(value) => Ok(Some(value.trim().to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
     }
 }
 
@@ -206,6 +356,8 @@ pub async fn join(link: &str, display_name: &str, password: &str) -> Result<Cred
         url,
         token: session.0,
         account: session.1,
+        space_id: None,
+        address: None,
     })
 }
 
@@ -260,6 +412,8 @@ pub async fn login(url: &str, display_name: &str, password: &str) -> Result<Sign
         url,
         token,
         account,
+        space_id: None,
+        address: None,
     }))
 }
 
@@ -281,6 +435,8 @@ pub async fn login_with_code(pending: &PendingSignIn, code: &str) -> Result<Cred
         url: pending.url.clone(),
         token,
         account,
+        space_id: None,
+        address: None,
     })
 }
 
@@ -310,6 +466,44 @@ pub async fn logout(credential: &Credential, all: bool) -> Result<LogoutOutcome>
     accepted(response).await?;
 
     Ok(LogoutOutcome::SignedOut)
+}
+
+/// Removes whatever `load` would have selected, without needing it to parse.
+pub fn forget_current() -> Result<()> {
+    if let Some(id) = current_space_id()? {
+        let path = spaces_directory()?.join(format!("{id}.json"));
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+            }
+        }
+        match fs::remove_file(current_space_path()?) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("cannot clear the selected Space"),
+        }
+        return Ok(());
+    }
+    forget_credential()
+}
+
+/// Forgets every saved Space credential after the deployment session ends.
+pub fn forget_all_spaces() -> Result<()> {
+    let directory = spaces_directory()?;
+    match fs::remove_dir_all(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot remove {}", directory.display()));
+        }
+    }
+    match fs::remove_file(current_space_path()?) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("cannot clear the selected Space"),
+    }
 }
 
 /// Removes the saved credential after a sign-out.
