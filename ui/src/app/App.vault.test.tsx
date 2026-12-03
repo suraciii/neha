@@ -137,12 +137,12 @@ describe("App Vault settings", () => {
     const view = await openVault();
     flush(() => setLocale("zh-CN"));
 
-    await waitFor(() => expect(panelText(view, "Vault")).toContain("上次使用"));
-    expect(panelText(view, "Vault")).toContain(
+    await waitFor(() => expect(panelText(view, "凭证库")).toContain("上次使用"));
+    expect(panelText(view, "凭证库")).toContain(
       `上次使用：${dayLabel(usedAt, "zh-CN")} · ${timeOfDay(usedAt)}，由 Scout`,
     );
-    expect(panelText(view, "Vault")).not.toContain("Last used");
-    expect(panelText(view, "Vault")).not.toContain("Never used");
+    expect(panelText(view, "凭证库")).not.toContain("Last used");
+    expect(panelText(view, "凭证库")).not.toContain("Never used");
   });
 
   it("moves the last use after a Bot's action delivers the entry", async () => {
@@ -201,12 +201,12 @@ describe("App Vault settings", () => {
     const view = await openVault();
     flush(() => setLocale("zh-CN"));
 
-    await waitFor(() => expect(panelText(view, "Vault")).toContain("需要处理"));
-    expect(panelText(view, "Vault")).toContain(
+    await waitFor(() => expect(panelText(view, "凭证库")).toContain("需要处理"));
+    expect(panelText(view, "凭证库")).toContain(
       "无法读取值，没有 Bot 会收到这个条目。更换值就能修复。",
     );
-    expect(panelText(view, "Vault")).not.toContain("Needs attention");
-    expect(panelText(view, "Vault")).not.toContain("The value cannot be read");
+    expect(panelText(view, "凭证库")).not.toContain("Needs attention");
+    expect(panelText(view, "凭证库")).not.toContain("The value cannot be read");
   });
 
   it("removes an unreadable entry after a second press", async () => {

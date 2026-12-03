@@ -19,12 +19,12 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 useView();
 
 describe("App startup", () => {
-  it("opens Devices with the terminal code from a one-step link", async () => {
+  it("opens Account with the terminal code from a one-step link", async () => {
     history.replaceState({}, "", "/device?code=ABCD-EFGH");
     const view = renderApp();
     try {
       await waitFor(() => expect(view.container.querySelector(".settings")).toBeTruthy());
-      expect(element(view, ".settings-section__title").textContent).toBe("Devices");
+      expect(element(view, ".settings-section__title").textContent).toBe("Account");
       expect(element<HTMLInputElement>(view, 'input[name="device_code"]').value).toBe("ABCD-EFGH");
       expect(location.pathname).toBe("/");
       expect(location.search).toBe("");
@@ -57,7 +57,7 @@ describe("App startup", () => {
       flush(() => fireEvent.click(button(view, "Sign in")));
 
       await waitFor(() => expect(view.container.querySelector(".settings")).toBeTruthy());
-      expect(element(view, ".settings-section__title").textContent).toBe("Devices");
+      expect(element(view, ".settings-section__title").textContent).toBe("Account");
       expect(element<HTMLInputElement>(view, 'input[name="device_code"]').value).toBe("ABCD-EFGH");
       expect(space.deviceApprovals).toEqual([]);
     } finally {

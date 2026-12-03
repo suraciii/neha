@@ -123,7 +123,7 @@ A quiet Watcher check stays silent: it records the same explanation on the Run a
 
 At the Standing Work concurrency or hourly limit, the Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged.
 
-An Admin can pause all Standing Work in [Settings](../client/product.md#members). While the pause applies, due Firings are `skipped` with the pause as the reason. Resuming schedules future Firings from the resume time and starts no missed Firings in a burst.
+An Admin can pause all Standing Work in [Settings → General](../client/product.md#general). While the pause applies, due Firings are `skipped` with the pause as the reason. Resuming schedules future Firings from the resume time and starts no missed Firings in a burst.
 
 [Bot](../bot/product.md#standing-work) owns the Firing outcomes and the per-Standing-Work protections.
 

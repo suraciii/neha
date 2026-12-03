@@ -50,6 +50,9 @@ export interface SettingsState {
   welcomeBot: boolean;
   // Whether an Admin paused all Standing Work for every User in this Space.
   standingWorkPaused: boolean;
+  // Whether a read has supplied the Space's actual policy values. The initial
+  // booleans are placeholders and must not be shown as confirmed state.
+  spaceSettingsLoaded: boolean;
   // How the signed-in User's Messages behave while a Bot's Run works.
   inFlightMode: InFlightMode;
   // Whether this Space runs managed Desktops and how many the caller may hold.
@@ -75,6 +78,7 @@ export function emptySettingsState(): SettingsState {
     invitations: [],
     welcomeBot: true,
     standingWorkPaused: false,
+    spaceSettingsLoaded: false,
     inFlightMode: "steer",
     computersCapability: {
       desktops: false,

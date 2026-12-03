@@ -289,7 +289,7 @@ describe("Standing work", () => {
     );
 
     flush(() => setLocale("zh-CN"));
-    expect(element(view, "[data-bot-tab='standing']").textContent).toBe("常驻工作");
+    expect(element(view, "[data-bot-tab='standing']").textContent).toBe("自动任务");
     expect(element(view, ".standing-work").textContent).toContain("每周五下午生成报告");
     expect(element(view, ".standing-work").textContent).toContain("盯着这条命令，变了告诉我");
   });

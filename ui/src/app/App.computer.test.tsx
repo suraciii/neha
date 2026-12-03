@@ -308,11 +308,11 @@ describe("the Chat's Computer panel", () => {
     desktop();
     flush(() => setLocale("zh-CN"));
     const view = await openChat();
-    expect(element(view, "#computer-panel-title").textContent).toBe("Computer");
+    expect(element(view, "#computer-panel-title").textContent).toBe("计算机");
     expect(element(view, ".computer__screen").textContent).toContain("屏幕预览还不可用。");
     expect(view.container.querySelector(".computer__note")).toBeNull();
     expect(fact(view, "名称")).toBe("Workstation");
-    expect(fact(view, "类型")).toBe("Local Computer");
+    expect(fact(view, "类型")).toBe("本地计算机");
     expect(fact(view, "共享方式")).toBe("共享");
     expect(element(view, ".computer__section").textContent).toBe("详情");
     expect(element(view, ".computer__work-title").textContent).toBe("正在做的事");

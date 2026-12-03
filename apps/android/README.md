@@ -118,8 +118,8 @@ origin change and saves the canonical address.
 ## Limits
 
 - The shell has no native push. Android's system WebView does not implement Web
-  Push, so the client offers no notification control there; the installed
-  browser client and the desktop app still support notifications.
+  Push, so Settings → Notifications states that the client cannot receive them;
+  the installed browser client still supports notifications.
 - There is no in-app updater. The Space serves the client, so a Space update
   reaches the app; a shell update needs a new APK.
 - A downloaded File keeps the name the Space's URL carries; the Space serves

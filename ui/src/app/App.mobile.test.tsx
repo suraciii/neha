@@ -59,29 +59,22 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
   });
 
-  it("keeps one language switch in the phone header and persists the choice", async () => {
+  it("keeps language and device push controls out of the phone roster", async () => {
     history.replaceState(null, "");
     mobile();
     const view = renderApp();
 
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
-    const control = element<HTMLButtonElement>(view, ".roster__head .locale-switch--head");
-    expect(view.container.querySelectorAll(".roster .locale-switch")).toHaveLength(1);
-    expect(view.container.querySelector(".locale-switch--foot")).toBeNull();
+    expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
+    expect(view.container.querySelector(".roster .notify")).toBeNull();
+    expect(element(view, ".roster__foot").textContent?.trim()).toBe("Plugins");
 
-    flush(() => fireEvent.click(control));
-    expect(control.getAttribute("aria-label")).toContain("English");
-    expect(localStorage.getItem("neha.locale")).toBe("zh-CN");
-    expect(document.documentElement.lang).toBe("zh-CN");
-
-    flush(() => fireEvent.click(control));
-    expect(localStorage.getItem("neha.locale")).toBe("en-US");
-
-    // The same single control moves to the foot when the window becomes wide.
+    // The wide roster keeps the same reduced footer.
     setViewWidth(1024);
-    await waitFor(() => expect(element(view, ".roster__foot .locale-switch--foot")).toBeTruthy());
-    expect(view.container.querySelector(".locale-switch--head")).toBeNull();
-    expect(view.container.querySelectorAll(".roster .locale-switch")).toHaveLength(1);
+    flush();
+    expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
+    expect(view.container.querySelector(".roster .notify")).toBeNull();
+    expect(element(view, ".roster__foot").textContent?.trim()).toBe("Plugins");
   });
 
   it("opens the New Bot keyboard shortcut on the roster from a narrow Chat", async () => {
@@ -249,7 +242,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
 
     setViewWidth(1024);
-    await waitFor(() => expect(element(view, ".roster__foot .locale-switch--foot")).toBeTruthy());
+    flush();
     flush(() => fireEvent.click(element(view, ".page-viewer__back")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     expect(history.state?.chat).toBe(space.chat.id);
@@ -324,6 +317,24 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.nehaChat).toBe(space.chat.id);
+    expect(history.length).toBe(before);
+  });
+
+  it.each([
+    ["appearance", "Preferences"],
+    ["sending", "Preferences"],
+    ["catalog", "Models"],
+    ["devices", "Account"],
+  ])("restores an older %s section as %s without adding history", async (old, current) => {
+    history.replaceState(
+      { chat: space.chat.id, view: "chats", settings: true, section: old, bot: null },
+      "",
+    );
+    const before = history.length;
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(panelText(view, current)).toBeTruthy());
     expect(history.length).toBe(before);
   });
 

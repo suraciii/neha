@@ -528,7 +528,6 @@ describe("App live composer", () => {
         `input[name="in_flight_mode"][value="${mode}"]`,
       );
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Sending")));
     // The hold is consumed when the section's read starts; the command waits
     // behind it, so `asked` does not name it yet.
     await waitFor(() => expect(space.holds.preference_list ?? []).toHaveLength(0));
@@ -579,7 +578,7 @@ describe("App live composer", () => {
     await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
 
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Sending")));
+    flush(() => fireEvent.click(settingsSection(view, "Preferences")));
     const queue = await waitFor(() => {
       const radio = view.container.querySelector<HTMLInputElement>(
         'input[name="in_flight_mode"][value="queue"]',

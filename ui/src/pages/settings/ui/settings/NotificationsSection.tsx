@@ -1,5 +1,7 @@
 import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import type { DevicePushSettingController } from "./DevicePushSetting";
+import DevicePushSetting from "./DevicePushSetting";
 import type { createNotificationsSectionState } from "./sectionState";
 
 export default function NotificationsSection(props: {
@@ -7,6 +9,7 @@ export default function NotificationsSection(props: {
   shown: boolean;
   spaceMuted: boolean;
   onSpaceMuted: (muted: boolean) => Promise<boolean>;
+  devicePush: DevicePushSettingController;
 }) {
   const { busy, setBusy, error, setError } = props.state;
 
@@ -49,9 +52,9 @@ export default function NotificationsSection(props: {
         </Show>
         <div class="settings-notifications__notes">
           <p class="panel__note">{t("settings.notifications.active.text")}</p>
-          <p class="panel__note">{t("settings.notifications.device.note")}</p>
         </div>
       </section>
+      <DevicePushSetting controller={props.devicePush} />
     </Show>
   );
 }

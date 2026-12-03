@@ -55,7 +55,7 @@ describe("the Settings dialog", () => {
 
     // The dialog's data settles first: the section offers its one action, and
     // the trap walks the controls that can take focus now.
-    await waitFor(() => expect(button(view, "Add Provider")).toBeTruthy());
+    await waitFor(() => expect(element(view, 'input[name="theme"]')).toBeTruthy());
     const stops = () => focusables(view);
     const first = () => stops()[0];
     const last = () => stops()[stops().length - 1];
@@ -203,17 +203,15 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
     const names = [
-      "Models",
-      "Computers",
+      "Preferences",
+      "Notifications",
       "Vault",
+      "Computers",
+      "Account",
+      "General",
+      "Models",
       "Members",
       "Invitations",
-      "Devices",
-      "Sending",
-      "Notifications",
-      "Catalog",
-      "Account",
-      "Appearance",
     ];
     for (const name of names) {
       flush(() => fireEvent.click(settingsSection(view, name)));
@@ -237,33 +235,32 @@ describe("the Settings dialog", () => {
       }),
     );
     expect(listed).toEqual([
-      { title: "Space", sections: ["Models", "Computers", "Catalog"] },
-      { title: "Team", sections: ["Members", "Invitations"] },
       {
         title: "Personal",
-        sections: ["Vault", "Devices", "Sending", "Notifications", "Account", "Appearance"],
+        sections: ["Preferences", "Notifications", "Vault", "Computers", "Account"],
       },
+      { title: "Space", sections: ["General", "Models", "Members", "Invitations"] },
     ]);
     // The first group is the one the wide pane opens on.
-    expect(element(view, ".settings__item").textContent?.trim()).toBe("Models");
+    expect(element(view, ".settings__item").textContent?.trim()).toBe("Preferences");
   });
 
-  it("leaves Invitations out of a Member's Team group", async () => {
+  it("leaves Invitations out of a Member's Space group", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
     const groups = Array.from(view.container.querySelectorAll<HTMLElement>(".settings__group"));
-    expect(groups).toHaveLength(3);
-    const team = groups.find(
-      (group) => group.querySelector(".settings__group-title")?.textContent === "Team",
+    expect(groups).toHaveLength(2);
+    const spaceGroup = groups.find(
+      (group) => group.querySelector(".settings__group-title")?.textContent === "Space",
     );
     expect(
-      Array.from(team?.querySelectorAll(".settings__item") ?? []).map((item) =>
+      Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
       ),
-    ).toEqual(["Members"]);
+    ).toEqual(["General", "Models", "Members"]);
     expect(
       Array.from(view.container.querySelectorAll(".settings__item")).some(
         (item) => item.textContent?.trim() === "Invitations",

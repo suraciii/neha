@@ -2,6 +2,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, RecordEvent } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import { drain, element, openChat, record, renderApp, useView, type View } from "@/test/view";
 
@@ -249,7 +250,7 @@ describe("App with approvals", () => {
     move(view, "previous");
     move(view, "previous");
     move(view, "previous");
-    flush(() => fireEvent.click(element(view, ".locale-switch")));
+    flush(() => setLocale("zh-CN"));
     expect(cardLines(view, ".approval__scope", 4)).toEqual([
       '总是允许的范围：以 "git" 开头的 shell 命令',
       '总是允许的范围：以 "git" 开头的 shell 命令',
@@ -271,7 +272,7 @@ describe("App with approvals", () => {
       'Always allow covers: shell commands starting with "git"',
     );
 
-    flush(() => fireEvent.click(element(view, ".locale-switch")));
+    flush(() => setLocale("zh-CN"));
     expect(element(view, ".approval__scope").textContent).toBe(
       '总是允许的范围：shell commands starting with "git"',
     );
@@ -422,7 +423,7 @@ describe("App with approvals", () => {
     // changes: the first two reasons are translated.
     move(view, "previous");
     move(view, "previous");
-    flush(() => fireEvent.click(element(view, ".locale-switch")));
+    flush(() => setLocale("zh-CN"));
     expect(lines(view, ".approval__reason")).toEqual(["规则无法判断这个操作的形式。"]);
     move(view, "next");
     expect(lines(view, ".approval__reason")).toEqual(["你设置的规则要求先确认这个动作。"]);
@@ -530,9 +531,9 @@ describe("App with approvals", () => {
     expect(lines(view, ".approval__caution")).toEqual(["This can't be undone"]);
     expect(element(view, ".chat__attention-long").textContent).toBe("Waiting for your approval");
 
-    flush(() => fireEvent.click(element(view, ".locale-switch")));
+    flush(() => setLocale("zh-CN"));
     expect(header(view)).toContain("等待你的审批");
-    expect(headline(view)).toBe("允许 Scout 在你的电脑上运行命令？");
+    expect(headline(view)).toBe("允许 Scout 在你的计算机上运行命令？");
     expect(buttons(view).map((button) => button.textContent)).toEqual(["允许一次", "拒绝"]);
 
     // A granted approval lets the Run work again, and the header says so.

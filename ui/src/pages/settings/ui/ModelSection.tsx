@@ -4,11 +4,19 @@
 // top. Adding a Provider is one action under the list, never a form that sits
 // open beside it.
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { CatalogVendor, Model, Provider, ProviderProtocol, ThinkingLevel } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import type {
+  CatalogStatus,
+  CatalogVendor,
+  Model,
+  Provider,
+  ProviderProtocol,
+  ThinkingLevel,
+} from "@/shared/api";
+import { type MessageKey, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm from "@/shared/ui/ProviderConnectForm";
+import CatalogSection from "./settings/CatalogSection";
 
 const USAGE_GUIDE =
   "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits";
@@ -52,8 +60,11 @@ export interface ModelSectionProps {
   providers: Provider[];
   models: Model[];
   vendors: CatalogVendor[];
+  catalog: CatalogStatus | null;
   admin: boolean;
   busy: boolean;
+  onCatalog: () => Promise<boolean>;
+  onNote: (note: MessageKey | null) => void;
   onConnect: (input: {
     vendor: string;
     apiKey: string;
@@ -441,6 +452,17 @@ export default function ModelSection(props: ModelSectionProps) {
       <Show when={!props.admin}>
         <p class="panel__note">{t("settings.providers.adminOnly")}</p>
       </Show>
+
+      <CatalogSection
+        catalog={props.catalog}
+        admin={props.admin}
+        busy={props.busy}
+        onCatalog={props.onCatalog}
+        onNote={(note) => {
+          setNote(null);
+          props.onNote(note);
+        }}
+      />
     </section>
   );
 }
