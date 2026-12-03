@@ -485,12 +485,12 @@ describe("App live composer", () => {
     expect(space.runs.r1?.status).toBe("queued");
   });
 
-  it("applies another client's mode event over a delayed read", async () => {
+  it("keeps a newer streamed mode over delayed startup and Settings answers", async () => {
     space.inFlightMode = "steer";
-    let release!: () => void;
+    let releaseStartup!: () => void;
     space.holds.preference_list = [
       new Promise<void>((resolve) => {
-        release = resolve;
+        releaseStartup = resolve;
       }),
     ];
     space.messages.push(request("m1", "r7"));
@@ -508,13 +508,61 @@ describe("App live composer", () => {
       "Sending a Message queues another request for Scout.",
     );
 
-    // The delayed answer still says Steer; the newer event wins.
-    release();
+    // The delayed startup answer still says Steer; the newer event wins.
+    releaseStartup();
     await drain();
     expect(element(view, ".composer__mode").textContent).toBe("Queue");
     expect(space.asked.filter((name) => name === "preference_list")).toHaveLength(1);
 
-    type(view, "follow the other device");
+    // The Sending section's own read uses the same arbitration: its held answer
+    // is Queue, a newer Steer event lands, and the held answer must not win.
+    space.inFlightMode = "queue";
+    let releaseSettings!: () => void;
+    space.holds.preference_list = [
+      new Promise<void>((resolve) => {
+        releaseSettings = resolve;
+      }),
+    ];
+    const radio = (mode: "steer" | "queue") =>
+      view.container.querySelector<HTMLInputElement>(
+        `input[name="in_flight_mode"][value="${mode}"]`,
+      );
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Sending")));
+    // The hold is consumed when the section's read starts; the command waits
+    // behind it, so `asked` does not name it yet.
+    await waitFor(() => expect(space.holds.preference_list ?? []).toHaveLength(0));
+    await waitFor(() => expect(radio("queue")?.checked).toBe(true));
+    record("neha.user.in_flight_mode", { user: "u1", in_flight_mode: "steer" });
+    await waitFor(() => expect(radio("steer")?.checked).toBe(true));
+    releaseSettings();
+    await drain();
+    expect(space.asked.filter((name) => name === "preference_list")).toHaveLength(2);
+    expect(radio("steer")?.checked).toBe(true);
+
+    // A write's answer is arbitrated too: the held Queue write is older than a
+    // Steer event that lands while it runs, so the answer must not restore it.
+    let releaseWrite!: () => void;
+    space.holds.preference_set = [
+      new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      }),
+    ];
+    flush(() => fireEvent.click(radio("queue")!));
+    await waitFor(() => expect(space.holds.preference_set ?? []).toHaveLength(0));
+    record("neha.user.in_flight_mode", { user: "u1", in_flight_mode: "steer" });
+    releaseWrite();
+    await drain();
+    expect(space.asked.filter((name) => name === "preference_set")).toHaveLength(1);
+    expect(radio("steer")?.checked).toBe(true);
+
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
+    expect(element(view, ".composer__pending").textContent).toBe(
+      "Sending a Message joins Scout's current work.",
+    );
+
+    type(view, "follow the newer event");
     submit(view);
     await waitFor(() => expect(space.sent).toHaveLength(1));
     expect(space.sent[0]).not.toHaveProperty("in_flight_mode");

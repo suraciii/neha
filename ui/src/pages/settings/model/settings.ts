@@ -68,6 +68,10 @@ export interface SettingsDeps {
   providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
   loadMutes: () => Promise<void>;
+  // The shell's guarded preference reader/writer: its answers are applied
+  // only if no newer change landed while the command ran.
+  readInFlightMode: () => Promise<void>;
+  writeInFlightMode: (mode: InFlightMode) => Promise<void>;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
 }
@@ -406,8 +410,7 @@ export function createSettings(deps: SettingsDeps) {
   // reads it when it opens, so the rest of the dialog never waits for it.
   async function refreshSendingPreference(): Promise<void> {
     try {
-      const answer = await commands.command<{ in_flight_mode: InFlightMode }>("preference_list");
-      patch({ inFlightMode: answer.in_flight_mode });
+      await deps.readInFlightMode();
     } catch {
       // A failed read keeps the value the page already shows.
     }
@@ -416,10 +419,9 @@ export function createSettings(deps: SettingsDeps) {
   async function setInFlightMode(mode: InFlightMode): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<{ in_flight_mode: InFlightMode }>("preference_set", {
-        in_flight_mode: mode,
-      });
-      patch({ inFlightMode: answer.in_flight_mode, managing: false });
+      // The shell arbitrates the answer: a newer streamed change wins.
+      await deps.writeInFlightMode(mode);
+      patch({ managing: false });
       return true;
     } catch (reason) {
       patch({ manageError: reason, managing: false });

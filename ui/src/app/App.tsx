@@ -56,6 +56,39 @@ export default function App() {
   const errorText = () => (shellState.error ? messageFor(shellState.error) : null);
 
   const commands = new Commands();
+
+  // One arbiter for every read and write of the signed-in User's sending
+  // preference. A command's answer is applied only when no newer change (a
+  // streamed event, another command, or a local save) landed while it ran.
+  function beginInFlightMode(): { version: number; before: InFlightMode } {
+    return { version: ++inFlightModeVersion, before: settingsState.inFlightMode };
+  }
+  function settleInFlightMode(
+    token: { version: number; before: InFlightMode },
+    mode: InFlightMode,
+  ) {
+    if (token.version !== inFlightModeVersion || settingsState.inFlightMode !== token.before) {
+      return;
+    }
+    updateSettings({ inFlightMode: mode });
+  }
+  // The startup read and the Sending section share this reader, so a delayed
+  // answer from either cannot restore a preference a streamed change replaced.
+  async function readInFlightMode(): Promise<void> {
+    const token = beginInFlightMode();
+    const answer = await commands.command<{ in_flight_mode: InFlightMode }>("preference_list");
+    settleInFlightMode(token, answer.in_flight_mode);
+  }
+  // A write's answer is arbitrated the same way: a change recorded elsewhere
+  // after the write was sent is newer than the write's own snapshot.
+  async function writeInFlightMode(mode: InFlightMode): Promise<void> {
+    const token = beginInFlightMode();
+    const answer = await commands.command<{ in_flight_mode: InFlightMode }>("preference_set", {
+      in_flight_mode: mode,
+    });
+    settleInFlightMode(token, answer.in_flight_mode);
+  }
+
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let session!: ReturnType<typeof createSession>;
   // The one-step device link belongs to the page until a session can show it.
@@ -258,19 +291,9 @@ export default function App() {
     () => ready() && shellState.account !== null,
     (signedIn) => {
       if (!signedIn) return;
-      const version = ++inFlightModeVersion;
-      const before = settingsState.inFlightMode;
-      void commands
-        .command<{ in_flight_mode: InFlightMode }>("preference_list")
-        .then((answer) => {
-          // A streamed change or a local save since this read began is newer:
-          // its value stays, whatever this older answer says.
-          if (version !== inFlightModeVersion || settingsState.inFlightMode !== before) return;
-          updateSettings({ inFlightMode: answer.in_flight_mode });
-        })
-        .catch(() => {
-          // A failed read keeps the default the composer already shows.
-        });
+      void readInFlightMode().catch(() => {
+        // A failed read keeps the default the composer already shows.
+      });
     },
   );
 
@@ -644,6 +667,8 @@ export default function App() {
                 spaceMuted={notificationMuted({ kind: "space" })}
                 onSpaceMuted={(muted) => setNotificationMuted({ kind: "space" }, muted)}
                 loadMutes={loadMutes}
+                readInFlightMode={readInFlightMode}
+                writeInFlightMode={writeInFlightMode}
               />
             </div>
           )}

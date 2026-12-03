@@ -3,7 +3,7 @@
 // the focus it gives back, and the session's sign-out paths.
 import type { Accessor, StoreSetter } from "solid-js";
 import { Show } from "solid-js";
-import type { Account, Bot, Commands, Computer, Model, Provider } from "@/shared/api";
+import type { Account, Bot, Commands, Computer, InFlightMode, Model, Provider } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 import { createSettings, type SettingsSection } from "../model/settings";
 import type { SettingsState } from "../model/store";
@@ -40,6 +40,10 @@ export interface SettingsPageProps {
   spaceMuted: boolean;
   onSpaceMuted: (muted: boolean) => Promise<boolean>;
   loadMutes: () => Promise<void>;
+  // The shell's guarded preference reader/writer; the Sending section uses
+  // them so its answers obey the same arbitration as the startup read.
+  readInFlightMode: () => Promise<void>;
+  writeInFlightMode: (mode: InFlightMode) => Promise<void>;
 }
 
 export default function SettingsPage(props: SettingsPageProps) {
@@ -58,6 +62,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     providerEvents: props.providerEvents,
     computerEvents: props.computerEvents,
     loadMutes: props.loadMutes,
+    readInFlightMode: props.readInFlightMode,
+    writeInFlightMode: props.writeInFlightMode,
     open,
     section,
   });
