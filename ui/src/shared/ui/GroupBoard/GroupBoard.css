@@ -48,6 +48,13 @@
   margin: 0;
 }
 
+.group-board__error {
+  width: min(100%, 760px);
+  margin: 0 auto var(--sp-3);
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
 .group-board__empty h3 {
   color: var(--ink);
   font-size: var(--text-md);

@@ -24,6 +24,7 @@ import type {
   RunActivity,
   RunWait,
   SendOutcome,
+  TaskView,
   User,
   VaultRequest,
 } from "@/shared/api";
@@ -132,6 +133,7 @@ export interface ChatPageProps {
   notificationMuted: (scope: NotificationScope) => boolean;
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   onOpenBoards: () => void;
+  onOpenTask: (task: TaskView) => void;
 }
 
 export default function ChatPage(props: ChatPageProps) {
@@ -342,6 +344,7 @@ export default function ChatPage(props: ChatPageProps) {
                 taskEvents={props.taskEvents}
                 threadRequest={props.threadRequest}
                 onOpenBoards={props.onOpenBoards}
+                onOpenTask={props.onOpenTask}
                 bot={bot()}
                 group={group()}
                 bots={chat.bots}

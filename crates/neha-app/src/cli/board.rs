@@ -124,7 +124,16 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             show_task(&credential, id_of(&result, "task")?).await?;
         }
         TaskCommand::Promote { message } => {
-            let result = client::command(&credential, CommandCall::TaskPromote { message }).await?;
+            let result = client::command(
+                &credential,
+                CommandCall::TaskPromote {
+                    message,
+                    assignee: None,
+                    tags: Vec::new(),
+                    needs: Vec::new(),
+                },
+            )
+            .await?;
             show_task(&credential, id_of(&result, "task")?).await?;
         }
         TaskCommand::List { group, board } => {

@@ -1878,6 +1878,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.group.bot_subscription_set" ||
       event.kind === "neha.group.deleted"
     ) {
+      if (
+        event.kind === "neha.group.grant_set" ||
+        event.kind === "neha.group.grant_revoked" ||
+        event.kind === "neha.group.deleted"
+      ) {
+        setTaskEvents((count) => count + 1);
+      }
       applyGroupEvent(event);
       return;
     }

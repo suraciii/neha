@@ -21,6 +21,7 @@ import type {
   RunProgress,
   RunWait,
   SendOutcome,
+  TaskView,
   User,
   VaultRequest,
 } from "@/shared/api";
@@ -151,6 +152,7 @@ export interface ChatViewProps {
   ) => Promise<string | null>;
   onOpenThreads?: () => void;
   onOpenBoards?: () => void;
+  onOpenTask?: (task: TaskView) => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;

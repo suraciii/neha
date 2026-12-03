@@ -3231,6 +3231,74 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_task_reassignment_updates_the_projection_once() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    let created = command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "reassign this Task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+
+    command(
+        &mut fixture.owner,
+        CommandCall::TaskUpdate {
+            task,
+            assignee: Some(bot),
+            tags: None,
+            needs: None,
+        },
+    )
+    .await;
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let projected = listed.as_array().unwrap()[0].clone();
+    assert_eq!(projected["assignee"], json!(bot));
+
+    command(
+        &mut fixture.owner,
+        CommandCall::TaskUpdate {
+            task,
+            assignee: None,
+            tags: Some(vec!["urgent".to_owned()]),
+            needs: None,
+        },
+    )
+    .await;
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let projected = listed.as_array().unwrap()[0].clone();
+    assert_eq!(projected["assignee"], json!(bot));
+    assert_eq!(projected["tags"], json!(["urgent"]));
+    let assignments = group_history(&mut fixture)
+        .await
+        .iter()
+        .filter(|message| message["text"] == "Assigned to the Bot.")
+        .count();
+    assert_eq!(assignments, 1);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout"],

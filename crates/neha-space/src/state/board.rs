@@ -114,7 +114,6 @@ pub(super) fn apply_updated(
         .get(&data.task)
         .cloned()
         .ok_or("an updated Task must exist")?;
-    let _ = data.assignee;
     if let Some(needs) = &data.needs {
         if needs.contains(&data.task) {
             return Err("a Task cannot need itself".to_owned());

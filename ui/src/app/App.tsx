@@ -685,6 +685,7 @@ export default function App() {
                   notificationBusy={notificationBusy}
                   onNotificationMute={setNotificationMuted}
                   onOpenBoards={() => selectView("boards")}
+                  onOpenTask={(task) => void openTask(task)}
                 />
               </main>
               <SearchPage

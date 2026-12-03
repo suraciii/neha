@@ -227,12 +227,16 @@ pub(super) async fn task_create(
     Ok(outcome)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn task_promote(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     message: Id,
+    assignee: Option<Id>,
+    tags: Vec<String>,
+    needs: Vec<Id>,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
@@ -256,6 +260,26 @@ pub(super) async fn task_promote(
             return Err(ApiError::invalid_argument("a Task belongs to a Group"));
         }
         group_post(&state, message.chat, account.id)?;
+        if let Some(assignee) = assignee {
+            state
+                .bot_role(message.chat, assignee)
+                .filter(|role| role.includes(neha::record::GroupRole::Post))
+                .ok_or_else(|| {
+                    ApiError::invalid_argument("the assignee cannot post in the Group")
+                })?;
+        }
+        for need in &needs {
+            let need = state
+                .tasks
+                .get(need)
+                .filter(|task| task.group == message.chat)
+                .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
+            if need.state == TaskState::Canceled {
+                return Err(ApiError::invalid_argument(
+                    "a canceled Task cannot be a need",
+                ));
+            }
+        }
         let group = message.chat;
         if let Some(task) = state
             .tasks
@@ -279,16 +303,33 @@ pub(super) async fn task_promote(
             events: Vec::new(),
         });
     }
-    let result = json!({"task": task_id, "message": message, "state": "ready"});
+    let state = if needs.iter().all(|need| {
+        context
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .tasks
+                    .get(need)
+                    .map(|task| task.state == TaskState::Completed)
+            })
+            .unwrap_or(false)
+    }) {
+        TaskState::Ready
+    } else {
+        TaskState::Waiting
+    };
+    let result = json!({"task": task_id, "message": message, "state": state});
     let data = TaskCreated {
         task: task_id,
         group,
         root_message: message,
         owner: account.id,
-        assignee: None,
-        tags: Vec::new(),
-        needs: Vec::new(),
-        state: TaskState::Ready,
+        assignee,
+        tags,
+        needs,
+        state,
     };
     let appended = append(
         context.store,

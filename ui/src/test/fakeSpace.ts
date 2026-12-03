@@ -1171,7 +1171,12 @@ export const space = {
     tags: string[];
     needs: string[];
   }[],
-  taskPromotes: [] as { message: string }[],
+  taskPromotes: [] as {
+    message: string;
+    assignee?: string | null;
+    tags: string[];
+    needs: string[];
+  }[],
   taskUpdates: [] as {
     task: string;
     assignee?: string | null;
@@ -2488,7 +2493,12 @@ export class FakeCommands {
         return { task: task.task, message: root.id, state: task.state } as T;
       }
       case "task_promote": {
-        const asked = args as { message: string };
+        const asked = args as {
+          message: string;
+          assignee?: string | null;
+          tags: string[];
+          needs: string[];
+        };
         const root = space.groupMessages.find((message) => message.id === asked.message);
         if (!root) throw refuseCommand("not_found", "no such Message");
         if (root.reply_to)
@@ -2496,6 +2506,20 @@ export class FakeCommands {
         const group = space.groups.find((known) => known.id === root.chat);
         if (!group) throw refuseCommand("invalid_argument", "a Task belongs to a Group");
         requireGroupPost(group);
+        if (asked.assignee) {
+          const member = group.members.find(
+            (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
+          );
+          if (member?.role !== "post") {
+            throw refuseCommand("invalid_argument", "the assignee cannot post in the Group");
+          }
+        }
+        for (const need of asked.needs) {
+          const known = space.tasks.find((task) => task.task === need);
+          if (!known || known.group !== group.id || known.state === "canceled") {
+            throw refuseCommand("invalid_argument", "a need is a Task in the Group");
+          }
+        }
         space.taskPromotes.push(asked);
         const existing = space.tasks.find((task) => task.root_message === root.id);
         if (existing) return JSON.parse(JSON.stringify(requireTask(existing))) as T;
@@ -2505,10 +2529,14 @@ export class FakeCommands {
           root_message: root.id,
           thread: root.thread_id ?? root.id,
           owner: account.id,
-          assignee: null,
-          tags: [],
-          needs: [],
-          state: "ready",
+          assignee: asked.assignee ?? null,
+          tags: [...asked.tags],
+          needs: [...asked.needs],
+          state: asked.needs.every((need) =>
+            space.tasks.some((known) => known.task === need && known.state === "completed"),
+          )
+            ? "ready"
+            : "waiting",
           active_run: null,
           claimed_by: null,
           created: root.at,
@@ -2520,6 +2548,7 @@ export class FakeCommands {
           group: task.group,
           root_message: task.root_message,
           owner: task.owner,
+          ...(task.assignee ? { assignee: task.assignee } : {}),
           tags: task.tags,
           needs: task.needs,
           state: task.state,
@@ -2557,9 +2586,7 @@ export class FakeCommands {
         space.taskUpdates.push(asked);
         const next: TaskView = {
           ...known,
-          // The current backend records this field but its projection does not
-          // apply it. The fake keeps that observable behavior until the backend
-          // gap is fixed; the command boundary still records the requested Bot.
+          ...(asked.assignee ? { assignee: asked.assignee } : {}),
           ...(asked.tags !== undefined && asked.tags !== null ? { tags: [...asked.tags] } : {}),
           ...(asked.needs !== undefined && asked.needs !== null ? { needs: [...asked.needs] } : {}),
           changed_seq: String(space.seq + 1),

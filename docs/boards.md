@@ -34,6 +34,8 @@ A Group has at most one Board. In a Board's **Attached Groups** section, choose 
 
 **Detach** removes that Group's Board. The Tasks stay in their Group Threads; they leave the Board because the Group is no longer attached.
 
+In the Group's **Board** view, a User with Group `Manage` can also choose **Detach Board** directly. This works even when the Board belongs to another User and is not listed in the manager's Boards surface.
+
 A User with Group `Manage` attaches or detaches. A Board owner manages the Board's own name, claimants, and tags. Deleting a Board detaches every Group that used it and deletes no Task.
 
 ## Create or promote a Task

@@ -740,8 +740,23 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::TaskPromote { message } => {
-            board::task_promote(context, account, command_id, fingerprint, message).await
+        CommandCall::TaskPromote {
+            message,
+            assignee,
+            tags,
+            needs,
+        } => {
+            board::task_promote(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                message,
+                assignee,
+                tags,
+                needs,
+            )
+            .await
         }
         CommandCall::TaskUpdate {
             task,

@@ -18,6 +18,9 @@ interface GroupBoardProps {
   onOpen: (task: TaskView) => void;
   onNewTask: () => void;
   onManageBoards: () => void;
+  onDetach: () => void;
+  detaching: boolean;
+  detachError: string | null;
 }
 
 // The Group's attached Board. The Space applies the Board's persistent tag
@@ -38,6 +41,16 @@ export default function GroupBoard(props: GroupBoardProps) {
                 <button class="btn btn--quiet" type="button" onClick={props.onManageBoards}>
                   {t("task.group.manage")}
                 </button>
+                <Show when={props.group.board_id !== undefined}>
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={props.detaching}
+                    onClick={props.onDetach}
+                  >
+                    {t("task.group.detach")}
+                  </button>
+                </Show>
               </Show>
               <Show when={canPostGroup(props.group, props.account)}>
                 <button class="btn btn--primary" type="button" onClick={props.onNewTask}>
@@ -47,6 +60,13 @@ export default function GroupBoard(props: GroupBoardProps) {
             </div>
           </Show>
         </header>
+        <Show when={props.detachError}>
+          {(said) => (
+            <p class="group-board__error" role="alert">
+              {said()}
+            </p>
+          )}
+        </Show>
         <Show when={!props.group.board_id}>
           <div class="group-board__empty">
             <h3>{t("task.group.noBoard")}</h3>

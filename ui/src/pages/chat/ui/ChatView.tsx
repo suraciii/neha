@@ -95,9 +95,12 @@ export default function ChatView(props: ChatViewProps) {
   const [summariesError, setSummariesError] = createSignal<string | null>(null);
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [boardTasks, setBoardTasks] = createSignal<TaskView[]>([]);
+  const [boardTitles, setBoardTitles] = createSignal<Record<string, string>>({});
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [boardTasksError, setBoardTasksError] = createSignal<string | null>(null);
   const [boardTasksLoading, setBoardTasksLoading] = createSignal(false);
+  const [detachingBoard, setDetachingBoard] = createSignal(false);
+  const [boardActionError, setBoardActionError] = createSignal<string | null>(null);
   const [taskForm, setTaskForm] = createSignal<TaskForm | null>(null);
   // A deep link may name a reply the Stream otherwise keeps inside its Thread.
   // Hold its id locally after the route clears its focus so the row stays put.
@@ -252,7 +255,23 @@ export default function ChatView(props: ChatViewProps) {
     try {
       const answer = await props.commands.command<TaskView[]>("task_list", { board });
       if (current !== boardTaskGeneration) return;
-      setBoardTasks(Array.isArray(answer) ? answer : []);
+      const rows = Array.isArray(answer) ? answer : [];
+      setBoardTasks(rows);
+      const groups = [...new Set(rows.map((task) => task.group))];
+      const titles = await Promise.all(
+        groups.map(async (group) => {
+          try {
+            const summaries = await props.commands.command<ThreadSummary[]>("group_threads_list", {
+              group,
+            });
+            return summaries.map((summary) => [summary.thread.id, summary.thread.preview] as const);
+          } catch {
+            return [] as readonly (readonly [string, string])[];
+          }
+        }),
+      );
+      if (current !== boardTaskGeneration) return;
+      setBoardTitles(Object.fromEntries(titles.flat()));
     } catch (reason) {
       if (current !== boardTaskGeneration) return;
       setBoardTasksError(messageFor(reason));
@@ -272,6 +291,8 @@ export default function ChatView(props: ChatViewProps) {
       setSummaries([]);
       setTasks([]);
       setBoardTasks([]);
+      setBoardTitles({});
+      setBoardActionError(null);
       setTaskForm(null);
     },
   );
@@ -302,6 +323,7 @@ export default function ChatView(props: ChatViewProps) {
       else {
         boardTaskGeneration += 1;
         setBoardTasks([]);
+        setBoardTitles({});
         setBoardTasksLoading(false);
         setBoardTasksError(null);
       }
@@ -493,6 +515,20 @@ export default function ChatView(props: ChatViewProps) {
     if (result.message !== "") openThread(result.message);
   }
 
+  async function detachBoard() {
+    const group = props.group;
+    if (!group?.board_id || detachingBoard()) return;
+    setDetachingBoard(true);
+    setBoardActionError(null);
+    try {
+      await props.commands.command("group_board_set", { group: group.id, board: null });
+    } catch (reason) {
+      setBoardActionError(messageFor(reason));
+    } finally {
+      setDetachingBoard(false);
+    }
+  }
+
   function restoreRecordedOverlay() {
     const initial = props.retiring ? null : recordedOverlay(props.conversationId);
     if (initial === null || currentOverlay !== null) return;
@@ -590,7 +626,7 @@ export default function ChatView(props: ChatViewProps) {
                     group={group()}
                     account={props.account}
                     tasks={boardTasks()}
-                    titles={taskTitles()}
+                    titles={boardTitles()}
                     users={props.users}
                     bots={props.bots ?? []}
                     loading={boardTasksLoading()}
@@ -599,9 +635,14 @@ export default function ChatView(props: ChatViewProps) {
                       const board = group().board_id;
                       if (board) void loadBoardTasks(board);
                     }}
-                    onOpen={(task) => openThread(task.thread)}
+                    onOpen={(task) =>
+                      props.onOpenTask ? props.onOpenTask(task) : openThread(task.thread)
+                    }
                     onNewTask={() => setTaskForm({ mode: "create" })}
                     onManageBoards={() => props.onOpenBoards?.()}
+                    onDetach={() => void detachBoard()}
+                    detaching={detachingBoard()}
+                    detachError={boardActionError()}
                   />
                 </div>
               )}

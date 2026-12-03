@@ -27,7 +27,7 @@ interface TaskFormSheetProps {
 
 // The one Task form for a new Task, a promoted root, and an owner's edit.
 // Promotion never writes the root text: the command names the existing Message
-// and the optional fields follow in a separate update.
+// and carries its optional fields in the same atomic create.
 export default function TaskFormSheet(props: TaskFormSheetProps) {
   const [text, setText] = createSignal(
     props.mode === "create" ? (props.rootMessage?.text ?? "") : "",
@@ -52,12 +52,10 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         ? t("task.promote")
         : t("task.edit.title");
   const needsTasks = () =>
-    props.tasks.filter(
-      (task) =>
-        task.group === props.group.id &&
-        task.task !== props.task?.task &&
-        task.state !== "canceled",
-    );
+    props.tasks.filter((task) => {
+      if (task.group !== props.group.id || task.task === props.task?.task) return false;
+      return task.state !== "canceled" || needs().includes(task.task);
+    });
 
   function toggleNeed(task: string) {
     setNeeds((chosen) =>
@@ -90,6 +88,9 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       } else if (props.mode === "promote" && props.rootMessage) {
         const result = await props.commands.command<unknown>("task_promote", {
           message: props.rootMessage.id,
+          assignee: chosenAssignee,
+          tags: chosenTags,
+          needs: chosenNeeds,
         });
         taskId = taskResultId(result, "task");
         messageId = props.rootMessage.id;
@@ -98,14 +99,21 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         messageId = props.task.root_message;
       }
       if (taskId === null) throw new Error("the Space did not name the Task");
-      if (props.mode === "promote" || props.mode === "edit") {
-        await props.commands.command("task_update", {
-          task: taskId,
-          tags: chosenTags,
-          needs: chosenNeeds,
-          // A null assignee is not a clearing operation on the current wire.
-          ...(chosenAssignee ? { assignee: chosenAssignee } : {}),
-        });
+      if (props.mode === "edit" && props.task) {
+        const patch: Record<string, unknown> = { task: taskId };
+        if (props.task.tags.join("\u0000") !== chosenTags.join("\u0000")) {
+          patch.tags = chosenTags;
+        }
+        if (props.task.needs.join("\u0000") !== chosenNeeds.join("\u0000")) {
+          patch.needs = chosenNeeds;
+        }
+        // A null assignee is not a clearing operation on the current wire.
+        if (chosenAssignee && chosenAssignee !== props.task.assignee) {
+          patch.assignee = chosenAssignee;
+        }
+        if (Object.keys(patch).length > 1) {
+          await props.commands.command("task_update", patch);
+        }
       }
       props.onSaved({ task: taskId, message: messageId });
     } catch (reason) {
