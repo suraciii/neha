@@ -1,8 +1,9 @@
 //! The deployment CLI: root sign-in, Space selection, and a target.
 
 use std::future::IntoFuture as _;
-use std::path::Path;
-use std::process::Command;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
@@ -720,6 +721,320 @@ async fn a_failed_handoff_does_not_print_its_code() {
         !stderr.contains("__auth"),
         "the handoff URL leaked: {stderr}"
     );
+}
+
+#[derive(Clone)]
+struct PasswordResetHost {
+    origin: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    request_status: StatusCode,
+    reset_status: StatusCode,
+}
+
+fn password_reset_router(host: PasswordResetHost) -> Router {
+    Router::new()
+        .route("/api/host/password/request", post(password_reset_request))
+        .route("/api/host/password/reset", post(password_reset))
+        .with_state(host)
+}
+
+async fn password_reset_server(
+    request_status: StatusCode,
+    reset_status: StatusCode,
+) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a password-reset listener");
+    let address = listener.local_addr().expect("an address");
+    let origin = format!("http://{address}");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(
+        axum::serve(
+            listener,
+            password_reset_router(PasswordResetHost {
+                origin: origin.clone(),
+                requests: Arc::clone(&requests),
+                request_status,
+                reset_status,
+            }),
+        )
+        .into_future(),
+    );
+    (origin, requests)
+}
+
+async fn password_reset_request(
+    State(host): State<PasswordResetHost>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record_password_reset("POST", "/api/host/password/request", &headers, body)
+        .await;
+    if headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str()) {
+        return host_refused();
+    }
+    if !host.request_status.is_success() {
+        return (
+            host.request_status,
+            Json(json!({
+                "code": "unavailable",
+                "message": "email delivery is not configured",
+            })),
+        )
+            .into_response();
+    }
+    Json(json!({"sent": true})).into_response()
+}
+
+async fn password_reset(
+    State(host): State<PasswordResetHost>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record_password_reset("POST", "/api/host/password/reset", &headers, body)
+        .await;
+    if headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str()) {
+        return host_refused();
+    }
+    if !host.reset_status.is_success() {
+        return (
+            host.reset_status,
+            Json(json!({
+                "code": "invalid_argument",
+                "message": "the email code is not valid or has expired",
+            })),
+        )
+            .into_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+impl PasswordResetHost {
+    async fn record_password_reset(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &HeaderMap,
+        body: Value,
+    ) {
+        self.requests.lock().await.push(json!({
+            "method": method,
+            "path": path,
+            "body": body,
+            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
+        }));
+    }
+}
+
+fn saved_deployment(credential: &Path, server: &str) -> (PathBuf, PathBuf) {
+    let state = credential.with_file_name(format!(
+        "{}.deployment",
+        credential.file_name().unwrap().to_string_lossy()
+    ));
+    let host = state.join("host.json");
+    let spaces = state.join("spaces");
+    std::fs::create_dir_all(&spaces).expect("a saved Spaces directory");
+    std::fs::write(
+        &host,
+        serde_json::to_vec(&json!({
+            "url": server,
+            "token": "host-token",
+            "account": {
+                "id": "owner-account",
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "is_operator": true,
+                "space_quota": 3,
+            },
+        }))
+        .expect("a saved deployment credential"),
+    )
+    .expect("write the deployment credential");
+    std::fs::write(spaces.join("saved.json"), "{}").expect("a saved Space credential");
+    std::fs::write(state.join("current-space"), "saved").expect("the selected Space");
+    (host, spaces)
+}
+
+fn password_reset_cli_with_input(
+    credential: &Path,
+    arguments: &[&str],
+    input: &str,
+) -> std::process::Output {
+    let mut child = Command::new(BIN)
+        .args(arguments)
+        .env("NEHA_CREDENTIAL", credential)
+        .env_remove("NEHA_RESET_CODE")
+        .env_remove("NEHA_NEW_PASSWORD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the password-reset CLI starts");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write the reset code and password");
+    child
+        .wait_with_output()
+        .expect("the password-reset CLI runs")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_password_reset_uses_the_saved_root_and_clears_sessions() {
+    let (server, requests) = password_reset_server(StatusCode::OK, StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let (host, spaces) = saved_deployment(&credential, &server);
+    let state = credential.with_file_name("credential.json.deployment");
+
+    let reset = Command::new(BIN)
+        .args([
+            "password",
+            "reset",
+            "--email",
+            "owner@example.com",
+            "--code",
+            "123456",
+        ])
+        .env("NEHA_CREDENTIAL", &credential)
+        .env("NEHA_NEW_PASSWORD", "a replacement password")
+        .output()
+        .expect("the password-reset CLI runs");
+    assert!(
+        reset.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&reset.stdout),
+        String::from_utf8_lossy(&reset.stderr)
+    );
+    assert_eq!(
+        *requests.lock().await,
+        vec![
+            json!({
+                "method": "POST",
+                "path": "/api/host/password/request",
+                "body": {"email": "owner@example.com"},
+                "origin": server,
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/password/reset",
+                "body": {
+                    "email": "owner@example.com",
+                    "code": "123456",
+                    "password": "a replacement password",
+                },
+                "origin": server,
+            }),
+        ]
+    );
+    assert!(
+        !host.exists(),
+        "the revoked deployment session is forgotten"
+    );
+    assert!(!spaces.exists(), "the revoked Space sessions are forgotten");
+    assert!(!state.join("current-space").exists());
+    assert!(
+        String::from_utf8_lossy(&reset.stdout).contains("to sign in again"),
+        "the successful reset says how to sign in"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_password_reset_reports_unconfigured_email_without_forgetting_sessions() {
+    let (server, requests) =
+        password_reset_server(StatusCode::SERVICE_UNAVAILABLE, StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let (host, spaces) = saved_deployment(&credential, &server);
+
+    let reset = Command::new(BIN)
+        .args([
+            "password",
+            "reset",
+            "--email",
+            "owner@example.com",
+            "--server",
+            &server,
+        ])
+        .env("NEHA_CREDENTIAL", &credential)
+        .env_remove("NEHA_RESET_CODE")
+        .env_remove("NEHA_NEW_PASSWORD")
+        .output()
+        .expect("the password-reset CLI runs");
+    assert!(!reset.status.success(), "{reset:?}");
+    assert!(
+        String::from_utf8_lossy(&reset.stderr).contains("email delivery is not configured"),
+        "{reset:?}"
+    );
+    assert_eq!(
+        *requests.lock().await,
+        vec![json!({
+            "method": "POST",
+            "path": "/api/host/password/request",
+            "body": {"email": "owner@example.com"},
+            "origin": server,
+        })]
+    );
+    assert!(
+        host.exists(),
+        "a failed request keeps the saved deployment session"
+    );
+    assert!(spaces.join("saved.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_password_reset_reads_stdin_and_reports_an_invalid_code() {
+    let (server, requests) = password_reset_server(StatusCode::OK, StatusCode::BAD_REQUEST).await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let (host, spaces) = saved_deployment(&credential, &server);
+
+    let reset = password_reset_cli_with_input(
+        &credential,
+        &[
+            "password",
+            "reset",
+            "--email",
+            "owner@example.com",
+            "--server",
+            &server,
+        ],
+        "654321\na replacement password\n",
+    );
+    assert!(!reset.status.success(), "{reset:?}");
+    assert!(
+        String::from_utf8_lossy(&reset.stderr)
+            .contains("the email code is not valid or has expired"),
+        "{reset:?}"
+    );
+    assert_eq!(
+        *requests.lock().await,
+        vec![
+            json!({
+                "method": "POST",
+                "path": "/api/host/password/request",
+                "body": {"email": "owner@example.com"},
+                "origin": server,
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/password/reset",
+                "body": {
+                    "email": "owner@example.com",
+                    "code": "654321",
+                    "password": "a replacement password",
+                },
+                "origin": server,
+            }),
+        ]
+    );
+    assert!(
+        host.exists(),
+        "an invalid code keeps the saved deployment session"
+    );
+    assert!(spaces.join("saved.json").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

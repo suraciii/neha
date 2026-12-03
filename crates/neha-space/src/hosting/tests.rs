@@ -11,7 +11,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::{Config, HostAccount, Hosting, RunningHosting};
+use super::{Config, HostAccount, Hosting, Mailer, RunningHosting};
 
 const DOMAIN: &str = "neha.test";
 const ORIGIN: &str = "https://neha.test";
@@ -29,6 +29,17 @@ impl Fixture {
     }
 
     async fn start_with(worker_config: Option<crate::workers::WorkerConfig>) -> Self {
+        Self::start_with_options(worker_config, None).await
+    }
+
+    async fn start_with_mailer(mailer: Mailer) -> Self {
+        Self::start_with_options(None, Some(mailer)).await
+    }
+
+    async fn start_with_options(
+        worker_config: Option<crate::workers::WorkerConfig>,
+        mailer: Option<Mailer>,
+    ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -42,6 +53,7 @@ impl Fixture {
                 ui: None,
                 multi_space: false,
                 worker_config,
+                mailer,
             },
             listener,
         )
@@ -275,6 +287,69 @@ impl Fixture {
     }
 }
 
+#[derive(Clone, Debug)]
+struct RecordedMail {
+    body: Value,
+    authorization: Option<String>,
+}
+
+struct MailServer {
+    calls: Arc<Mutex<Vec<RecordedMail>>>,
+    task: tokio::task::JoinHandle<()>,
+    url: String,
+}
+
+impl MailServer {
+    async fn start() -> Self {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let router = Router::new().route(
+            "/mail",
+            post(
+                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded.lock().unwrap().push(RecordedMail {
+                            body,
+                            authorization: headers
+                                .get(reqwest::header::AUTHORIZATION)
+                                .and_then(|value| value.to_str().ok())
+                                .map(str::to_owned),
+                        });
+                        StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a mail gateway listener");
+        let address = listener.local_addr().expect("a mail gateway address");
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Self {
+            calls,
+            task,
+            url: format!("http://{address}/mail"),
+        }
+    }
+
+    fn url(&self) -> &str {
+        &self.url
+    }
+
+    fn messages(&self) -> Vec<RecordedMail> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Drop for MailServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 fn session_cookie(response: &reqwest::Response, name: &str) -> String {
     response
         .headers()
@@ -306,6 +381,16 @@ fn invitation_token(created: &Value) -> String {
         "the token is URL-safe and has no padding"
     );
     token
+}
+
+fn email_code(mail: &RecordedMail) -> String {
+    mail.body["text"]
+        .as_str()
+        .expect("the message text")
+        .split_whitespace()
+        .find(|word| word.len() == 6 && word.bytes().all(|byte| byte.is_ascii_digit()))
+        .expect("a six-digit code")
+        .to_owned()
 }
 
 #[tokio::test]
@@ -586,6 +671,431 @@ async fn invitation_management_is_operator_only_and_revoked_invitations_fail() {
         )
         .await;
     assert_eq!(redeemed.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn self_test_mode_skips_email_codes_and_reports_reset_unavailable() {
+    let fixture = Fixture::start().await;
+    let config = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<Value>()
+        .await
+        .expect("config");
+    assert_eq!(config["email_verification"], json!(false));
+
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 2).await;
+    let verified = fixture
+        .post(
+            "/api/host/invitations/verify",
+            DOMAIN,
+            None,
+            json!({
+                "token": invitation_token(&created),
+                "email": "member@example.com",
+            }),
+        )
+        .await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert_eq!(
+        verified.json::<Value>().await.expect("verification"),
+        json!({"verification_required": false})
+    );
+
+    let requested = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com"}),
+        )
+        .await;
+    assert_eq!(requested.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        requested.json::<Value>().await.expect("the reset request"),
+        json!({
+            "code": "unavailable",
+            "message": "email delivery is not configured",
+        })
+    );
+    let reset = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            None,
+            json!({
+                "email": "owner@example.com",
+                "code": "123456",
+                "password": "a replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(reset.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let redeemed = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": invitation_token(&created),
+                "email": "member@example.com",
+                "display_name": "Member",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
+    let mail = MailServer::start().await;
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: mail.url().to_owned(),
+        token: Some("mail-token".to_owned()),
+        from: "Neha <no-reply@neha.test>".to_owned(),
+    })
+    .await;
+    let config = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<Value>()
+        .await
+        .expect("config");
+    assert_eq!(config["email_verification"], json!(true));
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 2).await;
+    let token = invitation_token(&created);
+    let verified = fixture
+        .post(
+            "/api/host/invitations/verify",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "  Member@Example.COM  ",
+            }),
+        )
+        .await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert_eq!(
+        verified.json::<Value>().await.expect("verification"),
+        json!({"verification_required": true})
+    );
+    let messages = mail.messages();
+    assert_eq!(messages.len(), 1);
+    let message = &messages[0];
+    assert_eq!(message.authorization.as_deref(), Some("Bearer mail-token"));
+    assert_eq!(message.body["from"], json!("Neha <no-reply@neha.test>"));
+    assert_eq!(message.body["to"], json!("member@example.com"));
+    assert_eq!(message.body["subject"], json!("Your Neha invitation code"));
+    assert!(
+        message.body["text"]
+            .as_str()
+            .expect("the message")
+            .contains("5 minutes")
+    );
+    let code = email_code(message);
+    let number: u32 = code.parse().expect("a numeric code");
+    let wrong = format!("{:06}", (number + 1) % 1_000_000);
+
+    let refused = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "member@example.com",
+                "display_name": "Member",
+                "password": "correct horse battery",
+                "code": wrong,
+            }),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused.json::<Value>().await.expect("the wrong code"),
+        json!({
+            "code": "invalid_argument",
+            "message": "the email code is not valid or has expired",
+        })
+    );
+    assert!(fixture.list_invitations(&root_cookie).await["invitations"][0]["used_at"].is_null());
+
+    let redeemed = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "MEMBER@example.com",
+                "display_name": "Member",
+                "password": "correct horse battery",
+                "code": code,
+            }),
+        )
+        .await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+
+    let second = fixture.create_invitation(&root_cookie, 2).await;
+    let replay = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": invitation_token(&second),
+                "email": "member@example.com",
+                "display_name": "Member Again",
+                "password": "correct horse battery",
+                "code": code,
+            }),
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        replay.json::<Value>().await.expect("the reused code"),
+        json!({
+            "code": "invalid_argument",
+            "message": "the email code is not valid or has expired",
+        })
+    );
+}
+
+#[tokio::test]
+async fn mail_gateway_errors_are_hidden_and_redirects_are_not_followed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::response::IntoResponse as _;
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let redirect = Arc::new(AtomicBool::new(true));
+    let mail_calls = Arc::clone(&calls);
+    let mail_redirect = Arc::clone(&redirect);
+    let redirected_calls = Arc::clone(&calls);
+    let router = Router::new()
+        .route(
+            "/mail",
+            post(move || {
+                let calls = Arc::clone(&mail_calls);
+                let redirect = Arc::clone(&mail_redirect);
+                async move {
+                    calls.lock().unwrap().push("mail");
+                    if redirect.load(Ordering::Relaxed) {
+                        (
+                            StatusCode::FOUND,
+                            [(axum::http::header::LOCATION, "/redirected")],
+                        )
+                            .into_response()
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/redirected",
+            post(move || {
+                let calls = Arc::clone(&redirected_calls);
+                async move {
+                    calls.lock().unwrap().push("redirected");
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a mail gateway listener");
+    let address = listener.local_addr().expect("a mail gateway address");
+    let task = tokio::spawn(axum::serve(listener, router).into_future());
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: format!("http://{address}/mail"),
+        token: None,
+        from: "no-reply@neha.test".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 2).await;
+
+    for expected_calls in 1..=2 {
+        if expected_calls == 2 {
+            redirect.store(false, Ordering::Relaxed);
+        }
+        let verified = fixture
+            .post(
+                "/api/host/invitations/verify",
+                DOMAIN,
+                None,
+                json!({
+                    "token": invitation_token(&created),
+                    "email": "member@example.com",
+                }),
+            )
+            .await;
+        assert_eq!(verified.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            verified.json::<Value>().await.expect("the mail failure"),
+            json!({
+                "code": "invalid_argument",
+                "message": "the email could not be sent",
+            })
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["mail"; expected_calls],
+            "a redirect must never deliver the message to its target"
+        );
+    }
+    for email in ["owner@example.com", "unknown@example.com"] {
+        let requested = fixture
+            .post(
+                "/api/host/password/request",
+                DOMAIN,
+                None,
+                json!({"email": email}),
+            )
+            .await;
+        assert_eq!(requested.status(), StatusCode::OK);
+        assert_eq!(
+            requested.json::<Value>().await.expect("the reset request"),
+            json!({"sent": true})
+        );
+    }
+    assert_eq!(*calls.lock().unwrap(), vec!["mail"; 3]);
+    task.abort();
+}
+
+#[tokio::test]
+async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
+    let mail = MailServer::start().await;
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: mail.url().to_owned(),
+        token: None,
+        from: "no-reply@neha.test".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Owner Work").await;
+
+    let existing = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com"}),
+        )
+        .await;
+    let unknown = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "unknown@example.com"}),
+        )
+        .await;
+    assert_eq!(existing.status(), StatusCode::OK);
+    assert_eq!(unknown.status(), existing.status());
+    assert_eq!(
+        existing
+            .json::<Value>()
+            .await
+            .expect("the existing Account"),
+        json!({"sent": true})
+    );
+    assert_eq!(
+        unknown.json::<Value>().await.expect("the unknown Account"),
+        json!({"sent": true})
+    );
+    let messages = mail.messages();
+    assert_eq!(messages.len(), 1, "only an existing Account receives mail");
+    assert_eq!(messages[0].body["to"], json!("owner@example.com"));
+    assert!(messages[0].authorization.is_none());
+    let code = email_code(&messages[0]);
+
+    let refused = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            None,
+            json!({
+                "email": "owner@example.com",
+                "code": "wrong",
+                "password": "a replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    let reset = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "email": "OWNER@example.com",
+                "code": code,
+                "password": "a replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(reset.status(), StatusCode::NO_CONTENT);
+    assert!(
+        reset
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .any(|value| value.to_str().unwrap_or("").contains("Max-Age=0"))
+    );
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&root_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let old_login = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(old_login.status(), StatusCode::UNAUTHORIZED);
+    let new_login = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com", "password": "a replacement password"}),
+        )
+        .await;
+    assert_eq!(new_login.status(), StatusCode::OK);
+
+    let replay = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            None,
+            json!({
+                "email": "owner@example.com",
+                "code": code,
+                "password": "another replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -1320,6 +1830,7 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
             ui: None,
             multi_space: false,
             worker_config: None,
+            mailer: None,
         },
         listener,
     )
@@ -1338,6 +1849,7 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
             ui: None,
             multi_space: false,
             worker_config: None,
+            mailer: None,
         },
         listener,
     )

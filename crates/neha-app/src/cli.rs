@@ -129,8 +129,11 @@ enum Top {
         #[arg(long)]
         all: bool,
     },
-    /// Change your password.
-    Password,
+    /// Change your password, or reset a forgotten deployment password.
+    Password {
+        #[command(subcommand)]
+        command: Option<account::PasswordSubcommand>,
+    },
     /// Read or change how your Messages behave while a Bot works.
     Preference {
         #[command(subcommand)]
@@ -269,7 +272,7 @@ pub async fn run() -> Result<()> {
         Top::Authenticator { command } => account::authenticator(command).await,
         Top::Session { command } => account::session(command).await,
         Top::Logout { all } => account::logout(all).await,
-        Top::Password => account::password().await,
+        Top::Password { command } => account::password(command).await,
         Top::Preference { command } => preferences::run(command).await,
         Top::Provider { command } => providers::provider(command).await,
         Top::Catalog { command } => providers::catalog(command).await,

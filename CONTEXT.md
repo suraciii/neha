@@ -137,6 +137,9 @@ _Avoid_: max Spaces, plan limit
 A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. A Rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
 _Avoid_: access (as the term), share (as the term)
 
+**Email code**:
+A six-digit code that proves control of an email address for an Account invitation or a password reset. It lasts five minutes, may be tried five times, and is used once. A deployment without an email sender uses no invitation code and refuses password reset.
+
 **Account invitation**:
 A one-time link an Operator makes to admit one Account to a multi-Space deployment and give it a Space quota. It lasts seven days, may be revoked until used, and the deployment stores only a hash of its secret. Redeeming it creates the Account and its first Session together; an existing Account may accept it to raise its quota. A quota invitation never makes its holder an Operator.
 

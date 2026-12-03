@@ -156,6 +156,21 @@ must mount `data/spaces` at `/spaces` read-only and set
 Supervisor is trusted deployment infrastructure: its read-only mount can see
 each Space home, and it mounts exactly one verified Workspace into a worker.
 
+## Email
+
+Set `NEHA_MAIL_URL` to an HTTPS endpoint that accepts
+`{"from","to","subject","text"}` and delivers the message. Set
+`NEHA_MAIL_TOKEN` when the endpoint wants a Bearer token, and
+`NEHA_MAIL_FROM` for the sender; it defaults to `no-reply@<domain>`. The
+deployment follows no redirect and times out after ten seconds.
+
+With a mailer configured, redeeming an Account invitation asks for a six-digit
+code that the page sends to the chosen email. Password reset uses the same
+kind of code. Each code lives five minutes, may be tried five times, and is
+used once. Without `NEHA_MAIL_URL`, a deployment is in self-test mode: Account
+invitations need no email code and password reset reports that email delivery
+is not configured.
+
 ## Account invitations
 
 An Operator makes an Account invitation from the Operator panel on the root
@@ -201,7 +216,6 @@ The commands are also available as `neha operator accounts`,
 - A Space has one Account: its Owner. Inviting a Member, removing one, and
   leaving a Space arrive with the next Slice.
 - Space invitations on a multi-Space deployment are not here yet.
-- Email verification and password reset are not here yet.
 - Deleting a Space and restoring one from backup arrive with later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and

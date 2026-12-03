@@ -6244,6 +6244,37 @@ html.spaces-page body {
   gap: 14px;
 }
 
+.host__email-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--sp-2);
+}
+
+.host__email-field .field {
+  min-width: 0;
+}
+
+.host__send-code {
+  white-space: nowrap;
+}
+
+.host__code {
+  font-family: var(--font-mono);
+  letter-spacing: 0.16em;
+}
+
+.host__forgot {
+  align-self: flex-start;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  text-underline-offset: 3px;
+}
+
+.host__forgot:hover {
+  color: var(--ink);
+}
+
 .host__muted {
   margin: 0;
   color: var(--ink-3);
@@ -6625,6 +6656,14 @@ html.spaces-page body {
     font-size: 16px;
   }
 
+  .host__email-field {
+    gap: 4px;
+  }
+
+  .host__send-code {
+    padding-inline: 8px;
+  }
+
   .host__space {
     align-items: stretch;
     flex-direction: column;
@@ -6742,5 +6781,16 @@ html.spaces-page body {
 
   .host__protected {
     max-width: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .host__email-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-2);
+  }
+
+  .host__send-code {
+    width: 100%;
   }
 }

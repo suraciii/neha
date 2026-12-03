@@ -23,6 +23,8 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/config", get(config))
         .route("/api/host/setup", post(setup))
         .route("/api/host/login", post(login))
+        .route("/api/host/password/request", post(request_password_reset))
+        .route("/api/host/password/reset", post(reset_password))
         .route("/api/host/logout", post(logout))
         .route("/api/host/me", get(me))
         .route(
@@ -31,6 +33,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         )
         .route("/api/host/invitations/accept", post(accept_invitation))
         .route("/api/host/invitations/lookup", post(lookup_invitation))
+        .route("/api/host/invitations/verify", post(verify_invitation))
         .route("/api/host/invitations/redeem", post(redeem_invitation))
         .route("/api/host/invitations/{id}", delete(revoke_invitation))
         .route("/api/host/spaces", get(spaces).post(create_space))
@@ -119,6 +122,14 @@ impl HostApiError {
             message: message.into(),
         }
     }
+
+    fn service_unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "unavailable",
+            message: message.into(),
+        }
+    }
 }
 
 impl From<HostingError> for HostApiError {
@@ -144,6 +155,9 @@ impl From<HostingError> for HostApiError {
             HostingError::NotFound(message) => Self::not_found(message),
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
+            }
+            HostingError::Message(message) if message == super::EMAIL_UNCONFIGURED => {
+                Self::service_unavailable(message)
             }
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
@@ -215,6 +229,18 @@ struct LoginRequest {
 }
 
 #[derive(Deserialize)]
+struct RequestPasswordReset {
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct ResetPassword {
+    email: String,
+    code: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
 struct CreateSpaceRequest {
     name: String,
     #[serde(default)]
@@ -242,6 +268,14 @@ struct RedeemInvitationRequest {
     email: String,
     display_name: String,
     password: String,
+    #[serde(default)]
+    code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct VerifyInvitationRequest {
+    token: String,
+    email: String,
 }
 
 #[derive(Deserialize)]
@@ -264,6 +298,20 @@ async fn lookup_invitation(
             "the invitation is not valid or has expired",
         )),
     }
+}
+
+async fn verify_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    Json(request): Json<VerifyInvitationRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    hosting
+        .send_invitation_code(&request.token, &request.email)
+        .await?;
+    Ok(Json(json!({
+        "verification_required": hosting.verification_required(),
+    })))
 }
 
 fn account_json(account: &HostAccount) -> Value {
@@ -339,6 +387,7 @@ async fn config(
         "initialized": initialized,
         "domain": hosting.domain(),
         "origin": hosting.public_origin(),
+        "email_verification": hosting.verification_required(),
         "account": account,
     })))
 }
@@ -383,6 +432,30 @@ async fn login(
     };
     let mut response = Json(account_json(&account)).into_response();
     set_cookie(&mut response, hosting.session_cookie(&token));
+    Ok(response)
+}
+
+async fn request_password_reset(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    Json(request): Json<RequestPasswordReset>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    hosting.request_password_reset(&request.email).await?;
+    Ok(Json(json!({"sent": true})))
+}
+
+async fn reset_password(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    Json(request): Json<ResetPassword>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    hosting
+        .reset_password(&request.email, &request.code, &request.password)
+        .await?;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    set_cookie(&mut response, hosting.clear_session_cookie());
     Ok(response)
 }
 
@@ -512,6 +585,7 @@ async fn redeem_invitation(
             &request.email,
             &request.display_name,
             &request.password,
+            request.code.as_deref(),
         )
         .await?;
     let mut response = Json(account_json(&account)).into_response();

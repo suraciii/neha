@@ -99,6 +99,22 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
         };
         let host = domain.split(':').next().unwrap_or(&domain).to_owned();
+        let mailer = std::env::var("NEHA_MAIL_URL")
+            .ok()
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
+            .map(|url| neha_space::hosting::Mailer {
+                url,
+                token: std::env::var("NEHA_MAIL_TOKEN")
+                    .ok()
+                    .map(|token| token.trim().to_owned())
+                    .filter(|token| !token.is_empty()),
+                from: std::env::var("NEHA_MAIL_FROM")
+                    .ok()
+                    .map(|from| from.trim().to_owned())
+                    .filter(|from| !from.is_empty())
+                    .unwrap_or_else(|| format!("no-reply@{host}")),
+            });
         let running = neha_space::hosting::Hosting::start(
             neha_space::hosting::Config {
                 root,
@@ -107,6 +123,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
                 ui,
                 multi_space: true,
                 worker_config: neha_space::workers::WorkerConfig::from_env(),
+                mailer,
             },
             listener,
         )
