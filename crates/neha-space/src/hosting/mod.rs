@@ -891,11 +891,8 @@ impl Hosting {
                 .await
                 .map_err(|error| HostingError::Message(error.to_string()))?;
         } else {
-            runtime
-                .server
-                .provision_delegated_member(&self.subject(space.id, account.id), display_name)
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
+            self.provision_space_member(&runtime, space.id, account.id, display_name)
+                .await?;
         }
         let code = store::random_token();
         let hash = store::hash_token(&code);
