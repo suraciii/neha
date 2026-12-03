@@ -3,6 +3,7 @@ import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
+import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
 import type { GroupAction } from "../GroupActionDialog";
 import type { ChatViewProps } from "./props";
@@ -30,6 +31,8 @@ type ChatHeaderProps = Pick<
   onJumpToWait: () => void;
   onOpenMembers: () => void;
   onGroupAction: (action: GroupAction) => void;
+  groupView: GroupView;
+  onGroupView: (view: GroupView) => void;
 };
 
 // The Chat header: one identity control, Group controls, the waiting pill, and
@@ -38,7 +41,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
 
   return (
-    <header class="chat__head">
+    <header class={`chat__head${props.group ? " chat__head--group" : ""}`}>
       <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
         <Icon name="chevron-left" size="sm" />
       </button>
@@ -112,6 +115,32 @@ export default function ChatHeader(props: ChatHeaderProps) {
           )}
         </Show>
       </div>
+      <Show when={props.group}>
+        <div class="chat__group-view" role="tablist" aria-label={t("group.view.label")}>
+          <button
+            id="group-view-stream"
+            class="chat__group-view-button"
+            type="button"
+            role="tab"
+            aria-selected={props.groupView === "stream" ? "true" : "false"}
+            aria-controls="group-stream-panel"
+            onClick={() => props.onGroupView("stream")}
+          >
+            {t("group.view.stream")}
+          </button>
+          <button
+            id="group-view-threads"
+            class="chat__group-view-button"
+            type="button"
+            role="tab"
+            aria-selected={props.groupView === "threads" ? "true" : "false"}
+            aria-controls="group-threads-panel"
+            onClick={() => props.onGroupView("threads")}
+          >
+            {t("group.view.threads")}
+          </button>
+        </div>
+      </Show>
       <Show when={props.group}>
         {(group) => (
           <button

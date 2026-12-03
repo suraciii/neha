@@ -1,0 +1,337 @@
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
+import type {
+  Group,
+  GroupApproval,
+  InFlightMode,
+  Message,
+  MessageRoute,
+  QuestionView,
+  RunActivity,
+  ThreadSummary,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { messageFor } from "@/shared/lib/errors";
+import Icon from "@/shared/ui/Icon";
+import Composer from "./chat/Composer";
+import { createChatIdentity } from "./chat/identity";
+import MessageTimeline from "./chat/MessageTimeline";
+import type { ChatViewProps } from "./chat/props";
+import { createChatStatus } from "./chat/status";
+import { createComposer } from "./chat/useComposer";
+import { createMessageTimeline } from "./chat/useMessageTimeline";
+
+type ThreadViewProps = ChatViewProps & {
+  group: Group;
+  thread: string;
+  summaries: ThreadSummary[];
+  onClose: () => void;
+  onOpenPage: (page: string) => void;
+};
+
+// One Group Thread, opened from Stream, Threads, or a new Thread send. It uses
+// the Chat's own timeline and composer so Files, Pages, Apps, Cards, Approvals,
+// Questions, identities, and Handoffs keep the same rendering and authority.
+export default function ThreadView(props: ThreadViewProps) {
+  const [messages, setMessages] = createSignal<Message[]>([]);
+  const [loading, setLoading] = createSignal(true);
+  const [error, setError] = createSignal<string | null>(null);
+  const [draft, setDraft] = createSignal("");
+  const [edits, setEdits] = createSignal(0);
+  const [sending, setSending] = createSignal(false);
+  let generation = 0;
+  const identity = createChatIdentity(props);
+  const summary = createMemo(() =>
+    props.summaries.find((known) => known.thread.id === props.thread),
+  );
+  const title = () =>
+    summary()?.thread.preview ??
+    messages()
+      .find((message) => message.id === props.thread)
+      ?.text.split("\n")[0] ??
+    t("group.threads.label");
+  const statusLabel = (status: ThreadSummary["status"]) => {
+    if (status === "working") return t("chat.working");
+    if (status === "waiting") return t("chat.waiting.short");
+    if (status === "failed") return t("chat.failed");
+    return t("group.threads.status.idle");
+  };
+
+  async function load(thread: string) {
+    const current = ++generation;
+    setLoading(true);
+    setError(null);
+    try {
+      const answer = await props.commands.command<Message[]>("conversation_read", {
+        conversation: props.group.id,
+        thread,
+      });
+      if (current !== generation) return;
+      setMessages(Array.isArray(answer) ? answer : []);
+      setLoading(false);
+    } catch (reason) {
+      if (current !== generation) return;
+      setError(messageFor(reason));
+      setLoading(false);
+    }
+  }
+
+  createEffect(
+    () => props.thread,
+    (thread) => {
+      setMessages([]);
+      void load(thread);
+    },
+  );
+  // The Group record remains authoritative while this Thread is open. A new
+  // Message anywhere in the Group is a cheap cue to read this Thread again.
+  createEffect(
+    () => props.messages.at(-1)?.id,
+    () => {
+      if (!untrack(loading)) void load(untrack(() => props.thread));
+    },
+  );
+  onCleanup(() => {
+    generation += 1;
+  });
+
+  const messageIds = createMemo(() => new Set(messages().map((message) => message.id)));
+  const runIds = createMemo(
+    () =>
+      new Set(
+        messages().flatMap((message) => [
+          ...(message.run ? [message.run] : []),
+          ...(message.runs ?? []),
+        ]),
+      ),
+  );
+  const threadApprovals = (): GroupApproval[] =>
+    (props.groupApprovals ?? []).filter(
+      (approval) => "run" in approval && runIds().has(approval.run),
+    );
+  const threadQuestions = (): Record<string, QuestionView> =>
+    Object.fromEntries(
+      Object.entries(props.questions).filter(([, question]) => messageIds().has(question.message)),
+    );
+  const threadActivities = (): RunActivity[] =>
+    (props.activities ?? []).filter((activity) => runIds().has(activity.run));
+
+  const status = createChatStatus(
+    {
+      get account() {
+        return props.account;
+      },
+      get group() {
+        return props.group;
+      },
+      get bot() {
+        return null;
+      },
+      get groupApprovals() {
+        return threadApprovals();
+      },
+      get approvals() {
+        return [];
+      },
+      get credentials() {
+        return [];
+      },
+      get questions() {
+        return threadQuestions();
+      },
+      get status() {
+        return summary()?.status ?? "idle";
+      },
+      get queue() {
+        return null;
+      },
+      get waiting() {
+        return null;
+      },
+      get waitingRun() {
+        return null;
+      },
+      get groupWaitingOn() {
+        return null;
+      },
+    },
+    identity,
+  );
+
+  const timeline = createMessageTimeline(
+    {
+      get account() {
+        return props.account;
+      },
+      get activity() {
+        return null;
+      },
+      get activities() {
+        return threadActivities();
+      },
+      get conversationId() {
+        return `${props.group.id}:${props.thread}`;
+      },
+      get conversationLoaded() {
+        return !loading() && error() === null;
+      },
+      get group() {
+        return props.group;
+      },
+      get messages() {
+        return messages();
+      },
+      get status() {
+        return summary()?.status ?? "idle";
+      },
+      get focus() {
+        return null;
+      },
+      get focusMessage() {
+        return props.focusMessage;
+      },
+      get onFocused() {
+        return props.onFocused;
+      },
+      get credentials() {
+        return [];
+      },
+      get questions() {
+        return threadQuestions();
+      },
+      get retiring() {
+        return props.retiring;
+      },
+      get onRetired() {
+        return props.onRetired;
+      },
+      get stopped() {
+        return null;
+      },
+      thread: props.thread,
+    },
+    status,
+  );
+
+  async function send(
+    text: string,
+    file: File | null,
+    route?: MessageRoute,
+    inFlightMode?: InFlightMode,
+    onSent?: (message: string) => void,
+  ) {
+    setSending(true);
+    try {
+      const outcome = await props.onSend(
+        text,
+        file,
+        { ...route, replyTo: route?.replyTo ?? props.thread },
+        inFlightMode,
+        onSent,
+      );
+      if (outcome !== "failed") await load(props.thread);
+      return outcome;
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const composer = createComposer(
+    {
+      get group() {
+        return props.group;
+      },
+      get bot() {
+        return null;
+      },
+      get submitting() {
+        return sending();
+      },
+      get draft() {
+        return draft();
+      },
+      get edits() {
+        return edits();
+      },
+      get retiring() {
+        return props.retiring;
+      },
+      get inFlightMode() {
+        return props.inFlightMode;
+      },
+      onDraft: setDraft,
+      onEdit: (text) => {
+        setEdits((count) => count + 1);
+        setDraft(text);
+      },
+      onSend: send,
+    },
+    identity,
+    () => undefined,
+  );
+
+  const messageProps = (): ChatViewProps => ({
+    ...props,
+    conversationId: `${props.group.id}:${props.thread}`,
+    conversationLoaded: !loading() && error() === null,
+    bot: null,
+    messages: messages(),
+    groupApprovals: threadApprovals(),
+    questions: threadQuestions(),
+    credentials: [],
+    activities: threadActivities(),
+    status: summary()?.status ?? "idle",
+    queue: null,
+    busy: summary()?.status === "working" || summary()?.status === "waiting",
+    canStop: false,
+    activity: null,
+    stopped: null,
+    focus: null,
+    waiting: null,
+    waitingRun: null,
+    onSend: send,
+  });
+
+  return (
+    <section class="thread-view" aria-label={title()}>
+      <header class="thread-view__head">
+        <button
+          class="thread-view__back"
+          type="button"
+          aria-label={props.mobile ? t("chat.back") : t("group.thread.close")}
+          onClick={props.onClose}
+        >
+          <Icon name={props.mobile ? "chevron-left" : "x"} size="sm" />
+        </button>
+        <h2>{title()}</h2>
+        <Show when={summary()}>
+          {(known) => <span class="thread-view__status">{statusLabel(known().status)}</span>}
+        </Show>
+      </header>
+      <Show when={error()}>
+        {(said) => (
+          <div class="group-threads__empty">
+            <p role="alert">{said()}</p>
+            <button class="btn btn--quiet" type="button" onClick={() => void load(props.thread)}>
+              {t("group.threads.retry")}
+            </button>
+          </div>
+        )}
+      </Show>
+      <MessageTimeline
+        {...messageProps()}
+        identity={identity}
+        status={status}
+        timeline={timeline}
+        onOpenPage={props.onOpenPage}
+        onReply={composer.replyTo}
+      />
+      <Composer
+        {...messageProps()}
+        identity={identity}
+        status={status}
+        composer={composer}
+        placeholder={t("group.threads.reply")}
+      />
+    </section>
+  );
+}

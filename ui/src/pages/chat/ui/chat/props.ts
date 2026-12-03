@@ -134,6 +134,7 @@ export interface ChatViewProps {
     file: File | null,
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
+    onSent?: (message: string) => void,
   ) => Promise<SendOutcome>;
   onChangeMember?: (
     member: Group["members"][number]["member"],

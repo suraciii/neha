@@ -16,6 +16,7 @@ type ComposerProps = Pick<
   identity: ChatIdentity;
   status: ChatStatusView;
   composer: ComposerController;
+  placeholder?: string;
 };
 
 // The Chat's one Message composer: draft field, File attachment, Group mention
@@ -142,13 +143,14 @@ export default function Composer(props: ComposerProps) {
             name="message"
             rows={1}
             placeholder={
-              props.group
+              props.placeholder ??
+              (props.group
                 ? t("group.composer.newThread")
                 : props.bot
                   ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", {
                       name: props.bot.name,
                     })
-                  : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty")
+                  : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty"))
             }
             value={props.draft}
             disabled={(!props.bot && !props.group) || !canPost()}

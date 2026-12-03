@@ -23,6 +23,7 @@ export function createComposer(
   props: ComposerProps,
   identity: ChatIdentity,
   onJoinFoot: () => void,
+  sendMessage: ComposerProps["onSend"] = props.onSend,
 ) {
   const [attachment, setAttachment] = createSignal<File | null>(null);
   const [mentionOpen, setMentionOpen] = createSignal(false);
@@ -182,7 +183,7 @@ export function createComposer(
           replyTo: reply()?.id ?? null,
         }
       : undefined;
-    const outcome = await props.onSend(text.trim(), file, route, inFlightMode ?? undefined);
+    const outcome = await sendMessage(text.trim(), file, route, inFlightMode ?? undefined);
     // Nothing left the composer, so it takes its text back: the text it was
     // given, and only while the User has written nothing since.
     if (outcome === "failed" && props.edits === edits) {

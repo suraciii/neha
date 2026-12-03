@@ -716,6 +716,59 @@ function project(known: Chat): Chat {
         }),
   };
 }
+
+// Keeps the Thread list answer in step with a Message the fake Space accepted.
+// Tests that need a particular projection still set `space.groupThreads`
+// directly; ordinary sends exercise the same root/reply bookkeeping as a Space.
+function recordGroupThread(group: Group, message: Message): void {
+  const rootId = message.thread_id ?? message.id;
+  const root = space.groupMessages.find((known) => known.id === rootId);
+  if (!root) return;
+  const threadMessages = space.groupMessages.filter(
+    (known) => known.id === rootId || known.thread_id === rootId,
+  );
+  const latestMessage = threadMessages.at(-1);
+  const latest =
+    latestMessage && latestMessage.id !== rootId
+      ? {
+          author: latestMessage.author,
+          preview: latestMessage.text.split("\n")[0] ?? "",
+          card: latestMessage.card?.kind ?? null,
+          file: latestMessage.file,
+          at: latestMessage.at,
+          seq: latestMessage.seq,
+        }
+      : null;
+  const participants = threadMessages
+    .map((known) => known.author)
+    .filter(
+      (author, index, all) =>
+        all.findIndex((known) => known.kind === author.kind && known.id === author.id) === index,
+    );
+  const existing = space.groupThreads.find((summary) => summary.thread.id === rootId);
+  const summary: ThreadSummary = {
+    thread: {
+      id: rootId,
+      chat: group.id,
+      author: root.author,
+      preview: root.text.split("\n")[0] ?? "",
+      card: root.card?.kind ?? null,
+      file: root.file,
+      created: root.at,
+      created_seq: root.seq,
+      reply_count: Math.max(threadMessages.length - 1, 0),
+      latest,
+      participants,
+      last_activity: latestMessage?.at ?? root.at,
+      last_activity_seq: latestMessage?.seq ?? root.seq,
+    },
+    status: existing?.status ?? "idle",
+  };
+  space.groupThreads = [
+    summary,
+    ...space.groupThreads.filter((known) => known.thread.id !== rootId),
+  ];
+}
 // A send or a decision can be held open, so a test can act while the Space
 // has not answered yet.
 let sendGate: Promise<void> | null = null;
@@ -2257,7 +2310,9 @@ export class FakeCommands {
             space.groupMessages.filter(
               (message) =>
                 message.chat === asked.conversation &&
-                (asked.thread === undefined || message.thread_id === asked.thread),
+                (asked.thread === undefined ||
+                  message.thread_id === asked.thread ||
+                  message.id === asked.thread),
             ),
           ),
         ) as T;
@@ -3148,9 +3203,17 @@ export class FakeCommands {
               mentions: sent.mentions ?? [],
               all_bots: sent.all_bots === true,
               reply_to: sent.reply_to ?? null,
+              ...(sent.reply_to
+                ? {
+                    thread_id:
+                      space.groupMessages.find((known) => known.id === sent.reply_to)?.thread_id ??
+                      sent.reply_to,
+                  }
+                : {}),
               file: sent.file ?? null,
             };
             space.groupMessages.push(message);
+            recordGroupThread(group, message);
             for (const queued of runs) {
               space.runs[queued.run] = { status: "queued", position: queued.position };
               space.runConversations[queued.run] = group.id;
@@ -3166,6 +3229,7 @@ export class FakeCommands {
               mentions: message.mentions,
               all_bots: message.all_bots,
               reply_to: message.reply_to,
+              thread_id: message.thread_id,
             });
             return {
               message: message.id,

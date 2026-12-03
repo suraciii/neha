@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
+import type { Message } from "@/shared/api";
 import type { ChatViewProps } from "./props";
 import { type ChatRow, orderRows } from "./rows";
 import type { ChatStatusView } from "./status";
@@ -21,7 +22,11 @@ type MessageTimelineProps = Pick<
   | "retiring"
   | "onRetired"
   | "stopped"
->;
+> & {
+  // A ThreadView reads one Thread through the same row and scroll controller.
+  // Absent in the Group Stream, which keeps roots and a locally pinned link.
+  thread?: string | null;
+};
 
 // The stream's row identity, scroll anchor, and waiting-card position. The
 // header can ask this controller to bring the live Card into view, while the
@@ -29,6 +34,7 @@ type MessageTimelineProps = Pick<
 export function createMessageTimeline(
   props: MessageTimelineProps,
   status: Pick<ChatStatusView, "approvalCards" | "waiting" | "takeover">,
+  messages: () => Message[] = () => props.messages,
 ) {
   // The rows the stream renders. A row follows its Message object: a refresh
   // that answers with the same record keeps the object, so the row — and the
@@ -49,11 +55,15 @@ export function createMessageTimeline(
   );
   const visible = () =>
     props.group
-      ? props.messages.filter(
-          (message) =>
-            !message.thread_id || message.thread_id === message.id || message.id === pinned(),
-        )
-      : props.messages;
+      ? props.thread
+        ? messages().filter(
+            (message) => message.id === props.thread || message.thread_id === props.thread,
+          )
+        : messages().filter(
+            (message) =>
+              !message.thread_id || message.thread_id === message.id || message.id === pinned(),
+          )
+      : messages();
   // The Message ids the Chat holds now. A row whose id is gone is being retired:
   // its app is asked to tear down, and only its own answer lets the row leave.
   const present = createMemo(() => new Set(visible().map((message) => message.id)));

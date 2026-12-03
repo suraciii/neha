@@ -1,9 +1,9 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, FileSummary, Group, Message, ThreadSummary } from "@/shared/api";
 import { api } from "@/shared/api";
-import { pageOf, space } from "@/test/fakeSpace";
+import { appCard, appFile, appHtml, fileOf, pageOf, serveFiles, space } from "@/test/fakeSpace";
 import {
   button,
   desktop,
@@ -25,6 +25,10 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 useView();
+
+beforeEach(() => {
+  localStorage.clear();
+});
 
 function groupFixture(): Group {
   return {
@@ -79,6 +83,11 @@ async function openGroup(messages: Message[] = [], group = groupFixture()): Prom
   await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
   await drain();
   return view;
+}
+
+async function openThreadsView(view: View): Promise<void> {
+  flush(() => fireEvent.click(element<HTMLButtonElement>(view, "#group-view-threads")));
+  await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
 }
 
 function rowState(view: View): string {
@@ -554,6 +563,12 @@ describe("App Groups", () => {
           created: "2026-01-01T09:00:00.000Z",
           created_seq: "1",
           reply_count: 3,
+          latest: {
+            author: { kind: "bot", id: "b1" },
+            preview: "The latest reply preview",
+            at: "2026-01-01T09:05:00.000Z",
+            seq: "4",
+          },
           participants: [
             { kind: "user", id: "u3" },
             { kind: "bot", id: "b1" },
@@ -566,17 +581,14 @@ describe("App Groups", () => {
     ];
     space.groupThreads = threads;
     const view = await openGroup();
-    flush(() => fireEvent.click(element(view, ".chat__name--group")));
-    const members = element<HTMLElement>(view, ".group-sheet");
-    const threadsButton = [...members.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")][0];
-    if (!threadsButton) throw new Error("no Group threads control");
-    flush(() => fireEvent.click(threadsButton));
-    const sheet = view.container.querySelector<HTMLElement>(".group-threads");
-    if (!sheet) throw new Error("no Group threads sheet");
+    await openThreadsView(view);
+    const sheet = element<HTMLElement>(view, ".group-threads");
+    expect(sheet.getAttribute("role")).toBeNull();
 
     await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
     expect(space.frames).toContainEqual({ name: "group_threads_list", args: { group: "g1" } });
     expect(sheet.textContent).toContain("3 replies");
+    expect(sheet.textContent).toContain("The latest reply preview");
     expect(sheet.textContent).toContain("Working");
     expect(sheet.textContent).toContain("2 participants");
   });
@@ -607,22 +619,354 @@ describe("App Groups", () => {
     ];
     const view = await openGroup([root, reply]);
     expect(element(view, ".chat__stream").textContent).not.toContain("Thread reply");
-    flush(() => fireEvent.click(element(view, ".chat__name--group")));
-    const members = element<HTMLElement>(view, ".group-sheet");
-    const threadsButton = [...members.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")][0];
-    if (!threadsButton) throw new Error("no Group threads control");
-    flush(() => fireEvent.click(threadsButton));
-    await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
+    await openThreadsView(view);
     const sheet = element<HTMLElement>(view, ".group-threads");
     await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
     const row = sheet.querySelector<HTMLButtonElement>(".group-threads__row");
     if (!row) throw new Error("no Thread row");
     flush(() => fireEvent.click(row));
-    await waitFor(() => expect(sheet.textContent).toContain("Thread reply"));
+    await waitFor(() =>
+      expect(element(view, ".thread-view").textContent).toContain("Thread reply"),
+    );
     expect(space.frames).toContainEqual({
       name: "conversation_read",
       args: { conversation: "g1", thread: "t1" },
     });
+  });
+
+  it("remembers the Stream or Threads view for each Group", async () => {
+    const first = { ...groupFixture(), id: "g1", name: "Launch" };
+    const second = { ...groupFixture(), id: "g2", name: "Second" };
+    space.groups = [first, second];
+    space.groupMessages = [];
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    await openThreadsView(view);
+    expect(localStorage.getItem("neha.group_view.g1")).toBe("threads");
+
+    flush(() => fireEvent.click(rosterRow(view, "Second")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Second"),
+    );
+    expect(view.container.querySelector(".group-threads")).toBeNull();
+    expect(element(view, "#group-view-stream").getAttribute("aria-selected")).toBe("true");
+
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
+    expect(element(view, "#group-view-threads").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("keeps Stream roots in Thread-list order with latest reply and count", async () => {
+    const first = groupMessage("t1", "First root", "user", "u1");
+    const second = groupMessage("t2", "Second root", "user", "u3");
+    const reply = { ...groupMessage("r1", "Newest reply", "bot", "b1"), thread_id: "t1" };
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t2",
+          chat: "g1",
+          author: second.author,
+          preview: second.text,
+          created: second.at,
+          created_seq: second.seq,
+          reply_count: 0,
+          participants: [second.author],
+          last_activity: second.at,
+          last_activity_seq: second.seq,
+        },
+        status: "idle",
+      },
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: first.author,
+          preview: first.text,
+          created: first.at,
+          created_seq: first.seq,
+          reply_count: 1,
+          latest: {
+            author: reply.author,
+            preview: reply.text,
+            at: reply.at,
+            seq: reply.seq,
+          },
+          participants: [first.author, reply.author],
+          last_activity: reply.at,
+          last_activity_seq: reply.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([first, second, reply]);
+    expect(
+      [...view.container.querySelectorAll<HTMLElement>(".chat__turn")].map(
+        (row) => row.dataset.message,
+      ),
+    ).toEqual(["t2", "t1"]);
+    const root = element(view, '[data-message="t1"]');
+    expect(root.textContent).toContain("Newest reply");
+    expect(root.textContent).toContain("1 reply");
+    expect(view.container.querySelector('[data-message="r1"]')).toBeNull();
+  });
+
+  it("replies in ThreadView through the Group composer and keeps the Thread open", async () => {
+    const root = groupMessage("t1", "Kickoff notes", "user", "u3");
+    const reply = { ...groupMessage("r1", "First reply", "bot", "b1"), thread_id: "t1" };
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 1,
+          latest: {
+            author: reply.author,
+            preview: reply.text,
+            at: reply.at,
+            seq: reply.seq,
+          },
+          participants: [root.author, reply.author],
+          last_activity: reply.at,
+          last_activity_seq: reply.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([root, reply]);
+    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("First reply"));
+    const thread = element(view, ".thread-view");
+    expect(thread.querySelector("input[type=file]")).toBeTruthy();
+    expect(thread.querySelector(".composer__mention")).toBeTruthy();
+    flush(() => fireEvent.click(thread.querySelector<HTMLButtonElement>(".composer__mention")!));
+    const scout = [...thread.querySelectorAll<HTMLButtonElement>(".mention__row")].find((row) =>
+      row.textContent?.includes("Scout"),
+    );
+    if (!scout) throw new Error("no Scout mention in ThreadView");
+    flush(() => fireEvent.click(scout));
+    flush(() =>
+      fireEvent.input(thread.querySelector<HTMLTextAreaElement>(".composer__input")!, {
+        target: { value: "@Scout A Thread reply" },
+      }),
+    );
+    fireEvent.submit(thread.querySelector<HTMLFormElement>(".composer")!);
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).toEqual({
+      chat: "g1",
+      text: "@Scout A Thread reply",
+      mentions: ["b1"],
+      reply_to: "t1",
+    });
+    await waitFor(() =>
+      expect(element(view, ".thread-view").textContent).toContain("A Thread reply"),
+    );
+  });
+
+  it("opens ThreadView after a new Thread is sent", async () => {
+    const view = await openGroup();
+    await openThreadsView(view);
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".composer__input"), {
+        target: { value: "A new Thread" },
+      }),
+    );
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    expect(space.sent[0]).toEqual({ chat: "g1", text: "A new Thread" });
+    expect(element(view, ".thread-view").textContent).toContain("A new Thread");
+    expect(space.frames).toContainEqual({
+      name: "conversation_read",
+      args: { conversation: "g1", thread: "gm1" },
+    });
+  });
+
+  it("renders Thread Messages with the Chat's Files, Pages, Apps, Cards, and identity", async () => {
+    serveFiles();
+    space.fileContents[appFile.id] = appHtml;
+    const file = fileOf({ id: "f-thread", chat: "g1", name: "brief.txt", size: 5 });
+    const page = pageOf({ id: "pg-thread", chat: "g1", title: "Thread report" });
+    space.files = [file, appFile];
+    space.pages = [page];
+    const root = groupMessage("t1", "Rich Thread", "user", "u1");
+    root.runs = ["r-thread"];
+    const fileReply: Message = {
+      ...groupMessage("r-file", "The file", "bot", "b1"),
+      thread_id: "t1",
+      file: file.id,
+    };
+    const pageReply: Message = {
+      ...groupMessage("r-page", "The Page", "bot", "b2"),
+      thread_id: "t1",
+      card: { kind: "page", input: { page: page.id, version: 1 } },
+    };
+    const appReply: Message = {
+      ...groupMessage("r-app", "The App", "bot", "b1"),
+      thread_id: "t1",
+      card: appCard,
+    };
+    const questionReply: Message = {
+      ...groupMessage("r-question", "Choose one", "bot", "b2"),
+      thread_id: "t1",
+      run: "r-thread",
+      card: { kind: "question", question: "q-thread", input: { text: "Choose one" } },
+    };
+    const handoffReply: Message = {
+      ...groupMessage("r-handoff", "Next Bot", "bot", "b1"),
+      thread_id: "t1",
+      handoff: { root: "t1", hop: 1, path: ["b1", "b2"], command: "command-thread" },
+    };
+    space.questions = [
+      {
+        question: "q-thread",
+        answer: null,
+        message: "r-question",
+        run: "r-thread",
+        chat: "g1",
+        bot: "b2",
+        acting: "u1",
+        step: 1,
+        index: 0,
+        call: "call-thread",
+        input: { text: "Choose one" },
+        decision: null,
+        expired: false,
+        expires_at: null,
+        closed: false,
+        seq: "1",
+      },
+    ];
+    space.groupApprovals = [
+      {
+        approval: "a-thread",
+        run: "r-thread",
+        bot: "b1",
+        chat: "g1",
+        action: "act-thread",
+        step: 1,
+        tool: "shell",
+        summary: "printf thread",
+        reason: "rule",
+        rule: null,
+      },
+    ];
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 5,
+          participants: [root.author, { kind: "bot", id: "b1" }, { kind: "bot", id: "b2" }],
+          last_activity: handoffReply.at,
+          last_activity_seq: handoffReply.seq,
+        },
+        status: "waiting",
+      },
+    ];
+    const view = await openGroup([
+      root,
+      fileReply,
+      pageReply,
+      appReply,
+      questionReply,
+      handoffReply,
+    ]);
+    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view .app-card")).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view button.page-card")).toBeTruthy(),
+    );
+    const thread = element(view, ".thread-view");
+    expect(thread.querySelector(".chat__author-line .bav")).toBeTruthy();
+    expect(thread.querySelector(".file-card")?.textContent).toContain("brief.txt");
+    expect(thread.querySelector("button.page-card")?.textContent).toContain("Thread report");
+    expect(thread.querySelector(".app-card")).toBeTruthy();
+    expect(thread.querySelector(".question")).toBeTruthy();
+    expect(thread.querySelector(".approval")).toBeTruthy();
+    expect(thread.querySelector(".chat__handoff")?.textContent).toContain("Scout to Quill");
+  });
+
+  it("pushes ThreadView on a phone and Back returns to Threads once", async () => {
+    const root = groupMessage("t1", "Phone Thread", "user", "u1");
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 0,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([root]);
+    mobile();
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await openThreadsView(view);
+    flush(() => fireEvent.click(element(view, ".group-threads__row")));
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    expect(history.state?.nehaOverlay).toEqual({ kind: "thread", thread: "t1" });
+
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeNull());
+    expect(view.container.querySelector(".group-threads")).toBeTruthy();
+    expect(history.state?.chat).toBe("g1");
+  });
+
+  it("opens Threads from Members without pushing a duplicate mobile closer", async () => {
+    const view = await openGroup();
+    mobile();
+    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    const push = vi.spyOn(history, "pushState");
+    const back = vi.spyOn(history, "back");
+    flush(() => fireEvent.click(element(view, ".chat__name--group")));
+    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeTruthy());
+    expect(push).toHaveBeenCalledTimes(1);
+    const members = element(view, ".group-sheet");
+    const threads = [...members.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")].find(
+      (known) => known.textContent === "Threads",
+    );
+    if (!threads) throw new Error("no Threads control in Members");
+    flush(() => fireEvent.click(threads));
+    await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(history.state?.nehaOverlay).not.toEqual({ kind: "threads" });
+  });
+
+  it("keeps a deep-linked reply visible after its focus clears", async () => {
+    const root = groupMessage("t1", "Deep-linked root", "user", "u1");
+    const reply = { ...groupMessage("r1", "Deep-linked reply", "bot", "b1"), thread_id: "t1" };
+    space.groups = [groupFixture()];
+    space.groupMessages = [root, reply];
+    history.replaceState(null, "", "/?chat=g1&message=r1");
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector(".chat__name--group")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector('[data-message="r1"]')).toBeTruthy());
+    await drain();
+    expect(view.container.querySelector('[data-message="r1"]')?.textContent).toContain(
+      "Deep-linked reply",
+    );
+    expect(location.search).toBe("");
   });
 
   it("offers no Leave in a public Group", async () => {
@@ -639,7 +983,7 @@ describe("App Groups", () => {
     expect(view.container.querySelector(".chat__group-action")).toBeNull();
   });
 
-  it("keeps Thread composers out of a Read-only Group and shows them in an empty one", async () => {
+  it("disables Thread composers for a Read-only Group and enables them for a writer", async () => {
     const readOnly: Group = {
       ...groupFixture(),
       owner: "u3",
@@ -648,27 +992,45 @@ describe("App Groups", () => {
         { member: { kind: "user", id: "u1" }, role: "read" },
       ],
     };
-    const readView = await openGroup([], readOnly);
-    flush(() => fireEvent.click(element(readView, ".chat__name--group")));
-    const readMembers = element<HTMLElement>(readView, ".group-sheet");
-    const readThreads = [
-      ...readMembers.querySelectorAll<HTMLButtonElement>(".dialog__head .btn"),
-    ][0];
-    if (!readThreads) throw new Error("no Group threads control");
-    flush(() => fireEvent.click(readThreads));
-    await waitFor(() => expect(readView.container.querySelector(".group-threads")).toBeTruthy());
-    expect(readView.container.querySelector(".group-threads__composer")).toBeNull();
+    const root = groupMessage("t-read", "Read-only Thread", "user", "u1");
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t-read",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 0,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const readView = await openGroup([root], readOnly);
+    flush(() => fireEvent.click(element(readView, ".group-thread-root")));
+    await waitFor(() => expect(readView.container.querySelector(".thread-view")).toBeTruthy());
+    expect(
+      readView.container.querySelector<HTMLTextAreaElement>(".thread-view .composer__input")
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      readView.container.querySelector<HTMLButtonElement>(".thread-view .composer__attach")
+        ?.disabled,
+    ).toBe(true);
+    flush(() => fireEvent.click(element(readView, ".thread-view__back")));
+    await waitFor(() => expect(readView.container.querySelector(".thread-view")).toBeNull());
+    await openThreadsView(readView);
+    expect(element<HTMLTextAreaElement>(readView, ".composer__input").disabled).toBe(true);
+    expect(element<HTMLButtonElement>(readView, ".composer__attach").disabled).toBe(true);
+    expect(element<HTMLButtonElement>(readView, ".composer__mention").disabled).toBe(true);
 
     const writeView = await openGroup([], groupFixture());
-    flush(() => fireEvent.click(element(writeView, ".chat__name--group")));
-    const writeMembers = element<HTMLElement>(writeView, ".group-sheet");
-    const writeThreads = [
-      ...writeMembers.querySelectorAll<HTMLButtonElement>(".dialog__head .btn"),
-    ][0];
-    if (!writeThreads) throw new Error("no Group threads control");
-    flush(() => fireEvent.click(writeThreads));
-    await waitFor(() => expect(writeView.container.querySelector(".group-threads")).toBeTruthy());
-    expect(writeView.container.querySelector(".group-threads__composer")).toBeTruthy();
+    await openThreadsView(writeView);
+    expect(element<HTMLTextAreaElement>(writeView, ".composer__input").disabled).toBe(false);
   });
 
   it("closes the Group members sheet before the Chat on a phone Back", async () => {

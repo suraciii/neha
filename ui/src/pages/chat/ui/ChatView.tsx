@@ -1,6 +1,9 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import type { Message, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { messageFor } from "@/shared/lib/errors";
 import Icon from "@/shared/ui/Icon";
+import { type GroupView, readGroupView, writeGroupView } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -13,7 +16,9 @@ import { createChatStatus } from "./chat/status";
 import { createComposer } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
 import type { GroupAction } from "./GroupActionDialog";
+import GroupThreads from "./GroupThreads";
 import PageViewer from "./PageViewer";
+import ThreadView from "./ThreadView";
 import "./ChatView.css";
 
 export type { ChatViewProps } from "./chat/props";
@@ -21,7 +26,7 @@ export type { ChatViewProps } from "./chat/props";
 type ChatOverlay =
   | { kind: "page"; page: string }
   | { kind: "members" }
-  | { kind: "threads" }
+  | { kind: "thread"; thread: string }
   | { kind: "group-action"; action: GroupAction };
 
 function recordedOverlay(conversationId: string): ChatOverlay | null {
@@ -34,7 +39,13 @@ function recordedOverlay(conversationId: string): ChatOverlay | null {
     return { kind: "page", page: candidate.page };
   }
   if (candidate.kind === "members") return { kind: "members" };
-  if (candidate.kind === "threads") return { kind: "threads" };
+  if (
+    candidate.kind === "thread" &&
+    typeof candidate.thread === "string" &&
+    candidate.thread !== ""
+  ) {
+    return { kind: "thread", thread: candidate.thread };
+  }
   if (
     candidate.kind === "group-action" &&
     (candidate.action === "leave" || candidate.action === "delete")
@@ -48,6 +59,7 @@ function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boole
   if (left === null || right === null) return left === right;
   if (left.kind !== right.kind) return false;
   if (left.kind === "page" && right.kind === "page") return left.page === right.page;
+  if (left.kind === "thread" && right.kind === "thread") return left.thread === right.thread;
   if (left.kind === "group-action" && right.kind === "group-action") {
     return left.action === right.action;
   }
@@ -55,13 +67,21 @@ function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boole
 }
 
 // The Chat page's assembly root. Record state and drafts belong to ChatPage;
-// the controllers below own the stream, composer, and shared status projection
-// for one mounted view. This component only wires those capabilities together
-// and holds the overlay state that more than one of them opens.
+// the controllers below own the stream, composer, Group view, and shared status
+// projection for one mounted view. This component only wires those capabilities
+// together and holds the overlay state that more than one of them opens.
 export default function ChatView(props: ChatViewProps) {
   const [membersOpen, setMembersOpen] = createSignal(false);
-  const [threadsOpen, setThreadsOpen] = createSignal(false);
   const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
+  const [groupView, setGroupView] = createSignal<GroupView>("stream");
+  const [threadId, setThreadId] = createSignal<string | null>(null);
+  const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
+  const [summariesLoading, setSummariesLoading] = createSignal(false);
+  const [summariesError, setSummariesError] = createSignal<string | null>(null);
+  // A deep link may name a reply the Stream otherwise keeps inside its Thread.
+  // Hold its id locally after the route clears its focus so the row stays put.
+  const [pinnedMessage, setPinnedMessage] = createSignal<string | null>(null);
+  let summaryGeneration = 0;
   const groupNotifications = createNotificationMuteToggle({
     muted: () =>
       props.group !== null &&
@@ -82,24 +102,27 @@ export default function ChatView(props: ChatViewProps) {
   // mounted underneath with its draft and scroll.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   let pageTrigger: HTMLElement | null = null;
+  let threadTrigger: HTMLElement | null = null;
   // A phone overlay is a history step of its own. Android's Back action asks
-  // the page to step history, so the sheet or viewer closes before the Chat
-  // beneath it. Wide windows keep the same Escape behavior without a step.
+  // the page to step history, so the sheet, Thread, or viewer closes before the
+  // Chat beneath it. Wide windows keep the same Escape behavior without a step.
   const overlayClosers: (() => void)[] = [];
+  const overlayStack: ChatOverlay[] = [];
   let overlayClosing = false;
   let currentOverlay: ChatOverlay | null = null;
 
   function showOverlay(overlay: ChatOverlay) {
     currentOverlay = overlay;
+    overlayStack.push(overlay);
     if (overlay.kind === "page") {
       overlayClosers.push(closePageLayer);
       setOpenPage(overlay.page);
     } else if (overlay.kind === "members") {
       overlayClosers.push(closeMembersLayer);
       setMembersOpen(true);
-    } else if (overlay.kind === "threads") {
-      overlayClosers.push(closeThreadsLayer);
-      setThreadsOpen(true);
+    } else if (overlay.kind === "thread") {
+      overlayClosers.push(closeThreadLayer);
+      setThreadId(overlay.thread);
     } else {
       overlayClosers.push(closeGroupActionLayer);
       setGroupAction(overlay.action);
@@ -107,7 +130,11 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   function openOverlay(overlay: ChatOverlay) {
-    if (currentOverlay !== null) return;
+    // A Page opened by a Card in the Thread sits above the Thread. Every other
+    // overlay is exclusive, so a second sheet never hides the first closer.
+    if (currentOverlay !== null && !(overlay.kind === "page" && currentOverlay.kind === "thread")) {
+      return;
+    }
     if (props.mobile) {
       history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
     }
@@ -121,14 +148,31 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const closeMembersLayer = () => setMembersOpen(false);
-  const closeThreadsLayer = () => setThreadsOpen(false);
+  const closeThreadLayer = () => {
+    setThreadId(null);
+    queueMicrotask(() => {
+      if (threadTrigger?.isConnected) threadTrigger.focus();
+    });
+  };
   const closeGroupActionLayer = () => setGroupAction(null);
+
+  function visibleOverlay(): ChatOverlay | null {
+    const page = openPage();
+    if (page !== null) return { kind: "page", page };
+    const thread = threadId();
+    if (thread !== null) return { kind: "thread", thread };
+    if (membersOpen()) return { kind: "members" };
+    const action = groupAction();
+    if (action !== null) return { kind: "group-action", action };
+    return null;
+  }
 
   function closeOverlay(close: () => void) {
     if (overlayClosing) return;
     const at = overlayClosers.lastIndexOf(close);
     if (at === -1) {
       close();
+      currentOverlay = visibleOverlay();
       return;
     }
     if (recordedOverlay(props.conversationId) !== null) {
@@ -139,22 +183,114 @@ export default function ChatView(props: ChatViewProps) {
       return;
     }
     overlayClosers.splice(at, 1);
-    currentOverlay = null;
+    overlayStack.splice(at, 1);
     close();
+    currentOverlay = overlayStack.at(-1) ?? null;
   }
 
   const identity = createChatIdentity(props);
   const status = createChatStatus(props, identity);
-  const timeline = createMessageTimeline(props, status);
-  const composer = createComposer(props, identity, timeline.joinFoot);
+
+  async function loadThreads(group: string) {
+    const current = ++summaryGeneration;
+    setSummariesLoading(true);
+    setSummariesError(null);
+    try {
+      const answer = await props.commands.command<ThreadSummary[]>("group_threads_list", {
+        group,
+      });
+      if (current !== summaryGeneration) return;
+      setSummaries(Array.isArray(answer) ? answer : []);
+      setSummariesLoading(false);
+    } catch (reason) {
+      if (current !== summaryGeneration) return;
+      setSummariesError(messageFor(reason));
+      setSummariesLoading(false);
+    }
+  }
+
+  createEffect(
+    () => props.group?.id,
+    (group) => {
+      setGroupView(group ? readGroupView(group) : "stream");
+      setThreadId(null);
+      setPinnedMessage(null);
+      setSummaries([]);
+    },
+  );
+  createEffect(
+    () => [props.group?.id, props.messages.at(-1)?.id, props.status] as const,
+    ([group]) => {
+      if (group) void loadThreads(group);
+    },
+  );
+  createEffect(
+    () => [props.group?.id, props.focusMessage] as const,
+    ([, focus]) => {
+      if (focus) setPinnedMessage(focus);
+    },
+  );
+
+  const streamMessages = (): Message[] => {
+    if (!props.group) return props.messages;
+    const roots = props.messages.filter(
+      (message) => !message.thread_id || message.thread_id === message.id,
+    );
+    const order = new Map(summaries().map((summary, index) => [summary.thread.id, index]));
+    if (order.size > 0) {
+      roots.sort(
+        (left, right) =>
+          (order.get(left.id) ?? Number.MAX_SAFE_INTEGER) -
+          (order.get(right.id) ?? Number.MAX_SAFE_INTEGER),
+      );
+    }
+    const pinned = props.messages.find((message) => message.id === pinnedMessage());
+    return pinned && !roots.some((message) => message.id === pinned.id)
+      ? [...roots, pinned]
+      : roots;
+  };
+
+  const timeline = createMessageTimeline(props, status, streamMessages);
+
+  function sendFromGroup(
+    text: string,
+    file: File | null,
+    route?: Parameters<ChatViewProps["onSend"]>[2],
+    inFlightMode?: Parameters<ChatViewProps["onSend"]>[3],
+  ) {
+    return props.onSend(text, file, route, inFlightMode, (sent) => {
+      if (props.group) {
+        const replied = route?.replyTo
+          ? props.messages.find((message) => message.id === route.replyTo)
+          : null;
+        const root = replied ? (replied.thread_id ?? replied.id) : sent;
+        if (root) openThread(root);
+        void loadThreads(props.group.id);
+      }
+    });
+  }
+
+  const composer = createComposer(
+    props,
+    identity,
+    timeline.joinFoot,
+    props.group ? sendFromGroup : props.onSend,
+  );
+
+  const openedThread = () => {
+    const group = props.group;
+    const thread = threadId();
+    return group && thread !== null ? { group, thread } : null;
+  };
 
   // A view the page is retiring takes its overlays with it, so a hidden Chat
-  // never keeps a viewer or member sheet over the surface that replaced it.
+  // never keeps a viewer, Thread, or member sheet over the surface that replaced it.
   createEffect(
     () => props.retiring,
     (leaving) => {
       if (!leaving) return;
       for (const close of overlayClosers.splice(0)) close();
+      overlayStack.splice(0);
       overlayClosing = false;
       currentOverlay = null;
       if (recordedOverlay(props.conversationId) !== null) {
@@ -182,30 +318,22 @@ export default function ChatView(props: ChatViewProps) {
     closeOverlay(closeMembersLayer);
   }
 
-  function openThreads() {
-    openOverlay({ kind: "threads" });
+  function openThread(thread: string) {
+    if (threadId() === thread || currentOverlay !== null) return;
+    threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (props.group) void loadThreads(props.group.id);
+    openOverlay({ kind: "thread", thread });
   }
 
-  function closeThreads() {
-    closeOverlay(closeThreadsLayer);
+  function closeThread() {
+    closeOverlay(closeThreadLayer);
   }
 
-  // On a phone the members sheet is one history step. Opening Threads from it
-  // replaces that step instead of closing and reopening, so Back still returns
-  // to the Group stream exactly once.
-  function openThreadsFromMembers() {
-    if (!membersOpen()) {
-      openThreads();
-      return;
-    }
-    setMembersOpen(false);
-    const at = overlayClosers.lastIndexOf(closeMembersLayer);
-    if (at !== -1) overlayClosers.splice(at, 1);
-    currentOverlay = null;
-    if (props.mobile && recordedOverlay(props.conversationId) !== null) {
-      history.replaceState({ ...(history.state ?? {}), nehaOverlay: { kind: "threads" } }, "");
-    }
-    showOverlay({ kind: "threads" });
+  function chooseGroupView(view: GroupView) {
+    if (!props.group || view === groupView()) return;
+    writeGroupView(props.group.id, view);
+    setGroupView(view);
+    if (threadId() !== null) closeThread();
   }
 
   function openGroupAction(action: GroupAction) {
@@ -216,6 +344,30 @@ export default function ChatView(props: ChatViewProps) {
     closeOverlay(closeGroupActionLayer);
   }
 
+  const streamContent = () => (
+    <>
+      <ChatScreen {...props} />
+      <MessageTimeline
+        {...props}
+        identity={identity}
+        status={status}
+        timeline={timeline}
+        threadSummaries={summaries()}
+        onOpenPage={showPage}
+        onReply={composer.replyTo}
+        onOpenThread={openThread}
+      />
+    </>
+  );
+
+  // Threads is a first-class Group view, not another sheet. From Members this
+  // closes that one history step without pushing a replacement, so mobile Back
+  // never meets a duplicate closer or an extra history entry.
+  function openThreadsFromMembers() {
+    chooseGroupView("threads");
+    closeMembers();
+  }
+
   onSettled(() => {
     const initial = props.retiring ? null : recordedOverlay(props.conversationId);
     if (initial !== null && currentOverlay === null) showOverlay(initial);
@@ -224,8 +376,19 @@ export default function ChatView(props: ChatViewProps) {
       overlayClosing = false;
       const next = recordedOverlay(props.conversationId);
       if (sameOverlay(next, currentOverlay)) return;
+      const previous = currentOverlay;
+      // Forward from a Thread to its Page viewer keeps the Thread mounted under
+      // the viewer; only Back from the Page pops the Page's closer.
+      if (next?.kind === "page" && previous?.kind === "thread") {
+        showOverlay(next);
+        return;
+      }
       overlayClosers.pop()?.();
+      overlayStack.pop();
       currentOverlay = next;
+      // Back from a Page returns to the Thread that stayed mounted underneath;
+      // its closer was not popped and must not be pushed a second time.
+      if (next?.kind === "thread" && previous?.kind === "page") return;
       if (next !== null) showOverlay(next);
     };
     window.addEventListener("popstate", onPopState);
@@ -234,50 +397,90 @@ export default function ChatView(props: ChatViewProps) {
 
   return (
     <section
-      class="chat"
+      class={`chat${threadId() !== null ? " chat--thread" : ""}`}
       aria-label={
         props.group
           ? t("group.aria", { name: status.title() })
           : t("chat.aria", { name: status.title() })
       }
     >
-      <ChatHeader
-        {...props}
-        status={status}
-        groupNotifications={groupNotifications}
-        onJumpToWait={timeline.jumpToWait}
-        onOpenMembers={openMembers}
-        onGroupAction={openGroupAction}
-      />
+      <div class="chat__conversation">
+        <ChatHeader
+          {...props}
+          status={status}
+          groupNotifications={groupNotifications}
+          groupView={groupView()}
+          onGroupView={chooseGroupView}
+          onJumpToWait={timeline.jumpToWait}
+          onOpenMembers={openMembers}
+          onGroupAction={openGroupAction}
+        />
 
-      <Show when={props.error || groupNotifications.errorText()}>
-        <div class="banner banner--error banner--inchat" role="alert">
-          <Icon name="alert" size="sm" />
-          {props.error ?? groupNotifications.errorText()}
-        </div>
+        <Show when={props.error || groupNotifications.errorText()}>
+          <div class="banner banner--error banner--inchat" role="alert">
+            <Icon name="alert" size="sm" />
+            {props.error ?? groupNotifications.errorText()}
+          </div>
+        </Show>
+
+        <Show
+          when={props.group && groupView() === "threads" ? props.group : null}
+          fallback={
+            <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
+              <div
+                class="chat__view"
+                id="group-stream-panel"
+                role="tabpanel"
+                aria-labelledby="group-view-stream"
+              >
+                {streamContent()}
+              </div>
+            </Show>
+          }
+        >
+          {(group) => (
+            <div
+              class="chat__view"
+              id="group-threads-panel"
+              role="tabpanel"
+              aria-label={t("group.view.threads")}
+            >
+              <GroupThreads
+                group={group()}
+                users={props.users}
+                bots={props.bots ?? []}
+                threads={summaries()}
+                loading={summariesLoading()}
+                error={summariesError()}
+                onRetry={() => void loadThreads(group().id)}
+                onOpen={openThread}
+              />
+            </div>
+          )}
+        </Show>
+
+        <Composer {...props} identity={identity} status={status} composer={composer} />
+      </div>
+
+      <Show when={openedThread()}>
+        {(opened) => (
+          <ThreadView
+            {...props}
+            group={opened().group}
+            thread={opened().thread}
+            summaries={summaries()}
+            onClose={closeThread}
+            onOpenPage={showPage}
+          />
+        )}
       </Show>
-
-      <ChatScreen {...props} />
-
-      <MessageTimeline
-        {...props}
-        identity={identity}
-        status={status}
-        timeline={timeline}
-        onOpenPage={showPage}
-        onReply={composer.replyTo}
-      />
-
-      <Composer {...props} identity={identity} status={status} composer={composer} />
 
       <ChatOverlays
         {...props}
         membersOpen={membersOpen()}
-        threadsOpen={threadsOpen()}
         groupAction={groupAction()}
         onOpenThreads={openThreadsFromMembers}
         onCloseMembers={closeMembers}
-        onCloseThreads={closeThreads}
         onCloseGroupAction={closeGroupAction}
       />
 

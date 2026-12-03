@@ -91,6 +91,7 @@ export interface ChatPageProps {
     file: File | null,
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
+    onSent?: (message: string) => void,
   ) => Promise<SendOutcome>;
   changeGroupMember: (
     group: Group,
@@ -368,10 +369,10 @@ export default function ChatPage(props: ChatPageProps) {
                 onDraft={(text) => setDraft(setChat, pane.id, text)}
                 onEdit={(text) => setDraft(setChat, pane.id, text, true)}
                 inFlightMode={props.inFlightMode}
-                onSend={(text, file, route, inFlightMode) =>
+                onSend={(text, file, route, inFlightMode, onSent) =>
                   retiring()
                     ? Promise.resolve("failed")
-                    : sendMessage(text, file, route, inFlightMode)
+                    : sendMessage(text, file, route, inFlightMode, onSent)
                 }
                 onChangeMember={(member, add) => {
                   const shownGroup = group();

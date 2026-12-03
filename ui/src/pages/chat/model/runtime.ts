@@ -2047,6 +2047,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const shown = chat === activeId();
       const known = shown ? chatState.messages.find((message) => message.id === id) : undefined;
       const handoff = readHandoff(data.handoff);
+      const replyTo = typeof data.reply_to === "string" ? data.reply_to : null;
+      const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
+      const threadId =
+        typeof data.thread_id === "string" ? data.thread_id : (replied?.thread_id ?? replied?.id);
       if (shown && card && id && !known?.card) keepLiveCard(id, chat, card);
       // The read that follows may predate the record's write of this Message,
       // so the live event keeps the whole Message, not only its Card.
@@ -2065,7 +2069,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             ? data.mentions.filter((value): value is string => typeof value === "string")
             : [],
           all_bots: data.all_bots === true,
-          reply_to: typeof data.reply_to === "string" ? data.reply_to : null,
+          reply_to: replyTo,
+          ...(threadId ? { thread_id: threadId } : {}),
           ...(handoff ? { handoff } : {}),
           file: carried,
           ...(card ? { card } : {}),
@@ -3470,6 +3475,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     file: File | null,
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
+    onSent?: (message: string) => void,
   ): Promise<SendOutcome> {
     const chat = activeConversation();
     if (!chat || chatState.submitting) return "failed";
@@ -3496,6 +3502,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       });
     }
 
+    const replyTo = route?.replyTo ?? null;
+    const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
+    const threadId = replied?.thread_id ?? replied?.id;
     const optimistic: Message = {
       id: `optimistic-${Date.now()}`,
       chat: chat.id,
@@ -3508,7 +3517,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       runs: [],
       mentions: route?.mentions ?? [],
       all_bots: route?.allBots === true,
-      reply_to: route?.replyTo ?? null,
+      reply_to: replyTo,
+      ...(threadId ? { thread_id: threadId } : {}),
       file: uploaded?.id ?? null,
     };
     setChatState((draft) => {
@@ -3528,6 +3538,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // The Space accepted the Message and named every Run it queued or
       // resumed. A queued target carries its place; a resumed Run continues.
       if (!isCurrentChat(chat, generation)) return "sent";
+      onSent?.(result.message);
       for (const target of result.targets) {
         // A receipt can arrive after the Run's end. That Run must not come back
         // into the active projection, and a projected step must not regress.
