@@ -991,6 +991,9 @@ export default function HostApp() {
                           <span class="host__address">
                             {space.address}.{config()?.domain}
                           </span>
+                          <Show when={space.status !== "active"}>
+                            <span class="host__badge">{t("host.spaces.paused")}</span>
+                          </Show>
                         </div>
                         <Show
                           when={renaming() === space.id}
@@ -1008,7 +1011,7 @@ export default function HostApp() {
                                 class="btn btn--primary"
                                 type="button"
                                 onClick={() => open(space)}
-                                disabled={busy()}
+                                disabled={busy() || space.status !== "active"}
                               >
                                 {t("host.spaces.open")}
                               </button>

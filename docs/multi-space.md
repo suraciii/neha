@@ -191,8 +191,8 @@ The commands are also available as `neha operator accounts`,
 
 ## What is not here yet
 
-- A frozen Space leaves Your Spaces, but still counts against its Owner's
-  Space quota.
+- A frozen Space stays in Your Spaces marked paused and cannot be opened. It
+  still counts against its Owner's Space quota.
 - Freezing an Account ends its Sessions but does not yet pause its Standing
   Work or an already running Worker. Freezing a Space does stop its Workers.
 - A Space has one Account: its Owner. Inviting a Member, removing one, and

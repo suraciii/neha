@@ -716,6 +716,10 @@ impl HostStore {
             .bind(id.to_string())
             .execute(&mut *transaction)
             .await?;
+        sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
+            .bind(id.to_string())
+            .execute(&mut *transaction)
+            .await?;
         transaction.commit().await?;
         rows.into_iter()
             .map(|id| {
