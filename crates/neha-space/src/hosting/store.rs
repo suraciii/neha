@@ -36,6 +36,9 @@ pub enum HostError {
     /// The email is already used.
     #[error("that email is already registered")]
     EmailTaken,
+    /// The email belongs to an Account that must sign in first.
+    #[error("that email is already registered")]
+    AccountExists,
     /// The Space address is already used.
     #[error("that Space address is taken")]
     AddressTaken,
@@ -171,7 +174,7 @@ pub struct HostSpace {
     pub created_at: i64,
 }
 
-/// One invitation to an existing Account to join a Space, without its token.
+/// One invitation to join a Space, without its token.
 #[derive(Clone, Debug, Serialize)]
 pub struct HostSpaceInvitation {
     /// The invitation identifier.
@@ -1409,8 +1412,46 @@ impl HostStore {
         ))
     }
 
-    /// Returns an invitation's Space, inviter, expiry, and used state without
-    /// consuming it or returning its bearer token.
+    /// Returns one Space invitation without its bearer token, whether it is
+    /// unused, used, or expired.
+    pub async fn space_invitation(
+        &self,
+        token: &str,
+    ) -> Result<Option<HostSpaceInvitation>, HostError> {
+        let token_hash = hash_token(token);
+        let row = sqlx::query("SELECT * FROM space_invitations WHERE token_hash = ?")
+            .bind(token_hash.as_slice())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(HostSpaceInvitation::from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Returns one unused, unexpired invitation to an active Space without
+    /// exposing its bearer token.
+    pub async fn live_space_invitation(
+        &self,
+        token: &str,
+    ) -> Result<Option<HostSpaceInvitation>, HostError> {
+        let token_hash = hash_token(token);
+        let now = Timestamp::now().as_microseconds();
+        let row = sqlx::query(
+            "SELECT i.* FROM space_invitations i \
+             JOIN spaces s ON s.id = i.space_id AND s.status = 'active' \
+             WHERE i.token_hash = ? AND i.used_at IS NULL AND i.expires_at > ?",
+        )
+        .bind(token_hash.as_slice())
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(HostSpaceInvitation::from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
     /// Returns the Account that consumed one invitation, if any.
     pub async fn space_invitation_used_by(&self, token: &str) -> Result<Option<Id>, HostError> {
         let token_hash = hash_token(token);
@@ -1428,6 +1469,8 @@ impl HostStore {
             .transpose()
     }
 
+    /// Returns an invitation's Space, inviter, expiry, and used state without
+    /// consuming it or returning its bearer token.
     pub async fn space_invitation_info(
         &self,
         token: &str,
@@ -1538,6 +1581,167 @@ impl HostStore {
             invitation.used_at = Some(now);
             invitation.used_by = Some(account_id);
             Ok((invitation, true))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                transaction.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Creates an Account, Membership, and root Session from one Space
+    /// invitation in a single write transaction. The email code is spent in
+    /// the same transaction, so any later failure restores it unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_space_account(
+        &self,
+        token: &str,
+        email: &str,
+        display_name: &str,
+        password_hash: &str,
+        session_hash: &[u8; 32],
+        email_code: Option<&str>,
+        require_code: bool,
+    ) -> Result<(HostAccount, HostSession, Id), HostError> {
+        HostStore::validate_signup(email, display_name)?;
+        let email = normalize_email(email)?;
+        let display_name = display_name.trim();
+        let token_hash = hash_token(token);
+        let id = Id::new();
+        let session_id = Id::new();
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let now = Timestamp::now().as_microseconds();
+        let connection = &mut *transaction;
+        let result = async {
+            let row = sqlx::query("SELECT * FROM space_invitations WHERE token_hash = ?")
+                .bind(token_hash.as_slice())
+                .fetch_optional(&mut *connection)
+                .await?
+                .ok_or(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ))?;
+            let invitation = HostSpaceInvitation::from_row(&row)?;
+            let space_status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM spaces WHERE id = ? AND status = 'active'")
+                    .bind(invitation.space_id.to_string())
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            if space_status.is_none() {
+                return Err(HostError::Invitation("the Space is no longer available"));
+            }
+            if invitation.used_at.is_some() || invitation.expires_at <= now {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+            let existing: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM accounts WHERE email = ?")
+                    .bind(&email)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            if existing.is_some() {
+                return Err(HostError::AccountExists);
+            }
+            if require_code
+                && !verify_code_tx(
+                    &mut *connection,
+                    &space_invitation_code_purpose(invitation.id),
+                    &email,
+                    email_code.unwrap_or_default(),
+                    now,
+                )
+                .await?
+            {
+                return Err(HostError::Invalid(
+                    "the email code is not valid or has expired".to_owned(),
+                ));
+            }
+            let inserted = sqlx::query(
+                "INSERT INTO accounts \
+                 (id, email, display_name, password_hash, is_operator, space_quota, \
+                  email_verified, created_at) \
+                 VALUES (?, ?, ?, ?, 0, 0, ?, ?)",
+            )
+            .bind(id.to_string())
+            .bind(&email)
+            .bind(display_name)
+            .bind(password_hash)
+            .bind(i64::from(require_code))
+            .bind(now)
+            .execute(&mut *connection)
+            .await;
+            match inserted {
+                Ok(_) => {}
+                Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                    return Err(HostError::AccountExists);
+                }
+                Err(error) => return Err(error.into()),
+            }
+            sqlx::query(
+                "INSERT INTO space_members (space_id, account_id, role, created_at) \
+                 VALUES (?, ?, 'member', ?)",
+            )
+            .bind(invitation.space_id.to_string())
+            .bind(id.to_string())
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+            let consumed = sqlx::query(
+                "UPDATE space_invitations SET used_at = ?, used_by = ? \
+                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            )
+            .bind(now)
+            .bind(id.to_string())
+            .bind(token_hash.as_slice())
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+            if consumed.rows_affected() == 0 {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+            sqlx::query(
+                "INSERT INTO sessions \
+                 (id, token_hash, account_id, kind, name, created_at, last_seen) \
+                 VALUES (?, ?, ?, 'space-invitation', 'Space invitation', ?, ?)",
+            )
+            .bind(session_id.to_string())
+            .bind(session_hash.as_slice())
+            .bind(id.to_string())
+            .bind(now)
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+
+            Ok((
+                HostAccount {
+                    id,
+                    email,
+                    email_verified: require_code,
+                    display_name: display_name.to_owned(),
+                    is_operator: false,
+                    space_quota: 0,
+                    status: "active".to_owned(),
+                    created_at: now,
+                },
+                HostSession {
+                    id: session_id,
+                    account_id: id,
+                    created_at: now,
+                    last_seen: now,
+                },
+                invitation.space_id,
+            ))
         }
         .await;
         match result {
@@ -2180,6 +2384,11 @@ pub(crate) fn random_token() -> String {
 /// Returns a secret's SHA-256 digest.
 pub(crate) fn hash_token(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
+}
+
+/// Binds one email code to the exact Space invitation it verifies.
+pub(crate) fn space_invitation_code_purpose(invitation: Id) -> String {
+    format!("space-invite:{invitation}")
 }
 
 /// Makes a six-digit code, including codes with leading zeroes.
@@ -2827,6 +3036,128 @@ mod tests {
                 .expect("the consumed invitation")
                 .3
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_space_registration_rolls_back_every_write_and_keeps_its_code() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", false, 1)
+            .await
+            .expect("the Owner");
+        let space_id = neha::id::Id::new();
+        store
+            .reserve_space(space_id, "shared", "Shared", owner.id, 1, None)
+            .await
+            .expect("the Space");
+        store
+            .activate_space(space_id)
+            .await
+            .expect("the active Space");
+        let (token, invitation) = store
+            .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+            .await
+            .expect("the invitation");
+        let purpose = super::space_invitation_code_purpose(invitation.id);
+        let code = store
+            .create_email_code(&purpose, "member@example.com", Duration::from_secs(60))
+            .await
+            .expect("the email code");
+        store
+            .create_session(owner.id, "browser", "", &[42_u8; 32])
+            .await
+            .expect("a Session whose hash the registration will collide with");
+
+        let failed = store
+            .register_space_account(
+                &token,
+                "member@example.com",
+                "Member",
+                "password-hash",
+                &[42_u8; 32],
+                Some(&code),
+                true,
+            )
+            .await;
+        assert!(failed.is_err(), "the duplicate Session hash must fail");
+        assert!(
+            store
+                .account_by_email("member@example.com")
+                .await
+                .expect("the Account lookup")
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .space_member_accounts(space_id)
+                .await
+                .expect("the Membership lookup"),
+            [owner.id]
+        );
+        assert!(
+            !store
+                .space_invitation_info(&token)
+                .await
+                .expect("the invitation")
+                .expect("the invitation row")
+                .3
+        );
+        let used_at: Option<i64> =
+            sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = ? AND email = ?")
+                .bind(&purpose)
+                .bind("member@example.com")
+                .fetch_one(&store.pool)
+                .await
+                .expect("the rolled-back code");
+        assert_eq!(used_at, None);
+
+        let (account, session, registered_space) = store
+            .register_space_account(
+                &token,
+                "member@example.com",
+                "Member",
+                "password-hash",
+                &[43_u8; 32],
+                Some(&code),
+                true,
+            )
+            .await
+            .expect("the retry with the restored code");
+        assert_eq!(registered_space, space_id);
+        assert_eq!(account.space_quota, 0);
+        assert!(account.email_verified);
+        assert_eq!(
+            store
+                .space_membership(space_id, account.id)
+                .await
+                .expect("the Membership")
+                .as_deref(),
+            Some("member")
+        );
+        assert_eq!(
+            store
+                .space_invitation_used_by(&token)
+                .await
+                .expect("the invitation consumer"),
+            Some(account.id)
+        );
+        let kind: String = sqlx::query_scalar("SELECT kind FROM sessions WHERE id = ?")
+            .bind(session.id.to_string())
+            .fetch_one(&store.pool)
+            .await
+            .expect("the root Session");
+        assert_eq!(kind, "space-invitation");
+        let used_at: Option<i64> =
+            sqlx::query_scalar("SELECT used_at FROM email_codes WHERE purpose = ? AND email = ?")
+                .bind(&purpose)
+                .bind("member@example.com")
+                .fetch_one(&store.pool)
+                .await
+                .expect("the consumed code");
+        assert!(used_at.is_some());
     }
 
     #[tokio::test]

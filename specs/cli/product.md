@@ -458,7 +458,7 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 `neha space invite <address>` prints a one-time Space invitation link. `neha space accept <link-or-token> [--name <local-name>]` shows the Space and inviter, accepts, and points to the deployment root where Your Spaces opens it. A name already used in the Space MUST be replaced with another local name.
 
-Only the Space Owner MAY invite.
+`neha space register <link-or-token> --email <email> --name <display-name>` creates an Account from a Space invitation, verifies its email when needed, and signs it in. Only the Space Owner MAY invite.
 
 ## Operator invitations
 
@@ -470,5 +470,5 @@ Only the Space Owner MAY invite.
 
 ## Gaps
 
-- On a multi-Space deployment, the CLI does not yet create a new Account from an invitation. It does not invite a second Member or change a quota outside an invitation.
+- On a multi-Space deployment, the CLI creates a new Account from a Space invitation with `neha space register`. It does not invite a second Member or change a quota outside an invitation.
 

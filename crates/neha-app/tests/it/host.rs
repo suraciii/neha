@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{
     HeaderMap, StatusCode,
-    header::{COOKIE, ORIGIN},
+    header::{COOKIE, ORIGIN, SET_COOKIE},
 };
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
@@ -2534,4 +2534,767 @@ async fn space_invitation_cli_rejects_foreign_links_and_preserves_server_errors(
         "{signed_out:?}"
     );
     assert!(take_space_invitation_requests(&requests).await.is_empty());
+}
+
+#[derive(Clone, Copy)]
+struct SpaceRegistrationReplies {
+    verification_required: bool,
+    cookie: bool,
+}
+
+#[derive(Clone)]
+struct SpaceRegistrationHost {
+    origin: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    replies: SpaceRegistrationReplies,
+}
+
+async fn space_registration_server(
+    replies: SpaceRegistrationReplies,
+) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Space-registration listener");
+    let address = listener.local_addr().expect("an address");
+    let origin = format!("http://{address}");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(
+        axum::serve(
+            listener,
+            space_registration_router(SpaceRegistrationHost {
+                origin: origin.clone(),
+                requests: Arc::clone(&requests),
+                replies,
+            }),
+        )
+        .into_future(),
+    );
+    (origin, requests)
+}
+
+fn space_registration_router(host: SpaceRegistrationHost) -> Router {
+    Router::new()
+        .route(
+            "/api/host/space-invitations/verify",
+            post(space_registration_verify),
+        )
+        .route(
+            "/api/host/space-invitations/register",
+            post(space_registration_register),
+        )
+        .with_state(host)
+}
+
+async fn space_registration_verify(
+    State(host): State<SpaceRegistrationHost>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record_registration(
+        "POST",
+        "/api/host/space-invitations/verify",
+        &headers,
+        body.clone(),
+    )
+    .await;
+    if headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str()) {
+        return host_refused();
+    }
+    match body["token"].as_str() {
+        Some("existing-token") => registration_account_exists(),
+        Some("rate-token") => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"code": "rate_limited", "message": "too many requests"})),
+        )
+            .into_response(),
+        Some(
+            "space-token" | "code-token" | "conflict-token" | "race-token" | "no-cookie-token",
+        ) => Json(json!({
+            "verification_required": host.replies.verification_required,
+        }))
+        .into_response(),
+        _ => host_not_found("the invitation is not valid or has expired"),
+    }
+}
+
+async fn space_registration_register(
+    State(host): State<SpaceRegistrationHost>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record_registration(
+        "POST",
+        "/api/host/space-invitations/register",
+        &headers,
+        body.clone(),
+    )
+    .await;
+    if headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str()) {
+        return host_refused();
+    }
+    match body["token"].as_str() {
+        Some("existing-token" | "race-token") => registration_account_exists(),
+        Some("conflict-token") => (
+            StatusCode::CONFLICT,
+            [(
+                SET_COOKIE,
+                "neha_host=registered-token; Path=/; HttpOnly; SameSite=Lax",
+            )],
+            Json(json!({
+                "code": "name_taken",
+                "message": "choose another name for this Space",
+                "account": {
+                    "id": "new-account",
+                    "email": "new@example.com",
+                    "email_verified": true,
+                    "display_name": "New Member",
+                    "is_operator": false,
+                    "space_quota": 0,
+                },
+            })),
+        )
+            .into_response(),
+        Some("space-token" | "code-token" | "no-cookie-token") => {
+            let email = body["email"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let display_name = body["display_name"].as_str().unwrap_or("New Member");
+            let mut response = (
+                StatusCode::OK,
+                [(
+                    SET_COOKIE,
+                    "neha_host=registered-token; Path=/; HttpOnly; SameSite=Lax",
+                )],
+                Json(json!({
+                    "account": {
+                        "id": "new-account",
+                        "email": email,
+                        "email_verified": host.replies.verification_required,
+                        "display_name": display_name,
+                        "is_operator": false,
+                        "space_quota": 0,
+                    },
+                    "url": format!("{}/__auth?code=handoff-code", host.origin),
+                })),
+            )
+                .into_response();
+            if !host.replies.cookie {
+                response.headers_mut().remove(SET_COOKIE);
+            }
+            response
+        }
+        _ => host_not_found("the invitation is not valid or has expired"),
+    }
+}
+
+fn registration_account_exists() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "code": "account_exists",
+            "message": "an Account already uses that email; sign in to accept the invitation",
+        })),
+    )
+        .into_response()
+}
+
+impl SpaceRegistrationHost {
+    async fn record_registration(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &HeaderMap,
+        body: Value,
+    ) {
+        self.requests.lock().await.push(json!({
+            "method": method,
+            "path": path,
+            "body": body,
+            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
+            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+        }));
+    }
+}
+
+fn space_registration_cli(credential: &Path, arguments: &[&str]) -> Command {
+    let mut command = Command::new(BIN);
+    command
+        .args(arguments)
+        .env("NEHA_CREDENTIAL", credential)
+        .env_remove("NEHA_NEW_PASSWORD")
+        .env_remove("NEHA_SPACE_CODE");
+    command
+}
+
+fn space_registration_cli_with_input(
+    credential: &Path,
+    arguments: &[&str],
+    input: &str,
+) -> std::process::Output {
+    let mut child = space_registration_cli(credential, arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the Space-registration CLI starts");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write the registration code and passwords");
+    child
+        .wait_with_output()
+        .expect("the Space-registration CLI runs")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_registration_cli_verifies_registers_and_saves_the_root_session() {
+    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
+        verification_required: false,
+        cookie: true,
+    })
+    .await;
+    let directory = tempfile::tempdir().expect("a new Account directory");
+    let credential = directory.path().join("credential.json");
+    let link = format!("{server}/space-invite#space-token");
+
+    let registered = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            &link,
+            "--email",
+            "  New@Example.COM  ",
+            "--name",
+            "  New Member  ",
+            "--local-name",
+            "  Space Member  ",
+        ],
+    )
+    .env("NEHA_NEW_PASSWORD", "correct horse battery")
+    .output()
+    .expect("the Space-registration CLI runs");
+    assert!(
+        registered.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&registered.stdout),
+        String::from_utf8_lossy(&registered.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&registered.stdout);
+    assert!(
+        stdout.contains("Registered New Member (new@example.com)."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("Signed in to {server} as New Member.")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "Open {server} and choose Open for the invited Space in Your Spaces."
+        )),
+        "{stdout}"
+    );
+    for secret in [
+        "space-token",
+        "registered-token",
+        "handoff-code",
+        "__auth?code",
+    ] {
+        assert!(
+            !stdout.contains(secret),
+            "the handoff or token leaked: {stdout}"
+        );
+    }
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![
+            json!({
+                "method": "POST",
+                "path": "/api/host/space-invitations/verify",
+                "body": {"token": "space-token", "email": "New@Example.COM"},
+                "origin": server,
+                "cookie": null,
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/space-invitations/register",
+                "body": {
+                    "token": "space-token",
+                    "email": "New@Example.COM",
+                    "display_name": "New Member",
+                    "password": "correct horse battery",
+                    "local_name": "Space Member",
+                },
+                "origin": server,
+                "cookie": null,
+            }),
+        ]
+    );
+    let state = credential.with_file_name("credential.json.deployment");
+    let saved: Value = serde_json::from_slice(
+        &std::fs::read(state.join("host.json")).expect("the saved deployment credential"),
+    )
+    .expect("the saved deployment JSON");
+    assert_eq!(saved["url"], json!(server));
+    assert_eq!(saved["token"], json!("registered-token"));
+    assert_eq!(saved["account"]["id"], json!("new-account"));
+    assert_eq!(saved["account"]["email"], json!("new@example.com"));
+    assert_eq!(saved["account"]["display_name"], json!("New Member"));
+    assert_eq!(saved["account"]["email_verified"], json!(false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_registration_cli_reads_the_email_code_from_a_prompt_environment_or_argument() {
+    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
+        verification_required: true,
+        cookie: true,
+    })
+    .await;
+    let directory = tempfile::tempdir().expect("a new Account directory");
+    let credential = directory.path().join("credential.json");
+    let link = format!("{server}/space-invite#code-token");
+    let arguments = [
+        "space",
+        "register",
+        &link,
+        "--email",
+        "member@example.com",
+        "--name",
+        "Member",
+    ];
+
+    let prompted = space_registration_cli_with_input(
+        &credential,
+        &arguments,
+        "012345\ncorrect horse battery\ncorrect horse battery\n",
+    );
+    assert!(prompted.status.success(), "{prompted:?}");
+    let stdout = String::from_utf8_lossy(&prompted.stdout);
+    assert!(
+        stdout.contains("Sent a verification code to member@example.com."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Space invitation code: "), "{stdout}");
+    assert!(stdout.contains("Password: "), "{stdout}");
+    assert!(stdout.contains("Password again: "), "{stdout}");
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![
+            json!({
+                "method": "POST",
+                "path": "/api/host/space-invitations/verify",
+                "body": {"token": "code-token", "email": "member@example.com"},
+                "origin": server,
+                "cookie": null,
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/space-invitations/register",
+                "body": {
+                    "token": "code-token",
+                    "email": "member@example.com",
+                    "display_name": "Member",
+                    "password": "correct horse battery",
+                    "code": "012345",
+                },
+                "origin": server,
+                "cookie": null,
+            }),
+        ]
+    );
+
+    let environment = space_registration_cli(&credential, &arguments)
+        .env("NEHA_SPACE_CODE", "654321")
+        .env("NEHA_NEW_PASSWORD", "correct horse battery")
+        .output()
+        .expect("the environment-code registration runs");
+    assert!(environment.status.success(), "{environment:?}");
+    let request_log = take_space_invitation_requests(&requests).await;
+    assert_eq!(request_log.len(), 1, "{request_log:?}");
+    assert_eq!(request_log[0]["body"]["code"], json!("654321"));
+
+    let explicit = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            &link,
+            "--email",
+            "member@example.com",
+            "--name",
+            "Member",
+            "--code",
+            "123456",
+        ],
+    )
+    .env("NEHA_NEW_PASSWORD", "correct horse battery")
+    .output()
+    .expect("the explicit-code registration runs");
+    assert!(explicit.status.success(), "{explicit:?}");
+    let request_log = take_space_invitation_requests(&requests).await;
+    assert_eq!(request_log.len(), 1, "{request_log:?}");
+    assert_eq!(request_log[0]["body"]["code"], json!("123456"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_registration_cli_explains_existing_accounts_name_conflicts_and_rate_limits() {
+    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
+        verification_required: false,
+        cookie: true,
+    })
+    .await;
+    let directory = tempfile::tempdir().expect("a registration directory");
+    let credential = directory.path().join("credential.json");
+    let existing_link = format!("{server}/space-invite#existing-token");
+    let race_link = format!("{server}/space-invite#race-token");
+    let conflict_link = format!("{server}/space-invite#conflict-token");
+    let rate_link = format!("{server}/space-invite#rate-token");
+
+    let existing = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            &existing_link,
+            "--email",
+            "member@example.com",
+            "--name",
+            "Member",
+        ],
+    )
+    .output()
+    .expect("the existing-Account registration runs");
+    assert!(!existing.status.success(), "{existing:?}");
+    let stderr = String::from_utf8_lossy(&existing.stderr);
+    assert!(
+        stderr.contains("an Account already uses member@example.com"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("neha space accept"), "{stderr}");
+    assert!(
+        stderr.contains("neha login --email member@example.com"),
+        "{stderr}"
+    );
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![json!({
+            "method": "POST",
+            "path": "/api/host/space-invitations/verify",
+            "body": {"token": "existing-token", "email": "member@example.com"},
+            "origin": server,
+            "cookie": null,
+        })]
+    );
+
+    let race = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            &race_link,
+            "--email",
+            "member@example.com",
+            "--name",
+            "Member",
+        ],
+    )
+    .env("NEHA_NEW_PASSWORD", "correct horse battery")
+    .output()
+    .expect("the racing registration runs");
+    assert!(!race.status.success(), "{race:?}");
+    assert!(
+        String::from_utf8_lossy(&race.stderr).contains("neha space accept"),
+        "{race:?}"
+    );
+    assert_eq!(take_space_invitation_requests(&requests).await.len(), 2);
+
+    let conflict = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            &conflict_link,
+            "--email",
+            "new@example.com",
+            "--name",
+            "New Member",
+        ],
+    )
+    .env("NEHA_NEW_PASSWORD", "correct horse battery")
+    .output()
+    .expect("the name-conflict registration runs");
+    assert!(conflict.status.success(), "{conflict:?}");
+    let stdout = String::from_utf8_lossy(&conflict.stdout);
+    assert!(stdout.contains("The Account was created"), "{stdout}");
+    assert!(
+        stdout.contains("neha space accept <invitation> --name"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Registered New Member"), "{stdout}");
+    assert_eq!(take_space_invitation_requests(&requests).await.len(), 2);
+
+    let limited = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            &rate_link,
+            "--email",
+            "new@example.com",
+            "--name",
+            "New Member",
+        ],
+    )
+    .output()
+    .expect("the rate-limited registration runs");
+    assert!(!limited.status.success(), "{limited:?}");
+    assert!(
+        String::from_utf8_lossy(&limited.stderr).contains("too many requests"),
+        "{limited:?}"
+    );
+    assert_eq!(take_space_invitation_requests(&requests).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_registration_cli_validates_links_names_passwords_and_codes() {
+    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
+        verification_required: false,
+        cookie: true,
+    })
+    .await;
+    let directory = tempfile::tempdir().expect("a registration directory");
+    let credential = directory.path().join("credential.json");
+    let token_link = format!("{server}/space-invite#space-token");
+    let base = [
+        "space",
+        "register",
+        &token_link,
+        "--email",
+        "new@example.com",
+        "--name",
+        "New Member",
+    ];
+
+    for link in [
+        "https://other.example/space-invite#space-token".to_owned(),
+        format!("{server}/invite#space-token"),
+        format!("{server}/space-invite?token=space-token#space-token"),
+        format!("{server}/space-invite"),
+        "ftp://neha.example/space-invite#space-token".to_owned(),
+    ] {
+        let mut arguments = base;
+        arguments[2] = &link;
+        let refused = space_registration_cli(&credential, &arguments)
+            .env("NEHA_NEW_PASSWORD", "correct horse battery")
+            .output()
+            .expect("the invalid-link registration runs");
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(take_space_invitation_requests(&requests).await.is_empty());
+    }
+
+    let too_long = "x".repeat(65);
+    for name in ["", "   ", too_long.as_str()] {
+        let refused = space_registration_cli(
+            &credential,
+            &[
+                "space",
+                "register",
+                "space-token",
+                "--email",
+                "new@example.com",
+                "--name",
+                name,
+            ],
+        )
+        .env("NEHA_NEW_PASSWORD", "correct horse battery")
+        .output()
+        .expect("the invalid-name registration runs");
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains("a display name is 1 to 64 characters"),
+            "{refused:?}"
+        );
+        assert!(take_space_invitation_requests(&requests).await.is_empty());
+    }
+
+    let invalid_code = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            &token_link,
+            "--email",
+            "new@example.com",
+            "--name",
+            "New Member",
+            "--code",
+            "12345",
+        ],
+    )
+    .env("NEHA_NEW_PASSWORD", "correct horse battery")
+    .output()
+    .expect("the invalid-code registration runs");
+    assert!(!invalid_code.status.success(), "{invalid_code:?}");
+    assert!(
+        String::from_utf8_lossy(&invalid_code.stderr).contains("the email code must be six digits"),
+        "{invalid_code:?}"
+    );
+    assert!(take_space_invitation_requests(&requests).await.is_empty());
+
+    let short = space_registration_cli(&credential, &base)
+        .env("NEHA_NEW_PASSWORD", "short")
+        .output()
+        .expect("the short-password registration runs");
+    assert!(!short.status.success(), "{short:?}");
+    assert!(
+        String::from_utf8_lossy(&short.stderr).contains("a password is at least 8 characters"),
+        "{short:?}"
+    );
+    assert_eq!(take_space_invitation_requests(&requests).await.len(), 1);
+
+    let mismatch =
+        space_registration_cli_with_input(&credential, &base, "one password\nanother password\n");
+    assert!(!mismatch.status.success(), "{mismatch:?}");
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr).contains("the new passwords do not match"),
+        "{mismatch:?}"
+    );
+    assert_eq!(take_space_invitation_requests(&requests).await.len(), 1);
+
+    let unsigned = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            "raw-token",
+            "--email",
+            "new@example.com",
+            "--name",
+            "New Member",
+        ],
+    )
+    .env("NEHA_NEW_PASSWORD", "correct horse battery")
+    .output()
+    .expect("the raw-token registration runs");
+    assert!(!unsigned.status.success(), "{unsigned:?}");
+    assert!(
+        String::from_utf8_lossy(&unsigned.stderr).contains("pass the invitation link instead"),
+        "{unsigned:?}"
+    );
+    assert!(take_space_invitation_requests(&requests).await.is_empty());
+
+    let (code_server, code_requests) = space_registration_server(SpaceRegistrationReplies {
+        verification_required: true,
+        cookie: true,
+    })
+    .await;
+    let code_link = format!("{code_server}/space-invite#code-token");
+    let invalid_environment_code = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            &code_link,
+            "--email",
+            "new@example.com",
+            "--name",
+            "New Member",
+        ],
+    )
+    .env("NEHA_SPACE_CODE", "abcdef")
+    .env("NEHA_NEW_PASSWORD", "correct horse battery")
+    .output()
+    .expect("the invalid environment-code registration runs");
+    assert!(
+        !invalid_environment_code.status.success(),
+        "{invalid_environment_code:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&invalid_environment_code.stderr)
+            .contains("the email code must be six digits"),
+        "{invalid_environment_code:?}"
+    );
+    let code_requests = take_space_invitation_requests(&code_requests).await;
+    assert!(code_requests.is_empty(), "{code_requests:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_registration_cli_uses_a_saved_root_for_a_raw_token_and_reports_a_missing_cookie() {
+    let (server, requests) = space_registration_server(SpaceRegistrationReplies {
+        verification_required: false,
+        cookie: false,
+    })
+    .await;
+    let directory = tempfile::tempdir().expect("a saved deployment directory");
+    let credential = directory.path().join("credential.json");
+    let host = saved_deployment_with_token(&credential, &server, "old-token", false);
+    let spaces = credential
+        .with_file_name("credential.json.deployment")
+        .join("spaces");
+    let before = std::fs::read(&host).expect("the previous deployment credential");
+
+    let registered = space_registration_cli(
+        &credential,
+        &[
+            "space",
+            "register",
+            "no-cookie-token",
+            "--email",
+            "new@example.com",
+            "--name",
+            "New Member",
+        ],
+    )
+    .env("NEHA_NEW_PASSWORD", "correct horse battery")
+    .output()
+    .expect("the raw-token registration runs");
+    assert!(registered.status.success(), "{registered:?}");
+    let stdout = String::from_utf8_lossy(&registered.stdout);
+    assert!(
+        stdout.contains("Registered New Member (new@example.com)."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("did not save a sign-in cookie"), "{stdout}");
+    assert!(
+        stdout.contains("neha login --email new@example.com"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Your Spaces"), "{stdout}");
+    assert!(!stdout.contains("Signed in to"), "{stdout}");
+    assert!(!stdout.contains("handoff-code"), "{stdout}");
+    assert_eq!(
+        std::fs::read(&host).expect("the unchanged deployment credential"),
+        before,
+        "without a new cookie the previous sign-in stays intact"
+    );
+    assert!(spaces.join("saved.json").exists());
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![
+            json!({
+                "method": "POST",
+                "path": "/api/host/space-invitations/verify",
+                "body": {"token": "no-cookie-token", "email": "new@example.com"},
+                "origin": server,
+                "cookie": null,
+            }),
+            json!({
+                "method": "POST",
+                "path": "/api/host/space-invitations/register",
+                "body": {
+                    "token": "no-cookie-token",
+                    "email": "new@example.com",
+                    "display_name": "New Member",
+                    "password": "correct horse battery",
+                },
+                "origin": server,
+                "cookie": null,
+            }),
+        ]
+    );
 }

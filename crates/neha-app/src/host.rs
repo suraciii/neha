@@ -574,6 +574,96 @@ pub async fn lookup_space_invitation(
         .context("the deployment did not answer with JSON")
 }
 
+/// Checks a Space invitation for a new Account and requests its email code
+/// when the deployment requires one.
+pub async fn verify_space_invitation(url: &str, token: &str, email: &str) -> Result<bool> {
+    let origin = origin(url)?;
+    let response = client()
+        .post(format!("{url}/api/host/space-invitations/verify"))
+        .header(ORIGIN, origin)
+        .json(&serde_json::json!({"token": token, "email": email}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    body["verification_required"]
+        .as_bool()
+        .context("the deployment did not say whether email verification is required")
+}
+
+/// Creates and signs in a new Account from a Space invitation. The handoff URL
+/// stays with the deployment: the CLI saves the root Session and sends the
+/// person to Your Spaces to open the Space in a browser.
+pub async fn register_space_invitation(
+    url: &str,
+    token: &str,
+    email: &str,
+    display_name: &str,
+    password: &str,
+    code: Option<&str>,
+    local_name: Option<&str>,
+) -> Result<(HostAccount, Option<HostCredential>, bool)> {
+    let origin = origin(url)?;
+    let mut body = serde_json::json!({
+        "token": token,
+        "email": email,
+        "display_name": display_name,
+        "password": password,
+    });
+    if let Some(code) = code {
+        body["code"] = serde_json::json!(code);
+    }
+    if let Some(local_name) = local_name {
+        body["local_name"] = serde_json::json!(local_name);
+    }
+    let response = client()
+        .post(format!("{url}/api/host/space-invitations/register"))
+        .header(ORIGIN, origin)
+        .json(&body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let status = response.status();
+    let token = response_cookie(&response, cookie_name(url)).filter(|token| !token.is_empty());
+    let body: Value = response
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    let name_taken =
+        status == reqwest::StatusCode::CONFLICT && body["code"].as_str() == Some("name_taken");
+    if !status.is_success() && !name_taken {
+        let code = body["code"].as_str().unwrap_or("error");
+        let message = body["message"]
+            .as_str()
+            .or(status.canonical_reason())
+            .unwrap_or("no message");
+        return Err(HostRefusal {
+            status,
+            code: code.to_owned(),
+            message: message.to_owned(),
+        }
+        .into());
+    }
+    let account: HostAccount = serde_json::from_value(
+        body.get("account")
+            .cloned()
+            .context("the deployment did not return the Account")?,
+    )
+    .context("the deployment returned an invalid Account")?;
+    let credential = token.map(|token| HostCredential {
+        url: url.to_owned(),
+        token,
+        account: account.clone(),
+    });
+    Ok((account, credential, name_taken))
+}
+
 /// Accepts a Space invitation and returns the one-time Space handoff URL.
 pub async fn accept_space_invitation(
     credential: &HostCredential,
@@ -733,6 +823,11 @@ pub(crate) struct HostRefusal {
 }
 
 impl HostRefusal {
+    /// Whether an Account already uses the requested email.
+    pub(crate) fn is_account_exists(&self) -> bool {
+        self.status == reqwest::StatusCode::CONFLICT && self.code == "account_exists"
+    }
+
     /// Whether the Account must retry with a different Space display name.
     pub(crate) fn is_space_name_taken(&self) -> bool {
         self.status == reqwest::StatusCode::CONFLICT && self.code == "name_taken"

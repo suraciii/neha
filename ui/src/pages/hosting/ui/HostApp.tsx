@@ -74,6 +74,15 @@ interface SpaceInvitationLookup {
   role: "member";
 }
 
+interface SpaceInvitationVerification {
+  verification_required: boolean;
+}
+
+interface RegisteredSpaceInvitation {
+  account: Account;
+  url: string;
+}
+
 interface AcceptedInvitation {
   account: Account;
   consumed: boolean;
@@ -81,6 +90,7 @@ interface AcceptedInvitation {
 
 type InvitationStatus = "pending" | "used" | "expired";
 type AdminTab = "invitations" | "accounts" | "spaces";
+type SpaceInviteMode = "login" | "register";
 
 const adminTabs: AdminTab[] = ["invitations", "accounts", "spaces"];
 
@@ -101,6 +111,7 @@ class HostError extends Error {
     message: string,
     readonly status = 0,
     readonly code = "",
+    readonly account: Account | null = null,
   ) {
     super(message);
     this.name = "HostError";
@@ -175,6 +186,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   }
   if (!response.ok) {
     let code = "";
+    let account: Account | null = null;
     const message =
       value && typeof value === "object" && "message" in value
         ? String((value as { message?: unknown }).message ?? "")
@@ -182,7 +194,22 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     if (value && typeof value === "object" && "code" in value) {
       code = String((value as { code?: unknown }).code ?? "");
     }
-    throw new HostError(message || t("host.error.generic"), response.status, code);
+    if (value && typeof value === "object" && "account" in value) {
+      const candidate = (value as { account?: unknown }).account;
+      if (
+        candidate &&
+        typeof candidate === "object" &&
+        "id" in candidate &&
+        typeof candidate.id === "string" &&
+        "email" in candidate &&
+        typeof candidate.email === "string" &&
+        "display_name" in candidate &&
+        typeof candidate.display_name === "string"
+      ) {
+        account = candidate as Account;
+      }
+    }
+    throw new HostError(message || t("host.error.generic"), response.status, code, account);
   }
   return value as T;
 }
@@ -220,7 +247,7 @@ export default function HostApp() {
   const [password, setPassword] = createSignal("");
   const [inviteCode, setInviteCode] = createSignal("");
   const [inviteCodeSent, setInviteCodeSent] = createSignal(false);
-  const [sendingCode, setSendingCode] = createSignal<"invite" | "reset" | null>(null);
+  const [sendingCode, setSendingCode] = createSignal<"invite" | "reset" | "space" | null>(null);
   const [inviteLogin, setInviteLogin] = createSignal(false);
   const [inviteQuota, setInviteQuota] = createSignal<number | null>(null);
   const [inviteQuotaFailed, setInviteQuotaFailed] = createSignal(false);
@@ -239,6 +266,9 @@ export default function HostApp() {
   const [spaceInviteNeedsName, setSpaceInviteNeedsName] = createSignal(false);
   const [spaceInviteName, setSpaceInviteName] = createSignal("");
   const [spaceInviteNameError, setSpaceInviteNameError] = createSignal<string | null>(null);
+  const [spaceInviteMode, setSpaceInviteMode] = createSignal<SpaceInviteMode>("login");
+  const [spaceRegisterCode, setSpaceRegisterCode] = createSignal("");
+  const [spaceRegisterCodeSent, setSpaceRegisterCodeSent] = createSignal(false);
 
   const [resetEmail, setResetEmail] = createSignal("");
   const [resetCode, setResetCode] = createSignal("");
@@ -264,6 +294,9 @@ export default function HostApp() {
   let spaceInviteUrlInput: HTMLInputElement | undefined;
   let spaceInviteTrigger: HTMLButtonElement | undefined;
   let spaceInviteNameInput: HTMLInputElement | undefined;
+  let spaceInviteEmailInput: HTMLInputElement | undefined;
+  let spaceRegisterPasswordInput: HTMLInputElement | undefined;
+  let spaceRegisterCodeInput: HTMLInputElement | undefined;
   let inviteCodeInput: HTMLInputElement | undefined;
   let emailCodeInput: HTMLInputElement | undefined;
   let resetCodeInput: HTMLInputElement | undefined;
@@ -872,6 +905,199 @@ export default function HostApp() {
     });
   }
 
+  function switchSpaceInviteMode(mode: SpaceInviteMode) {
+    setError(null);
+    setNotice(null);
+    setPassword("");
+    setSpaceRegisterCode("");
+    setSpaceRegisterCodeSent(false);
+    setSpaceInviteMode(mode);
+  }
+
+  function updateSpaceRegisterEmail(value: string) {
+    setEmail(value);
+    setSpaceRegisterCode("");
+    setSpaceRegisterCodeSent(false);
+    setError(null);
+    setNotice(null);
+  }
+
+  function useExistingSpaceAccount() {
+    switchSpaceInviteMode("login");
+    setError(t("host.space_register.account_exists"));
+  }
+
+  function invalidateSpaceInvitation() {
+    setSpaceInviteLookup(null);
+    setSpaceInviteLookupError("invalid");
+  }
+
+  function sendSpaceRegisterCode() {
+    const value = spaceInviteToken();
+    const address = email().trim();
+    if (!value || busy()) return;
+    if (!address) {
+      setError(t("host.space_register.email_required"));
+      queueMicrotask(() => spaceInviteEmailInput?.focus());
+      return;
+    }
+    void withBusy(async () => {
+      setSendingCode("space");
+      try {
+        const answer = await call<SpaceInvitationVerification>(
+          "POST",
+          "/api/host/space-invitations/verify",
+          { token: value, email: address },
+        );
+        if (typeof answer?.verification_required !== "boolean") {
+          throw new HostError(t("host.error.generic"));
+        }
+        setSpaceRegisterCode("");
+        setSpaceRegisterCodeSent(answer.verification_required);
+        if (!answer.verification_required) return false;
+        setNotice(t("host.space_register.code_sent", { email: address }));
+        return true;
+      } catch (reason) {
+        if (
+          reason instanceof HostError &&
+          reason.status === 409 &&
+          reason.code === "account_exists"
+        ) {
+          useExistingSpaceAccount();
+          return false;
+        }
+        if (reason instanceof HostError && reason.code === "invalid_email_code") {
+          setError(t("host.space_register.code_invalid"));
+          return false;
+        }
+        if (
+          reason instanceof HostError &&
+          (reason.status === 400 || reason.status === 404 || reason.status === 410)
+        ) {
+          invalidateSpaceInvitation();
+          return false;
+        }
+        if (reason instanceof HostError && reason.status === 429) {
+          setError(t("host.space_register.rate_limited"));
+          return false;
+        }
+        throw reason;
+      } finally {
+        setSendingCode(null);
+      }
+    }).then((sent) => {
+      if (sent) queueMicrotask(() => spaceRegisterCodeInput?.focus());
+    });
+  }
+
+  function registerSpaceInvitation(event: SubmitEvent) {
+    event.preventDefault();
+    const value = spaceInviteToken();
+    if (!value || busy()) return;
+    const address = email().trim();
+    const name = displayName().trim();
+    const code = spaceRegisterCode().trim();
+    if (!address) {
+      setError(t("host.space_register.email_required"));
+      queueMicrotask(() => spaceInviteEmailInput?.focus());
+      return;
+    }
+    if (!name) {
+      setError(t("host.space_register.name_required"));
+      return;
+    }
+    if (password().length < 8) {
+      setError(t("host.space_register.password_short"));
+      queueMicrotask(() => spaceRegisterPasswordInput?.focus());
+      return;
+    }
+    if (config()?.email_verification === true) {
+      if (!spaceRegisterCodeSent()) {
+        setError(t("host.space_register.code_required"));
+        return;
+      }
+      if (!/^[0-9]{6}$/.test(code)) {
+        setError(t("host.space_register.code_invalid"));
+        queueMicrotask(() => spaceRegisterCodeInput?.focus());
+        return;
+      }
+    }
+
+    let focusEmail = false;
+    let focusName = false;
+    void withBusy(async () => {
+      let answer: RegisteredSpaceInvitation;
+      try {
+        answer = await call<RegisteredSpaceInvitation>(
+          "POST",
+          "/api/host/space-invitations/register",
+          {
+            token: value,
+            email: address,
+            display_name: name,
+            password: password(),
+            ...(config()?.email_verification === true ? { code } : {}),
+          },
+        );
+      } catch (reason) {
+        if (
+          reason instanceof HostError &&
+          reason.status === 409 &&
+          reason.code === "account_exists"
+        ) {
+          focusEmail = true;
+          useExistingSpaceAccount();
+          return;
+        }
+        if (reason instanceof HostError && reason.status === 409 && reason.code === "name_taken") {
+          if (reason.account) {
+            setConfig((current) => (current ? { ...current, account: reason.account } : current));
+          } else {
+            const refreshed = await call<Config>("GET", "/api/host/config").catch(() => null);
+            if (refreshed) setConfig(refreshed);
+          }
+          setPassword("");
+          setSpaceRegisterCode("");
+          setSpaceRegisterCodeSent(false);
+          setSpaceInviteMode("login");
+          setSpaceInviteNeedsName(true);
+          setSpaceInviteName(name || reason.account?.display_name || "");
+          setSpaceInviteNameError(t("host.space_invite.name_taken"));
+          focusName = true;
+          return;
+        }
+        if (reason instanceof HostError && reason.code === "invalid_email_code") {
+          setError(t("host.space_register.code_invalid"));
+          return false;
+        }
+        if (
+          reason instanceof HostError &&
+          (reason.status === 400 || reason.status === 404 || reason.status === 410)
+        ) {
+          invalidateSpaceInvitation();
+          return;
+        }
+        if (reason instanceof HostError && reason.status === 429) {
+          setError(t("host.space_register.rate_limited"));
+          return;
+        }
+        throw reason;
+      }
+      if (!answer || typeof answer.url !== "string" || !answer.url || !answer.account) {
+        throw new HostError(t("host.error.generic"));
+      }
+      setNotice(t("host.space_invite.opening"));
+      window.location.assign(answer.url);
+    }).finally(() => {
+      if (focusEmail) queueMicrotask(() => spaceInviteEmailInput?.focus());
+      if (focusName)
+        queueMicrotask(() => {
+          spaceInviteNameInput?.focus();
+          spaceInviteNameInput?.select();
+        });
+    });
+  }
+
   function redeemInvitation(event: SubmitEvent) {
     event.preventDefault();
     const value = inviteToken();
@@ -985,6 +1211,9 @@ export default function HostApp() {
       setSpaceInviteNeedsName(false);
       setSpaceInviteName("");
       setSpaceInviteNameError(null);
+      setSpaceInviteMode("login");
+      setSpaceRegisterCode("");
+      setSpaceRegisterCodeSent(false);
       if (!isJoining || !value) {
         setSpaceInviteLookupBusy(false);
         return;
@@ -1432,48 +1661,234 @@ export default function HostApp() {
                                     fallback={
                                       <>
                                         <p class="host__muted">
-                                          {t("host.space_invite.login_hint")}
+                                          {t("host.space_register.login_hint")}
                                         </p>
-                                        <form
-                                          onSubmit={login}
-                                          aria-busy={busy() ? "true" : "false"}
+                                        <fieldset
+                                          class="host__join-switch"
+                                          aria-label={t("host.space_register.tabs_label")}
                                         >
-                                          <label class="field">
-                                            <span class="field__label">{t("host.email")}</span>
-                                            <input
-                                              class="input"
-                                              type="email"
-                                              value={email()}
-                                              onInput={(event) =>
-                                                setEmail(event.currentTarget.value)
-                                              }
-                                              autocomplete="email"
-                                              disabled={busy()}
-                                              required
-                                            />
-                                          </label>
-                                          <label class="field">
-                                            <span class="field__label">{t("host.password")}</span>
-                                            <input
-                                              class="input"
-                                              type="password"
-                                              value={password()}
-                                              onInput={(event) =>
-                                                setPassword(event.currentTarget.value)
-                                              }
-                                              autocomplete="current-password"
-                                              disabled={busy()}
-                                              required
-                                            />
-                                          </label>
                                           <button
-                                            class="btn btn--primary"
-                                            type="submit"
+                                            class="btn btn--quiet"
+                                            type="button"
+                                            aria-pressed={
+                                              spaceInviteMode() === "login" ? "true" : "false"
+                                            }
+                                            onClick={() => switchSpaceInviteMode("login")}
                                             disabled={busy()}
                                           >
-                                            {busy() ? t("host.working") : t("host.login.action")}
+                                            {t("host.login.action")}
                                           </button>
-                                        </form>
+                                          <button
+                                            class="btn btn--quiet"
+                                            type="button"
+                                            aria-pressed={
+                                              spaceInviteMode() === "register" ? "true" : "false"
+                                            }
+                                            onClick={() => switchSpaceInviteMode("register")}
+                                            disabled={busy()}
+                                          >
+                                            {t("host.space_register.create")}
+                                          </button>
+                                        </fieldset>
+                                        <Show
+                                          when={spaceInviteMode() === "login"}
+                                          fallback={
+                                            <form
+                                              onSubmit={registerSpaceInvitation}
+                                              aria-busy={busy() ? "true" : "false"}
+                                            >
+                                              <div class="host__email-field">
+                                                <label class="field">
+                                                  <span class="field__label">
+                                                    {t("host.email")}
+                                                  </span>
+                                                  <input
+                                                    ref={(element) => {
+                                                      spaceInviteEmailInput = element;
+                                                    }}
+                                                    class="input"
+                                                    type="email"
+                                                    value={email()}
+                                                    onInput={(event) =>
+                                                      updateSpaceRegisterEmail(
+                                                        event.currentTarget.value,
+                                                      )
+                                                    }
+                                                    autocomplete="email"
+                                                    disabled={busy()}
+                                                    required
+                                                  />
+                                                </label>
+                                                <Show when={config()?.email_verification === true}>
+                                                  <button
+                                                    class="btn btn--quiet host__send-code"
+                                                    type="button"
+                                                    onClick={sendSpaceRegisterCode}
+                                                    disabled={busy()}
+                                                    aria-controls={
+                                                      spaceRegisterCodeSent()
+                                                        ? "host-space-register-code"
+                                                        : undefined
+                                                    }
+                                                  >
+                                                    {sendingCode() === "space"
+                                                      ? t("host.space_register.sending_code")
+                                                      : spaceRegisterCodeSent()
+                                                        ? t("host.space_register.resend_code")
+                                                        : t("host.space_register.send_code")}
+                                                  </button>
+                                                </Show>
+                                              </div>
+                                              <Show
+                                                when={
+                                                  config()?.email_verification === true &&
+                                                  spaceRegisterCodeSent()
+                                                }
+                                              >
+                                                <label class="field" for="host-space-register-code">
+                                                  <span class="field__label">
+                                                    {t("host.space_register.code")}
+                                                  </span>
+                                                  <input
+                                                    id="host-space-register-code"
+                                                    ref={(element) => {
+                                                      spaceRegisterCodeInput = element;
+                                                    }}
+                                                    class="input host__code"
+                                                    type="text"
+                                                    inputmode="numeric"
+                                                    pattern="[0-9]{6}"
+                                                    maxlength={6}
+                                                    value={spaceRegisterCode()}
+                                                    onInput={(event) => {
+                                                      setSpaceRegisterCode(
+                                                        event.currentTarget.value
+                                                          .replace(/\D/g, "")
+                                                          .slice(0, 6),
+                                                      );
+                                                      setError(null);
+                                                    }}
+                                                    autocomplete="one-time-code"
+                                                    autocapitalize="off"
+                                                    spellcheck={false}
+                                                    aria-describedby="host-space-register-code-hint"
+                                                    disabled={busy()}
+                                                    required
+                                                  />
+                                                  <span
+                                                    id="host-space-register-code-hint"
+                                                    class="field__hint"
+                                                  >
+                                                    {t("host.space_register.code_hint")}
+                                                  </span>
+                                                </label>
+                                              </Show>
+                                              <label class="field">
+                                                <span class="field__label">
+                                                  {t("host.display_name")}
+                                                </span>
+                                                <input
+                                                  class="input"
+                                                  value={displayName()}
+                                                  onInput={(event) =>
+                                                    setDisplayName(event.currentTarget.value)
+                                                  }
+                                                  autocomplete="name"
+                                                  maxlength={64}
+                                                  disabled={busy()}
+                                                  required
+                                                />
+                                              </label>
+                                              <label class="field">
+                                                <span class="field__label">
+                                                  {t("host.password")}
+                                                </span>
+                                                <input
+                                                  ref={(element) => {
+                                                    spaceRegisterPasswordInput = element;
+                                                  }}
+                                                  class="input"
+                                                  type="password"
+                                                  value={password()}
+                                                  onInput={(event) =>
+                                                    setPassword(event.currentTarget.value)
+                                                  }
+                                                  autocomplete="new-password"
+                                                  minlength={8}
+                                                  aria-describedby="host-space-register-password-hint"
+                                                  disabled={busy()}
+                                                  required
+                                                />
+                                                <span
+                                                  id="host-space-register-password-hint"
+                                                  class="field__hint"
+                                                >
+                                                  {t("host.space_register.password_hint")}
+                                                </span>
+                                              </label>
+                                              <button
+                                                class="btn btn--primary"
+                                                type="submit"
+                                                disabled={
+                                                  busy() ||
+                                                  (config()?.email_verification === true &&
+                                                    !spaceRegisterCodeSent())
+                                                }
+                                              >
+                                                {sendingCode() === "space"
+                                                  ? t("host.space_register.sending_code")
+                                                  : busy()
+                                                    ? t("host.space_register.creating")
+                                                    : t("host.space_register.action")}
+                                              </button>
+                                            </form>
+                                          }
+                                        >
+                                          <form
+                                            onSubmit={login}
+                                            aria-busy={busy() ? "true" : "false"}
+                                          >
+                                            <label class="field">
+                                              <span class="field__label">{t("host.email")}</span>
+                                              <input
+                                                ref={(element) => {
+                                                  spaceInviteEmailInput = element;
+                                                }}
+                                                class="input"
+                                                type="email"
+                                                value={email()}
+                                                onInput={(event) => {
+                                                  setEmail(event.currentTarget.value);
+                                                  setError(null);
+                                                }}
+                                                autocomplete="email"
+                                                disabled={busy()}
+                                                required
+                                              />
+                                            </label>
+                                            <label class="field">
+                                              <span class="field__label">{t("host.password")}</span>
+                                              <input
+                                                class="input"
+                                                type="password"
+                                                value={password()}
+                                                onInput={(event) =>
+                                                  setPassword(event.currentTarget.value)
+                                                }
+                                                autocomplete="current-password"
+                                                disabled={busy()}
+                                                required
+                                              />
+                                            </label>
+                                            <button
+                                              class="btn btn--primary"
+                                              type="submit"
+                                              disabled={busy()}
+                                            >
+                                              {busy() ? t("host.working") : t("host.login.action")}
+                                            </button>
+                                          </form>
+                                        </Show>
                                       </>
                                     }
                                   >

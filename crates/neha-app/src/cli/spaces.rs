@@ -1,4 +1,6 @@
-//! The multi-Space deployment commands: list, create, use, invite, rename, sign out.
+//! The multi-Space deployment commands: list, create, use, invite, join, rename, sign out.
+
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
@@ -36,6 +38,23 @@ pub(super) enum SpaceCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Create a deployment Account from a Space invitation and sign in.
+    Register {
+        /// The invitation link or its token.
+        link_or_token: String,
+        /// The deployment Account email.
+        #[arg(long)]
+        email: String,
+        /// Your deployment Account display name.
+        #[arg(long)]
+        name: String,
+        /// Your display name in this Space; defaults to the Account name.
+        #[arg(long)]
+        local_name: Option<String>,
+        /// The six-digit email code, when the deployment requires verification.
+        #[arg(long, hide = true)]
+        code: Option<String>,
+    },
     /// Rename a Space; its address stays.
     Rename {
         /// The address, identifier, or name from `neha space list`.
@@ -57,6 +76,22 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
             link_or_token,
             name,
         } => accept(&link_or_token, name.as_deref()).await,
+        SpaceCommand::Register {
+            link_or_token,
+            email,
+            name,
+            local_name,
+            code,
+        } => {
+            register(
+                &link_or_token,
+                &email,
+                &name,
+                local_name.as_deref(),
+                code.as_deref(),
+            )
+            .await
+        }
         SpaceCommand::Rename { space, name } => rename(&space, &name).await,
         SpaceCommand::Logout => logout().await,
     }
@@ -148,15 +183,237 @@ async fn accept(link_or_token: &str, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+async fn register(
+    link_or_token: &str,
+    email: &str,
+    name: &str,
+    local_name: Option<&str>,
+    code: Option<&str>,
+) -> Result<()> {
+    let name = display_name(name)?;
+    let email = email.trim().to_owned();
+    let local_name = local_display_name(local_name)?;
+    let code = explicit_space_code(code)?;
+    let (url, token) = registration_target(link_or_token)?;
+    let code = if code.is_some() {
+        code
+    } else {
+        let verification_required = host::verify_space_invitation(&url, &token, &email)
+            .await
+            .map_err(|error| account_exists_error(error, &email, &url))?;
+        if verification_required {
+            println!(
+                "Sent a verification code to {}.",
+                crate::cli::escape_text(&email)
+            );
+            Some(read_space_code(None)?)
+        } else {
+            None
+        }
+    };
+    let password = read_registration_password()?;
+    let (account, credential, name_taken) = host::register_space_invitation(
+        &url,
+        &token,
+        &email,
+        &name,
+        &password,
+        code.as_deref(),
+        local_name.as_deref(),
+    )
+    .await
+    .map_err(|error| registration_error(error, &email, &url))?;
+
+    println!(
+        "Registered {} ({}).",
+        crate::cli::escape_text(&account.display_name),
+        crate::cli::escape_text(&account.email)
+    );
+    if let Some(credential) = credential {
+        // The new root Session cannot use Space sessions from the previous
+        // Account, just as a fresh deployment sign-in cannot.
+        client::forget_all_spaces()?;
+        credential.save()?;
+        println!(
+            "Signed in to {} as {}.",
+            credential.url,
+            crate::cli::escape_text(&credential.account.display_name)
+        );
+    } else {
+        println!(
+            "The deployment did not save a sign-in cookie; sign in with `neha login --email {} --server {}`.",
+            crate::cli::escape_text(&account.email),
+            url
+        );
+    }
+    if name_taken {
+        println!(
+            "The Account was created, but the Space already has a Member with that display name."
+        );
+        println!(
+            "Choose another local name by running `neha space accept <invitation> --name <another-name>`."
+        );
+        return Ok(());
+    }
+    println!(
+        "Open {} and choose Open for the invited Space in Your Spaces.",
+        url.trim_end_matches('/')
+    );
+    Ok(())
+}
+
 /// Validates and trims the optional display name before any request is sent.
 fn local_display_name(name: Option<&str>) -> Result<Option<String>> {
-    let Some(name) = name.map(str::trim) else {
-        return Ok(None);
-    };
+    name.map(display_name).transpose()
+}
+
+/// The display-name rule shared by the Account and its local Space Member.
+fn display_name(name: &str) -> Result<String> {
+    let name = name.trim();
     if name.is_empty() || name.chars().count() > 64 {
         bail!("a display name is 1 to 64 characters");
     }
-    Ok(Some(name.to_owned()))
+    Ok(name.to_owned())
+}
+
+/// Checks an explicitly supplied email code before a request can send mail.
+fn explicit_space_code(code: Option<&str>) -> Result<Option<String>> {
+    let code = match code {
+        Some(code) => Some(code.to_owned()),
+        None => std::env::var("NEHA_SPACE_CODE")
+            .ok()
+            .filter(|code| !code.trim().is_empty()),
+    };
+    code.map(|code| {
+        let code = code.trim();
+        validate_space_code(code)?;
+        Ok(code.to_owned())
+    })
+    .transpose()
+}
+
+/// Reads the six-digit code from the argument, environment, or a hidden prompt.
+fn read_space_code(explicit: Option<&str>) -> Result<String> {
+    let code = match explicit {
+        Some(code) => code.to_owned(),
+        None => {
+            read_registration_input("Space invitation code: ", "NEHA_SPACE_CODE", "email code")?
+        }
+    };
+    let code = code.trim();
+    validate_space_code(code)?;
+    Ok(code.to_owned())
+}
+
+/// Checks the emailed code's shape without consuming it.
+fn validate_space_code(code: &str) -> Result<()> {
+    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        bail!("the email code must be six digits");
+    }
+    Ok(())
+}
+
+/// Reads and confirms a new password, hiding both terminal prompts.
+fn read_registration_password() -> Result<String> {
+    let password = read_registration_input("Password: ", "NEHA_NEW_PASSWORD", "password")?;
+    let again = read_registration_input("Password again: ", "NEHA_NEW_PASSWORD", "password")?;
+    if password != again {
+        bail!("the new passwords do not match");
+    }
+    if password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+        bail!("a password is at least 8 characters");
+    }
+    Ok(password)
+}
+
+/// Reads a registration secret from the environment or a hidden terminal;
+/// scripts may provide the same lines through a pipe.
+fn read_registration_input(prompt: &str, variable: &str, purpose: &str) -> Result<String> {
+    if let Ok(value) = std::env::var(variable)
+        && !value.is_empty()
+    {
+        return Ok(value);
+    }
+    if std::io::stdin().is_terminal() {
+        return rpassword::prompt_password(prompt)
+            .with_context(|| format!("cannot read the {purpose} input"));
+    }
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line)? == 0 {
+        bail!("no {purpose} input was provided");
+    }
+    Ok(line
+        .strip_suffix('\n')
+        .unwrap_or(&line)
+        .trim_end_matches('\r')
+        .to_owned())
+}
+
+/// Explains the one registration conflict that means the email already has an
+/// Account; every other server refusal keeps its original diagnostic.
+fn account_exists_error(error: anyhow::Error, email: &str, url: &str) -> anyhow::Error {
+    if error
+        .downcast_ref::<host::HostRefusal>()
+        .is_some_and(|refusal| refusal.is_account_exists())
+    {
+        anyhow::anyhow!(
+            "an Account already uses {}; run `neha space accept` with this invitation, or sign in with `neha login --email {} --server {}` first",
+            crate::cli::escape_text(email),
+            crate::cli::escape_text(email),
+            url
+        )
+    } else {
+        error
+    }
+}
+
+/// Explains a committed Account whose local Space Member still needs creating.
+fn registration_error(error: anyhow::Error, email: &str, url: &str) -> anyhow::Error {
+    match error.downcast_ref::<host::HostRefusal>() {
+        Some(refusal) if refusal.is_account_exists() => account_exists_error(error, email, url),
+        Some(refusal) if refusal.is_space_name_taken() => anyhow::anyhow!(
+            "this Space already has a Member with that display name. The Account was created, but its local Space Member was not. Retrying with --local-name will now report account_exists; sign in with `neha login --email {} --server {}`, then choose Open for the invited Space in Your Spaces to finish joining",
+            crate::cli::escape_text(email),
+            url
+        ),
+        _ => error,
+    }
+}
+
+/// Resolves the deployment and token for registration. A link carries its own
+/// root, so a new Account needs no saved credential; a raw token uses the saved
+/// deployment just as `space accept` does.
+fn registration_target(link_or_token: &str) -> Result<(String, String)> {
+    if !link_or_token.contains('#') && !link_or_token.contains("://") {
+        let credential = HostCredential::load().context(
+            "a raw Space invitation token needs a saved deployment; pass the invitation link instead",
+        )?;
+        let token = invitation_token(link_or_token, &credential.url)?;
+        return Ok((credential.url, token));
+    }
+    let (url, token) = invitation_link(link_or_token)?;
+    let deployment =
+        crate::computer::normalized_any_space_url(&url.origin().ascii_serialization())?;
+    Ok((deployment, token))
+}
+
+/// Parses the public shape of a Space invitation link.
+fn invitation_link(link: &str) -> Result<(reqwest::Url, String)> {
+    let url = reqwest::Url::parse(link).context("the invitation link is not a URL")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        bail!("the invitation link must start with http:// or https://");
+    }
+    if url.path() != "/space-invite" || url.query().is_some() || has_userinfo(link) {
+        bail!("the link is not a Space invitation link");
+    }
+    let token = url
+        .fragment()
+        .filter(|token| !token.is_empty())
+        .context("the invitation link has no token")?
+        .to_owned();
+    Ok((url, token))
 }
 
 async fn rename(target: &str, name: &str) -> Result<()> {
@@ -208,23 +465,13 @@ fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
         return Ok(token.to_owned());
     }
 
-    let url = reqwest::Url::parse(link_or_token).context("the invitation link is not a URL")?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        bail!("the invitation link must start with http:// or https://");
-    }
-    if url.path() != "/space-invite" || url.query().is_some() || has_userinfo(link_or_token) {
-        bail!("the link is not a Space invitation link");
-    }
+    let (url, token) = invitation_link(link_or_token)?;
     let expected =
         reqwest::Url::parse(deployment).context("the saved deployment URL is not valid")?;
     if url.origin() != expected.origin() {
         bail!("the invitation belongs to another deployment");
     }
-    let token = url
-        .fragment()
-        .filter(|token| !token.is_empty())
-        .context("the invitation link has no token")?;
-    Ok(token.to_owned())
+    Ok(token)
 }
 
 /// Detects userinfo before URL normalization can discard an empty one.
@@ -272,6 +519,39 @@ mod tests {
             Top::Space {
                 command: SpaceCommand::Accept { link_or_token, name }
             } if link_or_token == "one-time-token" && name.as_deref() == Some("Ada")
+        ));
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "space",
+            "register",
+            "one-time-token",
+            "--email",
+            "ada@example.com",
+            "--name",
+            "Ada",
+            "--local-name",
+            "Space Ada",
+            "--code",
+            "012345",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Register {
+                    link_or_token,
+                    email,
+                    name,
+                    local_name,
+                    code,
+                }
+            } if link_or_token == "one-time-token"
+                && email == "ada@example.com"
+                && name == "Ada"
+                && local_name.as_deref() == Some("Space Ada")
+                && code.as_deref() == Some("012345")
         ));
     }
 

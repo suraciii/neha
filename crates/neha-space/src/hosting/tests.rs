@@ -331,6 +331,41 @@ impl Fixture {
         .await
     }
 
+    async fn verify_space_invitation(&self, token: &str, email: &str) -> reqwest::Response {
+        self.post(
+            "/api/host/space-invitations/verify",
+            DOMAIN,
+            None,
+            json!({"token": token, "email": email}),
+        )
+        .await
+    }
+
+    async fn register_space_invitation(
+        &self,
+        token: &str,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        code: Option<&str>,
+        local_name: Option<&str>,
+    ) -> reqwest::Response {
+        let mut body = json!({
+            "token": token,
+            "email": email,
+            "display_name": display_name,
+            "password": password,
+        });
+        if let Some(code) = code {
+            body["code"] = json!(code);
+        }
+        if let Some(local_name) = local_name {
+            body["local_name"] = json!(local_name);
+        }
+        self.post("/api/host/space-invitations/register", DOMAIN, None, body)
+            .await
+    }
+
     async fn accept_space_invitation(&self, cookie: &str, token: &str) -> reqwest::Response {
         self.accept_space_invitation_named(cookie, token, None)
             .await
@@ -495,6 +530,11 @@ fn email_code_text(text: &str) -> String {
         .find(|word| word.len() == 6 && word.bytes().all(|byte| byte.is_ascii_digit()))
         .expect("a six-digit code")
         .to_owned()
+}
+
+fn different_email_code(code: &str) -> String {
+    let number: u32 = code.parse().expect("a numeric code");
+    format!("{:06}", (number + 1) % 1_000_000)
 }
 
 async fn wait_for_recorded<T: Clone>(count: usize, read: impl Fn() -> Vec<T>) -> Vec<T> {
@@ -1492,6 +1532,859 @@ async fn a_space_invitation_can_retry_after_opening_the_space_fails() {
 }
 
 #[tokio::test]
+async fn self_test_space_invitation_registration_creates_an_account_without_a_code() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let owner = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Owner");
+    let owner_id: Id = owner["id"]
+        .as_str()
+        .expect("an Account id")
+        .parse()
+        .expect("an Account identifier");
+    let space = fixture
+        .create_space(&root_cookie, "Invite Registration")
+        .await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let created = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&created);
+
+    let existing_verify = fixture
+        .verify_space_invitation(&token, "OWNER@example.com")
+        .await;
+    assert_eq!(existing_verify.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        existing_verify
+            .json::<Value>()
+            .await
+            .expect("the existing email"),
+        json!({
+            "code": "account_exists",
+            "message": "an Account already uses that email; sign in to accept the invitation",
+        })
+    );
+    let existing_register = fixture
+        .register_space_invitation(
+            &token,
+            "owner@example.com",
+            "Owner Again",
+            "correct horse battery",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(existing_register.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        existing_register
+            .json::<Value>()
+            .await
+            .expect("the existing Account")["code"],
+        json!("account_exists")
+    );
+
+    let unknown = "x".repeat(43);
+    assert_eq!(
+        fixture
+            .verify_space_invitation(&unknown, "new@example.com")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .register_space_invitation(
+                &unknown,
+                "new@example.com",
+                "New Member",
+                "correct horse battery",
+                None,
+                None,
+            )
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let (expired, _) = fixture
+        ._running
+        .hosting
+        .store()
+        .create_space_invitation(owner_id, space_key, Duration::ZERO)
+        .await
+        .expect("an expired invitation");
+    assert_eq!(
+        fixture
+            .verify_space_invitation(&expired, "new@example.com")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .register_space_invitation(
+                &expired,
+                "new@example.com",
+                "New Member",
+                "correct horse battery",
+                None,
+                None,
+            )
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for (display_name, password, local_name) in [
+        ("", "correct horse battery", None),
+        ("New Member", "short", None),
+        ("New Member", "correct horse battery", Some("  ")),
+    ] {
+        let refused = fixture
+            .register_space_invitation(
+                &token,
+                "new@example.com",
+                display_name,
+                password,
+                None,
+                local_name,
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .all_accounts()
+            .await
+            .expect("the Accounts")
+            .len(),
+        1,
+        "refused registrations must not create an Account"
+    );
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .store()
+            .space_invitation_info(&token)
+            .await
+            .expect("the invitation")
+            .expect("the invitation row")
+            .3
+    );
+
+    let verified = fixture
+        .verify_space_invitation(&token, "  New@Example.COM  ")
+        .await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert_eq!(
+        verified
+            .json::<Value>()
+            .await
+            .expect("self-test verification"),
+        json!({"verification_required": false})
+    );
+    let registered = fixture
+        .register_space_invitation(
+            &token,
+            "  New@Example.COM  ",
+            "  New Member  ",
+            "correct horse battery",
+            None,
+            Some("  Space Member  "),
+        )
+        .await;
+    assert_eq!(registered.status(), StatusCode::OK);
+    let member_cookie = session_cookie(&registered, "__Host-neha_host");
+    let registered = registered.json::<Value>().await.expect("the registration");
+    let account = &registered["account"];
+    assert_eq!(account["email"], json!("new@example.com"));
+    assert_eq!(account["display_name"], json!("New Member"));
+    assert_eq!(account["email_verified"], json!(false));
+    assert_eq!(account["space_quota"], json!(0));
+    assert_eq!(account["is_operator"], json!(false));
+    let account_id: Id = account["id"]
+        .as_str()
+        .expect("an Account id")
+        .parse()
+        .expect("an Account identifier");
+    let me = fixture
+        .get("/api/host/me", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the root Session");
+    assert_eq!(me["id"], account["id"]);
+
+    let handoff = reqwest::Url::parse(registered["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    assert_eq!(
+        handoff.host_str(),
+        Some(format!("{address}.{DOMAIN}").as_str())
+    );
+    let (space_host, space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let space_me = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Space Membership");
+    assert_eq!(space_me["display_name"], json!("Space Member"));
+    assert_eq!(space_me["role"], json!("member"));
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_membership(space_key, account_id)
+            .await
+            .expect("the Membership")
+            .as_deref(),
+        Some("member")
+    );
+    let listed = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Account's Spaces");
+    assert_eq!(listed["spaces"].as_array().expect("Spaces").len(), 1);
+    assert_eq!(listed["spaces"][0]["id"], space_id);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_invitation_used_by(&token)
+            .await
+            .expect("the invitation consumer"),
+        Some(account_id)
+    );
+    let owner_after = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Owner after the join");
+    assert_eq!(owner_after["space_quota"], json!(3));
+
+    let replay = fixture
+        .register_space_invitation(
+            &token,
+            "new@example.com",
+            "New Member",
+            "correct horse battery",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        fixture
+            .register_space_invitation(
+                &token,
+                "another@example.com",
+                "Another Member",
+                "correct horse battery",
+                None,
+                None,
+            )
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        fixture
+            .verify_space_invitation(&token, "new@example.com")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation() {
+    let mail = MailServer::start().await;
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: mail.url().to_owned(),
+        token: None,
+        from: "no-reply@neha.test".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture
+        .create_space(&root_cookie, "Verified Invitation")
+        .await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let first = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let second = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let first_token = space_invitation_token(&first);
+    let second_token = space_invitation_token(&second);
+
+    let verified = fixture
+        .verify_space_invitation(&first_token, "  Member@Example.COM  ")
+        .await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert_eq!(
+        verified.json::<Value>().await.expect("verification"),
+        json!({"verification_required": true})
+    );
+    let messages = wait_for_messages(&mail, 1).await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].body["to"], json!("member@example.com"));
+    assert_eq!(messages[0].body["subject"], json!("Space invitation code"));
+    assert!(
+        messages[0].body["text"]
+            .as_str()
+            .expect("the message")
+            .contains("5 minutes")
+    );
+    let first_code = email_code(&messages[0]);
+    let wrong = different_email_code(&first_code);
+    for _ in 0..5 {
+        let refused = fixture
+            .register_space_invitation(
+                &first_token,
+                "member@example.com",
+                "Member",
+                "correct horse battery",
+                Some(&wrong),
+                None,
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused.json::<Value>().await.expect("the wrong code"),
+            json!({
+                "code": "invalid_email_code",
+                "message": "the email code is not valid or has expired",
+            })
+        );
+    }
+    let locked = fixture
+        .register_space_invitation(
+            &first_token,
+            "member@example.com",
+            "Member",
+            "correct horse battery",
+            Some(&first_code),
+            None,
+        )
+        .await;
+    assert_eq!(locked.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .all_accounts()
+            .await
+            .expect("the Accounts")
+            .len(),
+        1
+    );
+
+    assert_eq!(
+        fixture
+            .verify_space_invitation(&first_token, "member@example.com")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture
+            .verify_space_invitation(&second_token, "member@example.com")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let messages = wait_for_messages(&mail, 3).await;
+    let replacement = email_code(&messages[1]);
+    let second_code = email_code(&messages[2]);
+    let limited = fixture
+        .verify_space_invitation(&first_token, "member@example.com")
+        .await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        limited.json::<Value>().await.expect("the rate limit")["code"],
+        json!("rate_limited")
+    );
+    assert_eq!(mail.messages().len(), 3);
+
+    let wrong_invitation = fixture
+        .register_space_invitation(
+            &second_token,
+            "member@example.com",
+            "Member",
+            "correct horse battery",
+            Some(&replacement),
+            None,
+        )
+        .await;
+    assert_eq!(wrong_invitation.status(), StatusCode::BAD_REQUEST);
+    let registered = fixture
+        .register_space_invitation(
+            &second_token,
+            "MEMBER@example.com",
+            "Mail Member",
+            "correct horse battery",
+            Some(&second_code),
+            Some("Space Member"),
+        )
+        .await;
+    assert_eq!(registered.status(), StatusCode::OK);
+    let member_cookie = session_cookie(&registered, "__Host-neha_host");
+    let registered = registered.json::<Value>().await.expect("the registration");
+    let account = &registered["account"];
+    assert_eq!(account["email"], json!("member@example.com"));
+    assert_eq!(account["email_verified"], json!(true));
+    assert_eq!(account["space_quota"], json!(0));
+    let account_id: Id = account["id"]
+        .as_str()
+        .expect("an Account id")
+        .parse()
+        .expect("an Account identifier");
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&member_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .store()
+            .space_invitation_info(&first_token)
+            .await
+            .expect("the first invitation")
+            .expect("the first invitation row")
+            .3
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_invitation_used_by(&second_token)
+            .await
+            .expect("the second invitation consumer"),
+        Some(account_id)
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_membership(space_key, account_id)
+            .await
+            .expect("the Membership")
+            .as_deref(),
+        Some("member")
+    );
+    let handoff = reqwest::Url::parse(registered["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (space_host, space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let space_me = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Space Membership");
+    assert_eq!(space_me["display_name"], json!("Space Member"));
+    assert_eq!(space_me["role"], json!("member"));
+    let listed = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Account's Spaces");
+    assert_eq!(listed["spaces"].as_array().expect("Spaces").len(), 1);
+    assert_eq!(listed["spaces"][0]["id"], space_id);
+}
+
+#[tokio::test]
+async fn a_space_invitation_name_conflict_keeps_the_session_and_retries_acceptance() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Name Conflict").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let created = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&created);
+
+    let conflict = fixture
+        .register_space_invitation(
+            &token,
+            "new@example.com",
+            "New Member",
+            "correct horse battery",
+            None,
+            Some("Owner"),
+        )
+        .await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert!(
+        conflict
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .is_some(),
+        "the committed root Session must be returned with the name conflict"
+    );
+    let member_cookie = session_cookie(&conflict, "__Host-neha_host");
+    let conflict = conflict.json::<Value>().await.expect("the name conflict");
+    assert_eq!(conflict["code"], json!("name_taken"));
+    assert_eq!(
+        conflict["message"],
+        json!("choose another name for this Space")
+    );
+    assert_eq!(conflict["account"]["email"], json!("new@example.com"));
+    assert_eq!(conflict["account"]["space_quota"], json!(0));
+    let signed_in = fixture
+        .get("/api/host/me", DOMAIN, Some(&member_cookie))
+        .await;
+    assert_eq!(signed_in.status(), StatusCode::OK);
+    let signed_in = signed_in
+        .json::<Value>()
+        .await
+        .expect("the signed-in Account");
+    assert_eq!(signed_in["email"], json!("new@example.com"));
+    assert_eq!(signed_in["space_quota"], json!(0));
+    let (account, _) = fixture
+        ._running
+        .hosting
+        .store()
+        .account_by_email("new@example.com")
+        .await
+        .expect("the committed Account")
+        .expect("the Account");
+    assert_eq!(account.space_quota, 0);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .session_ids(account.id)
+            .await
+            .expect("the root Sessions")
+            .len(),
+        1
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_membership(space_key, account.id)
+            .await
+            .expect("the committed Membership")
+            .as_deref(),
+        Some("member")
+    );
+    let replay = fixture
+        .register_space_invitation(
+            &token,
+            "new@example.com",
+            "New Member",
+            "correct horse battery",
+            None,
+            Some("Another Name"),
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+
+    let accepted = fixture
+        .accept_space_invitation_named(&member_cookie, &token, Some("  Another Name  "))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the retried handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (space_host, space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let space_me = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the repaired Space Membership");
+    assert_eq!(space_me["display_name"], json!("Another Name"));
+    assert_eq!(space_me["role"], json!("member"));
+}
+
+#[tokio::test]
+async fn a_space_invitation_registration_recovers_after_the_space_fails_to_open() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture
+        .create_space(&root_cookie, "Interrupted Registration")
+        .await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let created = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&created);
+    let path = fixture._running.hosting.space_path(space_key);
+    let backup = path.with_extension("backup");
+    std::fs::rename(&path, &backup).expect("move the Space home aside");
+    std::fs::write(&path, b"not a directory").expect("make the Space home unopenable");
+    drop(
+        fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .remove(&space_key),
+    );
+
+    let failed = fixture
+        .register_space_invitation(
+            &token,
+            "recover@example.com",
+            "Recovered Member",
+            "correct horse battery",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let (account, _) = fixture
+        ._running
+        .hosting
+        .store()
+        .account_by_email("recover@example.com")
+        .await
+        .expect("the committed Account")
+        .expect("the Account");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .session_ids(account.id)
+            .await
+            .expect("the committed root Session")
+            .len(),
+        1
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_membership(space_key, account.id)
+            .await
+            .expect("the committed Membership")
+            .as_deref(),
+        Some("member")
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_invitation_used_by(&token)
+            .await
+            .expect("the consumed invitation"),
+        Some(account.id)
+    );
+    let replay = fixture
+        .register_space_invitation(
+            &token,
+            "recover@example.com",
+            "Recovered Member",
+            "correct horse battery",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+
+    std::fs::remove_file(&path).expect("remove the blocking file");
+    std::fs::rename(&backup, &path).expect("restore the Space home");
+    let login = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"email": "recover@example.com", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let member_cookie = session_cookie(&login, "__Host-neha_host");
+    let listed = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Account's Spaces");
+    assert_eq!(listed["spaces"].as_array().expect("Spaces").len(), 1);
+    assert_eq!(listed["spaces"][0]["id"], space_id);
+    let (space_host, space_cookie) = fixture.enter_space(&member_cookie, space_id, address).await;
+    let space_me = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the repaired Space Membership");
+    assert_eq!(space_me["display_name"], json!("Recovered Member"));
+    assert_eq!(space_me["role"], json!("member"));
+}
+
+#[tokio::test]
+async fn concurrent_space_invitation_registrations_admit_only_one_account() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture
+        .create_space(&root_cookie, "Concurrent Registration")
+        .await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let created = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&created);
+
+    let (first, second) = tokio::join!(
+        fixture.register_space_invitation(
+            &token,
+            "first@example.com",
+            "First Member",
+            "correct horse battery",
+            None,
+            None,
+        ),
+        fixture.register_space_invitation(
+            &token,
+            "second@example.com",
+            "Second Member",
+            "correct horse battery",
+            None,
+            None,
+        ),
+    );
+    let (winner, loser) = match (first.status(), second.status()) {
+        (StatusCode::OK, StatusCode::BAD_REQUEST) => (first, second),
+        (StatusCode::BAD_REQUEST, StatusCode::OK) => (second, first),
+        (first, second) => panic!("one registration must win, got {first} and {second}"),
+    };
+    let member_cookie = session_cookie(&winner, "__Host-neha_host");
+    let winner = winner
+        .json::<Value>()
+        .await
+        .expect("the winning registration");
+    let account = &winner["account"];
+    let account_id: Id = account["id"]
+        .as_str()
+        .expect("an Account id")
+        .parse()
+        .expect("an Account identifier");
+    assert_eq!(
+        loser
+            .json::<Value>()
+            .await
+            .expect("the losing registration")["code"],
+        json!("invalid_argument")
+    );
+    let loser_email = if account["email"] == json!("first@example.com") {
+        "second@example.com"
+    } else {
+        "first@example.com"
+    };
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .all_accounts()
+            .await
+            .expect("the Accounts")
+            .len(),
+        2
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .account_by_email(loser_email)
+            .await
+            .expect("the losing Account lookup")
+            .is_none()
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_membership(space_key, account_id)
+            .await
+            .expect("the winning Membership")
+            .as_deref(),
+        Some("member")
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .session_ids(account_id)
+            .await
+            .expect("the winning root Session")
+            .len(),
+        1
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_invitation_used_by(&token)
+            .await
+            .expect("the invitation consumer"),
+        Some(account_id)
+    );
+    let handoff =
+        reqwest::Url::parse(winner["url"].as_str().expect("a handoff URL")).expect("a handoff URL");
+    let (space_host, space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let space_me = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the winning Space Membership");
+    assert_eq!(space_me["role"], json!("member"));
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&member_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn invitation_management_is_operator_only_and_revoked_invitations_fail() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
@@ -1693,7 +2586,7 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
     assert_eq!(
         refused.json::<Value>().await.expect("the wrong code"),
         json!({
-            "code": "invalid_argument",
+            "code": "invalid_email_code",
             "message": "the email code is not valid or has expired",
         })
     );
@@ -1784,7 +2677,7 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
     assert_eq!(
         replay.json::<Value>().await.expect("the reused code"),
         json!({
-            "code": "invalid_argument",
+            "code": "invalid_email_code",
             "message": "the email code is not valid or has expired",
         })
     );
@@ -1995,7 +2888,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
             .await
             .expect("the unverified reset"),
         json!({
-            "code": "invalid_argument",
+            "code": "invalid_email_code",
             "message": "the email code is not valid or has expired",
         })
     );
