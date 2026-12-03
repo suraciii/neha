@@ -207,11 +207,17 @@ impl SpaceServer {
     }
 
     /// Ends every host session of one delegated subject.
-    pub(crate) async fn revoke_host_subject(&self, subject: &str) -> Result<(), ApiError> {
+    pub(crate) async fn revoke_host_subject(
+        &self,
+        subject: &str,
+        caller: Id,
+    ) -> Result<(), ApiError> {
         let Some((_, auth)) = self.auth_mode.delegated() else {
             return Ok(());
         };
-        auth.revoke_all(subject).await.map_err(delegated_error)?;
+        auth.revoke_all(subject, caller)
+            .await
+            .map_err(delegated_error)?;
 
         Ok(())
     }

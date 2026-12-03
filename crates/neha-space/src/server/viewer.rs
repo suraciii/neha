@@ -280,8 +280,22 @@ async fn serve_viewer(
     let mut attaching = true;
     let deadline = tokio::time::sleep(SCREEN_ATTACH_LIMIT);
     tokio::pin!(deadline);
+    // A screen may outlive the Session that opened it. Its revocation
+    // broadcast usually ends the watch first, but an absolute expiry has no
+    // broadcast; this read-only check catches it.
+    let mut liveness = tokio::time::interval(std::time::Duration::from_secs(30));
     loop {
         tokio::select! {
+            _ = liveness.tick() => {
+                if !server
+                    .session_is_live(account, login)
+                    .await
+                    .unwrap_or(false)
+                {
+                    refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
+                    break;
+                }
+            }
             revoked = revocations.recv() => {
                 let removed = match revoked {
                     Ok(id) => id == login,

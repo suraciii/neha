@@ -870,7 +870,7 @@ pub(super) async fn logout(
                 .await
                 .map_err(identity_error)?
         {
-            server.revoke_host_subject(&subject).await?;
+            server.revoke_host_subject(&subject, session.id).await?;
             host_ended = true;
         }
     } else if delegated {

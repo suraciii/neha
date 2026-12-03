@@ -489,6 +489,68 @@ impl HostStore {
         Ok(())
     }
 
+    /// Ends every session of an account when the caller still holds one, and
+    /// returns exactly the identifiers this transaction removed.
+    pub async fn revoke_all_for_caller(
+        &self,
+        account: Id,
+        caller: Id,
+    ) -> Result<Vec<Id>, HostError> {
+        let mut connection = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *connection)
+            .await?;
+        let result = async {
+            let now = Timestamp::now().as_microseconds();
+            let (idle, age) = liveness_cutoffs(now);
+            let live: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM sessions \
+                 WHERE id = ? AND account_id = ? AND last_seen > ? AND created_at > ?",
+            )
+            .bind(caller.to_string())
+            .bind(account.to_string())
+            .bind(idle)
+            .bind(age)
+            .fetch_optional(&mut *connection)
+            .await?;
+            if live.is_none() {
+                return Ok(Vec::new());
+            }
+            let rows = sqlx::query("SELECT id FROM sessions WHERE account_id = ?")
+                .bind(account.to_string())
+                .fetch_all(&mut *connection)
+                .await?;
+            let mut revoked = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let id: String = row.try_get("id")?;
+                revoked.push(
+                    id.parse()
+                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+                );
+            }
+            sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            Ok(revoked)
+        }
+        .await;
+        match result {
+            Ok(revoked) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(revoked)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
     /// Returns the Spaces one account owns, newest first.
     pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(

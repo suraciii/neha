@@ -650,6 +650,11 @@ impl Hosting {
             {
                 return Err(HostingError::RateLimited);
             }
+            if (!failures.contains_key(&email) || !failures.contains_key(&source_key))
+                && failures.len() >= 10_000
+            {
+                return Err(HostingError::RateLimited);
+            }
             failures.entry(email.clone()).or_default().push(now);
             failures.entry(source_key.clone()).or_default().push(now);
         }
@@ -705,14 +710,6 @@ impl Hosting {
     pub async fn revoke_session(&self, session: Id) -> Result<(), HostingError> {
         self.store.revoke_session(session).await?;
         self.notify_revoked(&[session]).await;
-        Ok(())
-    }
-
-    /// Ends every host session of one account and every Space reader it had.
-    async fn revoke_account(&self, account: Id) -> Result<(), HostingError> {
-        let sessions = self.store.session_ids(account).await?;
-        self.store.revoke_all(account).await?;
-        self.notify_revoked(&sessions).await;
         Ok(())
     }
 
@@ -916,10 +913,13 @@ impl DelegatedAuth for Hosting {
     fn revoke_all<'a>(
         &'a self,
         subject: &'a str,
-    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        caller: Id,
+    ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
         Box::pin(async move {
             // Slice 1 has one owner per Space; find the account whose subject
-            // matches and end its sessions. Slice 2 replaces this with the
+            // matches. The host transaction checks the caller and returns the
+            // rows it removed, so a session that appeared after the read is
+            // never left out of the broadcast. Slice 2 replaces this with the
             // membership directory.
             for space in self
                 .store
@@ -931,13 +931,16 @@ impl DelegatedAuth for Hosting {
                     continue;
                 }
                 if self.subject(space.id, space.owner_account_id) == subject {
-                    self.revoke_account(space.owner_account_id)
+                    let revoked = self
+                        .store
+                        .revoke_all_for_caller(space.owner_account_id, caller)
                         .await
                         .map_err(|error| error.to_string())?;
-                    return Ok(());
+                    self.notify_revoked(&revoked).await;
+                    return Ok(revoked);
                 }
             }
-            Ok(())
+            Ok(Vec::new())
         })
     }
 }
@@ -980,11 +983,6 @@ fn prune_failures(failures: &mut HashMap<String, Vec<Instant>>) {
         tries.retain(|at| now.duration_since(*at) < Duration::from_secs(15 * 60));
         !tries.is_empty()
     });
-    // An attacker can name unlimited well-formed emails. Keep the limiter's
-    // memory bounded; clearing is safer than growing without limit.
-    if failures.len() > 10_000 {
-        failures.clear();
-    }
 }
 
 /// A hash an unknown email is checked against, so the answer takes the same
