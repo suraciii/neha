@@ -2448,6 +2448,9 @@ export class FakeCommands {
           if (member?.role !== "post") {
             throw refuseCommand("invalid_argument", "the assignee cannot post in the Group");
           }
+          if (!canUseBot(botFor(asked.assignee))) {
+            throw refuseCommand("invalid_argument", "the User cannot use the assignee");
+          }
         }
         for (const need of asked.needs) {
           const known = space.tasks.find((task) => task.task === need);
@@ -2513,6 +2516,9 @@ export class FakeCommands {
           if (member?.role !== "post") {
             throw refuseCommand("invalid_argument", "the assignee cannot post in the Group");
           }
+          if (!canUseBot(botFor(asked.assignee))) {
+            throw refuseCommand("invalid_argument", "the User cannot use the assignee");
+          }
         }
         for (const need of asked.needs) {
           const known = space.tasks.find((task) => task.task === need);
@@ -2553,6 +2559,9 @@ export class FakeCommands {
           needs: task.needs,
           state: task.state,
         });
+        if (task.assignee) {
+          addTaskMessage(group, "Assigned to the Bot.", root.id);
+        }
         return { task: task.task, message: root.id, state: task.state } as T;
       }
       case "task_update": {
@@ -2573,6 +2582,9 @@ export class FakeCommands {
           );
           if (member?.role !== "post") {
             throw refuseCommand("invalid_argument", "the assignee cannot post in the Group");
+          }
+          if (!canUseBot(botFor(asked.assignee))) {
+            throw refuseCommand("invalid_argument", "the User cannot use the assignee");
           }
         }
         if (asked.needs?.includes(asked.task)) {

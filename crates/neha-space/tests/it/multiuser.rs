@@ -3231,6 +3231,190 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn task_assignment_requires_group_post_and_creator_bot_access() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    let created = command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "existing Task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+    let sent = group_send(
+        &mut fixture.member,
+        group_message(fixture.group, "promote me"),
+    )
+    .await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let before = group_history(&mut fixture).await;
+
+    assert!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::TaskCreate {
+                group: fixture.group,
+                text: "must not be created".to_owned(),
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::TaskPromote {
+                message: root,
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::TaskUpdate {
+                task,
+                assignee: Some(bot),
+                tags: None,
+                needs: None,
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(group_history(&mut fixture).await, before);
+    let listed = command(
+        &mut fixture.member,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let tasks = listed.as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["task"], json!(task));
+    assert!(tasks[0]["assignee"].is_null());
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_promotion_appends_one_addressed_assignment_reply() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    let sent = group_send(
+        &mut fixture.member,
+        group_message(fixture.group, "promote me"),
+    )
+    .await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    command(
+        &mut fixture.member,
+        CommandCall::TaskPromote {
+            message: root,
+            assignee: Some(bot),
+            tags: vec!["urgent".to_owned()],
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let history = group_history(&mut fixture).await;
+    let promoted = history
+        .iter()
+        .find(|message| message["id"] == root.to_string())
+        .unwrap();
+    assert_eq!(promoted["text"], "promote me");
+    assert!(promoted["reply_to"].is_null());
+    let replies = history
+        .iter()
+        .filter(|message| message["reply_to"] == root.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["text"], "Assigned to the Bot.");
+    assert_eq!(replies[0]["mentions"], json!([bot]));
+    assert_eq!(replies[0]["all_bots"], false);
+    let listed = command(
+        &mut fixture.member,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["assignee"], json!(bot));
+    assert_eq!(listed[0]["tags"], json!(["urgent"]));
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_task_promotions_create_one_task() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let sent = group_send(
+        &mut fixture.member,
+        group_message(fixture.group, "one root"),
+    )
+    .await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let (owner, member) = (&mut fixture.owner, &mut fixture.member);
+    let (left, right) = tokio::join!(
+        try_command(
+            owner,
+            CommandCall::TaskPromote {
+                message: root,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        ),
+        try_command(
+            member,
+            CommandCall::TaskPromote {
+                message: root,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        ),
+    );
+    let left = left.unwrap();
+    let right = right.unwrap();
+    assert_eq!(left["task"], right["task"]);
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let tasks = listed.as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["root_message"], root.to_string());
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_task_reassignment_updates_the_projection_once() {
     let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
     let bot = fixture.bots[0];
