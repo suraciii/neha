@@ -330,9 +330,9 @@ describe("ChatView", () => {
     expect(pill.querySelector(".composer__attach")).toBeTruthy();
     expect(pill.querySelector(".composer__input")).toBeTruthy();
     expect(pill.querySelector(".composer__send")).toBeTruthy();
-    // The redirect caption is the pill's neighbour, not a row inside it.
-    expect(pill.querySelector(".composer__redirect")).toBeNull();
-    expect(element(screen.container, ".composer__redirect").parentElement).toBe(
+    // The send caption is the pill's neighbour, not a row inside it.
+    expect(pill.querySelector(".composer__pending")).toBeNull();
+    expect(element(screen.container, ".composer__pending").parentElement).toBe(
       element(screen.container, "form.composer"),
     );
     // The attach control names its action and shows the reference's `+`.
@@ -388,14 +388,14 @@ describe("ChatView", () => {
     expect(routes[0]).toEqual({ mentions: ["b1"], allBots: false, replyTo: "m1" });
   });
 
-  it("stays live while a Run works and says a Message redirects it", () => {
+  it("stays live while a Run works and says a Message queues behind it", () => {
     const screen = view({ busy: true, status: "working", canStop: true });
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
 
     expect(input.disabled).toBe(false);
     expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(false);
-    expect(screen.container.querySelector(".composer__redirect")?.textContent).toBe(
-      "Sending a Message redirects Scout.",
+    expect(screen.container.querySelector(".composer__pending")?.textContent).toBe(
+      "Sending a Message queues another request for Scout.",
     );
     // A working Run offers Stop: the one control that ends it.
     const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");

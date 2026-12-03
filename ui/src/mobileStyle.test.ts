@@ -292,7 +292,7 @@ describe("the phone composer", () => {
     // The wide composer keeps one pill around both controls.
     expect(declaration(rule(chat, ".composer__field"), "display")).toBe("contents");
     // The captions float above the pill only when there is something to say.
-    expect(chatView).toContain('class="composer__redirect"');
+    expect(chatView).toContain('class="composer__pending"');
     expect(chatView).toContain('class="composer__queue"');
     expect(chatView).toContain('class="attachment"');
   });

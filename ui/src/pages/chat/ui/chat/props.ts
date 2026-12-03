@@ -59,13 +59,13 @@ export interface ChatViewProps {
   // The followed Run waits; the Chat shows the place it holds.
   queue: RunProgress | null;
   // A Run of this Chat is active, whether or not this page follows it. The
-  // composer stays live: a Message sent now redirects that Run.
+  // composer stays live: a Message sent now queues behind the active Runs.
   busy: boolean;
-  // The followed Run works or waits, so it can be stopped.
+  // The working or waiting target can be stopped.
   canStop: boolean;
   // The followed Run's stop is on its way to the Space.
   stopping: boolean;
-  // Stops the followed Run. It answers no approval and sends no Message.
+  // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
   // The followed Run's tool activity, while it has any.
   activity: RunActivity | null;

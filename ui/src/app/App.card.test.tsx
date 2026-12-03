@@ -516,7 +516,7 @@ describe("App with an app Card", () => {
     );
   });
 
-  it("relays a card's message while the Chat works, so it redirects the Run", async () => {
+  it("relays a card's message while the Chat works, so it queues behind the Run", async () => {
     serveFiles();
     space.showAppCard(appCard, appHtml);
     // The Space reports the Chat working. The composer stays live, so the

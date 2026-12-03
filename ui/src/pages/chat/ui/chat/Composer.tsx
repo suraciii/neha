@@ -19,7 +19,7 @@ type ComposerProps = Pick<
 };
 
 // The Chat's one Message composer: draft field, File attachment, Group mention
-// picker and reply target, queue/redirect captions, and send control. The page
+// picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
 export default function Composer(props: ComposerProps) {
   const { composer, identity, status } = props;
@@ -64,8 +64,8 @@ export default function Composer(props: ComposerProps) {
         </p>
       </Show>
       <Show when={!props.group && props.busy && !status.queueLabel()}>
-        <p class="composer__redirect" role="status">
-          {status.redirectReason()}
+        <p class="composer__pending" role="status">
+          {status.sendReason()}
         </p>
       </Show>
       <div class="composer__pill">

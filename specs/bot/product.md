@@ -176,11 +176,11 @@ In `all`, a Bot MAY finish without a Message. A silent success writes no empty M
 
 ## Working
 
-A Bot's work is in progress, waiting, or done. While it is in progress, a User redirects it by sending a Message, and stops it by saying so.
+A Bot's work is in progress, waiting, or done. While it is in progress, a User can queue another request by sending a Message, and can stop it with Stop.
 
 A Bot works on one request at a time. A new Message stops the request in progress and becomes the Bot's next work. A Message that arrives while earlier requests wait in the queue joins that queue, and the Chat shows how many requests are ahead of it.
 
-In a Group, a new Message redirects only a request of the User who sent it. Another User's Message waits in the Bot's queue, and only the Acting User MAY stop or redirect the request.
+In a Group, a new Message queues behind the Bot's active Requests without stopping them. Only the Acting User MAY stop a Request.
 
 A Message that answers an open Question follows [Questions](#questions) instead.
 
@@ -228,7 +228,7 @@ An Ask or Allow rule covers an action or a call the Space answers, never a memor
 
 A rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 
-A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat now redirects the waiting request instead, unless it answers an open Question.
+A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat queues a new Run without stopping the waiting Run, unless it answers an open Question.
 
 A Deny ends the run, and the Bot says that it stopped.
 
@@ -260,7 +260,7 @@ The Card's Send control submits the same answer.
 
 Skip answers `skipped` and writes no Message.
 
-A new Message from the Acting User in that conversation also answers the open Question instead of redirecting the Run.
+A new Message from the Acting User in that conversation also answers the open Question instead of queuing a new Run.
 
 The answer is recorded even when the Run cannot resume; the resumed Run then fails and says why.
 

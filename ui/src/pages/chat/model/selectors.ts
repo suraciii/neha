@@ -147,6 +147,8 @@ export interface ChatSelectorInputs {
   groupActivities: Accessor<Record<string, RunActivity>>;
   plans: Accessor<Record<string, PlanEntry[]>>;
   runChatOf: (run: string) => string | undefined;
+  // The Run a queued follow works behind, when the Chat still has one.
+  workingPredecessor: Accessor<string | null>;
 }
 
 export function createChatSelectors({
@@ -159,6 +161,7 @@ export function createChatSelectors({
   groupActivities,
   plans,
   runChatOf,
+  workingPredecessor,
 }: ChatSelectorInputs) {
   // What each Chat is doing, for the roster row that names it.
   const chatStates = createMemo<Record<string, ChatStatus>>(() => {
@@ -340,9 +343,9 @@ export function createChatSelectors({
     return run === null ? null : (chatState.waits[run] ?? null);
   };
 
-  // What the activity card shows: the followed Run's activity while it works,
-  // and one line with the reason once it failed. A Run waiting in the queue has
-  // done nothing yet, and a Run waiting for an approval shows its card instead.
+  // What the activity card shows: the followed Run's activity while it works, or
+  // the activity of the Run a queued follow waits behind. A Run waiting for an
+  // approval shows its Card instead of an activity row.
   // The step the followed Run holds, as the projection of its Chat's Runs has
   // it: the record gave it that word, so it is what the page renders from.
   const followedStep = () => {
@@ -356,30 +359,35 @@ export function createChatSelectors({
     // Run it follows is holding.
     const shown = activity();
     if (!followed()) return chatStatus() === "failed" ? shown : null;
-    return followedStep() === "running" ? shown : null;
+    const step = followedStep();
+    if (step === "queued") {
+      // The Run the queue waits behind keeps the stream's activity row while
+      // it works; one that waits on an approval shows its Card instead.
+      const run = workingPredecessor();
+      if (!run) return null;
+      const id = activeId();
+      const held = id ? chatState.runs[id]?.active[run] : undefined;
+      return held === "running" ? (groupActivities()[run] ?? null) : null;
+    }
+    return step === "running" ? shown : null;
   };
   const shownActivities = (): RunActivity[] => {
     if (chatState.activeGroup) return Object.values(groupActivities());
-    if (!shownActivity()) return [];
-    // biome-ignore lint/style/noNonNullAssertion: shownActivity has just proved the signal is present.
-    return [activity()!];
+    const shown = shownActivity();
+    return shown ? [shown] : [];
   };
 
   // The Chat on screen works or waits for an approval: a Message sent now
-  // redirects that Run instead of waiting for it.
+  // queues behind its active Runs.
   const busyChat = () => holdsChat(chatStatus()) || chatState.queue !== null;
 
-  // A Run can be stopped while it works or waits. A queued Run has done nothing
-  // to stop, and a Run that ended has nothing left; neither shows a Stop.
+  // The working or waiting target can be stopped. A queue with no predecessor
+  // still working has nothing to stop.
   const canStop = () => {
-    // Read a signal first: the followed Run lives outside one, so a control
-    // that only read it would never hear the Run arrive. The Chat's projection
-    // and the live card move whenever the follow does.
-    const id = activeId();
-    const runs = id ? chatState.runs[id] : undefined;
     const live = activity();
     const step = followedStep();
-    return !!runs && !!live && (step === "running" || step === "waiting");
+    if (live && (step === "running" || step === "waiting")) return true;
+    return step === "queued" && workingPredecessor() !== null;
   };
 
   return {

@@ -2,8 +2,8 @@
 //!
 //! Planning is a pure read of the projection. The caller holds the Bot's
 //! admit lock while it plans and records the Run, so the place it confirms is
-//! the place the queue holds. A Message that supersedes a live Run plans
-//! around the end the caller records in the same transaction.
+//! the place the queue holds. A Message never ends a live Run; its new Run
+//! joins the back of the Bot's active Runs.
 //!
 //! The pump starts and resumes Runs ([`crate::runs`]); this module only says
 //! where a Run the record now holds belongs.
@@ -13,43 +13,13 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
 use crate::server::ApiError;
-use crate::state::{RunStatus, RunView, State};
-
-/// The live Run a Message from this Acting User supersedes.
-///
-/// A Conversation follows one Run per Bot and Acting User: the Running or
-/// Waiting Run this Message would answer. The current send path ends it
-/// before the new Run is queued; a later change stops redirecting and steers
-/// instead, which is a behavior change this planning layer only prepares
-/// for.
-pub(crate) fn redirected_run(state: &State, chat: Id, bot: Id, acting: Id) -> Option<RunView> {
-    state
-        .chat_active_runs(chat)
-        .into_iter()
-        .find(|run| {
-            run.bot == bot
-                && run.acting == acting
-                && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
-        })
-        .cloned()
-}
+use crate::state::State;
 
 /// The place a new Run takes in its Bot's queue.
 ///
-/// A Running Run that this Message supersedes no longer holds its place; a
-/// Waiting Run never held one. The caller records the superseding end and
-/// this Run in one transaction.
-pub(crate) fn queue_position(
-    state: &State,
-    bot: Id,
-    redirected: Option<&RunView>,
-) -> Result<u32, ApiError> {
-    let mut active = state.active_runs(bot).len();
-    if redirected.is_some_and(|run| run.status == RunStatus::Running) {
-        active = active.saturating_sub(1);
-    }
-
-    u32::try_from(active)
+/// Every Running and Queued Run holds a place. Waiting Runs hold none.
+pub(crate) fn queue_position(state: &State, bot: Id) -> Result<u32, ApiError> {
+    u32::try_from(state.active_runs(bot).len())
         .ok()
         .and_then(|active| active.checked_add(1))
         .ok_or_else(|| ApiError::internal("too many runs are active"))
@@ -139,6 +109,7 @@ mod tests {
     use neha::seq::Seq;
 
     use super::*;
+    use crate::state::{RunStatus, RunView};
 
     fn add_run(
         state: &mut State,
@@ -196,36 +167,22 @@ mod tests {
     }
 
     #[test]
-    fn a_running_redirect_keeps_its_place_out_of_the_count() {
+    fn a_running_run_keeps_its_place_in_the_count() {
         let (bot, chat, acting) = (Id::new(), Id::new(), Id::new());
         let mut state = State::default();
         add_run(&mut state, bot, chat, acting, RunStatus::Running, 1);
         add_run(&mut state, bot, chat, acting, RunStatus::Queued, 2);
-        let redirected = redirected_run(&state, chat, bot, acting).expect("the Running Run");
-        assert_eq!(queue_position(&state, bot, Some(&redirected)).unwrap(), 2);
+        assert_eq!(queue_position(&state, bot).unwrap(), 3);
     }
 
     #[test]
-    fn a_waiting_redirect_never_held_a_place() {
+    fn a_waiting_run_never_held_a_place() {
         let (bot, chat, acting) = (Id::new(), Id::new(), Id::new());
         let mut state = State::default();
         add_run(&mut state, bot, chat, acting, RunStatus::Waiting, 1);
         add_run(&mut state, bot, chat, acting, RunStatus::Queued, 2);
-        let redirected = redirected_run(&state, chat, bot, acting).expect("the Waiting Run");
-        // The Waiting Run holds no place, so the queued one behind it is
-        // still one active place: a wrong subtraction would report 1.
-        assert_eq!(queue_position(&state, bot, Some(&redirected)).unwrap(), 2);
-    }
-
-    #[test]
-    fn a_message_supersedes_only_its_own_conversation_and_acting_user() {
-        let (bot, chat, acting, other) = (Id::new(), Id::new(), Id::new(), Id::new());
-        let mut state = State::default();
-        add_run(&mut state, bot, chat, other, RunStatus::Running, 1);
-        assert!(redirected_run(&state, chat, bot, acting).is_none());
-        let other_chat = Id::new();
-        add_run(&mut state, bot, other_chat, acting, RunStatus::Running, 2);
-        assert!(redirected_run(&state, chat, bot, acting).is_none());
+        // The Waiting Run holds no place, so the queued one behind it is one.
+        assert_eq!(queue_position(&state, bot).unwrap(), 2);
     }
 
     #[test]

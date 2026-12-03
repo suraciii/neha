@@ -18,7 +18,7 @@ The owner sets who else can use the Bot: only the owner, everyone, or specific U
 
 A Bot has a details panel for what conversation cannot hold: name, picture, Computer, access, the Model it thinks with, and the memory it keeps.
 
-A Bot's work is in progress, waits for the User, or is done. While it runs, the User can redirect it with a Message or stop it.
+A Bot's work is in progress, waits for the User, or is done. While it runs, the User can queue another request with a Message or stop it.
 
 ## Why this way
 
@@ -36,7 +36,7 @@ Access is the owner's to give because the Bot is the owner's; what it does for a
 - **Behavior is shaped in conversation.** Lasting preferences and rules live in memory; the panel holds only name, picture, Computer, access, Model, and the memory it keeps.
 - **A Hosted Computer by default.** A new Bot starts on a Space Computer, a Hosted Computer its owner owns by default; its owner can create it on a Computer they control instead.
 - **Access is the owner's to give.** The owner decides who else can use the Bot: only the owner, everyone, or specific Users.
-- **Visible while it works.** A User sees that a Bot is working, can redirect it with a Message, and can stop it.
+- **Visible while it works.** A User sees that a Bot is working, can queue another request with a Message, and can stop it.
 
 ## What this enables
 

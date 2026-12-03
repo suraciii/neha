@@ -669,6 +669,16 @@ let openPreview: (() => void) | null = null;
 // are still being read.
 let browseGate: Promise<void> | null = null;
 let openBrowse: (() => void) | null = null;
+// One event a stopped Run's end transaction writes: the interrupted actions'
+// ends, then the Run's own.
+interface StopEndEvent {
+  kind: EventKind;
+  data: Record<string, unknown>;
+}
+// A stopped Run's end events can be held back, so a test can read the page
+// between the Stop answer and the record's events.
+let holdStopEvent = false;
+let heldStopEnds: StopEndEvent[] = [];
 
 // The URL a browser sign-in is opened at: the Space's own origin, never the
 // provider's. The bind route sets the Space's cookie and redirects to the
@@ -1030,9 +1040,6 @@ export const space = {
   runShows: [] as string[],
   // The Runs the page stopped, in order.
   stoppedRuns: [] as string[],
-  // When true, a redirect records the stopped Run's end only when the test
-  // fires the event itself, the way a Space may answer the command first.
-  holdRedirectFinish: false,
   // A run_show answer can be held open, so a test can act while it is in flight.
   runHolds: {} as Record<
     string,
@@ -1299,7 +1306,6 @@ export const space = {
     space.runs = {};
     space.runShows = [];
     space.stoppedRuns = [];
-    space.holdRedirectFinish = false;
     space.runHolds = {};
     space.sendsDone = 0;
     space.sends = 0;
@@ -1400,6 +1406,8 @@ export const space = {
     sendAckLost = null;
     sendAckGate = null;
     openSendAck = null;
+    holdStopEvent = false;
+    heldStopEnds = [];
   },
   // Holds a recorded Message's acknowledgement open, after its Run exists.
   holdSendAck() {
@@ -1421,6 +1429,16 @@ export const space = {
     openSend?.();
     openSend = null;
     sendGate = null;
+  },
+  // Holds the end event of a stopped Run, so the Stop answer can be read before
+  // the record's event lands.
+  holdStopEvents() {
+    holdStopEvent = true;
+  },
+  // Emits the end events the held Stop answers deferred.
+  releaseStopEvents() {
+    holdStopEvent = false;
+    for (const event of heldStopEnds.splice(0)) emit(event.kind, event.data);
   },
   // Makes the next `message_send` record its Message and lose the answer given,
   // as a Space that took the Message and never answered does.
@@ -2919,21 +2937,8 @@ export class FakeCommands {
               targets: runs.map((queued) => ({ kind: "queued", ...queued })),
             } as T;
           }
-          // A Message sent while the Chat works or waits redirects that Run:
-          // the Space records the stopped end and the new Run follows it.
-          for (const [id, known] of Object.entries(space.runs)) {
-            if (known.status !== "running" && known.status !== "waiting") continue;
-            known.status = "cancelled";
-            if (!space.holdRedirectFinish) {
-              emit("neha.run.finished", {
-                run: id,
-                status: "cancelled",
-                reply: null,
-                usage: null,
-                error: null,
-              });
-            }
-          }
+          // A send never stops existing Runs. The new Run joins the back of
+          // the Bot's active queue, while working and waiting Runs continue.
           const run = `r${space.sends}`;
           // The place sits behind every Run its Bot has not finished.
           const active = Object.values(space.runs).filter(
@@ -3054,13 +3059,43 @@ export class FakeCommands {
         known.status = "cancelled";
         delete known.approval;
         space.approvals = space.approvals.filter((approval) => approval.run !== stopped.run);
-        emit("neha.run.finished", {
-          run: stopped.run,
-          status: "cancelled",
-          reply: null,
-          usage: null,
-          error: null,
+        // A stop answers every action the Run never finished as unknown, then
+        // ends the Run, in one transaction.
+        const ends: StopEndEvent[] = [];
+        for (const action of known.actions ?? []) {
+          if (action.status !== "running") continue;
+          action.status = "unknown";
+          ends.push({
+            kind: "neha.action.finished",
+            data: {
+              run: stopped.run,
+              step: action.step,
+              action: action.id,
+              tool: action.tool,
+              status: "unknown",
+              error: null,
+              image: null,
+            },
+          });
+        }
+        ends.push({
+          kind: "neha.run.finished",
+          data: {
+            run: stopped.run,
+            status: "cancelled",
+            reply: null,
+            usage: null,
+            error: null,
+          },
         });
+        if (holdStopEvent) heldStopEnds.push(...ends);
+        else
+          for (const event of ends) {
+            emit(event.kind, event.data);
+            // The record delivers one event at a time; let the page apply one
+            // before the next, as it does for separate frames.
+            await Promise.resolve();
+          }
         return { run: stopped.run, status: "cancelled" } as T;
       }
       case "takeover_decide": {

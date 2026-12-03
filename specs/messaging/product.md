@@ -29,7 +29,7 @@ A Run waits for the User when a Question, an Approval, or a Credential request l
 
 An answer ends the waiting Card: an Allow or a saved value lets the Run continue, and a Deny or a decline ends it. A Question's answer or Skip lets the Run continue, and Skip writes no Message. An expired Approval, Question, or Credential request takes no answer, and the Run continues.
 
-A new Message redirects a waiting Run unless it answers an open Question. [Bot Questions](../bot/product.md#questions) states the exception.
+A new Message queues a Run behind the Bot's active Runs unless it answers an open Question. [Bot Questions](../bot/product.md#questions) states the exception.
 
 A Run that waited for the screen resumes when the User gives it back, when the User cannot take over, or when no client watches the screen for a while. A request also ends when the User leaves the conversation, the Computer is revoked, or the Run is cancelled.
 

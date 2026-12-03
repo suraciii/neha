@@ -153,11 +153,11 @@ The Space refuses a second pending Question for the same Run.
 
 ## Stopping
 
-A User's Message that arrives while a run works or waits redirects the Chat's oldest active Run in record order: the Space records its stopped end and queues the Message's run in one transaction. A stop command records the same end.
+A User's Message that arrives while a Run works or waits queues a new Run behind the Bot's active Runs. It MUST NOT stop any existing Run. A stop command records the stopped end.
 
 A Message that answers the Bot's open Question settles it instead: the Run resumes with the answer, and no new Run starts for that Bot.
 
-The redirect stops a waiting Run older than a working sibling, and the new Run joins the queue behind the sibling. If the target ends between the redirect's read and the gate that ends it, the redirect stops nothing and the Message joins the queue.
+The Message and the new Run's queue place commit in one transaction. A Waiting Run holds no execution place, so a working sibling still runs before the new Run.
 
 The stopped end is one Event. A historical command that still settles with its Run, a record written before Chat sends settled at append, settles with it; a new Chat send keeps its recorded snapshot. An action still in flight gets an unknown end before it.
 
@@ -227,7 +227,7 @@ The approval records the Computer when the action runs on one, otherwise the MCP
 
 A Deny fails the run, and the Bot says why.
 
-A run that waits for an approval keeps no place in the Bot's queue, so runs already queued behind it go on. A Message sent while it waits redirects it instead: its end is recorded and the new request takes its place. A Space restart keeps an undecided approval waiting, resumes an allowed one, and fails a denied one.
+A Run that waits for an approval keeps no place in the Bot's queue, so Runs already queued behind it go on. A Message sent while it waits queues a new Run without ending the waiting Run. A Space restart keeps an undecided approval waiting, resumes an allowed one, and fails a denied one.
 
 An unattended Approval's expiry is recorded with `expired` as the call's result. A replay returns that result, and the Run continues.
 
@@ -356,9 +356,9 @@ A lasting rule from a User does not cover an action the Computer's owner require
 
 A Bot executes one run at a time.
 
-A Message sent while its run works or waits redirects that run: the Space records the run's stopped end and the Message's Run in one transaction. A Message that finds a queued run first joins the queue behind it, in the order the Space recorded it.
+A Message sent while its Run works or waits queues a new Run behind the Bot's active Runs. The Message MUST NOT stop an existing Run. Runs start in the order the Space recorded them.
 
-A Message from the User the Bot acts for that answers the run's request steers the run.
+A Message from the User the Bot acts for that answers the Run's open Question answers it instead of queuing a new Run.
 
 Runs of different Bots run in parallel.
 

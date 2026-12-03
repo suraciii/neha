@@ -252,9 +252,9 @@ A Group send follows every Run it started. Without a terminal, a waiting Approva
 
 A waiting Question prints its Card and the commands that answer or skip it.
 
-A `neha chat send` while the Bot works or waits for an Approval or Credential answer redirects the work: the Run in progress ends stopped, and the new Message becomes the Bot's Run. The redirecting command prints its own Run and the Bot's reply. A Message that answers an open Question settles it instead, and the same Run continues.
+A `neha chat send` while the Bot works or waits for an Approval or Credential answer queues a new Run behind the active Runs. The existing Run continues, and the command prints its own Run's queue place and the Bot's reply. A Message that answers an open Question settles it instead, and the same Run continues.
 
-The command that was waiting on the redirected Run prints `The run was stopped before it finished.` and its stopped status, and exits normally. A send that finds earlier requests queued joins the queue behind them and prints its place.
+A command waiting on a Run prints `The run was stopped before it finished.` only when the User stops that Run, and exits normally. A send joins the queue behind earlier requests and prints its place.
 
 A `neha chat send` that meets a waiting Credential request asks for the value with a prompt that hides it and submits it.
 

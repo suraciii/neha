@@ -81,7 +81,7 @@ The Bot owner can set its Group response mode to `mentions` or `all`. In `all`, 
 
 A Bot works on one request at a time. Different Bots work in parallel, and their answers appear in the order they arrive. Every Bot answers `@all`.
 
-A Message from the Acting User can redirect that User's Run. A Message from another User waits in the Bot's queue. Only the Acting User can stop or redirect a Run; Group membership gives no other User that authority.
+A Message from any User queues behind the Bot's active Runs without stopping them. Only the Acting User can stop a Run; Group membership gives no other User that authority.
 
 ## Approvals in a Group
 

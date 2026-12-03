@@ -176,7 +176,7 @@ describe("App with Files", () => {
     submit(view);
     await waitFor(() => expect(view.container.querySelector(".file-card")).toBeTruthy());
     // The Message is accepted at once and its Run waits. The composer stays
-    // live: a Message sent now redirects that Run.
+    // live: a Message sent now queues behind the active Runs.
     await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
@@ -405,13 +405,13 @@ describe("App with Files", () => {
     const view = await openChat();
 
     // A waiting Run is unfinished: its place shows, and the composer stays
-    // live so a new Message can redirect it.
+    // live so a new Message can queue behind it.
     await waitFor(() => expect(queueText(view)).toBe("Waiting behind 2 requests"));
     expect(view.container.querySelector(".activity")).toBeNull();
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
-    // The queue place says enough; the composer adds no redirect line beside it.
-    expect(view.container.querySelector(".composer__redirect")).toBeNull();
+    // The queue place says enough; the composer adds no extra send caption beside it.
+    expect(view.container.querySelector(".composer__pending")).toBeNull();
 
     finishRun("r9");
     await waitFor(() => expect(queueText(view)).toBeUndefined());
@@ -448,9 +448,9 @@ describe("App with Files", () => {
     startRun("r1");
     await waitFor(() => expect(element(view, ".activity").textContent).toContain("Working"));
     expect(queueText(view)).toBeUndefined();
-    // The Chat works, and the composer stays live: sending redirects the Run.
+    // The Chat works, and the composer stays live: sending queues behind the Run.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-    expect(view.container.querySelector(".composer__redirect")).toBeTruthy();
+    expect(view.container.querySelector(".composer__pending")).toBeTruthy();
 
     finishRun("r1", reply("m2", "h1", "r1", "Here is the answer."));
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeNull());
@@ -609,7 +609,7 @@ describe("App with Files", () => {
     expect(card).not.toContain("theirs.txt");
   });
 
-  it("sends a second Message while a Run is unfinished so it redirects", async () => {
+  it("sends a second Message while a Run is unfinished so it queues", async () => {
     const view = await openChat();
     type(view, "first");
     submit(view);
@@ -618,7 +618,7 @@ describe("App with Files", () => {
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
 
     // The Chat works, and its composer stays live: the second Message reaches
-    // the Space, which redirects the Run it interrupts.
+    // the Space, which queues behind the working Run.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
     type(view, "second");

@@ -418,8 +418,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let calibrateEvents: RecordEvent[] | null = null;
   // The followed Run's tool activity, while it has any.
   const [activity, setActivity] = createSignal<RunActivity | null>(null);
-  // A Group can work on several Runs at once. The followed Run still owns Stop
-  // and the composer's redirect, while every Run keeps its own activity row.
+  // A send follows its new queued Run while the Chat's previous Run keeps
+  // working, so its activity stays in the same per-Run map as Group activity.
+  // A Group can work on several Runs at once; the followed Run still owns
+  // Stop, while every Run keeps its own activity row.
   const [groupActivities, setGroupActivities] = createSignal<Record<string, RunActivity>>({});
   // Updates one Run without making it the followed Run. Group members may see
   // several Bots work at once; only the Acting User's followed Run is stoppable.
@@ -427,8 +429,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     run: string,
     update: (current: RunActivity | null) => RunActivity | null,
   ) {
-    const group = chatState.activeGroup;
-    if (!group || runChats.get(run) !== group.id) return;
+    if (!activeId() || runChats.get(run) !== activeId()) return;
     setGroupActivities((current) => {
       const next = update(current[run] ?? null);
       const changed = { ...current };
@@ -858,10 +859,46 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
   }
 
+  // The record wrote an interrupted action's end after the page settled its Run
+  // as stopped. The quiet row that stop left follows the record's word, so the
+  // tool reads unknown rather than the status it held when Stop was answered.
+  function finishStoppedAction(
+    run: string,
+    step: number,
+    action: string,
+    status: ToolAction["status"],
+    error: string | null,
+    image: string | null,
+  ) {
+    setStoppedActivity((current) => {
+      if (!current || current.run !== run) return current;
+      const known = current.actions.find((entry) => entry.action === action);
+      if (!known) return current;
+      return {
+        ...current,
+        step: Math.max(current.step, step),
+        actions: current.actions.map((entry) =>
+          entry.action === action
+            ? {
+                ...entry,
+                status,
+                error: status === "failed" ? error : null,
+                image: image ?? entry.image,
+              }
+            : entry,
+        ),
+      };
+    });
+  }
+
   // The Run produced a File, so the card can show it beside the actions.
   function noteFile(run: string, id: string) {
     setActivity((current) => {
       if (!current || current.run !== run || current.files.includes(id)) return current;
+      return { ...current, files: [...current.files, id] };
+    });
+    updateGroupActivity(run, (current) => {
+      if (!current || current.files.includes(id)) return current;
       return { ...current, files: [...current.files, id] };
     });
   }
@@ -915,6 +952,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (question.run === run && !question.decision && !question.expired) question.closed = true;
       }
     });
+    updateGroupActivity(run, () => null);
     // A snapshot names one Run for a Chat. Now that it ended, the Space's word
     // is read once more before the page decides the Chat has nothing left. The
     // write above is staged, not committed, so the page reads the projection
@@ -935,6 +973,50 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return followed?.run === run;
   }
 
+  // The Run the Chat on screen still works or waits in while the page follows a
+  // newer queued Run. A working Run outranks one that only waits: the waiting
+  // Run already holds no place in the Bot's queue. Its activity stays on screen
+  // and Stop ends it. The Chat's own projection names it, so a queue rollover —
+  // the Run ahead ends and the next one starts — moves the target without a
+  // pointer to maintain. A Group projection holds other members' Runs, which
+  // this page must not stop, so only a Chat's queue names a predecessor.
+  function workingPredecessor(): string | null {
+    const run = followed?.run;
+    const chat = activeId();
+    if (!run || !chat || chatState.activeGroup) return null;
+    const active = chatState.runs[chat]?.active;
+    if (!active) return null;
+    if (active[run] !== "queued") return null;
+    let waiting: string | null = null;
+    for (const [candidate, step] of Object.entries(active)) {
+      if (candidate === run) continue;
+      if (step === "running") return candidate;
+      if (step === "waiting" && waiting === null) waiting = candidate;
+    }
+    return waiting;
+  }
+
+  // Whether the page keeps this Run's work on screen: the followed Run, a Run
+  // in the Group it reads, or the Run a queued follow waits behind.
+  function keepsRun(run: string): boolean {
+    if (isFollowing(run)) return true;
+    if (chatState.activeGroup !== null && runChats.get(run) === activeId()) return true;
+    return run === workingPredecessor();
+  }
+
+  // What the page shows for a Run it knows nothing else about yet.
+  function initialActivity(run: string): RunActivity {
+    return {
+      run,
+      bot: runBots.get(run) ?? null,
+      step: 0,
+      actions: [],
+      plan: planOf(run),
+      files: [],
+      error: null,
+    };
+  }
+
   // Follows one Run and shows the furthest state the page knows for it.
   function followRun(run: string, step: RunStep, position?: number) {
     if (settledRuns.has(run)) return;
@@ -948,18 +1030,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (chat) holdRun(setChatState, chat.id, run, step);
     // A plan the page already heard about belongs to the card from its first
     // render, so reopening a Run on screen does not flash an empty plan.
-    const plan = planOf(run);
-    const initial: RunActivity = {
-      run,
-      bot: runBots.get(run) ?? null,
-      step: 0,
-      actions: [],
-      plan,
-      files: [],
-      error: null,
-    };
+    const initial = initialActivity(run);
     setActivity((current) => (current?.run === run ? current : initial));
     updateGroupActivity(run, (current) => current ?? initial);
+    // The Chat's working Run is what the queued Run waits behind: keep its card
+    // from the first render, so it shows before its next action lands.
+    if (step === "queued") {
+      const predecessor = workingPredecessor();
+      if (predecessor) {
+        updateGroupActivity(predecessor, (current) => current ?? initialActivity(predecessor));
+      }
+    }
   }
 
   // Moves the followed Run forward: queued, then running, then waiting. An
@@ -1051,8 +1132,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return next;
       });
     }
+    const current = activity()?.run === run ? activity() : (groupActivities()[run] ?? activity());
     updateChat({ queue: null });
-    const current = activity();
     // A failed Run keeps one line in the stream, with its reason behind it; a
     // stopped Run keeps a quiet line that says so; a Run that answered leaves
     // its reply Message in place.
@@ -1802,7 +1883,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         carried &&
         run &&
         readsConversation(chat) &&
-        isFollowing(run)
+        keepsRun(run)
       ) {
         noteFile(run, carried);
       }
@@ -1840,6 +1921,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setWait(setChatState, run, null);
       holdRun(setChatState, chat, run, "running");
       if (activeId() !== chat) return;
+      // A Run of the Chat on screen keeps a card from the moment it starts: the
+      // page may follow a newer queued Run, and the Run that works ahead of it
+      // is the work the stream shows.
+      if (!chatState.activeGroup) {
+        updateGroupActivity(run, (current) => current ?? initialActivity(run));
+      }
       if (isFollowing(run)) {
         advanceRun(run, "running");
       } else if (followed) {
@@ -1861,11 +1948,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     ) {
       settleRacedWait(run);
     }
-    if (
-      event.kind === "neha.run.step" &&
-      run &&
-      (isFollowing(run) || (chatState.activeGroup !== null && runChats.get(run) === activeId()))
-    ) {
+    if (event.kind === "neha.run.step" && run && keepsRun(run)) {
       noteStep(run, typeof data.step === "number" ? data.step : 0);
     }
     if (event.kind === "neha.run.planned") {
@@ -1878,21 +1961,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       notePlan(run, entries);
       return;
     }
-    if (
-      event.kind === "neha.action.started" &&
-      run &&
-      (isFollowing(run) || (chatState.activeGroup !== null && runChats.get(run) === activeId()))
-    ) {
+    if (event.kind === "neha.action.started" && run && keepsRun(run)) {
       startAction(run, stepOf(data), actionOf(data), toolOf(data));
     }
-    if (
-      event.kind === "neha.action.finished" &&
-      run &&
-      (isFollowing(run) || (chatState.activeGroup !== null && runChats.get(run) === activeId()))
-    ) {
+    if (event.kind === "neha.action.finished" && run) {
       const error = typeof data.error === "string" ? data.error : null;
       const image = typeof data.image === "string" ? data.image : null;
-      finishAction(run, stepOf(data), actionOf(data), actionStatusOf(data.status), error, image);
+      const status = actionStatusOf(data.status);
+      // A Run a stop settled is no longer active, so its interrupted action's
+      // end belongs to the stopped row that already holds the tool.
+      if (keepsRun(run)) {
+        finishAction(run, stepOf(data), actionOf(data), status, error, image);
+      } else {
+        finishStoppedAction(run, stepOf(data), actionOf(data), status, error, image);
+      }
     }
     if (event.kind === "neha.run.finished") {
       // RunFinished carries no Chat, so the page looks up the Chat it remembered
@@ -1922,10 +2004,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         queueRefresh();
         return;
       }
-      settledRuns.add(run);
-      settleChat(runChats.get(run), run, outcome);
-      // The Run's plan belongs to it and does not outlive it.
-      forgetPlan(run);
+      // A stop's answer may settle a predecessor before the record's end event
+      // arrives; that event must not rebuild the stopped row from the followed
+      // sibling's card. A Run the page already settled keeps its row.
+      if (!settledRuns.has(run)) {
+        settledRuns.add(run);
+        settleChat(runChats.get(run), run, outcome);
+        // The Run's plan belongs to it and does not outlive it.
+        forgetPlan(run);
+      }
       // A Run of this Bot ahead of ours may have ended and left a better place.
       if (followed?.step === "queued") void refreshRunPlace(followed.run);
       else if (
@@ -2184,14 +2271,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // and the approvals it waited for no longer need attention.
   function settleChat(chat: string | undefined, run: string, outcome: RunOutcome) {
     if (!chat) return;
+    const previous = groupActivities()[run] ?? null;
     endRun(chat, run, outcome);
     forgetRunAttention(setChatState, run);
     // A Chat on screen keeps a stopped Run's quiet row even when the page
-    // follows the Run that replaced it: a redirect may answer before its
-    // predecessor's end arrives, and the end is the only trace of the work.
+    // follows a newer queued Run: a stop's end may arrive after the send's
+    // answer, and the end is the only trace of the work.
     if (activeId() !== chat) return;
     if (outcome.stopped) {
-      setStoppedActivity(stopActivity(activity(), run, planOf(run)));
+      const source =
+        activity()?.run === run
+          ? activity()
+          : (previous ?? (stoppedActivity()?.run === run ? stoppedActivity() : activity()));
+      setStoppedActivity(stopActivity(source, run, planOf(run)));
       return;
     }
     // A failure stays in the header and as one line in the stream, but only
@@ -2312,14 +2404,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  // Stops the followed Run. The record ends the Run as cancelled and settles
-  // the command that started it; a stop is never an approval answer, so it goes
-  // through its own command.
+  // The Run Stop ends: the followed work, or the predecessor still working
+  // while the page follows a newly queued Run.
+  function stopTarget(): string | null {
+    if (!followed) return null;
+    const currentChat = activeId();
+    const step = currentChat ? chatState.runs[currentChat]?.active[followed.run] : undefined;
+    if (step === "running" || step === "waiting") return followed.run;
+    return workingPredecessor();
+  }
+
+  // Stops the target Run. The record ends it as cancelled; a stop is never an
+  // approval answer, so it goes through its own command.
   async function stopRun() {
-    const run = followed?.run;
+    const run = stopTarget();
     if (!run || chatState.stopping) return;
-    const step = followedStep();
-    if (step !== "running" && step !== "waiting") return;
     const generation = runGeneration;
     updateChat({ stopping: true });
     updateShell({ error: null });
@@ -2327,8 +2426,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       await commands.command<RunStopResult>("run_stop", { run });
       if (generation !== runGeneration || settledRuns.has(run)) return;
       // The event that carries the end may land after this answer; settling the
-      // Run here keeps the row visible either way.
-      finishFollowing(run, { failed: false, stopped: true, error: null });
+      // Run here keeps the row visible either way. A followed Run still holds
+      // the live card; a predecessor the queued Run waits behind is settled on
+      // the non-followed path, while the card that holds its work is still
+      // here, so the stopped row keeps what it did.
+      if (isFollowing(run)) {
+        finishFollowing(run, { failed: false, stopped: true, error: null });
+      } else {
+        settledRuns.add(run);
+        settleChat(runChats.get(run) ?? activeId() ?? undefined, run, {
+          failed: false,
+          stopped: true,
+          error: null,
+        });
+        forgetPlan(run);
+      }
       queueRefresh();
     } catch (reason) {
       if (generation === runGeneration) {
@@ -3844,7 +3956,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatProgress,
     chatStates,
     chatStatus,
-    followedStep,
     groupProgress,
     groupStates,
     groupWaitingOn,
@@ -3863,6 +3974,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     groupActivities,
     plans,
     runChatOf: (run) => runChats.get(run),
+    workingPredecessor,
   });
 
   // The shell's handles on the runtime: a sign-out resets what the page follows,
