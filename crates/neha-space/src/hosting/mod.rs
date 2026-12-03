@@ -1083,7 +1083,19 @@ impl Hosting {
 
     /// Removes a Space from the serving maps and stops its runtime.
     async fn stop_space_runtime(&self, id: Id) {
-        self.opening.lock().await.remove(&id);
+        // An open may already own the OnceCell. Waiting for it here means no
+        // later initializer can start Runs after the delete answer.
+        let opening = self.opening.lock().await.remove(&id);
+        if let Some(cell) = opening
+            && let Ok(runtime) = cell
+                .get_or_init(|| async {
+                    Err::<Arc<SpaceRuntime>, String>("the Space was deleted".to_owned())
+                })
+                .await
+        {
+            runtime.server.close();
+            runtime.server.runs.shutdown().await;
+        }
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
             runtime.server.close();
@@ -1668,6 +1680,7 @@ impl Hosting {
                 };
                 if let Some(runtime) = runtime {
                     runtime.server.close();
+                    runtime.server.runs.shutdown().await;
                     if let Err(error) = Self::park_workers(&runtime).await {
                         tracing::warn!(
                             target: "neha::hosting",

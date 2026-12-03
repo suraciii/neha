@@ -256,12 +256,9 @@ pub(crate) async fn stop_space_workers(
         .send()
         .await
         .map_err(|error| supervisor_failure("delete Space workers", &error))?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(());
-    }
-    if !response.status().is_success() {
+    if response.status() != reqwest::StatusCode::NO_CONTENT {
         return Err(format!(
-            "the Supervisor delete Space workers request answered {}",
+            "the Supervisor delete Space workers request answered {}; an older Supervisor may not support it",
             response.status()
         ));
     }
