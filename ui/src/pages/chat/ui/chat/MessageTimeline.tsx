@@ -15,6 +15,7 @@ import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import { isAudienceApproval } from "../../model/approvals";
 import { cardFile } from "../../model/cards";
+import { canPostGroup } from "../../model/groupAuthority";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ApprovalCard from "../ApprovalCard";
@@ -407,6 +408,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                   botName={identity.botOf(question().bot)?.name ?? status.botName()}
                                   botPicture={props.bot?.picture ?? undefined}
                                   viewer={props.account.id}
+                                  canAnswer={
+                                    props.group
+                                      ? canPostGroup(props.group, props.account)
+                                      : question().acting === props.account.id
+                                  }
                                   actingName={identity.userNameOf(question().acting)}
                                   pending={props.decidingQuestion === question().question}
                                   closed={question().closed === true}

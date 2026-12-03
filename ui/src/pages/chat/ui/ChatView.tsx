@@ -24,7 +24,7 @@ import "./ChatView.css";
 export type { ChatViewProps } from "./chat/props";
 
 type ChatOverlay =
-  | { kind: "page"; page: string }
+  | { kind: "page"; page: string; thread?: string }
   | { kind: "members" }
   | { kind: "thread"; thread: string }
   | { kind: "group-action"; action: GroupAction };
@@ -36,7 +36,13 @@ function recordedOverlay(conversationId: string): ChatOverlay | null {
   if (value === null || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
   if (candidate.kind === "page" && typeof candidate.page === "string" && candidate.page !== "") {
-    return { kind: "page", page: candidate.page };
+    return {
+      kind: "page",
+      page: candidate.page,
+      ...(typeof candidate.thread === "string" && candidate.thread !== ""
+        ? { thread: candidate.thread }
+        : {}),
+    };
   }
   if (candidate.kind === "members") return { kind: "members" };
   if (
@@ -58,7 +64,9 @@ function recordedOverlay(conversationId: string): ChatOverlay | null {
 function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boolean {
   if (left === null || right === null) return left === right;
   if (left.kind !== right.kind) return false;
-  if (left.kind === "page" && right.kind === "page") return left.page === right.page;
+  if (left.kind === "page" && right.kind === "page") {
+    return left.page === right.page && left.thread === right.thread;
+  }
   if (left.kind === "thread" && right.kind === "thread") return left.thread === right.thread;
   if (left.kind === "group-action" && right.kind === "group-action") {
     return left.action === right.action;
@@ -213,7 +221,14 @@ export default function ChatView(props: ChatViewProps) {
     () => props.group?.id,
     (group) => {
       setGroupView(group ? readGroupView(group) : "stream");
-      setThreadId(null);
+      const overlay = recordedOverlay(props.conversationId);
+      setThreadId(
+        overlay?.kind === "thread"
+          ? overlay.thread
+          : overlay?.kind === "page" && overlay.thread
+            ? overlay.thread
+            : null,
+      );
       setPinnedMessage(null);
       setSummaries([]);
     },
@@ -236,21 +251,18 @@ export default function ChatView(props: ChatViewProps) {
     const roots = props.messages.filter(
       (message) => !message.thread_id || message.thread_id === message.id,
     );
-    const order = new Map(summaries().map((summary, index) => [summary.thread.id, index]));
-    if (order.size > 0) {
-      roots.sort(
-        (left, right) =>
-          (order.get(left.id) ?? Number.MAX_SAFE_INTEGER) -
-          (order.get(right.id) ?? Number.MAX_SAFE_INTEGER),
-      );
-    }
     const pinned = props.messages.find((message) => message.id === pinnedMessage());
     return pinned && !roots.some((message) => message.id === pinned.id)
       ? [...roots, pinned]
       : roots;
   };
 
-  const timeline = createMessageTimeline(props, status, streamMessages);
+  const timeline = createMessageTimeline(props, status, streamMessages, () => {
+    if (threadId() !== null) return null;
+    const overlay = recordedOverlay(props.conversationId);
+    if (overlay?.kind === "thread" || (overlay?.kind === "page" && overlay.thread)) return null;
+    return props.focusMessage;
+  });
 
   function sendFromGroup(
     text: string,
@@ -278,9 +290,7 @@ export default function ChatView(props: ChatViewProps) {
   );
 
   const openedThread = () => {
-    const group = props.group;
-    const thread = threadId();
-    return group && thread !== null ? { group, thread } : null;
+    return props.group && threadId() !== null ? threadId() : null;
   };
 
   // A view the page is retiring takes its overlays with it, so a hidden Chat
@@ -303,7 +313,8 @@ export default function ChatView(props: ChatViewProps) {
   // version its Message showed, and never asks for content.
   function showPage(page: string) {
     pageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    openOverlay({ kind: "page", page });
+    const thread = currentOverlay?.kind === "thread" ? currentOverlay.thread : null;
+    openOverlay({ kind: "page", page, ...(thread ? { thread } : {}) });
   }
 
   function closePage() {
@@ -319,8 +330,23 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   function openThread(thread: string) {
-    if (threadId() === thread || currentOverlay !== null) return;
+    if (threadId() === thread) return;
+    if (currentOverlay !== null && currentOverlay.kind !== "thread") return;
     threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (currentOverlay?.kind === "thread") {
+      currentOverlay = { kind: "thread", thread };
+      const at = overlayStack.length - 1;
+      if (at >= 0) overlayStack[at] = { kind: "thread", thread };
+      setThreadId(thread);
+      if (props.mobile && recordedOverlay(props.conversationId)?.kind === "thread") {
+        history.replaceState(
+          { ...(history.state ?? {}), nehaOverlay: { kind: "thread", thread } },
+          "",
+        );
+      }
+      if (props.group) void loadThreads(props.group.id);
+      return;
+    }
     if (props.group) void loadThreads(props.group.id);
     openOverlay({ kind: "thread", thread });
   }
@@ -368,9 +394,22 @@ export default function ChatView(props: ChatViewProps) {
     closeMembers();
   }
 
-  onSettled(() => {
+  function restoreRecordedOverlay() {
     const initial = props.retiring ? null : recordedOverlay(props.conversationId);
-    if (initial !== null && currentOverlay === null) showOverlay(initial);
+    if (initial === null || currentOverlay !== null) return;
+    if (initial.kind === "page" && initial.thread) {
+      showOverlay({ kind: "thread", thread: initial.thread });
+    }
+    showOverlay(initial);
+  }
+
+  createEffect(
+    () => props.conversationId,
+    () => restoreRecordedOverlay(),
+  );
+
+  onSettled(() => {
+    restoreRecordedOverlay();
     const onPopState = () => {
       if (props.retiring) return;
       overlayClosing = false;
@@ -463,16 +502,19 @@ export default function ChatView(props: ChatViewProps) {
       </div>
 
       <Show when={openedThread()}>
-        {(opened) => (
-          <ThreadView
-            {...props}
-            group={opened().group}
-            thread={opened().thread}
-            summaries={summaries()}
-            onClose={closeThread}
-            onOpenPage={showPage}
-          />
-        )}
+        {(thread) => {
+          const group = props.group;
+          return group ? (
+            <ThreadView
+              {...props}
+              group={group}
+              thread={thread()}
+              summaries={summaries()}
+              onClose={closeThread}
+              onOpenPage={showPage}
+            />
+          ) : null;
+        }}
       </Show>
 
       <ChatOverlays

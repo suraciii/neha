@@ -38,7 +38,9 @@ export default function ThreadView(props: ThreadViewProps) {
   const [draft, setDraft] = createSignal("");
   const [edits, setEdits] = createSignal(0);
   const [sending, setSending] = createSignal(false);
+  const [sendError, setSendError] = createSignal<string | null>(null);
   let generation = 0;
+  let reloadPending = false;
   const identity = createChatIdentity(props);
   const summary = createMemo(() =>
     props.summaries.find((known) => known.thread.id === props.thread),
@@ -67,12 +69,21 @@ export default function ThreadView(props: ThreadViewProps) {
       });
       if (current !== generation) return;
       setMessages(Array.isArray(answer) ? answer : []);
-      setLoading(false);
+      settleLoad();
     } catch (reason) {
       if (current !== generation) return;
       setError(messageFor(reason));
-      setLoading(false);
+      settleLoad();
     }
+  }
+
+  function settleLoad() {
+    setLoading(false);
+    if (!reloadPending) return;
+    reloadPending = false;
+    // The read answered with the snapshot it took before the live reply. Read
+    // once more so the open Thread lands the Message that arrived in flight.
+    queueMicrotask(() => void load(props.thread));
   }
 
   createEffect(
@@ -86,8 +97,14 @@ export default function ThreadView(props: ThreadViewProps) {
   // Message anywhere in the Group is a cheap cue to read this Thread again.
   createEffect(
     () => props.messages.at(-1)?.id,
-    () => {
-      if (!untrack(loading)) void load(untrack(() => props.thread));
+    (last, previous) => {
+      if (previous === undefined || last === previous) return;
+      if (untrack(loading)) {
+        reloadPending = true;
+        return;
+      }
+      reloadPending = false;
+      void load(untrack(() => props.thread));
     },
   );
   onCleanup(() => {
@@ -105,9 +122,25 @@ export default function ThreadView(props: ThreadViewProps) {
       ),
   );
   const threadApprovals = (): GroupApproval[] =>
-    (props.groupApprovals ?? []).filter(
-      (approval) => "run" in approval && runIds().has(approval.run),
-    );
+    (props.groupApprovals ?? []).filter((approval) => {
+      if ("run" in approval) return runIds().has(approval.run);
+      const context = approval as unknown as {
+        thread?: unknown;
+        thread_id?: unknown;
+        root?: unknown;
+      };
+      const named = [context.thread, context.thread_id, context.root].find(
+        (value): value is string => typeof value === "string" && value !== "",
+      );
+      if (named) return named === props.thread;
+      const actions = new Set(
+        threadActivities().flatMap((activity) => activity.actions.map((action) => action.action)),
+      );
+      if (approval.action && actions.has(approval.action)) return true;
+      // With one Thread in the Group, an audience projection that carries no
+      // identifier still has only one possible root.
+      return props.summaries.length === 1;
+    });
   const threadQuestions = (): Record<string, QuestionView> =>
     Object.fromEntries(
       Object.entries(props.questions).filter(([, question]) => messageIds().has(question.message)),
@@ -220,6 +253,7 @@ export default function ThreadView(props: ThreadViewProps) {
     onSent?: (message: string) => void,
   ) {
     setSending(true);
+    setSendError(null);
     try {
       const outcome = await props.onSend(
         text,
@@ -228,6 +262,8 @@ export default function ThreadView(props: ThreadViewProps) {
         inFlightMode,
         onSent,
       );
+      if (outcome === "failed") setSendError(t("group.threads.sendFailed"));
+      if (outcome === "unknown") setSendError(t("group.threads.sendUnknown"));
       if (outcome !== "failed") await load(props.thread);
       return outcome;
     } finally {
@@ -267,6 +303,11 @@ export default function ThreadView(props: ThreadViewProps) {
     },
     identity,
     () => undefined,
+  );
+
+  createEffect(
+    () => props.thread,
+    () => queueMicrotask(() => composer.focus()),
   );
 
   const messageProps = (): ChatViewProps => ({
@@ -317,6 +358,13 @@ export default function ThreadView(props: ThreadViewProps) {
           </div>
         )}
       </Show>
+      <Show when={sendError()}>
+        {(said) => (
+          <div class="banner banner--error banner--inchat" role="alert">
+            {said()}
+          </div>
+        )}
+      </Show>
       <MessageTimeline
         {...messageProps()}
         identity={identity}
@@ -327,6 +375,8 @@ export default function ThreadView(props: ThreadViewProps) {
       />
       <Composer
         {...messageProps()}
+        draft={draft()}
+        submitting={sending()}
         identity={identity}
         status={status}
         composer={composer}

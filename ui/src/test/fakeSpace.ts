@@ -1063,6 +1063,7 @@ export const space = {
   }[],
   groupGrantRevokes: [] as { group: string; principal: GroupPrincipal }[],
   groupThreads: [] as ThreadSummary[],
+  threadReadDelay: null as null | (() => Promise<void>),
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
   notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
@@ -1449,6 +1450,7 @@ export const space = {
     space.groupSubscriptions = [];
     space.groupGrantRevokes = [];
     space.groupThreads = [];
+    space.threadReadDelay = null;
     space.groupLeaves = [];
     space.groupDeletes = [];
     space.notificationMutes = [];
@@ -2305,17 +2307,15 @@ export class FakeCommands {
       }
       case "conversation_read": {
         const asked = args as { conversation: string; thread?: string };
-        return JSON.parse(
-          JSON.stringify(
-            space.groupMessages.filter(
-              (message) =>
-                message.chat === asked.conversation &&
-                (asked.thread === undefined ||
-                  message.thread_id === asked.thread ||
-                  message.id === asked.thread),
-            ),
-          ),
-        ) as T;
+        const snapshot = space.groupMessages.filter(
+          (message) =>
+            message.chat === asked.conversation &&
+            (asked.thread === undefined ||
+              message.thread_id === asked.thread ||
+              message.id === asked.thread),
+        );
+        if (asked.thread && space.threadReadDelay) await space.threadReadDelay();
+        return JSON.parse(JSON.stringify(snapshot)) as T;
       }
       case "search": {
         const asked = args as { query: string };
@@ -3231,6 +3231,12 @@ export class FakeCommands {
               reply_to: message.reply_to,
               thread_id: message.thread_id,
             });
+            if (sendAckGate) await sendAckGate;
+            if (sendAckLost !== null) {
+              const lost = sendAckLost;
+              sendAckLost = null;
+              throw lost;
+            }
             return {
               message: message.id,
               sender: account.id,

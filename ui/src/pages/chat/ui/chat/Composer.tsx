@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import { canPostGroup } from "../../model/groupAuthority";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
@@ -23,16 +24,7 @@ type ComposerProps = Pick<
 // picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
 export default function Composer(props: ComposerProps) {
-  const canPost = () => {
-    const group = props.group;
-    if (!group) return true;
-    if (group.owner === props.account.id) return true;
-    const member = group.members.find(
-      (known) => known.member.kind === "user" && known.member.id === props.account.id,
-    );
-    if (member?.role === "post" || member?.role === "manage") return true;
-    return group.everyone === "post";
-  };
+  const canPost = () => !props.group || canPostGroup(props.group, props.account);
   const { composer, identity, status } = props;
 
   return (

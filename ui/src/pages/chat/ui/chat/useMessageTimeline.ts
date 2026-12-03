@@ -35,6 +35,7 @@ export function createMessageTimeline(
   props: MessageTimelineProps,
   status: Pick<ChatStatusView, "approvalCards" | "waiting" | "takeover">,
   messages: () => Message[] = () => props.messages,
+  focusMessage: () => string | null = () => props.focusMessage,
 ) {
   // The rows the stream renders. A row follows its Message object: a refresh
   // that answers with the same record keeps the object, so the row — and the
@@ -48,7 +49,7 @@ export function createMessageTimeline(
   // the focus effect can still land on it.
   const [pinned, setPinned] = createSignal<string | null>(null);
   createEffect(
-    () => props.focusMessage,
+    () => focusMessage(),
     (focus) => {
       if (focus) setPinned(focus);
     },
@@ -119,7 +120,7 @@ export function createMessageTimeline(
         (props.activity === null ? 0 : 1) +
         (props.stopped === null ? 0 : 1) +
         (props.activities?.length ?? 0),
-      focused: props.focus !== null || props.focusMessage !== null,
+      focused: props.focus !== null || focusMessage() !== null,
       anchored: anchored(),
     }),
     (state) => {
@@ -260,7 +261,7 @@ export function createMessageTimeline(
   // A notification that named a Message opens the Chat at that Message.
   createEffect(
     () => ({
-      message: props.focusMessage,
+      message: focusMessage(),
       ready: props.conversationLoaded,
       count: visible().length,
     }),
