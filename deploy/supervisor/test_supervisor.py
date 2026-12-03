@@ -232,7 +232,19 @@ class DeleteWorkerTests(unittest.TestCase):
             method: str, path: str, payload: dict | None = None
         ) -> dict | None:
             calls.append((method, path))
-            return {"Id": "container"} if method == "GET" else None
+            return (
+                {
+                    "Id": "container",
+                    "Config": {
+                        "Labels": {
+                            "neha.worker": "1",
+                            "neha.computer": self.computer,
+                        }
+                    },
+                }
+                if method == "GET"
+                else None
+            )
 
         with mock.patch.object(supervisor, "docker", side_effect=fake_docker):
             self.assertEqual(self.delete(), 204)

@@ -49,6 +49,8 @@ services:
       NEHA_HOME: /data
       NEHA_BIND: 0.0.0.0
       NEHA_MULTI_SPACE: ${NEHA_MULTI_SPACE:-0}
+      NEHA_DOMAIN: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
+      NEHA_MAX_SPACES: ${NEHA_MAX_SPACES:-0}
       NEHA_PUBLIC_URL: https://${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_TRUSTED_PROXIES: caddy
       NEHA_BOT_SPACE_URL: http://space:7337
@@ -91,8 +93,9 @@ services:
       NEHA_WORKER_PIDS: ${NEHA_WORKER_PIDS:-256}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # Only the Workspace tree is visible, read-only: the Supervisor never
-      # reads the record, Vault, or File store.
+      # The Supervisor is trusted deployment infrastructure. It sees the
+      # Workspace trees read-only and mounts exactly one verified Workspace
+      # into a worker; a worker never sees another Space's home.
       - ./data/workspaces:/workspaces:ro
       # Multi-Space workspaces live under each Space's home. The Supervisor
       # validates the Space id before it mounts one Computer Workspace.

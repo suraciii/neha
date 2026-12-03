@@ -106,6 +106,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
                 origin,
                 ui,
                 multi_space: true,
+                worker_config: neha_space::workers::WorkerConfig::from_env(),
             },
             listener,
         )

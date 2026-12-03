@@ -82,7 +82,8 @@ impl McpClient {
         };
         // reqwest connects IP literals without calling the DNS resolver.
         if !allowed
-            || !destination_is_allowed(url.host_str().unwrap_or_default())
+            || (crate::hosting::is_multi_space()
+                && !destination_is_allowed(url.host_str().unwrap_or_default(), false))
             || !url.username().is_empty()
             || url.password().is_some()
             || url.fragment().is_some()
@@ -91,14 +92,18 @@ impl McpClient {
                 "the MCP server URL must be https://, or http:// on a loopback address, and carry no credentials or fragment",
             ));
         }
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            // A proxy would resolve the destination outside the policy below.
-            .no_proxy()
             // A redirect could leave the address rule behind; a server answers
             // where it was connected.
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(EgressResolver))
+            .redirect(reqwest::redirect::Policy::none());
+        if crate::hosting::is_multi_space() {
+            // A proxy would resolve the destination outside the policy.
+            builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
+                allow_loopback: false,
+            }));
+        }
+        let http = builder
             .build()
             .map_err(|_| unreachable_error("the HTTP client could not be built"))?;
 

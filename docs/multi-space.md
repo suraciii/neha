@@ -12,11 +12,15 @@ Each Space also has its own master key. A deployment refuses the shared
 
 A Hosted Computer runs in a worker container owned by its Space. The Supervisor
 checks the `space_id` and mounts only that Space's Workspace; a worker never
-sees another Space's home.
+sees another Space's home. Production deployments must set
+`NEHA_WORKER_SUPERVISOR_URL`; without it Hosted Computers run inside the Neha
+process and are not a tenant security boundary.
 
 Hosted Spaces allow only remote HTTP MCP servers. A tenant cannot start a local
-subprocess MCP server on the Neha host. Provider, MCP, and package-index
-addresses resolve to public addresses only, with redirects disabled.
+subprocess MCP server on the Neha host. In multi-Space mode, Provider, MCP, and
+package-index addresses resolve to public addresses only; loopback, private
+ranges, cloud metadata, environment proxies, and redirects are refused. A
+single-Space deployment keeps its existing network behavior.
 
 ## Turn it on
 
@@ -125,18 +129,28 @@ challenge:
 
 ```caddyfile
 neha.example.com, *.neha.example.com {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
 	reverse_proxy space:7337
 }
 ```
 
-Set `NEHA_CADDYFILE=./Caddyfile.multi` in the deployment's `.env`. Without
-the wildcard certificate, browsers cannot reach individual Spaces. A
-single-Space deployment keeps the default `deploy/Caddyfile`.
+A wildcard certificate requires a DNS-01 challenge. The stock
+`caddy:2.10-alpine` image has no DNS provider module, so either build Caddy
+with the provider (`xcaddy build --with github.com/caddy-dns/cloudflare`) or
+mount an externally issued wildcard certificate and replace the `tls` block
+with its certificate and key. Set `NEHA_CADDYFILE=./Caddyfile.multi` in the
+deployment's `.env`; a single-Space deployment keeps the default
+`deploy/Caddyfile`. Without the wildcard certificate, browsers cannot reach
+individual Spaces.
 
 The deployment's `NEHA_MAX_SPACES` caps how many active Spaces the whole
 deployment holds, separately from each Account's Space quota. The Supervisor
 must mount `data/spaces` at `/spaces` read-only and set
-`NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both.
+`NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both. The
+Supervisor is trusted deployment infrastructure: it sees the Workspace trees
+read-only and mounts exactly one verified Workspace into a worker.
 
 ## What is not here yet
 
@@ -146,3 +160,5 @@ must mount `data/spaces` at `/spaces` read-only and set
 - Deleting a Space, restoring one from backup, and the operator CLI arrive with
   later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
+- Deployment-level metrics aggregation, total concurrent Worker caps, and
+  per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.

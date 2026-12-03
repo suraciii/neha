@@ -1220,14 +1220,18 @@ fn catalog_error(error: crate::catalog::CatalogError) -> ApiError {
 
 /// Asks an OpenAI-compatible endpoint for its Model names.
 async fn discover_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ApiError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        // A proxy would resolve the destination outside the policy below.
-        .no_proxy()
-        // Discovery asks one exact endpoint; a redirect would leave that
-        // address rule behind.
-        .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(EgressResolver))
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(15));
+    if crate::hosting::is_multi_space() {
+        // Discovery asks one exact endpoint; a proxy or redirect would resolve
+        // the destination outside the policy.
+        builder = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(EgressResolver {
+                allow_loopback: false,
+            }));
+    }
+    let client = builder
         .build()
         .map_err(|_| ApiError::internal("cannot build the discovery client"))?;
     // reqwest connects IP literals without calling the DNS resolver.
@@ -1238,7 +1242,9 @@ async fn discover_models(base_url: &str, api_key: &str) -> Result<Vec<String>, A
             ))
         },
     )?;
-    if !destination_is_allowed(url.host_str().unwrap_or_default()) {
+    if crate::hosting::is_multi_space()
+        && !destination_is_allowed(url.host_str().unwrap_or_default(), false)
+    {
         return Err(ApiError::invalid_argument(
             "the Provider address is not allowed; declare its Models with --model",
         ));

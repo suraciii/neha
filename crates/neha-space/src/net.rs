@@ -10,17 +10,23 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Resolves only public addresses, plus loopback when the destination itself
 /// is an explicit loopback literal or `localhost`.
-pub(crate) struct EgressResolver;
+pub(crate) struct EgressResolver {
+    /// Whether an explicit loopback destination is allowed. A multi-Space
+    /// deployment keeps this false: one tenant must not reach the host's
+    /// loopback services.
+    pub(crate) allow_loopback: bool,
+}
 
 impl reqwest::dns::Resolve for EgressResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
+        let allow_loopback = self.allow_loopback;
         Box::pin(async move {
             let addresses = tokio::net::lookup_host((host.as_str(), 0))
                 .await
                 .map_err(|error| -> BoxError { Box::new(error) })?;
             let allowed: Vec<SocketAddr> = addresses
-                .filter(|address| permitted_address(&host, address.ip()))
+                .filter(|address| permitted_address(&host, address.ip(), allow_loopback))
                 .collect();
             if allowed.is_empty() {
                 return Err(Box::new(std::io::Error::other(
@@ -37,15 +43,15 @@ impl reqwest::dns::Resolve for EgressResolver {
 /// reqwest connects IP literals without calling its DNS resolver, so callers
 /// must refuse disallowed literals separately. Names are admitted here and
 /// must still pass [`EgressResolver`].
-pub(crate) fn destination_is_allowed(host: &str) -> bool {
+pub(crate) fn destination_is_allowed(host: &str, allow_loopback: bool) -> bool {
     match bare_host(host).parse::<IpAddr>() {
-        Ok(address) => public_address(address) || address.is_loopback(),
+        Ok(address) => public_address(address) || (allow_loopback && address.is_loopback()),
         Err(_) => true,
     }
 }
 
-fn permitted_address(name: &str, address: IpAddr) -> bool {
-    public_address(address) || (explicit_loopback(name) && address.is_loopback())
+fn permitted_address(name: &str, address: IpAddr, allow_loopback: bool) -> bool {
+    public_address(address) || (allow_loopback && explicit_loopback(name) && address.is_loopback())
 }
 
 fn explicit_loopback(host: &str) -> bool {
@@ -114,6 +120,7 @@ fn public_ipv4(address: Ipv4Addr) -> bool {
 
 #[cfg(test)]
 mod tests {
+
     use super::{destination_is_allowed, permitted_address, public_address};
 
     #[test]
@@ -168,17 +175,19 @@ mod tests {
     #[test]
     fn loopback_is_allowed_only_for_an_explicit_destination() {
         let loopback = "127.0.0.1".parse().unwrap();
-        assert!(permitted_address("127.0.0.1", loopback));
-        assert!(permitted_address("localhost", loopback));
-        assert!(!permitted_address("service.example.com", loopback));
+        assert!(permitted_address("127.0.0.1", loopback, true));
+        assert!(permitted_address("localhost", loopback, true));
+        assert!(!permitted_address("127.0.0.1", loopback, false));
+        assert!(!permitted_address("service.example.com", loopback, true));
 
         let private = "10.0.0.1".parse().unwrap();
-        assert!(!permitted_address("localhost", private));
-        assert!(!destination_is_allowed("10.0.0.1"));
-        assert!(!destination_is_allowed("169.254.169.254"));
-        assert!(!destination_is_allowed("[::ffff:127.0.0.1]"));
-        assert!(destination_is_allowed("127.0.0.1"));
-        assert!(destination_is_allowed("localhost"));
-        assert!(destination_is_allowed("service.example.com"));
+        assert!(!permitted_address("localhost", private, true));
+        assert!(!destination_is_allowed("10.0.0.1", true));
+        assert!(!destination_is_allowed("169.254.169.254", true));
+        assert!(!destination_is_allowed("[::ffff:127.0.0.1]", true));
+        assert!(destination_is_allowed("127.0.0.1", true));
+        assert!(!destination_is_allowed("127.0.0.1", false));
+        assert!(destination_is_allowed("localhost", true));
+        assert!(destination_is_allowed("service.example.com", true));
     }
 }

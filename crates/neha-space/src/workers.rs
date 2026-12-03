@@ -40,6 +40,7 @@ pub struct WorkerConfig {
     supervisor_url: String,
     supervisor_token: String,
     space_id: Option<String>,
+    public_host: Option<String>,
     always_on: bool,
     idle: Duration,
     desktops_per_user: u32,
@@ -81,6 +82,7 @@ impl WorkerConfig {
             supervisor_url,
             supervisor_token,
             space_id: None,
+            public_host: None,
             always_on,
             idle,
             desktops_per_user,
@@ -101,6 +103,7 @@ impl WorkerConfig {
             supervisor_url: supervisor_url.into(),
             supervisor_token: supervisor_token.into(),
             space_id: None,
+            public_host: None,
             always_on,
             idle,
             desktops_per_user: 3,
@@ -112,6 +115,13 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_space(mut self, space_id: impl Into<String>) -> Self {
         self.space_id = Some(space_id.into());
+        self
+    }
+
+    /// Sets the public Host a worker sends for its Space.
+    #[must_use]
+    pub fn with_public_host(mut self, host: impl Into<String>) -> Self {
+        self.public_host = Some(host.into());
         self
     }
 
@@ -142,6 +152,7 @@ struct SupervisorClient {
     base: String,
     token: String,
     space_id: Option<String>,
+    public_host: Option<String>,
 }
 
 impl SupervisorClient {
@@ -156,6 +167,7 @@ impl SupervisorClient {
             base: config.supervisor_url.clone(),
             token: config.supervisor_token.clone(),
             space_id: config.space_id.clone(),
+            public_host: config.public_host.clone(),
         })
     }
 
@@ -167,6 +179,7 @@ impl SupervisorClient {
                 "computer": computer,
                 "workspace": workspace,
                 "space_id": self.space_id,
+                "public_host": self.public_host,
                 "token": token,
             }))
             .send()
@@ -694,7 +707,8 @@ mod tests {
             false,
             std::time::Duration::from_secs(1),
         )
-        .with_space(space);
+        .with_space(space)
+        .with_public_host("work.neha.test");
         let client = SupervisorClient::new(&config).unwrap();
         let computer = Id::new();
         client
@@ -708,6 +722,7 @@ mod tests {
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["space_id"], json!(space));
+        assert_eq!(calls[0]["public_host"], json!("work.neha.test"));
         assert_eq!(
             calls[0]["workspace"],
             json!(format!("spaces/{space}/workspaces/{computer}"))

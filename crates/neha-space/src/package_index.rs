@@ -484,20 +484,26 @@ pub async fn fetch_index_archive(address: &Url, expected_sha256: &str) -> Result
 /// Fetches one URL with the limits every index request shares.
 async fn fetch_bytes(address: &Url, limit: u64, what: &str) -> Result<Vec<u8>, String> {
     // reqwest connects IP literals without calling the DNS resolver.
-    if !destination_is_allowed(address.host_str().unwrap_or_default()) {
+    if crate::hosting::is_multi_space()
+        && !destination_is_allowed(address.host_str().unwrap_or_default(), false)
+    {
         return Err(format!("{what} names an address the Space will not reach"));
     }
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         // One index or archive is one answer; a slow server cannot hold the
         // request open past this.
         .timeout(REQUEST_TIMEOUT)
-        // A proxy would resolve the destination outside the policy below.
-        .no_proxy()
         // An index names exact addresses, and a redirect would move the request
         // outside the base the caller checked.
-        .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(EgressResolver))
+        .redirect(reqwest::redirect::Policy::none());
+    if crate::hosting::is_multi_space() {
+        // A proxy would resolve the destination outside the policy below.
+        builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
+            allow_loopback: false,
+        }));
+    }
+    let client = builder
         .build()
         .map_err(|_| format!("{what} fetch client could not be built"))?;
     let response = client

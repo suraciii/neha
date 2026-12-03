@@ -30,6 +30,7 @@ impl Fixture {
                 origin: ORIGIN.to_owned(),
                 ui: None,
                 multi_space: false,
+                worker_config: None,
             },
             listener,
         )
@@ -440,6 +441,7 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
             origin: "http://neha.test".to_owned(),
             ui: None,
             multi_space: false,
+            worker_config: None,
         },
         listener,
     )
@@ -457,6 +459,7 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
             origin: format!("http://localhost:{port}"),
             ui: None,
             multi_space: false,
+            worker_config: None,
         },
         listener,
     )

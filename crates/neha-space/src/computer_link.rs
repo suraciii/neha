@@ -559,6 +559,9 @@ pub struct ComputerLinks {
     /// Whether Hosted Computers run in worker containers, so a Hosted
     /// Computer's channel is as necessary as a Local Computer's.
     hosted_workers: bool,
+    /// The public Host a worker-backed Computer sends for its Space, when the
+    /// deployment has one.
+    public_host: Mutex<Option<String>>,
     /// The access capabilities each Computer last declared. Kept after the
     /// channel goes away: a machine's runtime does not change with its
     /// connection, and a Bot update while it is offline still must not widen
@@ -598,6 +601,7 @@ impl ComputerLinks {
         Self {
             links: Mutex::new(HashMap::new()),
             hosted_workers: false,
+            public_host: Mutex::new(None),
             access: Mutex::new(HashMap::new()),
             origins: Mutex::new(HashMap::new()),
             revocations: tokio::sync::Mutex::new(()),
@@ -613,6 +617,19 @@ impl ComputerLinks {
             hosted_workers: true,
             ..Self::new()
         }
+    }
+
+    /// Records the public Host a worker-backed Computer sends.
+    pub fn set_public_host(&self, host: Option<String>) {
+        if let Ok(mut current) = self.public_host.lock() {
+            *current = host.filter(|host| !host.trim().is_empty());
+        }
+    }
+
+    /// Returns the public Host a worker-backed Computer sends.
+    #[must_use]
+    pub fn public_host(&self) -> Option<String> {
+        self.public_host.lock().ok().and_then(|host| host.clone())
     }
 
     /// Returns whether Hosted Computers need a connected worker channel.

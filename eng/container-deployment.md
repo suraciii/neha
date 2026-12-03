@@ -69,7 +69,7 @@ data/
 
 Each worker mounts only `workspaces/<computer-id>` at `/workspace`. It mounts no other part of the Space home. The Bots assigned to one Hosted Computer share that mount, each working in its own `<bot-id>` directory, so several Bots can share one Computer and its worker. A backup of the data directory therefore contains the record, the secrets, and every Hosted Computer's Workspace root with each Bot's directory.
 
-The Supervisor receives the Workspace path relative to the deployment data directory. It mounts only `data/workspaces` read-only at `/workspaces`, resolves the real directory there (so a symlink cannot leave the Workspace tree), and maps the verified relative path onto its `NEHA_HOST_DATA_DIR` to produce the Docker bind source. It never receives a path from the Space as an arbitrary host path, and it never mounts the record, Vault, File store, or token state.
+The Supervisor receives the Workspace path relative to the deployment data directory. A single-Space deployment mounts `data/workspaces` read-only at `/workspaces`; a multi-Space deployment mounts `data/spaces` read-only at `/spaces`. It resolves the real directory there (so a symlink cannot leave the Workspace tree), and maps the verified relative path onto its `NEHA_HOST_DATA_DIR` to produce the Docker bind source. It never receives an arbitrary host path from the Space and never passes another Space's home to a worker. The Supervisor is trusted deployment infrastructure; its read-only mount can see the Space homes it must resolve.
 
 SQLite stays on a local filesystem. Do not place the data directory on NFS, SMB, or a network filesystem.
 
@@ -91,7 +91,7 @@ accepts no keyboard, pointer, or clipboard input — so a client watching a scre
 can see a Bot's desktop but cannot move it. The browser keeps its profile in the
 Bot's Workspace directory, so a sign-in survives a restart of the container.
 
-The container is the Computer's isolation boundary. The worker starts no nested sandbox. A compromised Bot can reach its Computer's Workspace and its short-lived Bot credential, but not the Space's record, Vault, File store, or another Computer. Bots assigned to one Computer share its worker and are not isolated from each other.
+The container is the Computer's isolation boundary. The worker starts no nested sandbox. A compromised Bot can reach its Computer's Workspace and its short-lived Bot credential, but not the Space's record, Vault, File store, or another Computer. The Supervisor container itself can read the mounted deployment tree; it is trusted infrastructure and is not a Bot boundary. Bots assigned to one Computer share its worker and are not isolated from each other.
 
 Workers share the host kernel. A deployment that serves untrusted Users on the same host needs a stronger boundary, such as a VM-per-worker or a gVisor/Kata sandbox, and is outside this design.
 

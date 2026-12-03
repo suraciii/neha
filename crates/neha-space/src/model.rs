@@ -246,15 +246,19 @@ pub struct ModelClient {
 impl ModelClient {
     /// Builds the client.
     pub fn new() -> Result<Self, ModelError> {
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
-            .timeout(Duration::from_secs(120))
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(crate::net::EgressResolver))
-            .build()
-            .map_err(|_| ModelError::Transport)?;
+            .timeout(Duration::from_secs(120));
+        if crate::hosting::is_multi_space() {
+            builder = builder
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(crate::net::EgressResolver {
+                    allow_loopback: false,
+                }));
+        }
+        let http = builder.build().map_err(|_| ModelError::Transport)?;
 
         Ok(Self {
             http,
@@ -265,7 +269,9 @@ impl ModelClient {
     /// Opens one Provider request after checking an address literal.
     pub(crate) fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport)?;
-        if !crate::net::destination_is_allowed(parsed.host_str().unwrap_or_default()) {
+        if crate::hosting::is_multi_space()
+            && !crate::net::destination_is_allowed(parsed.host_str().unwrap_or_default(), false)
+        {
             return Err(ModelError::Transport);
         }
         Ok(self.http.post(url))

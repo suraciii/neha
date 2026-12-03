@@ -313,7 +313,7 @@ impl SpaceServer {
             None => None,
         };
 
-        Ok(Self {
+        let server = Self {
             home,
             auth_mode,
             _home_lock: Arc::new(home_lock),
@@ -375,7 +375,11 @@ impl SpaceServer {
             signins: tokio::sync::Mutex::new(HashMap::new()),
             signin_start: tokio::sync::Mutex::new(()),
             oauth: crate::oauth::OAuthClient::new(),
-        })
+        };
+        server
+            .links
+            .set_public_host(Some(server.browser_host.clone()));
+        Ok(server)
     }
 
     /// Returns the origin the browser client uses for this Space.

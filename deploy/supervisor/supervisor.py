@@ -157,7 +157,11 @@ def workspace_host_path(workspace: str, space_id: str | None = None) -> str:
 
 
 def container_config(
-    computer: str, workspace: str, token: str, space_id: str | None = None
+    computer: str,
+    workspace: str,
+    token: str,
+    space_id: str | None = None,
+    public_host: str | None = None,
 ) -> dict[str, Any]:
     """Builds the create request for one worker.
 
@@ -173,9 +177,23 @@ def container_config(
         network = PUBLIC_NETWORK
     else:
         raise ValueError("NEHA_WORKER_EGRESS must be auto, restricted, or open")
+    worker_host = PUBLIC_HOST
+    if public_host is not None:
+        if not isinstance(public_host, str) or not public_host:
+            raise ValueError("public host is required")
+        if "/" in public_host or ":" in public_host or " " in public_host:
+            raise ValueError("public host is not a host")
+        if space_id is not None:
+            suffix = f".{PUBLIC_HOST}"
+            if PUBLIC_HOST and not public_host.endswith(suffix):
+                raise ValueError("public host leaves the deployment domain")
+            address = public_host[: -len(suffix)] if PUBLIC_HOST else public_host
+            if not re.match(r"^[a-z0-9](?:[a-z0-9-]{1,46}[a-z0-9])?$", address):
+                raise ValueError("public host is not a Space address")
+        worker_host = public_host
     environment = [
         f"NEHA_WORKER_SPACE_URL={SPACE_URL}",
-        f"NEHA_WORKER_HOST={PUBLIC_HOST}",
+        f"NEHA_WORKER_HOST={worker_host}",
         f"NEHA_WORKER_COMPUTER={computer}",
         f"NEHA_WORKER_TOKEN={token}",
         "NEHA_WORKER_WORKSPACE=/workspace",
@@ -217,15 +235,24 @@ def find_worker(computer: str, space_id: str | None = None) -> str | None:
     labels = info.get("Config", {}).get("Labels", {})
     if not isinstance(labels, dict):
         labels = {}
-    if labels.get("neha.computer") not in (None, computer):
+    if labels.get("neha.worker") != "1":
+        raise ValueError("container is not a Neha worker")
+    if labels.get("neha.computer") != computer:
         raise ValueError("worker container belongs to another Computer")
-    if space_id is not None and labels.get("neha.space_id") != space_id:
+    if space_id is None:
+        if "neha.space_id" in labels:
+            raise ValueError("worker container belongs to a hosted Space")
+    elif labels.get("neha.space_id") != space_id:
         raise ValueError("worker container belongs to another Space")
     return info.get("Id") if isinstance(info, dict) else None
 
 
 def ensure_worker(
-    computer: str, workspace: str, token: str, space_id: str | None = None
+    computer: str,
+    workspace: str,
+    token: str,
+    space_id: str | None = None,
+    public_host: str | None = None,
 ) -> str:
     existing = find_worker(computer, space_id)
     if existing:
@@ -233,7 +260,9 @@ def ensure_worker(
     name = worker_name(computer)
     path = f"/containers/create?name={urllib.parse.quote(name, safe='')}"
     created = docker(
-        "POST", path, container_config(computer, workspace, token, space_id)
+        "POST",
+        path,
+        container_config(computer, workspace, token, space_id, public_host),
     )
     if not isinstance(created, dict) or not created.get("Id"):
         raise DockerError("Docker did not return a container id")
@@ -314,6 +343,7 @@ class Handler(BaseHTTPRequestHandler):
                 computer = request.get("computer")
                 workspace = request.get("workspace")
                 space_id = request.get("space_id")
+                public_host = request.get("public_host")
                 token = request.get("token")
                 if not isinstance(computer, str) or not UUID.match(computer):
                     raise ValueError("computer is not an identifier")
@@ -323,9 +353,13 @@ class Handler(BaseHTTPRequestHandler):
                     not isinstance(space_id, str) or not UUID.match(space_id)
                 ):
                     raise ValueError("space is not an identifier")
+                if public_host is not None and not isinstance(public_host, str):
+                    raise ValueError("public host is not a host")
                 if not isinstance(token, str) or not token:
                     raise ValueError("token is required")
-                container = ensure_worker(computer, workspace, token, space_id)
+                container = ensure_worker(
+                    computer, workspace, token, space_id, public_host
+                )
                 self.reply(201, {"container": container})
                 return
             if len(parts) == 4 and parts[:2] == ["v1", "workers"]:

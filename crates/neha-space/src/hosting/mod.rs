@@ -72,6 +72,8 @@ pub struct Config {
     pub ui: Option<PathBuf>,
     /// Whether this process serves a multi-Space deployment.
     pub multi_space: bool,
+    /// The worker Supervisor settings, when Hosted Computers run in workers.
+    pub worker_config: Option<crate::workers::WorkerConfig>,
 }
 
 /// A running multi-Space deployment.
@@ -208,10 +210,17 @@ impl Hosting {
         let store = HostStore::open(&config.root).await?;
         let key = load_or_create_key(&config.root)?;
         let trusted_proxies = TrustedProxies::from_env().map_err(HostingError::Message)?;
-        let max_spaces = std::env::var("NEHA_MAX_SPACES")
-            .ok()
-            .and_then(|value| value.parse::<u32>().ok())
-            .filter(|value| *value > 0);
+        let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
+            Ok(value) if !value.trim().is_empty() => {
+                let parsed = value.trim().parse::<u32>().map_err(|_| {
+                    HostingError::Message(
+                        "NEHA_MAX_SPACES must be a whole number of Spaces".to_owned(),
+                    )
+                })?;
+                (parsed > 0).then_some(parsed)
+            }
+            _ => None,
+        };
         let hosting = Arc::new(Self {
             config,
             store,
@@ -435,8 +444,11 @@ impl Hosting {
     ) -> Result<Arc<SpaceRuntime>, HostingError> {
         let home = Home::resolve(self.space_path(space.id))?;
         let public_url = Some(self.space_origin(&space.address));
-        let worker_config = crate::workers::WorkerConfig::from_env()
-            .map(|config| config.with_space(space.id.to_string()));
+        let worker_config = self.config.worker_config.clone().map(|config| {
+            config
+                .with_space(space.id.to_string())
+                .with_public_host(format!("{}.{}", space.address, self.config.domain))
+        });
         let server = SpaceServer::open_delegated(
             home,
             self.config.ui.clone(),
@@ -469,6 +481,9 @@ impl Hosting {
                 .await
                 .map_err(HostingError::Task)?,
         );
+        if let Some(runtime) = server.worker_runtime.clone() {
+            tasks.push(crate::workers::spawn(Arc::clone(&server), runtime));
+        }
         server.runs.wake_all_deps(&server.run_deps());
         tasks.retain(|task| !task.is_finished());
 
