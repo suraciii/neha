@@ -3162,7 +3162,7 @@ const zh: Record<MessageKey, string> = {
   "host.space_members.remove": "移除",
   "host.space_members.remove_aria": "从 {name} 移除 {email}",
   "host.space_members.remove_hint":
-    "这会立即撤销 {email} 对 {name} 的访问。他们的个人 Bot、工作、凭据和 Computer 会被清理，共享 Page 将移交给 Space 所有者。此操作无法撤销，他们需要新的邀请才能回来。",
+    "这会立即撤销 {email} 对 {name} 的访问。他们的个人 Bot、工作、凭据和 Computer 会被清理，账号和其他 Space 不受影响。共享 Page 将移交给 Space 所有者。此操作无法撤销，他们需要新的邀请才能回来。",
   "host.space_members.remove_confirm": "确认移除",
   "host.space_members.remove_confirm_aria": "确认移除 {email}",
   "host.space_members.removing": "正在移除…",
