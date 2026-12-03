@@ -1455,7 +1455,7 @@ describe("App Groups", () => {
         decided: null,
         can_answer: true,
         thread: "a",
-      } as ApprovalAudienceView & { thread: string },
+      },
     ];
     const view = await openGroup([alpha, beta]);
     flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Alpha"]')));
