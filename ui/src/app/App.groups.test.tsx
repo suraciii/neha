@@ -1,7 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Approval, FileSummary, Group, Message, ThreadSummary } from "@/shared/api";
+import type { Approval, FileSummary, Group, Message } from "@/shared/api";
 import { api } from "@/shared/api";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
@@ -543,88 +543,6 @@ describe("App Groups", () => {
     );
   });
 
-  it("lists Group Threads with their preview, replies, status, and participants", async () => {
-    const threads: ThreadSummary[] = [
-      {
-        thread: {
-          id: "t1",
-          chat: "g1",
-          author: { kind: "user", id: "u3" },
-          preview: "Kickoff notes",
-          created: "2026-01-01T09:00:00.000Z",
-          created_seq: "1",
-          reply_count: 3,
-          participants: [
-            { kind: "user", id: "u3" },
-            { kind: "bot", id: "b1" },
-          ],
-          last_activity: "2026-01-01T09:05:00.000Z",
-          last_activity_seq: "4",
-        },
-        status: "working",
-      },
-    ];
-    space.groupThreads = threads;
-    const view = await openGroup();
-    flush(() => fireEvent.click(element(view, ".chat__name--group")));
-    const members = element<HTMLElement>(view, ".group-sheet");
-    const threadsButton = [...members.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")][0];
-    if (!threadsButton) throw new Error("no Group threads control");
-    flush(() => fireEvent.click(threadsButton));
-    const sheet = view.container.querySelector<HTMLElement>(".group-threads");
-    if (!sheet) throw new Error("no Group threads sheet");
-
-    await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
-    expect(space.frames).toContainEqual({ name: "group_threads_list", args: { group: "g1" } });
-    expect(sheet.textContent).toContain("3 replies");
-    expect(sheet.textContent).toContain("Working");
-    expect(sheet.textContent).toContain("2 participants");
-  });
-
-  it("opens a Thread and reads its replies without flattening the Group stream", async () => {
-    const root = groupMessage("t1", "Kickoff notes", "user", "u3");
-    const reply: Message = {
-      ...groupMessage("r1", "Thread reply", "bot", "b1"),
-      thread_id: "t1",
-    };
-    space.groupMessages = [root, reply];
-    space.groupThreads = [
-      {
-        thread: {
-          id: "t1",
-          chat: "g1",
-          author: { kind: "user", id: "u3" },
-          preview: "Kickoff notes",
-          created: "2026-01-01T09:00:00.000Z",
-          created_seq: "1",
-          reply_count: 1,
-          participants: [{ kind: "user", id: "u3" }],
-          last_activity: "2026-01-01T09:05:00.000Z",
-          last_activity_seq: "2",
-        },
-        status: "idle",
-      },
-    ];
-    const view = await openGroup([root, reply]);
-    expect(element(view, ".chat__stream").textContent).not.toContain("Thread reply");
-    flush(() => fireEvent.click(element(view, ".chat__name--group")));
-    const members = element<HTMLElement>(view, ".group-sheet");
-    const threadsButton = [...members.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")][0];
-    if (!threadsButton) throw new Error("no Group threads control");
-    flush(() => fireEvent.click(threadsButton));
-    await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
-    const sheet = element<HTMLElement>(view, ".group-threads");
-    await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
-    const row = sheet.querySelector<HTMLButtonElement>(".group-threads__row");
-    if (!row) throw new Error("no Thread row");
-    flush(() => fireEvent.click(row));
-    await waitFor(() => expect(sheet.textContent).toContain("Thread reply"));
-    expect(space.frames).toContainEqual({
-      name: "conversation_read",
-      args: { conversation: "g1", thread: "t1" },
-    });
-  });
-
   it("offers no Leave in a public Group", async () => {
     const group: Group = {
       ...groupFixture(),
@@ -637,38 +555,6 @@ describe("App Groups", () => {
     };
     const view = await openGroup([], group);
     expect(view.container.querySelector(".chat__group-action")).toBeNull();
-  });
-
-  it("keeps Thread composers out of a Read-only Group and shows them in an empty one", async () => {
-    const readOnly: Group = {
-      ...groupFixture(),
-      owner: "u3",
-      members: [
-        { member: { kind: "user", id: "u3" }, role: "manage" },
-        { member: { kind: "user", id: "u1" }, role: "read" },
-      ],
-    };
-    const readView = await openGroup([], readOnly);
-    flush(() => fireEvent.click(element(readView, ".chat__name--group")));
-    const readMembers = element<HTMLElement>(readView, ".group-sheet");
-    const readThreads = [
-      ...readMembers.querySelectorAll<HTMLButtonElement>(".dialog__head .btn"),
-    ][0];
-    if (!readThreads) throw new Error("no Group threads control");
-    flush(() => fireEvent.click(readThreads));
-    await waitFor(() => expect(readView.container.querySelector(".group-threads")).toBeTruthy());
-    expect(readView.container.querySelector(".group-threads__composer")).toBeNull();
-
-    const writeView = await openGroup([], groupFixture());
-    flush(() => fireEvent.click(element(writeView, ".chat__name--group")));
-    const writeMembers = element<HTMLElement>(writeView, ".group-sheet");
-    const writeThreads = [
-      ...writeMembers.querySelectorAll<HTMLButtonElement>(".dialog__head .btn"),
-    ][0];
-    if (!writeThreads) throw new Error("no Group threads control");
-    flush(() => fireEvent.click(writeThreads));
-    await waitFor(() => expect(writeView.container.querySelector(".group-threads")).toBeTruthy());
-    expect(writeView.container.querySelector(".group-threads__composer")).toBeTruthy();
   });
 
   it("closes the Group members sheet before the Chat on a phone Back", async () => {

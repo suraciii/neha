@@ -18,7 +18,6 @@ interface GroupMembersProps {
     bot: string,
     subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
-  onOpenThreads: () => void;
   onClose: () => void;
 }
 
@@ -131,9 +130,6 @@ export default function GroupMembers(props: GroupMembersProps) {
       >
         <header class="dialog__head">
           <h2 class="dialog__title">{t("group.members.title", { name: props.group.name })}</h2>
-          <button class="btn btn--quiet" type="button" onClick={props.onOpenThreads}>
-            {t("group.threads.label")}
-          </button>
           <button
             class="dialog__close"
             type="button"

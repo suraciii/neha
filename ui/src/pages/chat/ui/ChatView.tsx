@@ -21,7 +21,6 @@ export type { ChatViewProps } from "./chat/props";
 type ChatOverlay =
   | { kind: "page"; page: string }
   | { kind: "members" }
-  | { kind: "threads" }
   | { kind: "group-action"; action: GroupAction };
 
 function recordedOverlay(conversationId: string): ChatOverlay | null {
@@ -34,7 +33,6 @@ function recordedOverlay(conversationId: string): ChatOverlay | null {
     return { kind: "page", page: candidate.page };
   }
   if (candidate.kind === "members") return { kind: "members" };
-  if (candidate.kind === "threads") return { kind: "threads" };
   if (
     candidate.kind === "group-action" &&
     (candidate.action === "leave" || candidate.action === "delete")
@@ -60,7 +58,6 @@ function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boole
 // and holds the overlay state that more than one of them opens.
 export default function ChatView(props: ChatViewProps) {
   const [membersOpen, setMembersOpen] = createSignal(false);
-  const [threadsOpen, setThreadsOpen] = createSignal(false);
   const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
   const groupNotifications = createNotificationMuteToggle({
     muted: () =>
@@ -97,9 +94,6 @@ export default function ChatView(props: ChatViewProps) {
     } else if (overlay.kind === "members") {
       overlayClosers.push(closeMembersLayer);
       setMembersOpen(true);
-    } else if (overlay.kind === "threads") {
-      overlayClosers.push(closeThreadsLayer);
-      setThreadsOpen(true);
     } else {
       overlayClosers.push(closeGroupActionLayer);
       setGroupAction(overlay.action);
@@ -121,7 +115,6 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const closeMembersLayer = () => setMembersOpen(false);
-  const closeThreadsLayer = () => setThreadsOpen(false);
   const closeGroupActionLayer = () => setGroupAction(null);
 
   function closeOverlay(close: () => void) {
@@ -180,33 +173,6 @@ export default function ChatView(props: ChatViewProps) {
 
   function closeMembers() {
     closeOverlay(closeMembersLayer);
-  }
-
-  function openThreads() {
-    openOverlay({ kind: "threads" });
-  }
-
-  function closeThreads() {
-    closeOverlay(closeThreadsLayer);
-  }
-
-  // On a phone the members sheet is one history step. Opening Threads from it
-  // replaces that step instead of closing and reopening, so Back still returns
-  // to the Group stream exactly once.
-  function openThreadsFromMembers() {
-    if (!membersOpen()) {
-      openThreads();
-      return;
-    }
-    setMembersOpen(false);
-    const at = overlayClosers.lastIndexOf(closeMembersLayer);
-    if (at !== -1) overlayClosers.splice(at, 1);
-    currentOverlay = null;
-    if (props.mobile && recordedOverlay(props.conversationId) !== null) {
-      history.replaceState({ ...(history.state ?? {}), nehaOverlay: { kind: "threads" } }, "");
-    }
-    overlayClosers.push(closeThreadsLayer);
-    showOverlay({ kind: "threads" });
   }
 
   function openGroupAction(action: GroupAction) {
@@ -274,11 +240,8 @@ export default function ChatView(props: ChatViewProps) {
       <ChatOverlays
         {...props}
         membersOpen={membersOpen()}
-        threadsOpen={threadsOpen()}
         groupAction={groupAction()}
-        onOpenThreads={openThreadsFromMembers}
         onCloseMembers={closeMembers}
-        onCloseThreads={closeThreads}
         onCloseGroupAction={closeGroupAction}
       />
 

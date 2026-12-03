@@ -144,7 +144,6 @@ export interface ChatViewProps {
     bot: string,
     subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
-  onOpenThreads?: () => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;
