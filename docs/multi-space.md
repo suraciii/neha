@@ -115,7 +115,7 @@ NEHA_HOME/
 ```
 
 A deployment upgrading from the first multi-Space build migrates `host.db` from
-version 4 or 5 to 6 in place (and older versions to 6); an older binary refuses the newer database by design.
+version 4, 5, or 6 to 7 in place (and older versions to 7); an older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 
@@ -231,7 +231,7 @@ one.
 
 A Space Owner may delete an owned Space from Your Spaces or with
 `neha space delete <address> --name <name>`. The Owner types the exact Space
-name; the deployment then stops serving it, removes it from every directory,
+name; the deployment then stops serving it, removes it from every Space listing,
 and releases the Owner's Space quota at once. Its address stays sealed, so a
 new Space cannot reuse it.
 

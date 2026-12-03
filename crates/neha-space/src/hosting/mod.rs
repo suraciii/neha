@@ -11,7 +11,7 @@ pub mod address;
 mod routes;
 mod store;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -180,6 +180,11 @@ pub struct Hosting {
 type OpeningCell = Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
 type Opening = HashMap<Id, OpeningCell>;
 
+#[cfg(feature = "test-support")]
+type OpenPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(feature = "test-support")]
+static OPEN_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> = std::sync::Mutex::new(None);
+
 struct SpaceRuntime {
     server: Arc<SpaceServer>,
     router: Router,
@@ -198,6 +203,32 @@ impl Drop for SpaceRuntime {
         for task in &self.tasks {
             task.abort();
         }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+fn pause_open_for_test(id: Id) -> OpenPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut pauses = OPEN_PAUSES.lock().expect("open pause lock");
+    pauses
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_open(id: Id) {
+    let pause = OPEN_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
     }
 }
 
@@ -545,7 +576,7 @@ impl Hosting {
         Ok(())
     }
 
-    /// Deletes one Space its Owner owns, stopping it before the deletion commits.
+    /// Deletes one Space its Owner owns, then stops its runtime and workers.
     pub async fn delete_space(
         self: &Arc<Self>,
         account: &HostAccount,
@@ -563,37 +594,24 @@ impl Hosting {
         if space.owner_account_id != account.id {
             return Err(HostingError::NotFound("no such Space"));
         }
-        let confirm_name = confirm_name.trim();
         if confirm_name.is_empty() {
             return Err(HostingError::ConfirmationMismatch);
         }
 
+        let deleted = self
+            .store
+            .delete_space(id, confirm_name, Timestamp::now().as_microseconds())
+            .await?;
         self.stop_space_runtime(id).await;
-        let (deleted, late_runtime) = {
-            let mut spaces = self.spaces.lock().await;
-            let late_runtime = spaces.remove(&id);
-            if let Some(runtime) = &late_runtime {
-                runtime.server.close();
-                runtime.server.runs.shutdown().await;
-            }
-            let deleted = self
-                .store
-                .delete_space(id, confirm_name, Timestamp::now().as_microseconds())
-                .await;
-            (deleted, late_runtime)
-        };
-        if let Some(runtime) = late_runtime
-            && let Err(error) = Self::park_workers(&runtime).await
-        {
+        if let Err(error) = self.stop_space_workers(id).await {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.delete_workers_failed",
                 space = %id,
                 error = %error,
-                "a deleted Space could not stop every worker; they will stop in the background"
+                "a deleted Space could not stop every worker; their cleanup will be retried"
             );
         }
-        let deleted = deleted?;
         if let Err(error) = self.purge_expired_spaces().await {
             tracing::warn!(
                 target: "neha::hosting",
@@ -621,7 +639,7 @@ impl Hosting {
         let Some(role) = self.store.space_membership(space.id, account.id).await? else {
             return Err(HostingError::NotFound("no such Space"));
         };
-        if space.status != "active" {
+        if space.deleted_at.is_some() || space.status != "active" {
             return Err(HostingError::NotFound("no such Space"));
         }
         let runtime = self.space(&space.address).await.map_err(|status| {
@@ -977,15 +995,32 @@ impl Hosting {
         self.config.root.join("spaces").join(id.to_string())
     }
 
-    /// Purges deleted Spaces after their cold-retention period and removes their
-    /// directories. Address reservations deliberately survive the purge.
+    /// Retries worker cleanup for deleted Spaces, then purges those whose
+    /// cold-retention period ended. Address reservations deliberately survive
+    /// the purge.
     pub async fn purge_expired_spaces(&self) -> Result<Vec<(Id, String)>, HostingError> {
         let now = Timestamp::now().as_microseconds();
         let before =
             now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
+        let mut failed_workers = HashSet::new();
+        for space in self.store.spaces_by_status("deleted").await? {
+            if let Err(error) = self.stop_space_workers(space.id).await {
+                failed_workers.insert(space.id);
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.delete_workers_failed",
+                    space = %space.id,
+                    error = %error,
+                    "a deleted Space could not stop every worker; their cleanup will be retried"
+                );
+            }
+        }
         let candidates = self.store.purge_deleted_spaces(before).await?;
         let mut purged = Vec::with_capacity(candidates.len());
         for (id, address) in candidates {
+            if failed_workers.contains(&id) {
+                continue;
+            }
             if let Err(error) = self.remove_space_directory(id).await {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -1046,23 +1081,22 @@ impl Hosting {
         Ok(())
     }
 
-    /// Removes a Space from the serving maps and stops its runtime and workers.
+    /// Removes a Space from the serving maps and stops its runtime.
     async fn stop_space_runtime(&self, id: Id) {
         self.opening.lock().await.remove(&id);
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
-            if let Err(error) = Self::park_workers(&runtime).await {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.delete_workers_failed",
-                    space = %id,
-                    error = %error,
-                    "a deleted Space could not stop every worker; they will stop in the background"
-                );
-            }
         }
+    }
+
+    /// Stops every worker that belongs to one deleted Space.
+    async fn stop_space_workers(&self, id: Id) -> Result<(), String> {
+        let Some(config) = &self.config.worker_config else {
+            return Ok(());
+        };
+        crate::workers::stop_space_workers(config, &id.to_string()).await
     }
 
     async fn open_space(
@@ -1135,7 +1169,7 @@ impl Hosting {
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .ok_or(StatusCode::NOT_FOUND)?;
-        if space.status != "active" {
+        if space.deleted_at.is_some() || space.status != "active" {
             return Err(StatusCode::NOT_FOUND);
         }
         if let Some(runtime) = self.spaces.lock().await.get(&space.id).cloned() {
@@ -1150,6 +1184,8 @@ impl Hosting {
             .clone();
         let result = cell
             .get_or_init(|| async {
+                #[cfg(feature = "test-support")]
+                pause_open(space.id).await;
                 self.open_space(&space)
                     .await
                     .map_err(|error| error.to_string())
@@ -1163,9 +1199,13 @@ impl Hosting {
                     .space(space.id)
                     .await
                     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                if current.is_none_or(|current| current.status != "active") {
+                if current.is_none_or(|current| {
+                    current.deleted_at.is_some() || current.status != "active"
+                }) {
                     drop(spaces);
                     self.opening.lock().await.remove(&space.id);
+                    runtime.server.close();
+                    runtime.server.runs.shutdown().await;
                     return Err(StatusCode::NOT_FOUND);
                 }
                 spaces.insert(space.id, Arc::clone(runtime));

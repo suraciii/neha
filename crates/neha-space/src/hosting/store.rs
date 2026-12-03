@@ -1862,18 +1862,22 @@ impl HostStore {
             .await?;
         let connection = &mut *transaction;
         let result = async {
-            let row = sqlx::query("SELECT * FROM spaces WHERE id = ? AND deleted_at IS NULL")
+            let row = sqlx::query("SELECT * FROM spaces WHERE id = ?")
                 .bind(id.to_string())
                 .fetch_optional(&mut *connection)
                 .await?
                 .ok_or(HostError::SpaceNotFound)?;
             let mut space = HostSpace::from_row(&row)?;
-            if space.name != expected_name {
+            if space.deleted_at.is_some() || !matches!(space.status.as_str(), "active" | "disabled")
+            {
+                return Err(HostError::SpaceNotFound);
+            }
+            if expected_name.is_empty() || space.name != expected_name {
                 return Err(HostError::ConfirmationMismatch);
             }
             let updated = sqlx::query(
                 "UPDATE spaces SET status = 'deleted', deleted_at = ? \
-                 WHERE id = ? AND deleted_at IS NULL",
+                 WHERE id = ? AND deleted_at IS NULL AND status IN ('active', 'disabled')",
             )
             .bind(now)
             .bind(id.to_string())
@@ -3812,10 +3816,28 @@ mod tests {
             .reserve_space(space_id, "rename-race", "Before", owner.id, 1, None)
             .await
             .expect("the Space");
+        let refused = store
+            .delete_space(
+                space_id,
+                "Before",
+                neha::time::Timestamp::now().as_microseconds(),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(HostError::SpaceNotFound)),
+            "{refused:?}"
+        );
         store
             .activate_space(space_id)
             .await
             .expect("the active Space");
+        let empty = store
+            .delete_space(space_id, "", neha::time::Timestamp::now().as_microseconds())
+            .await;
+        assert!(
+            matches!(empty, Err(HostError::ConfirmationMismatch)),
+            "{empty:?}"
+        );
         store
             .rename_space(space_id, "After")
             .await
@@ -3857,6 +3879,17 @@ mod tests {
             .expect("the current name confirms the deletion");
         assert_eq!(deleted.status, "deleted");
         assert!(deleted.deleted_at.is_some());
+        let repeated = store
+            .delete_space(
+                space_id,
+                "After",
+                neha::time::Timestamp::now().as_microseconds(),
+            )
+            .await;
+        assert!(
+            matches!(repeated, Err(HostError::SpaceNotFound)),
+            "{repeated:?}"
+        );
     }
 
     #[tokio::test]
