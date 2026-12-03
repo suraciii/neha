@@ -13,6 +13,7 @@ use crate::{client, diag};
 
 mod account;
 mod approvals;
+mod board;
 mod bot;
 mod chats;
 mod computer;
@@ -164,6 +165,16 @@ enum Top {
         #[command(subcommand)]
         command: chats::GroupCommand,
     },
+    /// Create, inspect, and settle Board Tasks.
+    Task {
+        #[command(subcommand)]
+        command: board::TaskCommand,
+    },
+    /// Create and manage Boards.
+    Board {
+        #[command(subcommand)]
+        command: board::BoardCommand,
+    },
     /// Download Files.
     File {
         #[command(subcommand)]
@@ -260,6 +271,8 @@ pub async fn run() -> Result<()> {
         Top::Computer { command } => computer::run(command).await,
         Top::Chat { command } => chats::chat(command).await,
         Top::Group { command } => chats::group(command).await,
+        Top::Task { command } => board::task(command).await,
+        Top::Board { command } => board::board(command).await,
         Top::File { command } => chats::file(command).await,
         Top::Page { command } => pages::run(command).await,
         Top::Search(command) => search::run(command).await,
@@ -1210,7 +1223,10 @@ mod tests {
         takeover_choice_from_input, waiting_advice, waiting_question_advice,
     };
 
-    use super::chats::{ChatCommand, GroupCommand, chat_read_rows, space_file_name};
+    use super::board::{BoardCommand, TaskCommand};
+    use super::chats::{
+        ChatCommand, GroupCommand, GroupGrantCommand, chat_read_rows, space_file_name,
+    };
 
     use super::approvals::{
         ApprovalCommand, QuestionCommand, RuleCommand, RuleEffectChoice, approval_decision_line,
@@ -2438,6 +2454,98 @@ mod tests {
         assert!(all_bots);
         assert_eq!(shown_reply, Some(reply));
         assert_eq!(text.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn task_board_and_grant_commands_parse() {
+        let group = Id::new();
+        let bot = Id::new();
+        let task = Id::new();
+        let board = Id::new();
+
+        let command = parse(&[
+            "task",
+            "create",
+            "--group",
+            &group.to_string(),
+            "--bot",
+            &bot.to_string(),
+            "--tag",
+            "ops",
+            "ship it",
+        ]);
+        let Top::Task {
+            command:
+                TaskCommand::Create {
+                    group: shown_group,
+                    text,
+                    bot: shown_bot,
+                    tags,
+                    ..
+                },
+        } = command
+        else {
+            panic!("expected task create");
+        };
+        assert_eq!(shown_group, group);
+        assert_eq!(text, "ship it");
+        assert_eq!(shown_bot, Some(bot));
+        assert_eq!(tags, vec!["ops"]);
+
+        let command = parse(&["task", "cancel", &task.to_string()]);
+        assert!(matches!(
+            command,
+            Top::Task {
+                command: TaskCommand::Cancel { task: shown }
+            } if shown == task
+        ));
+
+        let command = parse(&[
+            "board",
+            "create",
+            "Launch",
+            "--bot",
+            &bot.to_string(),
+            "--tag",
+            "ops",
+        ]);
+        assert!(matches!(
+            command,
+            Top::Board {
+                command: BoardCommand::Create { name, bots, tags }
+            } if name == "Launch" && bots == vec![bot] && tags == vec!["ops".to_owned()]
+        ));
+
+        let command = parse(&["board", "attach", &group.to_string(), &board.to_string()]);
+        assert!(matches!(
+            command,
+            Top::Board {
+                command: BoardCommand::Attach { group: shown_group, board: shown_board }
+            } if shown_group == group && shown_board == board
+        ));
+
+        let command = parse(&[
+            "group",
+            "grant",
+            "set",
+            &group.to_string(),
+            "--bot",
+            &bot.to_string(),
+            "manage",
+        ]);
+        assert!(matches!(
+            command,
+            Top::Group {
+                command: GroupCommand::Grant {
+                    command: GroupGrantCommand::Set {
+                        group: shown_group,
+                        bot: Some(shown_bot),
+                        role,
+                        ..
+                    }
+                }
+            } if shown_group == group && shown_bot == bot && role == "manage"
+        ));
     }
 
     #[test]
