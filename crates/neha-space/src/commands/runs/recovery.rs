@@ -6,8 +6,8 @@
 //! is [`super::execution`]'s.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -17,6 +17,7 @@ use neha_computer::Picture;
 use neha_loop::Resume;
 
 use crate::blobs::Blobs;
+use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
 use crate::diagnostics::scrub_error;
@@ -69,6 +70,7 @@ pub(crate) async fn resume_run(
     runs: &RunQueue,
     expiry: &Expiry,
     standing: &crate::standing::StandingControl,
+    plane: &Arc<CommandPlane>,
 ) -> Result<Finished, ApiError> {
     if run.quiet {
         let pending = resume_pending(state, secrets, run).await?;
@@ -91,6 +93,7 @@ pub(crate) async fn resume_run(
             runs,
             expiry,
             standing,
+            plane,
         )
         .await;
     }
@@ -177,6 +180,7 @@ pub(crate) async fn resume_run(
             runs,
             expiry,
             standing,
+            plane,
         )
         .await;
     }
@@ -378,6 +382,7 @@ pub(crate) async fn resume_run(
                     runs,
                     expiry,
                     standing,
+                    plane,
                 )
                 .await;
             }

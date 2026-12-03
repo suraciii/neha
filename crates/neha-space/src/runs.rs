@@ -121,6 +121,7 @@ pub(crate) struct RunDeps {
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
     pub(crate) standing: Arc<crate::standing::StandingControl>,
+    pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
     pub(crate) closed: Arc<AtomicBool>,
 }
 
@@ -626,6 +627,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         &deps.runs,
                         &deps.expiry,
                         &deps.standing,
+                        &deps.plane,
                     )
                     .instrument(run_span.clone())
                     .await
@@ -837,6 +839,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.runs,
                             &deps.expiry,
                             &deps.standing,
+                            &deps.plane,
                         )
                         .instrument(run_span.clone())
                         .await
@@ -860,6 +863,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.runs,
                             &deps.expiry,
                             &deps.standing,
+                            &deps.plane,
                         )
                         .instrument(run_span.clone())
                         .await

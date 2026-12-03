@@ -7,8 +7,8 @@
 //! live in [`super::recovery`].
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::id::Id;
@@ -19,6 +19,7 @@ use serde_json::json;
 
 use crate::blobs::Blobs;
 use crate::commands::mcp::{selected_mcp_credential, stdio_spec};
+use crate::commands::plane::CommandPlane;
 use crate::commands::{append, provider_protocol};
 use crate::computer_link::ComputerLinks;
 use crate::expiry::Expiry;
@@ -64,6 +65,7 @@ pub(crate) async fn finish_quiet_run(
     runs: &RunQueue,
     expiry: &Expiry,
     standing: &crate::standing::StandingControl,
+    plane: &Arc<CommandPlane>,
 ) -> Result<Finished, ApiError> {
     if !pending.quiet {
         return Err(ApiError::internal("a quiet finish needs a quiet run"));
@@ -169,6 +171,7 @@ pub(crate) async fn finish_quiet_run(
         mcp: McpCatalog::default(),
         screens,
         standing_aside: Mutex::new(None),
+        plane: Some(Arc::clone(plane)),
     };
     let mut recorder = RunRecorder {
         log: log.clone(),
@@ -456,6 +459,7 @@ pub(crate) async fn finish_run(
     runs: &RunQueue,
     expiry: &Expiry,
     standing: &crate::standing::StandingControl,
+    plane: &Arc<CommandPlane>,
 ) -> Result<Finished, ApiError> {
     let history = build_history(state, &pending)?;
     // The tools and skills one run offers are read once: the estimate reads
@@ -532,6 +536,7 @@ pub(crate) async fn finish_run(
         runs,
         expiry,
         standing,
+        plane,
     )
     .await
 }
@@ -563,6 +568,7 @@ pub(super) async fn finish_run_with(
     runs: &RunQueue,
     expiry: &Expiry,
     standing: &crate::standing::StandingControl,
+    plane: &Arc<CommandPlane>,
 ) -> Result<Finished, ApiError> {
     let computer = pending.computer;
     // A Vault entry that cannot be read no longer stops the run: each
@@ -704,6 +710,7 @@ pub(super) async fn finish_run_with(
         mcp: offered.mcp.clone(),
         screens,
         standing_aside: Mutex::new(None),
+        plane: Some(Arc::clone(plane)),
     };
     execute_run(RunExecution {
         store,

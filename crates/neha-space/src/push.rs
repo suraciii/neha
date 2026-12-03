@@ -1142,6 +1142,7 @@ mod tests {
                 id: bot,
                 owner: user,
                 access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
                 name: "Scout".to_owned(),
                 computer,
                 chat,

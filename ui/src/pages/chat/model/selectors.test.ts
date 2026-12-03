@@ -57,6 +57,7 @@ function bot(id: string, name: string): Bot {
     id,
     owner: "u1",
     access: { kind: "owner_only" },
+    manage_bots: false,
     name,
     computer: "c1",
     chat: "h1",

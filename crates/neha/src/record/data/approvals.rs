@@ -49,6 +49,8 @@ pub enum ApprovalReason {
     FirstScriptRun,
     /// The first call of an MCP server's tool by this Bot for this User.
     FirstMcpCall,
+    /// A Space management write asked for by a Bot acting for its owner.
+    SpaceManagement,
 }
 
 /// A caution the User reads before allowing an action.

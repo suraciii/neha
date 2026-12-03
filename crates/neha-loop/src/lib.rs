@@ -21,4 +21,4 @@ pub use run::{
     WaitingQuestion, Yield, call_id, chars_of, context_threshold, estimate_tokens, message_chars,
     run,
 };
-pub use tools::SpaceCall;
+pub use tools::{SpaceCall, SpaceManagementCall};

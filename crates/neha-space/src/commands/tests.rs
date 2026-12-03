@@ -7632,6 +7632,7 @@ async fn discovery_sends_the_configured_headers_without_a_credential() {
         mcp: super::McpCatalog::default(),
         screens: &space.screens,
         standing_aside: Mutex::new(None),
+        plane: None,
     };
     let answer = runtime
         .mcp_call(action, "mcp__docs__search", &json!({"query": "hi"}))
@@ -7812,6 +7813,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         mcp: offered.mcp,
         screens: &space.screens,
         standing_aside: Mutex::new(None),
+        plane: None,
     };
     let answer = runtime
         .mcp_call(action, "mcp__docs__search", &json!({"query": "hi"}))
@@ -14476,6 +14478,7 @@ fn vault_runtime<'a>(
         mcp: super::McpCatalog::default(),
         screens: &space.screens,
         standing_aside: Mutex::new(None),
+        plane: None,
     }
 }
 

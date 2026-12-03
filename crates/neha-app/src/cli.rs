@@ -1415,6 +1415,7 @@ mod tests {
                     thinking,
                     reset_model,
                     reset_thinking,
+                    manage_bots,
                 },
         } = update.command
         else {
@@ -1425,6 +1426,7 @@ mod tests {
         assert_eq!(thinking, Some(neha::surface::ThinkingLevel::Low));
         assert!(!reset_model, "choosing a Model is not a reset");
         assert!(!reset_thinking, "choosing a level is not a reset");
+        assert_eq!(manage_bots, None);
 
         let reset = Cli::try_parse_from([
             "neha",

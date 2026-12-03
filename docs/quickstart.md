@@ -125,6 +125,8 @@ CHAT_ID=$(target/debug/neha bot show "$BOT_ID" | awk '/^  Chat: / {print $2; exi
 
 A Bot uses the Space's default Model and thinking level. Choose its own with `--model <model-id>` and `--thinking off|minimal|low|medium|high|max`; `neha bot show` prints them when set. `neha bot set <bot> --model <model-id> --thinking <level>` changes them later.
 
+The initial Neha Bot can manage the Bots and Groups you own. Other Bots start with that capability off; `neha bot set <bot> --manage-bots on|off` changes it. A write asks for Approval, and the tools never read another Bot's private Chat or Memory.
+
 The output names the Bot, its Chat, and its Computer. Show them again, including the Computer's Workspace root:
 
 ```bash
