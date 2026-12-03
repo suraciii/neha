@@ -328,6 +328,9 @@ pub struct CommandContext<'a> {
     pub approvals: &'a tokio::sync::Mutex<()>,
     /// Serializes Group membership and sends, in Group-id order.
     pub groups: &'a GroupLocks,
+    /// Serializes Board attachment changes and deletion, including a Group
+    /// created while a deletion is deciding its audience.
+    pub board_attachments: &'a tokio::sync::Mutex<()>,
     /// Serializes Computer creation and Bot assignment, so an exclusive
     /// Computer cannot take two Bots and a create cannot race a move.
     pub computer_assignments: &'a tokio::sync::Mutex<()>,

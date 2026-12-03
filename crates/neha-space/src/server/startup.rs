@@ -367,6 +367,7 @@ impl SpaceServer {
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
                 approvals: Arc::new(tokio::sync::Mutex::new(())),
                 groups: Arc::new(crate::commands::GroupLocks::default()),
+                board_attachments: Arc::new(tokio::sync::Mutex::new(())),
                 computer_assignments: tokio::sync::Mutex::new(()),
                 management: tokio::sync::Mutex::new(()),
                 worker_runtime,

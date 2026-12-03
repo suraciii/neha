@@ -1004,9 +1004,10 @@ pub(super) async fn board_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    // Serialize with every attach/detach. The audience and the detach events
-    // must describe the attachments at the commit, not a snapshot a later
-    // group_board_set can move.
+    // Serialize with every attach/detach, including a Group created while
+    // this deletion waits. The audience and the detach events must describe
+    // the attachments at the commit.
+    let _attachments = context.board_attachments.lock().await;
     let group_ids = {
         let state = context
             .state
@@ -1141,6 +1142,7 @@ pub(super) async fn group_board_set(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let _attachments = context.board_attachments.lock().await;
     let _group_lock = context.groups.lock_many(&[group]).await;
     {
         let state = context
