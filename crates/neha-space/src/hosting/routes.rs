@@ -199,6 +199,15 @@ impl From<HostingError> for HostApiError {
             HostingError::Message(message) if message == super::EMAIL_UNCONFIGURED => {
                 Self::service_unavailable(message)
             }
+            HostingError::Message(message)
+                if message.starts_with("the email code is not valid") =>
+            {
+                Self {
+                    status: StatusCode::BAD_REQUEST,
+                    code: "invalid_email_code",
+                    message,
+                }
+            }
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
             HostingError::RateLimited => Self::rate_limited("too many requests"),

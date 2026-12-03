@@ -966,6 +966,10 @@ export default function HostApp() {
           useExistingSpaceAccount();
           return false;
         }
+        if (reason instanceof HostError && reason.code === "invalid_email_code") {
+          setError(t("host.space_register.code_invalid"));
+          return false;
+        }
         if (
           reason instanceof HostError &&
           (reason.status === 400 || reason.status === 404 || reason.status === 410)
@@ -1061,6 +1065,10 @@ export default function HostApp() {
           setSpaceInviteNameError(t("host.space_invite.name_taken"));
           focusName = true;
           return;
+        }
+        if (reason instanceof HostError && reason.code === "invalid_email_code") {
+          setError(t("host.space_register.code_invalid"));
+          return false;
         }
         if (
           reason instanceof HostError &&

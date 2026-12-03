@@ -223,6 +223,9 @@ the invitation. The link does not grant a Space quota.
 
 The link admits one Account, existing or new. A new Account starts with no
 Space quota; the deployment's Space limit still applies to every Member.
+`neha space accept` joins an existing Account and `neha space register <link>
+--email <email> --name <name> [--local-name <name>] [--code <code>]` creates
+one.
 
 ## Operator administration
 

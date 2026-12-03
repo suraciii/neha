@@ -470,5 +470,5 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 ## Gaps
 
-- On a multi-Space deployment, the CLI does not yet create a new Account from an invitation. It does not invite a second Member or change a quota outside an invitation.
+- On a multi-Space deployment, the CLI creates a new Account from a Space invitation with `neha space register`. It does not invite a second Member or change a quota outside an invitation.
 
