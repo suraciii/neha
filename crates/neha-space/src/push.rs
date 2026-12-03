@@ -1818,6 +1818,7 @@ mod tests {
                 status: crate::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
+                board_id: None,
             },
         );
         let (_directory, push) = push();
@@ -1999,6 +2000,7 @@ mod tests {
                 status: crate::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
+                board_id: None,
             },
         );
         let source = Id::new();

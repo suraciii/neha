@@ -261,6 +261,7 @@ pub(super) fn apply_finished(
     }
     state.resume_notes.remove(&data.run);
     standing::apply_run_finished(state, data.run, data.status, error.as_deref());
+    super::board::apply_run_finished(state, data.run, data.status);
     state.handoff_runs.remove(&data.run);
     state.handoff_since.remove(&data.run);
     state.handoff_observed.remove(&data.run);
@@ -637,6 +638,11 @@ pub(super) fn apply_waiting(
     if bot_wait {
         state.run_decisions.insert(data.run, data.decision);
     }
+    let waiting = state
+        .runs
+        .get(&data.run)
+        .is_some_and(|run| run.status == RunStatus::Waiting);
+    super::board::apply_run_waiting(state, data.run, waiting);
     state.follow_run(data.run);
     Ok(())
 }

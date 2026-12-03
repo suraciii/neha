@@ -1046,7 +1046,9 @@ pub(crate) fn exceeded_budget(
             limits.run_max_actions.min(limits.standing_work_max_actions),
             limits.run_wall_clock.min(limits.standing_work_wall_clock),
         ),
-        neha::record::RunOrigin::User => (limits.run_max_actions, limits.run_wall_clock),
+        neha::record::RunOrigin::User | neha::record::RunOrigin::BoardTask => {
+            (limits.run_max_actions, limits.run_wall_clock)
+        }
     };
     if actions >= action_limit as usize {
         return Some(BudgetExceeded::Actions {
@@ -1220,6 +1222,11 @@ impl Recorder for RunRecorder<'_> {
         // A Handoff is a record operation authorized by its own entry point;
         // it touches no Computer and asks nobody.
         if call.tool == neha_loop::tools::THREAD_REPLY {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        if neha_loop::tools::is_task(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1904,6 +1911,7 @@ impl Recorder for RunRecorder<'_> {
             result: None,
             csp: None,
             question: Some(question),
+            task: None,
         };
         self.log
             .append(vec![

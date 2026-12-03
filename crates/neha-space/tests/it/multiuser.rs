@@ -3230,6 +3230,150 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Hold("first done".to_owned()),
+            GroupReply::Text("second done".to_owned()),
+        ],
+    )
+    .await;
+    let bot = fixture.bots[0];
+    let board = command(
+        &mut fixture.owner,
+        CommandCall::BoardCreate {
+            name: "Launch".to_owned(),
+            claimants: vec![bot],
+            tags: Vec::new(),
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(board["board"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupBoardSet {
+            group: fixture.group,
+            board: Some(board),
+        },
+    )
+    .await;
+    let first = command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "first task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let first_task: Id = serde_json::from_value(first["task"].clone()).unwrap();
+    let first_run = {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let found = {
+                let state = fixture.running.test_fields().state.lock().unwrap();
+                state
+                    .runs
+                    .values()
+                    .find(|run| {
+                        run.bot == bot
+                            && run.chat == fixture.group
+                            && run.origin == neha::record::RunOrigin::BoardTask
+                            && run.status != neha::record::RunStatus::Queued
+                    })
+                    .map(|run| run.id)
+            };
+            if let Some(run) = found {
+                break run;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Task Run never started"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+
+    let second = command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "second task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: vec![first_task],
+        },
+    )
+    .await;
+    let second_task: Id = serde_json::from_value(second["task"].clone()).unwrap();
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let waiting = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["task"] == json!(second_task))
+        .unwrap();
+    assert_eq!(waiting["state"], "waiting");
+    assert!(waiting["active_run"].is_null());
+
+    fixture.provider.release(0);
+    group_run(&mut fixture.owner, first_run, "succeeded").await;
+    let second_run = {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let found = {
+                let state = fixture.running.test_fields().state.lock().unwrap();
+                state
+                    .runs
+                    .values()
+                    .find(|run| {
+                        run.bot == bot
+                            && run.chat == fixture.group
+                            && run.id != first_run
+                            && run.status != neha::record::RunStatus::Queued
+                    })
+                    .map(|run| run.id)
+            };
+            if let Some(run) = found {
+                break run;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the second Task never ran"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+    group_run(&mut fixture.owner, second_run, "succeeded").await;
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: Some(board),
+        },
+    )
+    .await;
+    let second = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["task"] == json!(second_task))
+        .unwrap();
+    assert_eq!(second["state"], "completed");
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thread_reply_follows_its_only_bot_and_falls_silent_with_two() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout", "Helper"],

@@ -573,6 +573,77 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Err(error) => Ok(ActionResult::failed(error.to_string())),
                     }
                 }
+                SpaceCall::Task(call) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed("the Group run is gone".to_owned()));
+                    };
+                    match call {
+                        neha_loop::tools::TaskCall::List => {
+                            match crate::commands::board::list_from_bot(
+                                self.state, log.chat, log.acting,
+                            ) {
+                                Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                                    serde_json::to_string(&value)
+                                        .unwrap_or_else(|_| "[]".to_owned()),
+                                ))),
+                                Err(error) => Ok(ActionResult::failed(error.to_string())),
+                            }
+                        }
+                        neha_loop::tools::TaskCall::Create { text, tags, needs } => {
+                            match crate::commands::board::create_from_bot(
+                                log.store,
+                                log.state,
+                                self.groups,
+                                log.runs,
+                                log.bot,
+                                log.acting,
+                                log.chat,
+                                text,
+                                tags,
+                                needs,
+                            )
+                            .await
+                            {
+                                Ok((value, queued)) => {
+                                    if let Some(deps) = self.deps {
+                                        for bot in queued {
+                                            deps.runs.enqueue_deps(deps, bot);
+                                        }
+                                    }
+                                    Ok(ActionResult::succeeded(ToolOutput::full(
+                                        serde_json::to_string(&value)
+                                            .unwrap_or_else(|_| "{}".to_owned()),
+                                    )))
+                                }
+                                Err(error) => Ok(ActionResult::failed(error.to_string())),
+                            }
+                        }
+                        neha_loop::tools::TaskCall::Release { task }
+                        | neha_loop::tools::TaskCall::Fail { task, reason: _ } => {
+                            let (target, reason) = match &call {
+                                neha_loop::tools::TaskCall::Release { .. } => {
+                                    (neha::record::TaskState::Ready, None)
+                                }
+                                neha_loop::tools::TaskCall::Fail { reason, .. } => {
+                                    (neha::record::TaskState::Failed, reason.clone())
+                                }
+                                _ => unreachable!(),
+                            };
+                            match crate::commands::board::settle_from_bot(
+                                log.store, log.state, log.bot, log.acting, log.run, task, target,
+                                reason,
+                            )
+                            .await
+                            {
+                                Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                                    serde_json::to_string(&value)
+                                        .unwrap_or_else(|_| "{}".to_owned()),
+                                ))),
+                                Err(error) => Ok(ActionResult::failed(error.to_string())),
+                            }
+                        }
+                    }
+                }
                 SpaceCall::StandingWork(call) => {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed(

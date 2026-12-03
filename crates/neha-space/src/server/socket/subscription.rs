@@ -592,6 +592,8 @@ pub(crate) struct Visibility {
     pub(crate) run_conversations: HashMap<Id, Id>,
     /// The Pages the account may read.
     pub(crate) readable_pages: HashSet<Id>,
+    /// The Group that holds each Task.
+    pub(crate) task_groups: HashMap<Id, Id>,
     /// Whether `readable_chats` and `readable_runs` are the projection's answer
     /// rather than a test hook's role-only filter.
     pub(crate) readable_chats_known: bool,
@@ -660,6 +662,11 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .filter(|page| state.reads_page(page.view.id, account).is_some())
                 .map(|page| page.view.id)
                 .collect(),
+            task_groups: state
+                .tasks
+                .values()
+                .map(|task| (task.task, task.group))
+                .collect(),
             readable_chats_known: true,
         },
         Err(_) => Visibility {
@@ -673,6 +680,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             approval_conversations: HashMap::new(),
             run_conversations: HashMap::new(),
             readable_pages: HashSet::new(),
+            task_groups: HashMap::new(),
             readable_chats_known: false,
         },
     }
@@ -724,6 +732,33 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
         return false;
     }
     if event.kind == EventKind::BotDeleted {
+        return true;
+    }
+    if matches!(
+        event.kind,
+        EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged
+    ) {
+        let task = event
+            .data
+            .get("task")
+            .and_then(Value::as_str)
+            .and_then(|task| task.parse::<Id>().ok());
+        return task
+            .and_then(|task| view.task_groups.get(&task))
+            .is_some_and(|group| view.readable_groups.contains(group));
+    }
+    if event.kind == EventKind::GroupBoardSet {
+        let group = event
+            .data
+            .get("group")
+            .and_then(Value::as_str)
+            .and_then(|group| group.parse::<Id>().ok());
+        return group.is_some_and(|group| view.readable_groups.contains(&group));
+    }
+    if matches!(
+        event.kind,
+        EventKind::BoardCreated | EventKind::BoardUpdated | EventKind::BoardDeleted
+    ) {
         return true;
     }
     if matches!(

@@ -3812,6 +3812,19 @@ export class FakeCommands {
         // the assignment below fails to compile until the test either handles
         // it or names it explicitly here.
         type UnsupportedCommandName =
+          | "task_create"
+          | "task_promote"
+          | "task_update"
+          | "task_list"
+          | "task_show"
+          | "task_cancel"
+          | "task_reopen"
+          | "board_create"
+          | "board_update"
+          | "board_delete"
+          | "board_list"
+          | "board_show"
+          | "group_board_set"
           | "computer_add"
           | "conversation_list"
           | "group_bot_subscribe"

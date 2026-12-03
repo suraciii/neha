@@ -750,14 +750,15 @@ pub(crate) async fn offered_tools(
         &CommandMcp,
     )
     .await;
-    if let Some(chat) = chat
-        && !state
+    let in_group = chat.is_some_and(|chat| {
+        state
             .lock()
             .is_ok_and(|state| state.groups.contains_key(&chat))
-    {
-        offered
-            .tools
-            .retain(|tool| tool.name != neha_loop::tools::THREAD_REPLY);
+    });
+    if !in_group {
+        offered.tools.retain(|tool| {
+            tool.name != neha_loop::tools::THREAD_REPLY && !neha_loop::tools::is_task(&tool.name)
+        });
     }
     offered
 }

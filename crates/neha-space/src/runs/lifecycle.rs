@@ -138,7 +138,7 @@ fn run_deadline_at(
         neha::record::RunOrigin::StandingWork => {
             limits.standing_work_wall_clock.min(limits.run_wall_clock)
         }
-        neha::record::RunOrigin::User => limits.run_wall_clock,
+        neha::record::RunOrigin::User | neha::record::RunOrigin::BoardTask => limits.run_wall_clock,
     };
     let micros = i64::try_from(limit.as_micros()).ok()?;
     neha::time::Timestamp::from_microseconds(now.as_microseconds().checked_add(micros)?)

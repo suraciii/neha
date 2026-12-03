@@ -248,6 +248,7 @@ impl SpaceServer {
         }
         let mut state = SpaceState::default();
         store.replay(&mut state).await?;
+        state.reconcile_board_tasks();
         reconcile_identity(&identity, &state).await?;
         flush_invitation_notices(&store, &identity).await?;
         migrate_legacy_hosted_workspaces(&home, &mut state)?;

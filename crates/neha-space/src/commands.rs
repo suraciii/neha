@@ -64,11 +64,13 @@ pub(crate) use crate::commit::{append, append_confirming, append_with_vault, app
 // Keep the request-level entry point at its original commands path.
 #[allow(unused_imports)]
 pub(crate) use crate::commit::append_request;
+pub(crate) use board::schedule_group;
 
 use neha_computer::LocalRuntime;
 
 mod accounts;
 mod approvals;
+mod board;
 mod bots;
 mod chats;
 mod computers;
@@ -672,6 +674,97 @@ pub async fn execute(
         }
         CommandCall::GroupDelete { group } => {
             group_delete(context, account, command_id, fingerprint, group).await
+        }
+        CommandCall::TaskCreate {
+            group,
+            text,
+            assignee,
+            tags,
+            needs,
+        } => {
+            board::task_create(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                group,
+                text,
+                assignee,
+                tags,
+                needs,
+            )
+            .await
+        }
+        CommandCall::TaskPromote { message } => {
+            board::task_promote(context, account, command_id, fingerprint, message).await
+        }
+        CommandCall::TaskUpdate {
+            task,
+            assignee,
+            tags,
+            needs,
+        } => {
+            board::task_update(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                task,
+                assignee,
+                tags,
+                needs,
+            )
+            .await
+        }
+        CommandCall::TaskList { group, board } => board::task_list(context, account, group, board),
+        CommandCall::TaskShow { task } => board::task_show(context, account, task),
+        CommandCall::TaskCancel { task } => {
+            board::task_cancel(context, account, command_id, fingerprint, task).await
+        }
+        CommandCall::TaskReopen { task } => {
+            board::task_reopen(context, account, command_id, fingerprint, task).await
+        }
+        CommandCall::BoardCreate {
+            name,
+            claimants,
+            tags,
+        } => {
+            board::board_create(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                name,
+                claimants,
+                tags,
+            )
+            .await
+        }
+        CommandCall::BoardUpdate {
+            board,
+            name,
+            claimants,
+            tags,
+        } => {
+            board::board_update(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                board,
+                name,
+                claimants,
+                tags,
+            )
+            .await
+        }
+        CommandCall::BoardDelete { board } => {
+            board::board_delete(context, account, command_id, fingerprint, board).await
+        }
+        CommandCall::BoardList => board::board_list(context, account),
+        CommandCall::BoardShow { board } => board::board_show(context, account, board),
+        CommandCall::GroupBoardSet { group, board } => {
+            board::group_board_set(context, account, command_id, fingerprint, group, board).await
         }
         CommandCall::ChatOpen { bot } => {
             chat_open(context, account, command_id, fingerprint, bot).await
@@ -2077,6 +2170,7 @@ pub async fn bot_page_save(
             result: None,
             csp: None,
             question: None,
+            task: None,
         };
         drafts.push(
             MessageDraft::bot_card(
@@ -2745,6 +2839,7 @@ mod prompt_tests {
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
+                board_id: None,
             },
         );
         let acting = message(
@@ -2836,6 +2931,7 @@ mod prompt_tests {
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
+                board_id: None,
             },
         );
         let mut handoff = message(
@@ -2915,6 +3011,7 @@ mod prompt_tests {
                 status: crate::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
+                board_id: None,
             },
         );
         let reply_id = reply.id;
@@ -3027,6 +3124,7 @@ mod prompt_tests {
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
+                board_id: None,
             },
         );
         let memory = |id: Id,
