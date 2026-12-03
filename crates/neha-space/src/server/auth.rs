@@ -65,6 +65,14 @@ pub trait DelegatedAuth: Send + Sync {
         host_session_id: Id,
     ) -> BoxFuture<'a, Result<bool, String>>;
 
+    /// Returns whether a delegated Account still belongs to this Space,
+    /// independently of any one login Session.
+    fn member_active<'a>(
+        &'a self,
+        space_id: &'a str,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>>;
+
     /// Records that an admitted request used the host session.
     fn touch_session<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<(), String>>;
 

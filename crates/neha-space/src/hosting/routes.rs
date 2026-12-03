@@ -186,6 +186,11 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::SpaceOwnerCannotLeave) => {
                 Self::forbidden("the Space Owner cannot leave")
             }
+            HostingError::Host(super::HostError::MembershipCleanupPending) => Self {
+                status: StatusCode::CONFLICT,
+                code: "membership_cleanup_pending",
+                message: super::HostError::MembershipCleanupPending.to_string(),
+            },
             HostingError::Host(super::HostError::Quota) => {
                 Self::forbidden("this Account has no Space left to create")
             }
@@ -205,6 +210,11 @@ impl From<HostingError> for HostApiError {
                 message: "the Space name does not match".to_owned(),
             },
             HostingError::SpaceNameTaken => Self::name_taken(),
+            HostingError::CleanupPending => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "cleanup_pending",
+                message: "你已离开，清理将在后台完成".to_owned(),
+            },
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
             }

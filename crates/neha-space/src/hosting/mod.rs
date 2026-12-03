@@ -383,6 +383,14 @@ impl Hosting {
         });
         hosting.prepare_operator_token().await?;
         hosting.reconcile_spaces().await?;
+        if let Err(error) = hosting.retry_pending_member_cleanups().await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.member_cleanup_retry_failed",
+                error = %error,
+                "pending Member cleanups will be retried"
+            );
+        }
         let router = hosting.deployment_router();
         let task = tokio::spawn(async move {
             let _ = axum::serve(
@@ -397,6 +405,14 @@ impl Hosting {
                 let Some(hosting) = maintenance_hosting.upgrade() else {
                     break;
                 };
+                if let Err(error) = hosting.retry_pending_member_cleanups().await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.member_cleanup_retry_failed",
+                        error = %error,
+                        "pending Member cleanups will be retried"
+                    );
+                }
                 if let Err(error) = hosting.purge_expired_spaces().await {
                     tracing::warn!(
                         target: "neha::hosting",
@@ -617,6 +633,15 @@ impl Hosting {
                 "a deleted Space could not stop every worker; their cleanup will be retried"
             );
         }
+        if let Err(error) = self.store.complete_pending_space_member_cleanups(id).await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.delete_member_cleanup_failed",
+                space = %id,
+                error = %error,
+                "a deleted Space could not mark its pending Member cleanups complete"
+            );
+        }
         Ok(deleted)
     }
 
@@ -641,18 +666,52 @@ impl Hosting {
         if leave.cleaned {
             return Ok(());
         }
-        let runtime = if leave.space.status == "active" {
-            self.space(&leave.space.address).await.map_err(|status| {
-                if status == StatusCode::NOT_FOUND {
-                    HostingError::NotFound("no such Space")
-                } else {
-                    HostingError::Unavailable("the Space could not be opened".to_owned())
-                }
-            })?
-        } else {
-            self.open_space(&leave.space).await?
+        // A frozen Space must not start Workers, Standing Work, or Run
+        // recovery just to dispose of a Member. Its host credentials are
+        // already gone; the Space-side cleanup stays pending until restore.
+        if leave.space.status == "disabled" {
+            return Err(HostingError::CleanupPending);
+        }
+        let runtime = match self.open_runtime(&leave.space.address).await {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.leave_cleanup_pending",
+                    space = %id,
+                    account = %account.id,
+                    error = %error,
+                    "the Member left; Space cleanup will be retried"
+                );
+                return Err(HostingError::CleanupPending);
+            }
         };
-        let subject = self.subject(id, account.id);
+        if let Err(error) = self
+            .cleanup_space_member(id, account.id, leave.generation, &runtime)
+            .await
+        {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.leave_cleanup_pending",
+                space = %id,
+                account = %account.id,
+                error = %error,
+                "the Member left; Space cleanup will be retried"
+            );
+            return Err(HostingError::CleanupPending);
+        }
+        Ok(())
+    }
+
+    /// Disposes of one left Membership in an already-open Space.
+    async fn cleanup_space_member(
+        self: &Arc<Self>,
+        space_id: Id,
+        account_id: Id,
+        generation: i64,
+        runtime: &Arc<SpaceRuntime>,
+    ) -> Result<(), HostingError> {
+        let subject = self.subject(space_id, account_id);
         let local = runtime
             .server
             .identity
@@ -667,13 +726,59 @@ impl Hosting {
                 .map_err(|error| HostingError::Unavailable(error.to_string()))?;
             runtime
                 .server
-                .remove_delegated_member(&subject)
+                .remove_delegated_member(&subject, generation)
                 .await
                 .map_err(|error| HostingError::Unavailable(error.to_string()))?;
         }
         self.store
-            .complete_space_member_cleanup(id, account.id)
+            .complete_space_member_cleanup(space_id, account_id)
             .await?;
+        Ok(())
+    }
+
+    /// Finishes the self-leaves that committed while a Space was disabled.
+    async fn cleanup_pending_members(
+        self: &Arc<Self>,
+        space_id: Id,
+        runtime: &Arc<SpaceRuntime>,
+    ) -> Result<(), HostingError> {
+        let cleanup_lock = {
+            let mut cleanups = self.member_cleanups.lock().await;
+            Arc::clone(
+                cleanups
+                    .entry(space_id)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _cleanup = cleanup_lock.lock().await;
+        for (account_id, generation) in self.store.pending_space_member_cleanups(space_id).await? {
+            self.cleanup_space_member(space_id, account_id, generation, runtime)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Retries every Space-side Member cleanup that previously failed.
+    pub(crate) async fn retry_pending_member_cleanups(
+        self: &Arc<Self>,
+    ) -> Result<(), HostingError> {
+        for space_id in self.store.spaces_with_pending_member_cleanups().await? {
+            let Some(space) = self.store.space(space_id).await? else {
+                continue;
+            };
+            if space.status != "active" || space.deleted_at.is_some() {
+                continue;
+            }
+            if let Err(error) = self.space(&space.address).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.member_cleanup_retry_failed",
+                    space = %space_id,
+                    error = %error,
+                    "a Member cleanup is still pending"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -1240,8 +1345,27 @@ impl Hosting {
         }))
     }
 
-    /// Returns the running Space for one address, opening it when needed.
+    /// Returns the running Space for one address and finishes any Member
+    /// cleanup that committed while it was unavailable.
     async fn space(self: &Arc<Self>, address: &str) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        let runtime = self.open_runtime(address).await?;
+        let space = self
+            .store
+            .space_by_address(address)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        self.cleanup_pending_members(space.id, &runtime)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(runtime)
+    }
+
+    /// Opens or returns a Space runtime without running pending Member cleanup.
+    async fn open_runtime(
+        self: &Arc<Self>,
+        address: &str,
+    ) -> Result<Arc<SpaceRuntime>, StatusCode> {
         let space = self
             .store
             .space_by_address(address)
@@ -2287,6 +2411,33 @@ impl DelegatedAuth for Hosting {
         })
     }
 
+    fn member_active<'a>(
+        &'a self,
+        space_id: &'a str,
+        subject: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(false);
+            };
+            for account in self
+                .store
+                .space_member_accounts(space_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                if self.subject(space_id, account) == subject {
+                    return self
+                        .store
+                        .space_member_active(space_id, account)
+                        .await
+                        .map_err(|error| error.to_string());
+                }
+            }
+            Ok(false)
+        })
+    }
+
     fn touch_session<'a>(
         &'a self,
         session: Id,
@@ -2387,6 +2538,9 @@ pub enum HostingError {
     /// A Space could not be opened.
     #[error("{0}")]
     Unavailable(String),
+    /// The Membership is already left; only idempotent Space cleanup remains.
+    #[error("你已离开，清理将在后台完成")]
+    CleanupPending,
     /// Another Space Member already uses the requested display name.
     #[error("display name is taken")]
     SpaceNameTaken,

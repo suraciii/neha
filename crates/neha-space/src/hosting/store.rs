@@ -69,6 +69,9 @@ pub enum HostError {
     /// An Account invitation is not valid for this request.
     #[error("{0}")]
     Invitation(&'static str),
+    /// A previous Membership still awaits Space-side cleanup.
+    #[error("the previous Membership is still being cleaned up; try again")]
+    MembershipCleanupPending,
     /// A value did not fit.
     #[error("{0}")]
     Invalid(String),
@@ -258,6 +261,9 @@ pub struct SpaceLeave {
     pub space: HostSpace,
     /// The root Sessions whose Space credentials were removed.
     pub host_sessions: Vec<Id>,
+    /// The Membership generation this leave closes. It changes on every
+    /// re-invitation and keys the Space-side idempotent cleanup commands.
+    pub generation: i64,
     /// Whether the Space-side cleanup had already completed.
     pub cleaned: bool,
 }
@@ -1233,6 +1239,24 @@ impl HostStore {
             .transpose()
     }
 
+    /// Returns whether one Account still belongs to one active Space.
+    pub async fn space_member_active(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<bool, HostError> {
+        let active: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM spaces sp JOIN space_members m ON m.space_id = sp.id \
+             WHERE sp.id = ? AND m.account_id = ? AND m.left_at IS NULL \
+               AND sp.status = 'active' AND sp.deleted_at IS NULL",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(active.is_some())
+    }
+
     /// Ends one host session and every Space credential it issued.
     pub async fn revoke_session(&self, session: Id) -> Result<(), HostError> {
         sqlx::query("DELETE FROM sessions WHERE id = ?")
@@ -1393,10 +1417,11 @@ impl HostStore {
             let Some((left_at, cleanup_completed_at)) = membership else {
                 return Err(HostError::SpaceNotFound);
             };
-            if left_at.is_some() {
+            if let Some(generation) = left_at {
                 return Ok(SpaceLeave {
                     space,
                     host_sessions: Vec::new(),
+                    generation,
                     cleaned: cleanup_completed_at.is_some(),
                 });
             }
@@ -1440,6 +1465,7 @@ impl HostStore {
             Ok(SpaceLeave {
                 space,
                 host_sessions,
+                generation: now,
                 cleaned: false,
             })
         }
@@ -1469,6 +1495,67 @@ impl HostStore {
         .bind(Timestamp::now().as_microseconds())
         .bind(space_id.to_string())
         .bind(account_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Returns the Members whose Space-side cleanup is still pending, with the
+    /// Membership generation each leave closed.
+    pub async fn pending_space_member_cleanups(
+        &self,
+        space_id: Id,
+    ) -> Result<Vec<(Id, i64)>, HostError> {
+        let rows = sqlx::query_as::<_, (String, i64)>(
+            "SELECT account_id, left_at FROM space_members \
+             WHERE space_id = ? AND left_at IS NOT NULL AND cleanup_completed_at IS NULL \
+             ORDER BY left_at, account_id",
+        )
+        .bind(space_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(account, generation)| {
+                Ok((
+                    account
+                        .parse()
+                        .map_err(|_| HostError::Invalid("bad account id".to_owned()))?,
+                    generation,
+                ))
+            })
+            .collect()
+    }
+
+    /// Returns the active Spaces that still owe a Member cleanup.
+    pub async fn spaces_with_pending_member_cleanups(&self) -> Result<Vec<Id>, HostError> {
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT m.space_id FROM space_members m \
+             JOIN spaces sp ON sp.id = m.space_id \
+             WHERE m.left_at IS NOT NULL AND m.cleanup_completed_at IS NULL \
+               AND sp.status = 'active' AND sp.deleted_at IS NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad Space id".to_owned()))
+            })
+            .collect()
+    }
+
+    /// Marks every pending Member cleanup complete when the whole Space is
+    /// being deleted and no runtime should be opened just to dispose of them.
+    pub async fn complete_pending_space_member_cleanups(
+        &self,
+        space_id: Id,
+    ) -> Result<(), HostError> {
+        sqlx::query(
+            "UPDATE space_members SET cleanup_completed_at = ? \
+             WHERE space_id = ? AND left_at IS NOT NULL AND cleanup_completed_at IS NULL",
+        )
+        .bind(Timestamp::now().as_microseconds())
+        .bind(space_id.to_string())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1742,9 +1829,7 @@ impl HostStore {
             .fetch_optional(&mut *connection)
             .await?;
             if previous.is_some_and(|(left_at, cleaned)| left_at.is_some() && cleaned.is_none()) {
-                return Err(HostError::Invitation(
-                    "the previous Membership is still being cleaned up; try again",
-                ));
+                return Err(HostError::MembershipCleanupPending);
             }
             sqlx::query(
                 "INSERT INTO space_members (space_id, account_id, role, created_at) \
@@ -2627,6 +2712,17 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
                     .execute(&mut *transaction)
                     .await?;
             }
+            // Older Spaces predate explicit owner Memberships. The delegated
+            // handoff/session paths now require the authoritative row, so
+            // backfill it rather than leaving a legacy Owner unable to enter.
+            sqlx::query(
+                "INSERT OR IGNORE INTO space_members \
+                 (space_id, account_id, role, created_at) \
+                 SELECT id, owner_account_id, 'owner', created_at FROM spaces \
+                 WHERE deleted_at IS NULL",
+            )
+            .execute(&mut *transaction)
+            .await?;
         }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -3295,6 +3391,33 @@ mod tests {
                 .expect("the legacy Owner Membership")
                 .as_deref(),
             Some("owner")
+        );
+        let owner_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_members \
+             WHERE space_id = ? AND account_id = ? AND role = 'owner' AND left_at IS NULL",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .fetch_one(&store.pool)
+        .await
+        .expect("the backfilled Owner Membership");
+        assert_eq!(owner_rows, 1);
+        store
+            .create_handoff(
+                &[21_u8; 32],
+                space_id,
+                account_id,
+                session_id,
+                now + 60_000_000,
+            )
+            .await
+            .expect("the legacy Owner can make a handoff");
+        assert!(
+            !store
+                .issue_space_session(space_id, account_id, session_id)
+                .await
+                .expect("the legacy Owner can receive a Space session")
+                .is_empty()
         );
         assert_eq!(
             store

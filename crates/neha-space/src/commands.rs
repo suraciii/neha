@@ -1559,6 +1559,9 @@ pub async fn bot_page_save(
                     .filter(|view| view.owner == token.acting && view.bot == token.bot)
                     .filter(|view| view.chat == token.chat)
                     .ok_or_else(|| ApiError::not_found("no such Page"))?;
+                if view.read_only {
+                    return Err(ApiError::forbidden("this Page is read-only"));
+                }
                 let version = view
                     .current_version
                     .checked_add(1)

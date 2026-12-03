@@ -1675,6 +1675,12 @@ async fn a_space_invitation_can_retry_after_opening_the_space_fails() {
 
     std::fs::remove_file(&path).expect("remove the blocking file");
     std::fs::rename(&backup, &path).expect("restore the Space home");
+    fixture
+        ._running
+        .hosting
+        .retry_pending_member_cleanups()
+        .await
+        .expect("the background cleanup retry");
     let retried = fixture
         .accept_space_invitation(&member_cookie, &token)
         .await;
@@ -5201,6 +5207,111 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
             .as_deref(),
         Some("member")
     );
+
+    let successor_invitation = fixture
+        .create_space_invitation(&root_cookie, first_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation_named(
+            &outsider_cookie,
+            &space_invitation_token(&successor_invitation),
+            Some("Outsider"),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted
+        .json::<Value>()
+        .await
+        .expect("the successor handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    fixture.exchange_handoff(&handoff, first_address).await;
+    let (group, member_local, outsider_local) = {
+        let runtime = fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&first_key)
+            .cloned()
+            .expect("the restored Space");
+        let server = &runtime.server;
+        let member_local = server
+            .identity
+            .delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                &fixture._running.hosting.subject(first_key, member.id),
+            )
+            .await
+            .expect("the restored Member identity")
+            .expect("the restored local Member");
+        let outsider_local = server
+            .identity
+            .delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                &fixture._running.hosting.subject(first_key, outsider.id),
+            )
+            .await
+            .expect("the successor identity")
+            .expect("the local successor");
+        let group = execute_test_command(
+            server,
+            &member_local,
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Second Membership".to_owned(),
+                users: Vec::new(),
+                bots: Vec::new(),
+                public: false,
+            }),
+        )
+        .await
+        .expect("the second Membership's Group")["group"]
+            .as_str()
+            .expect("the Group id")
+            .parse::<Id>()
+            .expect("a Group identifier");
+        execute_test_command(
+            server,
+            &member_local,
+            CommandCall::GroupMemberAdd {
+                group,
+                member: neha::record::GroupMemberRef::User {
+                    id: outsider_local.id,
+                },
+            },
+        )
+        .await
+        .expect("the Group successor");
+        (group, member_local, outsider_local)
+    };
+    let second_leave = fixture
+        .post(
+            &format!("/api/host/spaces/{first_id}/leave"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(second_leave.status(), StatusCode::NO_CONTENT);
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&first_key)
+        .cloned()
+        .expect("the Space after the second leave");
+    let state = runtime.server.state.lock().unwrap();
+    assert!(!state.users.contains_key(&member_local.id));
+    assert_eq!(state.groups[&group].owner, outsider_local.id);
+    assert!(!state.groups[&group].members.iter().any(|member| {
+        member.member
+            == neha::record::GroupMemberRef::User {
+                id: member_local.id,
+            }
+    }));
 }
 
 async fn execute_test_command(
@@ -5335,7 +5446,7 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
     let accepted = accepted.json::<Value>().await.expect("the Member handoff");
     let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
         .expect("a handoff URL");
-    fixture.exchange_handoff(&handoff, address).await;
+    let (space_host, space_cookie) = fixture.exchange_handoff(&handoff, address).await;
     let other_invitation = fixture
         .create_space_invitation(&root_cookie, space_id)
         .await;
@@ -5354,6 +5465,7 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
     let (
         shared_page,
         private_page,
+        shared_bot_page,
         transferred_group,
         empty_group,
         other_group,
@@ -5490,6 +5602,47 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
             .expect("the Chat id")
             .parse()
             .expect("a Chat identifier");
+        execute_test_command(
+            server,
+            &member_local,
+            CommandCall::BotSharing(neha::surface::BotSharing {
+                bot: bot_id,
+                access: neha::record::BotAccess::Named {
+                    users: vec![other_local.id],
+                },
+            }),
+        )
+        .await
+        .expect("the shared Bot");
+        let other_chat =
+            execute_test_command(server, &other_local, CommandCall::ChatOpen { bot: bot_id })
+                .await
+                .expect("the other User's Chat");
+        let other_chat_id: Id = other_chat["chat"]["id"]
+            .as_str()
+            .expect("the other Chat id")
+            .parse()
+            .expect("a Chat identifier");
+        let shared_bot_page = Id::new();
+        append_test_page(
+            server,
+            bot_id,
+            other_chat_id,
+            other_local.id,
+            shared_bot_page,
+            "Belongs to the other User",
+        )
+        .await;
+        execute_test_command(
+            server,
+            &other_local,
+            CommandCall::PageSharing {
+                page: shared_bot_page,
+                access: neha::record::PageAccess::Space,
+            },
+        )
+        .await
+        .expect("the other User's shared Page");
 
         let vault = execute_test_command(
             server,
@@ -5730,6 +5883,19 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
                 .expect("the personal credential before leaving"),
             Some("personal-secret".to_owned())
         );
+        server.push.fail_account_cleanup_for_test();
+        let bot_token = server
+            .state
+            .lock()
+            .unwrap()
+            .issue_bot_token(crate::state::BotToken {
+                bot: bot_id,
+                chat: chat_id,
+                run: Id::new(),
+                acting: member_local.id,
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            });
+        let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
 
         let left = fixture
             .post(
@@ -5740,6 +5906,21 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
             )
             .await;
         assert_eq!(left.status(), StatusCode::NO_CONTENT);
+        assert_space_session_revoked(&mut socket).await;
+        let refused_bot = fixture
+            .client
+            .post(format!("{}/api/bot/messages", fixture.base))
+            .header(reqwest::header::HOST, &space_host)
+            .header(reqwest::header::ORIGIN, format!("https://{space_host}"))
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {bot_token}"),
+            )
+            .json(&json!({"chat": chat_id, "text": "must not send"}))
+            .send()
+            .await
+            .expect("the departed Member's Bot token");
+        assert_eq!(refused_bot.status(), StatusCode::UNAUTHORIZED);
 
         {
             let state = server.state.lock().unwrap();
@@ -5753,7 +5934,15 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
             let page = state.pages.get(&shared_page).expect("the transferred Page");
             assert_eq!(page.view.owner, owner_local.id);
             assert!(page.view.read_only);
-            assert_eq!(page.view.access, neha::record::PageAccess::OwnerOnly);
+            assert_eq!(page.view.access, neha::record::PageAccess::Space);
+            let other_page = state
+                .pages
+                .get(&shared_bot_page)
+                .expect("the other User's Page survives the Bot");
+            assert_eq!(other_page.view.owner, other_local.id);
+            assert!(other_page.view.read_only);
+            assert_eq!(other_page.view.access, neha::record::PageAccess::Space);
+            assert!(state.reads_page(shared_bot_page, other_local.id).is_some());
             assert_eq!(
                 state
                     .groups
@@ -5862,6 +6051,7 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
         (
             shared_page,
             private_page,
+            shared_bot_page,
             transferred_group,
             empty_group,
             other_group,
@@ -5903,6 +6093,11 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
         assert!(!state.pages.contains_key(&private_page));
         assert!(!state.computers.contains_key(&space_computer));
         assert!(state.pages[&shared_page].view.read_only);
+        assert!(state.pages[&shared_bot_page].view.read_only);
+        assert_eq!(
+            state.pages[&shared_bot_page].view.access,
+            neha::record::PageAccess::Space
+        );
         assert_eq!(
             state.groups[&transferred_group].owner,
             state
@@ -5971,7 +6166,17 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
             json!({}),
         )
         .await;
-    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        failed
+            .json::<Value>()
+            .await
+            .expect("the pending cleanup answer"),
+        json!({
+            "code": "cleanup_pending",
+            "message": "你已离开，清理将在后台完成",
+        })
+    );
     assert_eq!(
         fixture
             ._running
@@ -5996,7 +6201,17 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
     let too_early = fixture
         .accept_space_invitation(&member_cookie, &pending_token)
         .await;
-    assert_eq!(too_early.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(too_early.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        too_early
+            .json::<Value>()
+            .await
+            .expect("the pending re-invitation"),
+        json!({
+            "code": "membership_cleanup_pending",
+            "message": "the previous Membership is still being cleaned up; try again",
+        })
+    );
 
     std::fs::remove_file(&path).expect("remove the blocking file");
     std::fs::rename(&backup, &path).expect("restore the Space home");
@@ -6056,4 +6271,321 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
         "the re-invitation starts a new cleanup generation"
     );
     pool.close().await;
+}
+
+#[tokio::test]
+async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
+    let worker_calls = Arc::new(Mutex::new(0_usize));
+    let recorded = Arc::clone(&worker_calls);
+    let supervisor = Router::new().route(
+        "/v1/workers",
+        post(move || {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                *recorded.lock().unwrap() += 1;
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Supervisor listener");
+    let address = listener.local_addr().expect("a Supervisor address");
+    let supervisor_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, supervisor).await;
+    });
+    let config = crate::workers::WorkerConfig::for_test(
+        format!("http://{address}"),
+        "supervisor-token",
+        false,
+        Duration::from_secs(600),
+    );
+    let fixture = Fixture::start_with(Some(config)).await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Disabled Leave").await;
+    let space_id = space["id"].as_str().expect("the Space id");
+    let space_address = space["address"].as_str().expect("the Space address");
+    let space_key: Id = space_id.parse().expect("the Space key");
+    let (member, member_cookie) = fixture
+        .account_cookie("disabled-leave@example.com", 1)
+        .await;
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&invitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    fixture.exchange_handoff(&handoff, space_address).await;
+    let member_local = {
+        let runtime = fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space_key)
+            .cloned()
+            .expect("the open Space");
+        let server = &runtime.server;
+        let local = server
+            .identity
+            .delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                &fixture._running.hosting.subject(space_key, member.id),
+            )
+            .await
+            .expect("the Member identity")
+            .expect("the local Member");
+        let computer = Id::new();
+        let workspace = server.home.workspace_dir(computer);
+        std::fs::create_dir_all(&workspace).expect("the Workspace");
+        crate::commands::append(
+            &server.store,
+            &server.state,
+            Id::new(),
+            "disabled-leave-computer".to_owned(),
+            vec![neha::record::EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(local.id),
+                json!({
+                    "computer": computer,
+                    "owner": local.id,
+                    "kind": "hosted",
+                    "workspace": workspace,
+                    "name": "Disabled Desktop",
+                    "sharing": "exclusive",
+                    "space": false,
+                }),
+            )],
+            None,
+            None,
+        )
+        .await
+        .expect("the Hosted Computer");
+        local
+    };
+    let disabled = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{space_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .contains_key(&space_key)
+    );
+    let calls_before = *worker_calls.lock().unwrap();
+    let left = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/leave"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(left.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        left.json::<Value>().await.expect("the deferred cleanup"),
+        json!({"code": "cleanup_pending", "message": "你已离开，清理将在后台完成"})
+    );
+    assert_eq!(*worker_calls.lock().unwrap(), calls_before);
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .contains_key(&space_key)
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_membership(space_key, member.id)
+            .await
+            .expect("the left Membership"),
+        None
+    );
+    let restored = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{space_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": false}),
+        )
+        .await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_key)
+        .cloned()
+        .expect("the restored Space");
+    assert!(
+        !runtime
+            .server
+            .state
+            .lock()
+            .unwrap()
+            .users
+            .contains_key(&member_local.id)
+    );
+    assert!(
+        runtime
+            .server
+            .state
+            .lock()
+            .unwrap()
+            .computers
+            .values()
+            .all(|computer| { computer.owner != member_local.id })
+    );
+    supervisor_task.abort();
+}
+
+#[tokio::test]
+async fn a_page_made_private_during_leave_is_not_transferred() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Page Race").await;
+    let space_id = space["id"].as_str().expect("the Space id");
+    let address = space["address"].as_str().expect("the Space address");
+    let space_key: Id = space_id.parse().expect("the Space key");
+    let (member, member_cookie) = fixture.account_cookie("page-race@example.com", 1).await;
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&invitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    fixture.exchange_handoff(&handoff, address).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_key)
+        .cloned()
+        .expect("the open Space");
+    let server = Arc::clone(&runtime.server);
+    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let (member_local, owner_local, page) = {
+        let member_local = server
+            .identity
+            .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+            .await
+            .expect("the Member identity")
+            .expect("the local Member");
+        let owner_local = server
+            .identity
+            .owner_account()
+            .await
+            .expect("the Owner identity")
+            .expect("the local Owner");
+        let computer = Id::new();
+        crate::commands::append(
+            &server.store,
+            &server.state,
+            Id::new(),
+            "page-race-computer".to_owned(),
+            vec![neha::record::EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(member_local.id),
+                json!({
+                    "computer": computer,
+                    "owner": member_local.id,
+                    "kind": "local",
+                    "workspace": "/tmp/page-race",
+                    "name": "Laptop",
+                    "sharing": "shared",
+                    "space": false,
+                }),
+            )],
+            None,
+            None,
+        )
+        .await
+        .expect("the Local Computer");
+        let bot = execute_test_command(
+            &server,
+            &member_local,
+            CommandCall::BotCreate(neha::surface::BotCreate {
+                name: "Page Bot".to_owned(),
+                computer: Some(neha::surface::BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+            }),
+        )
+        .await
+        .expect("the Bot");
+        let bot_id: Id = bot["bot"]["id"].as_str().unwrap().parse().unwrap();
+        let chat_id: Id = bot["chat"]["id"].as_str().unwrap().parse().unwrap();
+        let page = Id::new();
+        append_test_page(&server, bot_id, chat_id, member_local.id, page, "Race").await;
+        execute_test_command(
+            &server,
+            &member_local,
+            CommandCall::PageSharing {
+                page,
+                access: neha::record::PageAccess::Space,
+            },
+        )
+        .await
+        .expect("the shared Page");
+        (member_local, owner_local, page)
+    };
+    let library = server.library.lock().await;
+    let sharing_server = Arc::clone(&server);
+    let sharing_member = member_local.clone();
+    let sharing = tokio::spawn(async move {
+        execute_test_command(
+            &sharing_server,
+            &sharing_member,
+            CommandCall::PageSharing {
+                page,
+                access: neha::record::PageAccess::OwnerOnly,
+            },
+        )
+        .await
+    });
+    tokio::task::yield_now().await;
+    let leaving_server = Arc::clone(&server);
+    let leaving =
+        tokio::spawn(async move { leaving_server.remove_delegated_member(&subject, 1).await });
+    tokio::task::yield_now().await;
+    drop(library);
+    sharing
+        .await
+        .expect("the sharing task")
+        .expect("the Page becomes private");
+    leaving
+        .await
+        .expect("the leave task")
+        .expect("the leave finishes");
+    let state = server.state.lock().unwrap();
+    assert!(!state.pages.contains_key(&page));
+    assert!(state.reads_page(page, owner_local.id).is_none());
 }

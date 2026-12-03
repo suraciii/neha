@@ -3453,6 +3453,7 @@ impl Projection for State {
             EventData::PageAccessChanged(data) => pages::apply_access_changed(self, event, data)?,
             EventData::PageDeleted(data) => pages::apply_deleted(self, event, data)?,
             EventData::PageTransferred(data) => pages::apply_transferred(self, event, data)?,
+            EventData::PageArchived(data) => pages::apply_archived(self, event, data)?,
             EventData::MessageAdded(data) => chats::apply_message_added(self, event, data)?,
             EventData::RunQueued(data) => runs::apply_queued(self, event, data)?,
             EventData::RunStarted(data) => runs::apply_started(self, event, data)?,

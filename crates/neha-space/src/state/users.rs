@@ -87,7 +87,7 @@ pub(super) fn apply_removed(
     }
 
     // Private Pages disappear. Shared Pages become the Space Owner's read-only
-    // archive; their old audience never keeps access through the transfer.
+    // archive and keep the audience they already had.
     let owned_pages = state
         .pages
         .iter()
@@ -100,7 +100,6 @@ pub(super) fn apply_removed(
             state.pages.remove(&id);
         } else if let Some(page) = state.pages.get_mut(&id) {
             page.view.owner = data.owner;
-            page.view.access = PageAccess::OwnerOnly;
             page.view.read_only = true;
             page.view.updated = event.at;
             page.view.seq = event.seq;

@@ -768,6 +768,17 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         drop(admit);
                         continue;
                     }
+                    if !deps
+                        .plane
+                        .delegated_member_active(pending.acting)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        continue;
+                    }
                     match start_run(
                         &deps.store,
                         &deps.state,

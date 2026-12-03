@@ -92,8 +92,8 @@ pub use mcp::{
 mod page;
 pub use page::{
     MAX_PAGE_BYTES, MAX_PAGE_PEOPLE, MAX_PAGE_TITLE_BYTES, PAGE_CARD_KIND, PAGE_MEDIA_TYPE,
-    PageAccess, PageAccessChanged, PageCardReference, PageCreated, PageDeleted, PageError,
-    PageRenamed, PageSaved, PageTransferred, check_page_title,
+    PageAccess, PageAccessChanged, PageArchived, PageCardReference, PageCreated, PageDeleted,
+    PageError, PageRenamed, PageSaved, PageTransferred, check_page_title,
 };
 /// Who wrote an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -246,6 +246,9 @@ pub enum EventKind {
     /// A Page's ownership moved to the Space Owner as a read-only archive.
     #[serde(rename = "neha.page.transferred")]
     PageTransferred,
+    /// A Page outlived its author Bot as another User's read-only archive.
+    #[serde(rename = "neha.page.archived")]
+    PageArchived,
     /// A run entered its Bot's queue.
     #[serde(rename = "neha.run.queued")]
     RunQueued,
@@ -469,6 +472,7 @@ impl EventKind {
             Self::PageAccessChanged => "neha.page.access.changed",
             Self::PageDeleted => "neha.page.deleted",
             Self::PageTransferred => "neha.page.transferred",
+            Self::PageArchived => "neha.page.archived",
             Self::RunQueued => "neha.run.queued",
             Self::RunStarted => "neha.run.started",
             Self::RunContext => "neha.run.context",
@@ -540,7 +544,6 @@ impl EventKind {
             | Self::PageRenamed
             | Self::PageAccessChanged
             | Self::PageDeleted
-            | Self::PageTransferred
             | Self::RunQueued
             | Self::RunStarted
             | Self::RunFinished => EventClass::Presentation,
@@ -549,7 +552,10 @@ impl EventKind {
             Self::BotRenamed => EventClass::Presentation,
             // Who may use a Bot decides what work a reader may do, so a
             // reader that does not know it must stop.
-            Self::BotAccessChanged | Self::BotDeleted => EventClass::Authority,
+            Self::BotAccessChanged
+            | Self::BotDeleted
+            | Self::PageTransferred
+            | Self::PageArchived => EventClass::Authority,
             // Memory decides nothing about access or work either: a reader
             // that does not know an entry or an answer skips it and reads on.
             Self::MemoryAdded | Self::MemoryRemoved | Self::MemoryAnswered => {
@@ -720,6 +726,7 @@ impl FromStr for EventKind {
             "neha.page.access.changed" => Ok(Self::PageAccessChanged),
             "neha.page.deleted" => Ok(Self::PageDeleted),
             "neha.page.transferred" => Ok(Self::PageTransferred),
+            "neha.page.archived" => Ok(Self::PageArchived),
             "neha.run.queued" => Ok(Self::RunQueued),
             "neha.run.started" => Ok(Self::RunStarted),
             "neha.run.context" => Ok(Self::RunContext),
@@ -987,6 +994,7 @@ mod tests {
             EventKind::RunResumed,
             EventKind::UserPrimaryBotSet,
             EventKind::PageTransferred,
+            EventKind::PageArchived,
         ];
 
         for kind in kinds {
@@ -1015,6 +1023,8 @@ mod tests {
         assert_eq!(EventKind::RunReply.class(), EventClass::Authority);
         assert_eq!(EventKind::UserJoined.class(), EventClass::Authority);
         assert_eq!(EventKind::UserRemoved.class(), EventClass::Authority);
+        assert_eq!(EventKind::PageTransferred.class(), EventClass::Authority);
+        assert_eq!(EventKind::PageArchived.class(), EventClass::Authority);
         assert_eq!(EventKind::UserUpdated.class(), EventClass::Authority);
         assert_eq!(EventKind::UserTransferred.class(), EventClass::Authority);
         assert_eq!(EventKind::SpaceUpdated.class(), EventClass::Authority);
@@ -3605,6 +3615,8 @@ pub enum EventData {
     PageDeleted(PageDeleted),
     /// A Page became the Space Owner's read-only archive.
     PageTransferred(PageTransferred),
+    /// A Page became a read-only archive after its author Bot left.
+    PageArchived(PageArchived),
     /// A run entered its Bot's queue.
     RunQueued(RunQueued),
     /// A run started.
@@ -3827,6 +3839,7 @@ impl EventKind {
                 EventData::PageDeleted(data)
             }
             Self::PageTransferred => EventData::PageTransferred(decode(data)?),
+            Self::PageArchived => EventData::PageArchived(decode(data)?),
             Self::RunQueued => EventData::RunQueued(decode(data)?),
             Self::RunStarted => EventData::RunStarted(decode(data)?),
             Self::RunContext => EventData::RunContext(decode(data)?),
@@ -4098,7 +4111,8 @@ impl EventKind {
             Self::PageRenamed
             | Self::PageAccessChanged
             | Self::PageDeleted
-            | Self::PageTransferred => {
+            | Self::PageTransferred
+            | Self::PageArchived => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -4242,6 +4256,12 @@ impl EventDraft {
             EventKind::PageTransferred => {
                 let data: PageTransferred = decode(&self.data)?;
                 if self.author != Author::User(data.from) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::PageArchived => {
+                let data: PageArchived = decode(&self.data)?;
+                if self.author != Author::User(data.archived_by) {
                     return Err(EventDataError::Author);
                 }
             }

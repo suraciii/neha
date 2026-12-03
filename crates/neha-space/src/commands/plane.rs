@@ -20,7 +20,7 @@ use crate::presence::Presence;
 use crate::runs::RunQueue;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
-use crate::server::{ApiError, AuthMode, PairingAttempts};
+use crate::server::{ApiError, AuthMode, PairingAttempts, identity_error};
 use crate::standing::StandingControl;
 use crate::state::State;
 use crate::store::Store;
@@ -72,6 +72,26 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Returns whether a local Account still belongs to this delegated Space.
+    pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
+        let Some((space_id, auth)) = self.auth_mode.delegated() else {
+            return Ok(true);
+        };
+        let Some(subject) = self
+            .identity
+            .delegated_subject(account)
+            .await
+            .map_err(identity_error)?
+        else {
+            return Ok(false);
+        };
+        auth.member_active(space_id, &subject)
+            .await
+            .map_err(|message| {
+                ApiError::internal(format!("delegated authentication failed: {message}"))
+            })
+    }
+
     /// Builds the context one command uses for a connection.
     pub(crate) fn context(&self, connection: Id) -> CommandContext<'_> {
         CommandContext {

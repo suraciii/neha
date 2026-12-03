@@ -171,3 +171,159 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(listed.result["pages"][0]["title"], "Q3 report");
     assert_eq!(listed.result["files"][0]["name"], "q3.png");
 }
+
+#[tokio::test]
+async fn a_read_only_page_rejects_bot_saves_and_replay() {
+    let space = TestSpace::open().await;
+    let bot_owner = Id::new();
+    let page_owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let page = Id::new();
+    {
+        let mut state = space.state.lock().unwrap();
+        for (seq, user, admin) in [(1, bot_owner, true), (2, page_owner, false)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    None,
+                    json!({"display_name": user.to_string(), "is_admin": admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(bot_owner),
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": bot_owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(bot_owner),
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": bot_owner,
+                    "name": "Shared",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotAccessChanged,
+                Author::User(bot_owner),
+                None,
+                json!({"bot": bot, "access": {"kind": "everyone"}}),
+                5,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(page_owner),
+                None,
+                json!({"chat": chat, "owner": page_owner, "bot": bot}),
+                6,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                Some(page_owner),
+                json!({
+                    "page": page,
+                    "owner": page_owner,
+                    "bot": bot,
+                    "source_chat": chat,
+                    "title": "Shared Bot Page",
+                }),
+                7,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::PageSaved,
+                Author::Bot(bot),
+                Some(page_owner),
+                json!({
+                    "page": page,
+                    "version": 1,
+                    "media_type": neha::record::PAGE_MEDIA_TYPE,
+                    "size": 3,
+                    "sha256": "a".repeat(64),
+                }),
+                8,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::PageArchived,
+                Author::User(bot_owner),
+                None,
+                json!({"page": page, "bot": bot, "archived_by": bot_owner}),
+                9,
+            ))
+            .unwrap();
+    }
+    let token = crate::state::BotToken {
+        bot,
+        chat,
+        run: Id::new(),
+        acting: page_owner,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    };
+    let error = match super::super::bot_page_save(
+        &space.store,
+        &space.state,
+        &space.blobs,
+        &token,
+        super::super::PageSave {
+            page: Some(page),
+            title: None,
+            bytes: b"<h1>changed</h1>".to_vec(),
+            command: Id::new(),
+        },
+    )
+    .await
+    {
+        Ok(_) => panic!("a read-only Page save must be refused"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
+    assert!(
+        space
+            .state
+            .lock()
+            .unwrap()
+            .apply(&event(
+                EventKind::PageSaved,
+                Author::Bot(bot),
+                Some(page_owner),
+                json!({
+                    "page": page,
+                    "version": 2,
+                    "media_type": neha::record::PAGE_MEDIA_TYPE,
+                    "size": 3,
+                    "sha256": "b".repeat(64),
+                }),
+                10,
+            ))
+            .is_err()
+    );
+}

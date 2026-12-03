@@ -201,7 +201,21 @@ async fn authenticate_computer(
     if !computer_is_recorded(server, computer)? {
         return Err(unauthorized_computer());
     }
+    let owner = recorded_computer_owner(server, computer).ok_or_else(unauthorized_computer)?;
+    if !server.delegated_member_active(owner).await? {
+        return Err(unauthorized_computer());
+    }
     Ok(computer)
+}
+
+fn recorded_computer_owner(server: &SpaceServer, computer: Id) -> Option<Id> {
+    server
+        .state
+        .lock()
+        .ok()?
+        .computers
+        .get(&computer)
+        .map(|view| view.owner)
 }
 
 fn unauthorized_computer() -> ApiError {
@@ -347,7 +361,12 @@ async fn handle_computer_socket(
     let revoking = server.links.lock_revocations().await;
     let still_allowed = match server.identity.authenticate_computer(&token).await {
         Ok(Some(found)) => {
-            found == computer && computer_is_recorded(&server, computer).unwrap_or(false)
+            found == computer
+                && computer_is_recorded(&server, computer).unwrap_or(false)
+                && match recorded_computer_owner(&server, computer) {
+                    Some(owner) => server.delegated_member_active(owner).await.unwrap_or(false),
+                    None => false,
+                }
         }
         Ok(None) | Err(_) => false,
     };

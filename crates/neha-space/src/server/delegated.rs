@@ -261,18 +261,31 @@ impl SpaceServer {
             .end_sessions_for_account(account)
             .await
             .map_err(identity_error)?;
-        self.push
-            .remove_account(account)
-            .map_err(|_| ApiError::internal("the Member's push devices could not be removed"))?;
+        // Revoke live sockets before any best-effort file cleanup. A corrupt
+        // or unwritable push store must not keep the Member's Runs and
+        // Computers authorized.
         for session in sessions {
             let _ = self.revocations.send(session);
+        }
+        if let Err(error) = self.push.remove_account(account) {
+            tracing::warn!(
+                target: "neha::push",
+                event = "push.member_cleanup_failed",
+                account = %account,
+                error = ?error,
+                "a departed Member's push devices could not be removed"
+            );
         }
         Ok(())
     }
 
     /// Disposes of the local resources one delegated Member left behind.
-    pub(crate) async fn remove_delegated_member(&self, subject: &str) -> Result<(), ApiError> {
-        crate::commands::member_leave::remove(self, subject).await
+    pub(crate) async fn remove_delegated_member(
+        &self,
+        subject: &str,
+        generation: i64,
+    ) -> Result<(), ApiError> {
+        crate::commands::member_leave::remove(self, subject, generation).await
     }
 
     /// Creates the owner Membership a newly hosted Space starts with.

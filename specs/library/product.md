@@ -8,7 +8,7 @@ Owned by library. A Library depends on [Space](../space/product.md) for its byte
 
 ## Laws
 
-1. A Page has one owner, one author Bot, and one source Chat or Group; none of them changes.
+1. A Page has one owner, one author Bot, and one source Chat or Group. The Bot and source do not change; a shared Page's owner MAY move to the Space Owner when its owner leaves the Space.
 2. Only its author Bot, acting for its owner, changes a Page's content, and every change appends a Page version.
 3. A Page's access is independent of the Bot's access. Group access follows the named Group's Grants.
 4. A Page Card names a Page and a version; it carries no Page content.
@@ -132,8 +132,8 @@ A Page survives the deletion of its source Conversation. Its Cards go with the C
 
 A Page follows its Bot and its Space membership:
 
-- deleting a Bot deletes the Pages in its Library and revokes their shares;
-- a Page owner who leaves the Space transfers a shared Page to the Space Owner as read-only and deletes a private Page.
+- deleting a Bot deletes the Pages whose owner also owned the Bot and revokes their shares; a Page another User owns through that shared Bot is archived read-only and keeps its access;
+- a Page owner who leaves the Space transfers a shared Page to the Space Owner as read-only, preserves its People, Space, or Group audience, and deletes a private Page.
 
 ### CLI
 

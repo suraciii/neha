@@ -212,9 +212,9 @@ pub(super) fn apply_deleted(
         .messages
         .retain(|message| !chats.contains(&message.chat));
     state.files.retain(|file| !chats.contains(&file.chat));
-    state
-        .pages
-        .retain(|_, page| page.view.bot != data.bot || page.view.read_only);
+    state.pages.retain(|_, page| {
+        page.view.bot != data.bot || page.view.owner != author || page.view.read_only
+    });
     let removed_runs: Vec<Id> = state
         .runs
         .values()

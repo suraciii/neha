@@ -11,6 +11,8 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -149,6 +151,9 @@ pub(crate) struct Push {
     client: reqwest::Client,
     /// The last event whose notifications finished, for deterministic tests.
     pub(crate) processed: AtomicU64,
+    /// Forces account cleanup to fail without touching the real state file.
+    #[cfg(feature = "test-support")]
+    pub(crate) fail_account_cleanup: AtomicBool,
 }
 
 impl Push {
@@ -221,6 +226,8 @@ impl Push {
             contact,
             client,
             processed: AtomicU64::new(0),
+            #[cfg(feature = "test-support")]
+            fail_account_cleanup: AtomicBool::new(false),
         })
     }
 
@@ -312,6 +319,10 @@ impl Push {
 
     /// Removes every push device belonging to one Account.
     pub(crate) fn remove_account(&self, account: Id) -> Result<(), SubscribeError> {
+        #[cfg(feature = "test-support")]
+        if self.fail_account_cleanup.load(Ordering::Relaxed) {
+            return Err(SubscribeError::Store);
+        }
         self.writable()?;
         let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
         let mut next = store.clone();
@@ -324,6 +335,13 @@ impl Push {
         *store = next;
 
         Ok(())
+    }
+
+    /// Makes a later account cleanup fail for the leave-path regression test.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub(crate) fn fail_account_cleanup_for_test(&self) {
+        self.fail_account_cleanup.store(true, Ordering::Relaxed);
     }
 
     fn writable(&self) -> Result<(), SubscribeError> {

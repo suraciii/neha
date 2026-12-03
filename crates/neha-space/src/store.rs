@@ -1509,7 +1509,21 @@ mod tests {
             EventKind::PageTransferred => EventDraft::new(
                 kind,
                 Author::User(user),
-                serde_json::json!({"page": Id::new(), "from": user, "to": Id::new()}),
+                serde_json::json!({
+                    "page": Id::new(),
+                    "from": user,
+                    "to": Id::new(),
+                    "access": {"kind": "space"},
+                }),
+            ),
+            EventKind::PageArchived => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "page": Id::new(),
+                    "bot": Id::new(),
+                    "archived_by": user,
+                }),
             ),
             EventKind::RunQueued => EventDraft::new(
                 kind,

@@ -1807,6 +1807,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // account takes its own role from the same answer.
     if (
       event.kind === "neha.user.joined" ||
+      event.kind === "neha.user.removed" ||
       event.kind === "neha.user.updated" ||
       event.kind === "neha.user.transferred" ||
       event.kind === "neha.space.updated" ||

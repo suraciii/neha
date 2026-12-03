@@ -23,7 +23,11 @@ use super::{
 /// layer is a Space caller. Each command is authored by the Member whose
 /// resource it removes; the final `UserRemoved` event transfers Pages and
 /// Groups according to the Space contract.
-pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), ApiError> {
+pub(crate) async fn remove(
+    server: &SpaceServer,
+    subject: &str,
+    generation: i64,
+) -> Result<(), ApiError> {
     let Some(account) = server
         .identity
         .delegated_account(crate::server::DELEGATED_ISSUER, subject)
@@ -57,8 +61,8 @@ pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), Ap
         let outcome = standing_remove(
             &context,
             &account,
-            command("standing", account.id, work),
-            fingerprint("standing", account.id, work),
+            command("standing", account.id, work, generation),
+            fingerprint("standing", account.id, work, generation),
             work,
         )
         .await?;
@@ -71,44 +75,61 @@ pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), Ap
         let outcome = page_delete(
             &context,
             &account,
-            command("page", account.id, page),
-            fingerprint("page", account.id, page),
+            command("page", account.id, page, generation),
+            fingerprint("page", account.id, page, generation),
             page,
         )
         .await?;
         broadcast(&context, &outcome);
     }
-    for page in shared_pages(&context, account.id) {
-        let draft = EventDraft::new(
-            EventKind::PageTransferred,
-            Author::User(account.id),
-            serde_json::to_value(PageTransferred {
-                page,
-                from: account.id,
-                to: owner,
-            })
-            .map_err(super::json_error)?,
-        );
-        let appended = append(
-            context.store,
-            context.state,
-            command("page-transfer", account.id, page),
-            fingerprint("page-transfer", account.id, page),
-            vec![draft],
-            Some(json!({"page": page, "from": account.id, "to": owner})),
-            None,
-        )
-        .await?;
-        if !appended.existing {
-            broadcast(
-                &context,
-                &Outcome {
-                    committed: appended.events.last().map(|event| event.seq),
-                    result: json!({"page": page, "from": account.id, "to": owner}),
-                    queued: Vec::new(),
-                    events: appended.events,
-                },
+    {
+        // Page sharing takes this same lock. The access is re-read under it
+        // and carried by the event, so a Page made private before the append
+        // can never be transferred to the Space Owner.
+        let _library = context.library.lock().await;
+        for page in shared_pages(&context, account.id) {
+            let access = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?
+                .page(page)
+                .map(|page| page.access.clone())
+                .ok_or_else(|| ApiError::internal("a Page vanished during leave"))?;
+            if access == PageAccess::OwnerOnly {
+                continue;
+            }
+            let draft = EventDraft::new(
+                EventKind::PageTransferred,
+                Author::User(account.id),
+                serde_json::to_value(PageTransferred {
+                    page,
+                    from: account.id,
+                    to: owner,
+                    access,
+                })
+                .map_err(super::json_error)?,
             );
+            let appended = append(
+                context.store,
+                context.state,
+                command("page-transfer", account.id, page, generation),
+                fingerprint("page-transfer", account.id, page, generation),
+                vec![draft],
+                Some(json!({"page": page, "from": account.id, "to": owner})),
+                None,
+            )
+            .await?;
+            if !appended.existing {
+                broadcast(
+                    &context,
+                    &Outcome {
+                        committed: appended.events.last().map(|event| event.seq),
+                        result: json!({"page": page, "from": account.id, "to": owner}),
+                        queued: Vec::new(),
+                        events: appended.events,
+                    },
+                );
+            }
         }
     }
 
@@ -117,15 +138,15 @@ pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), Ap
         let outcome = bot_delete(
             &context,
             &account,
-            command("bot", account.id, bot),
-            fingerprint("bot", account.id, bot),
+            command("bot", account.id, bot, generation),
+            fingerprint("bot", account.id, bot, generation),
             bot,
         )
         .await?;
         broadcast(&context, &outcome);
     }
 
-    stop_member_runs(&context, &account).await?;
+    stop_member_runs(&context, &account, generation).await?;
 
     for computer in owned_computers(&context, account.id) {
         let kind = context
@@ -142,8 +163,8 @@ pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), Ap
             computer_delete_for_member_leave(
                 &context,
                 &account,
-                command("computer", account.id, computer),
-                fingerprint("computer", account.id, computer),
+                command("computer", account.id, computer, generation),
+                fingerprint("computer", account.id, computer, generation),
                 computer,
             )
             .await?
@@ -155,8 +176,8 @@ pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), Ap
         let outcome = vault_remove(
             &context,
             &account,
-            command("vault", account.id, entry),
-            fingerprint("vault", account.id, entry),
+            command("vault", account.id, entry, generation),
+            fingerprint("vault", account.id, entry, generation),
             entry,
         )
         .await?;
@@ -173,8 +194,8 @@ pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), Ap
         let outcome = mcp_remove(
             &context,
             &account,
-            command("mcp", account.id, server_id),
-            fingerprint("mcp", account.id, server_id),
+            command("mcp", account.id, server_id, generation),
+            fingerprint("mcp", account.id, server_id, generation),
             server_id,
         )
         .await?;
@@ -213,8 +234,8 @@ pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), Ap
     let appended = append(
         context.store,
         context.state,
-        command("membership", account.id, account.id),
-        fingerprint("membership", account.id, account.id),
+        command("membership", account.id, account.id, generation),
+        fingerprint("membership", account.id, account.id, generation),
         vec![draft],
         Some(json!({"user": account.id, "left": true})),
         None,
@@ -234,7 +255,7 @@ pub(crate) async fn remove(server: &SpaceServer, subject: &str) -> Result<(), Ap
     Ok(())
 }
 
-fn command(kind: &str, account: Id, resource: Id) -> Id {
+fn command(kind: &str, account: Id, resource: Id, generation: i64) -> Id {
     Id::from_deterministic(
         0,
         &[
@@ -242,12 +263,13 @@ fn command(kind: &str, account: Id, resource: Id) -> Id {
             kind.as_bytes(),
             account.as_uuid().as_bytes(),
             resource.as_uuid().as_bytes(),
+            &generation.to_be_bytes(),
         ],
     )
 }
 
-fn fingerprint(kind: &str, account: Id, resource: Id) -> String {
-    format!("member-leave:{kind}:{account}:{resource}")
+fn fingerprint(kind: &str, account: Id, resource: Id, generation: i64) -> String {
+    format!("member-leave:{kind}:{account}:{resource}:{generation}")
 }
 
 fn broadcast(context: &CommandContext<'_>, outcome: &Outcome) {
@@ -353,7 +375,11 @@ fn shared_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
         .collect()
 }
 
-async fn stop_member_runs(context: &CommandContext<'_>, account: &Account) -> Result<(), ApiError> {
+async fn stop_member_runs(
+    context: &CommandContext<'_>,
+    account: &Account,
+    generation: i64,
+) -> Result<(), ApiError> {
     let bots = {
         let state = context
             .state
@@ -431,13 +457,14 @@ async fn stop_member_runs(context: &CommandContext<'_>, account: &Account) -> Re
             b"member-leave-runs",
             account.id.as_uuid().as_bytes(),
             &identity,
+            &generation.to_be_bytes(),
         ],
     );
     let appended = append_confirming(
         context.store,
         context.state,
         command,
-        format!("member-leave-runs:{}", account.id),
+        format!("member-leave-runs:{}:{generation}", account.id),
         drafts,
         Some(json!({"user": account.id, "stopped": true})),
         confirmations,
