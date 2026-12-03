@@ -236,8 +236,6 @@
 .roster__account,
 .roster__menu-item,
 .locale-switch,
-.notify__button,
-.notify__close,
 .attachment__remove {
   transition:
     background-color 140ms var(--ease-soft),
@@ -1088,16 +1086,10 @@ code,
   color: var(--ink-3);
 }
 
-/* Plugins and the device controls sit below the scrolling Chat list. */
+/* Plugins sits below the scrolling Chat list. */
 .roster__foot {
   flex: none;
   padding: 2px 10px 10px;
-}
-
-.roster__utilities {
-  display: flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .roster__plugins {
@@ -1105,6 +1097,7 @@ code,
   align-items: center;
   gap: 9px;
   flex: 1;
+  width: 100%;
   min-width: 0;
   padding: 7px 10px;
   border-radius: var(--r-md);
@@ -1130,49 +1123,6 @@ code,
 .roster__plugins.is-active {
   background: var(--accent-soft);
   color: var(--ink);
-}
-
-/* The language and notification controls are quiet glyph buttons beside the
-   Plugins row, not pill controls of their own. */
-.roster__quiet {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-}
-
-.roster__quiet .locale-switch {
-  height: 28px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-}
-
-.roster__quiet .locale-switch:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
-
-.roster__quiet .notify__button {
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink-4);
-}
-
-.roster__quiet .notify__button:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
-
-.roster__quiet .notify__dot {
-  top: 3px;
-  right: 3px;
 }
 
 .roster__account-wrap {
@@ -1592,118 +1542,6 @@ code,
 .locale-switch:hover {
   border-color: var(--line-strong);
   color: var(--ink);
-}
-
-.locale-switch--foot {
-  height: 26px;
-  padding: 0 7px;
-}
-
-.notify {
-  position: relative;
-  display: inline-flex;
-}
-
-.notify__button {
-  position: relative;
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--ink-3);
-}
-
-.notify__button:hover {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.notify__dot {
-  position: absolute;
-  top: var(--sp-1);
-  right: var(--sp-1);
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--line-strong);
-}
-
-.notify__dot.is-on {
-  background: var(--accent-2);
-}
-
-.notify__panel {
-  position: absolute;
-  right: -8px;
-  bottom: calc(100% + 10px);
-  z-index: 20;
-  width: min(280px, calc(100vw - 40px));
-  padding: 14px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
-  background: var(--raised);
-  text-align: left;
-}
-
-.notify__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-}
-
-.notify__title {
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--ink);
-}
-
-.notify__close {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-3);
-}
-
-.notify__close:hover {
-  background: var(--ink-hover);
-  color: var(--ink);
-}
-
-.notify__text {
-  margin-top: var(--sp-2);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.notify__action {
-  margin-top: var(--sp-3);
-}
-
-.notify__quiet {
-  margin-top: 6px;
-}
-
-.notify__hint {
-  margin-top: 10px;
-  color: var(--ink-4);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.notify__error {
-  margin-top: 10px;
-  color: var(--danger);
-  font-size: var(--text-sm);
-  line-height: 1.45;
 }
 
 /* A row the Chat retired keeps its Card's frame alive until the app answers the
@@ -4327,6 +4165,12 @@ textarea.library__script__content {
   font-size: var(--text-sm);
 }
 
+.settings-preferences__group + .settings-preferences__group {
+  margin-top: var(--sp-6);
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--line);
+}
+
 /* The Model section: one screen for the Space's Models. The section's head
    states the default; each Provider is a hairline row that opens in place; the
    add action is one quiet button under the list. */
@@ -4941,18 +4785,6 @@ textarea.library__script__content {
   .locale-switch {
     height: 36px;
   }
-  .locale-switch--foot {
-    height: 36px;
-  }
-  .locale-switch--head {
-    height: 36px;
-    min-height: 36px;
-    margin-inline-start: auto;
-    padding-inline: 10px;
-  }
-  .roster__new {
-    margin-inline-start: 0;
-  }
   .chip--button {
     height: 40px;
     padding: 0 14px;
@@ -4968,11 +4800,6 @@ textarea.library__script__content {
   .roster__account,
   .roster__new {
     width: 44px;
-  }
-  .roster__quiet .notify__button,
-  .roster__quiet .locale-switch {
-    height: 36px;
-    min-height: 36px;
   }
   .setup {
     width: calc(100% - 28px);
@@ -6054,8 +5881,6 @@ html.spaces-page body {
 .desktop__consent:active,
 .file-card:active,
 .locale-switch:active,
-.notify__button:active,
-.notify__close:active,
 .composer__attach:not(:disabled):active,
 .attachment__remove:active,
 .row__remove:not(:disabled):active,

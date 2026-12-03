@@ -1,4 +1,4 @@
-// The Appearance section of the Settings dialog: the three theme choices in the
+// The Preferences section of the Settings dialog: the three theme choices in the
 // User's words, the choice applied at once, and System following the device.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
@@ -24,24 +24,24 @@ function choices(view: View): HTMLInputElement[] {
   return Array.from(view.container.querySelectorAll<HTMLInputElement>('input[name="theme"]'));
 }
 
-async function openAppearance(): Promise<View> {
+async function openPreferences(): Promise<View> {
   const view = renderApp();
   await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
   await openSettingsSurface(view);
-  flush(() => fireEvent.click(settingsSection(view, "Appearance")));
+  flush(() => fireEvent.click(settingsSection(view, "Preferences")));
   await waitFor(() => expect(choices(view)).toHaveLength(3));
   return view;
 }
 
-describe("the Appearance section", () => {
+describe("the Preferences section", () => {
   useView();
 
   it("offers System, Light, and Dark and applies the chosen theme at once", async () => {
-    const view = await openAppearance();
+    const view = await openPreferences();
     // The section names the choices in the User's words and starts on System.
-    expect(panelText(view, "Appearance")).toContain("System");
-    expect(panelText(view, "Appearance")).toContain("Light");
-    expect(panelText(view, "Appearance")).toContain("Dark");
+    expect(panelText(view, "Preferences")).toContain("System");
+    expect(panelText(view, "Preferences")).toContain("Light");
+    expect(panelText(view, "Preferences")).toContain("Dark");
     expect(choices(view).map((input) => input.value)).toEqual(["system", "light", "dark"]);
     expect(choices(view)[0]?.checked).toBe(true);
     expect(document.documentElement.dataset.theme).toBe("light");
@@ -59,7 +59,7 @@ describe("the Appearance section", () => {
   });
 
   it("follows the device while System is chosen and holds a pinned choice", async () => {
-    const view = await openAppearance();
+    const view = await openPreferences();
 
     // System follows the device while the dialog is open.
     flush(() => setSystemTheme("dark"));

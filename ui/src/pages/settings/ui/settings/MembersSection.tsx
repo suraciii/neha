@@ -11,25 +11,15 @@ export default function MembersSection(
     state: ReturnType<typeof createMembersSectionState>;
     account: Account;
     users: User[];
-    welcomeBot: boolean;
-    standingWorkPaused: boolean;
     canManage: boolean;
     busy: boolean;
     onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
     onTransfer: (user: string) => Promise<boolean>;
-    onWelcomeBot: (value: boolean) => Promise<boolean>;
-    onStandingWorkPaused: (value: boolean) => Promise<boolean>;
     onAuthenticatorReset: (user: string) => Promise<boolean>;
   },
 ) {
-  const {
-    armedTransfer,
-    setArmedTransfer,
-    armedAuthenticatorReset,
-    setArmedAuthenticatorReset,
-    welcomeWanted,
-    setWelcomeWanted,
-  } = props.state;
+  const { armedTransfer, setArmedTransfer, armedAuthenticatorReset, setArmedAuthenticatorReset } =
+    props.state;
   // What the signed-in account may do here: only the Space Owner changes a role
   // or transfers the Space.
   const administers = () => props.account.is_admin;
@@ -39,17 +29,6 @@ export default function MembersSection(
   // the Space is, so both ask twice.
   // Losing an Authenticator needs an Admin's reset. It asks twice, like the
   // other destructive actions in this dialog.
-  // The switch shows the value the Admin just chose while the write is on its
-  // way: a switch that snapped back would say the press did nothing. When the
-  // answer lands, the Space's value is the one it shows again.
-  const welcomeOn = () => welcomeWanted() ?? props.welcomeBot;
-
-  async function chooseWelcomeBot(value: boolean) {
-    setWelcomeWanted(value);
-    await props.onWelcomeBot(value);
-    setWelcomeWanted(null);
-  }
-
   async function changeRole(user: User, role: "admin" | "member") {
     if (props.busy) return;
     props.onNote(null);
@@ -84,34 +63,6 @@ export default function MembersSection(
     <Show when={props.shown}>
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.members")}</h2>
-        <Show when={props.canManage}>
-          <div class="field">
-            <label class="check">
-              <input
-                type="checkbox"
-                name="welcome_bot"
-                checked={welcomeOn()}
-                disabled={props.busy}
-                onChange={(event) => void chooseWelcomeBot(event.currentTarget.checked)}
-              />
-              <span>{t("settings.people.firstBot")}</span>
-            </label>
-            <p class="panel__note">{t("settings.people.firstBot.hint")}</p>
-          </div>
-          <div class="field">
-            <label class="check">
-              <input
-                type="checkbox"
-                name="standing_work_paused"
-                checked={props.standingWorkPaused}
-                disabled={props.busy}
-                onChange={(event) => void props.onStandingWorkPaused(event.currentTarget.checked)}
-              />
-              <span>{t("settings.people.standingWorkPaused")}</span>
-            </label>
-            <p class="panel__note">{t("settings.people.standingWorkPaused.hint")}</p>
-          </div>
-        </Show>
         <Show
           when={props.users.length > 0}
           fallback={<p class="rows__empty">{t("common.loading")}</p>}

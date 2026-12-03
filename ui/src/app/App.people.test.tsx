@@ -54,7 +54,7 @@ function userRow(view: View, name: string): HTMLElement {
   return row;
 }
 
-// The First Bot checkbox the Members section shows an Admin.
+// The First Bot checkbox the General section shows an Admin.
 function firstBot(view: View): HTMLInputElement {
   const input = view.container.querySelector<HTMLInputElement>('input[name="welcome_bot"]');
   if (!input) throw new Error("no First Bot checkbox in the view");
@@ -102,12 +102,12 @@ describe("Settings Members and Invitations", () => {
   });
 
   it("turns the first Bot off for joining Users", async () => {
-    const view = await openSettings("Members");
+    const view = await openSettings("General");
 
     // Every Admin reads the setting with the Space's answer, and it starts on.
     expect(space.asked).toContain("space_settings");
     expect(firstBot(view).checked).toBe(true);
-    expect(panelText(view, "Members")).toContain("First Bot");
+    expect(panelText(view, "General")).toContain("First Bot");
 
     fireEvent.click(firstBot(view));
     await waitFor(() =>
@@ -120,7 +120,7 @@ describe("Settings Members and Invitations", () => {
   });
 
   it("pauses all Standing Work for an Admin without changing First Bot", async () => {
-    const view = await openSettings("Members");
+    const view = await openSettings("General");
     expect(standingWorkPaused(view).checked).toBe(false);
 
     fireEvent.click(standingWorkPaused(view));
@@ -135,13 +135,35 @@ describe("Settings Members and Invitations", () => {
   });
 
   it("reads the First Bot setting again when another Admin changes it", async () => {
-    const view = await openSettings("Members");
+    const view = await openSettings("General");
     expect(firstBot(view).checked).toBe(true);
 
     space.welcomeBot = false;
     record("neha.space.updated", { welcome_bot: false });
 
     await waitFor(() => expect(firstBot(view).checked).toBe(false));
+  });
+
+  it("shows a loading state until the Space policies arrive", async () => {
+    const release = space.holdCommand("space_settings");
+    const view = renderApp();
+    await openSettingsSection(view, "General");
+
+    expect(panelText(view, "General")).toContain("Loading");
+    expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
+    release();
+    await waitFor(() => expect(firstBot(view).checked).toBe(true));
+  });
+
+  it("shows unavailable instead of unconfirmed defaults when policies fail", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.refuse.space_settings = new Error("the Space could not read its policies");
+    const view = await openSettings("General");
+
+    await waitFor(() => expect(panelText(view, "General")).toContain("Unavailable"));
+    expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
+    expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
   });
 
   it("lists labelled and unlabelled invitations and creates a labelled link", async () => {
@@ -439,6 +461,8 @@ describe("Settings Members and Invitations", () => {
     expect(space.asked).toContain("user_list");
     // A Member reads the setting but is offered no control for it.
     expect(space.asked).toContain("space_settings");
+    flush(() => fireEvent.click(settingsSection(view, "General")));
+    await waitFor(() => expect(panelText(view, "General")).toContain("First Bot"));
     expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
     expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
     expect(space.asked).not.toContain("invitation_list");

@@ -11,9 +11,11 @@ import {
   openPlugins,
   openSettingsSection,
   openSettingsSurface,
+  panelText,
   record,
   renderApp,
   rosterRow,
+  settingsSection,
   useView,
 } from "@/test/view";
 
@@ -220,6 +222,24 @@ describe("notification mutes", () => {
       muted: true,
     });
     await waitFor(() => expect(toggle.checked).toBe(true));
+  });
+
+  it("shows device push inline and keeps unsupported browsers visible", async () => {
+    const view = await openChat();
+    await openSettingsSurface(view);
+    expect(view.container.querySelector(".settings-notifications__device")).toBeNull();
+
+    flush(() => fireEvent.click(settingsSection(view, "Notifications")));
+    await waitFor(() => expect(element(view, ".settings-notifications__device")).toBeTruthy());
+    const device = element(view, ".settings-notifications__device");
+    expect(device.textContent).toContain("This device");
+    expect(device.textContent).toContain("This browser cannot receive notifications.");
+    expect(device.querySelector('[role="dialog"]')).toBeNull();
+    expect(element(view, '[name="space_notifications"]')).toBeTruthy();
+
+    const notifications = panelText(view, "Notifications");
+    expect(notifications).toContain("While you actively use a desktop client");
+    expect(notifications).not.toContain("Use the Notifications control in the roster");
   });
 });
 

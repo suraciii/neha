@@ -7,6 +7,7 @@ import AccountPasskeys from "../AccountPasskeys";
 import { roleLabel } from "./labels";
 import type { SectionProps } from "./SectionProps";
 import type { createAccountSectionState } from "./sectionState";
+import TerminalLoginSection from "./TerminalLoginSection";
 
 // What a session's client kind is called in the User's words. A kind this build
 // does not know reads as the Space recorded it.
@@ -37,6 +38,9 @@ export default function AccountSection(
     sessions: Session[];
     busy: boolean;
     error: string | null;
+    deviceCode: string;
+    onDeviceCode: (code: string) => void;
+    onApproveDevice: (code: string) => Promise<boolean>;
     onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
     onAuthenticatorConfirm: (code: string) => Promise<boolean>;
     onAuthenticatorRemove: (code: string) => Promise<boolean>;
@@ -135,70 +139,82 @@ export default function AccountSection(
           onRemove={props.onAuthenticatorRemove}
         />
 
-        <h3 class="panel__subtitle">{t("settings.account.sessions")}</h3>
-        <p class="panel__note">{t("settings.account.sessions.note")}</p>
-        <Show
-          when={props.sessions.length > 0}
-          fallback={<p class="rows__empty">{t("common.loading")}</p>}
-        >
-          <div class="rows">
-            <For each={props.sessions}>
-              {(session) => (
-                <div class="row">
-                  <span class="row__text">
-                    <span class="row__name">{sessionLabel(session)}</span>
-                    <span class="row__meta">
-                      {t("settings.account.session.signedIn", {
-                        time: sessionStamp(session.created_at),
-                      })}
+        <div class="panel__form">
+          <h3 class="panel__subtitle">{t("settings.account.sessions")}</h3>
+          <p class="panel__note">{t("settings.account.sessions.note")}</p>
+          <Show
+            when={props.sessions.length > 0}
+            fallback={<p class="rows__empty">{t("common.loading")}</p>}
+          >
+            <div class="rows">
+              <For each={props.sessions}>
+                {(session) => (
+                  <div class="row">
+                    <span class="row__text">
+                      <span class="row__name">{sessionLabel(session)}</span>
+                      <span class="row__meta">
+                        {t("settings.account.session.signedIn", {
+                          time: sessionStamp(session.created_at),
+                        })}
+                      </span>
+                      <span class="row__meta">
+                        {t("settings.account.session.lastSeen", {
+                          time: sessionStamp(session.last_seen),
+                        })}
+                      </span>
                     </span>
-                    <span class="row__meta">
-                      {t("settings.account.session.lastSeen", {
-                        time: sessionStamp(session.last_seen),
-                      })}
-                    </span>
-                  </span>
-                  <Show
-                    when={session.current}
-                    fallback={
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        disabled={props.busy}
-                        onClick={() => void revokeSession(session.id)}
-                      >
-                        {t("settings.account.session.signOut")}
-                      </button>
-                    }
-                  >
-                    <span class="chip chip--default">{t("settings.account.session.current")}</span>
-                  </Show>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
+                    <Show
+                      when={session.current}
+                      fallback={
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={props.busy}
+                          onClick={() => void revokeSession(session.id)}
+                        >
+                          {t("settings.account.session.signOut")}
+                        </button>
+                      }
+                    >
+                      <span class="chip chip--default">
+                        {t("settings.account.session.current")}
+                      </span>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
 
-        <div class="panel__foot panel__foot--end">
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.busy}
-            onClick={() => signOut()}
-          >
-            {t("settings.account.signOut.client")}
-          </button>
-          <button
-            class={`btn ${armedSignOutEverywhere() ? "btn--danger" : "btn--quiet"}`}
-            type="button"
-            disabled={props.busy}
-            onClick={() => void signOutEverywhere()}
-          >
-            <Icon name="alert" size="sm" />
-            {armedSignOutEverywhere()
-              ? t("settings.account.signOut.everywhere.armed")
-              : t("settings.account.signOut.everywhere")}
-          </button>
+          <div class="panel__foot panel__foot--end">
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy}
+              onClick={() => signOut()}
+            >
+              {t("settings.account.signOut.client")}
+            </button>
+            <button
+              class={`btn ${armedSignOutEverywhere() ? "btn--danger" : "btn--quiet"}`}
+              type="button"
+              disabled={props.busy}
+              onClick={() => void signOutEverywhere()}
+            >
+              <Icon name="alert" size="sm" />
+              {armedSignOutEverywhere()
+                ? t("settings.account.signOut.everywhere.armed")
+                : t("settings.account.signOut.everywhere")}
+            </button>
+          </div>
+
+          <TerminalLoginSection
+            busy={props.busy}
+            deviceCode={props.deviceCode}
+            onDeviceCode={props.onDeviceCode}
+            onApproveDevice={props.onApproveDevice}
+            onNote={props.onNote}
+          />
         </div>
 
         <form

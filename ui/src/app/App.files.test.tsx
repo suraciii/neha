@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { FileSummary, Message } from "@/shared/api";
 import { ApiError, api, MAX_FILE_BYTES } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import { drain, element, openBotPanel, openChat, record, renderApp, useView } from "@/test/view";
 
@@ -243,7 +244,7 @@ describe("App with Files", () => {
       expect(view.container.querySelector(".attachment")?.textContent).toContain("notes.txt"),
     );
 
-    flush(() => fireEvent.click(element(view, ".locale-switch")));
+    flush(() => setLocale("zh-CN"));
     expect(alertText(view)).toBe("文件上传失败，请重试。");
   });
 
@@ -775,7 +776,7 @@ describe("App with Files", () => {
     await waitFor(() =>
       expect(element<HTMLElement>(view, ".roster__preview").textContent).toBe("Sent a File"),
     );
-    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    flush(() => setLocale("zh-CN"));
     expect(element<HTMLElement>(view, ".roster__preview").textContent).toBe("已发送文件");
   });
 });
@@ -789,8 +790,8 @@ describe("App with Computers", () => {
     expect(view.container.querySelector(".chat__sub")).toBeNull();
     await openBotPanel(view);
     expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
-    flush(() => fireEvent.click(element(view, ".locale-switch")));
-    expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
+    flush(() => setLocale("zh-CN"));
+    expect(element(view, ".bot-panel .page__sub").textContent).toContain("本地计算机");
   });
 
   it("names a Hosted Computer in the Bot's details panel", async () => {

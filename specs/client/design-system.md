@@ -127,13 +127,14 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Auth card | Card, title, fields, error, locale switch | Join, sign in, working, error | [AuthView.tsx](../../ui/src/pages/auth/ui/AuthView.tsx) |
 | Setup | Two-step progress, provider and Bot panels | Step 1/2, working, error | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
 | Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and end-aligned actions | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
-| Roster | The desktop app's Space chip, New Bot, New Group, Search entry, Chat rows followed by Group rows, Boards and All Tasks entries, Plugins row, language and notification controls, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
+| Roster | The desktop app's Space chip, New Bot, New Group, Search entry, Chat rows followed by Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
-| Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
+| Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
-| Settings dialog | Small semibold title, quiet section list with icons, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
+| Settings dialog | Small semibold title, quiet section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
+| Preferences section | Language, Appearance, and Sending in one section; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
 | Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Chat header | One quiet line: Bot picture and name, state marks, Stop, the screen toggle as an icon control | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Attention pill | Button, waiting label, compact icon | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
@@ -209,7 +210,7 @@ The reference's panel, dialog, and card values the client applies:
 | Details section title | 16px semibold |
 | Details row | 12px vertical padding; hairline rules; 14px medium label and 14px value, with an optional 13px `--ink-4` note |
 | Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title |
-| Settings list | Space, Team, and Personal group the rows. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
+| Settings list | Personal groups Preferences, Notifications, Vault, Computers, and Account above Space, which groups General, Models, Computers, Members, and Invitations. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
 | New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; the create page's large front d20 preview, Roll again, name field, eleven die colours, Computer, Cancel, and ink primary action |
@@ -224,8 +225,8 @@ The reference's roster values the client applies:
 | Roster picture | Neha's d20, with its cream numeral: 32px in a row, 26px in a Chat header, 42px in the Bot details panel |
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
-| Roster top | One row with the account avatar at the left and the New Bot plus at the right. The desktop Space chip sits between them; the phone language switch joins this row. Search follows directly below |
-| Roster foot | The notification control sits beside Plugins as a quiet button; the language switch joins it on wide viewports |
+| Roster top | One row with the account avatar at the left and the New Bot plus at the right. The desktop Space chip sits between them. Search follows directly below |
+| Roster foot | Plugins is the only foot row |
 
 The reference's phone composition values the client applies at 900px and narrower:
 
@@ -237,7 +238,7 @@ The reference's phone composition values the client applies at 900px and narrowe
 | Phone bubble | 24px corner; 12px 16px padding; 84% of the reading column from 561 to 900px and 86% at a 560px viewport and narrower; 4–5px between same-author turns and about 16–19px where the author changes |
 | Phone inline card | 16px corner on the raised white shell the wide card carries; the takeover Card keeps the Approval Card's shell and its two 40px actions |
 | Phone screen | The Bot's screen as an inline card on the stream's 14px gutter with a 16px corner and a 44px head; its view is capped at 42vh or 360px, its type keeps the 13px floor, and Close and Retry keep 40px targets |
-| Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, 12px between picture and text, and one language switch in the header |
+| Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
 | Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
 | Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header |
 | Safe areas | Every phone surface carries the top and bottom insets; the roster clears the notch and the home indicator, and the composer sits above them |
@@ -253,12 +254,13 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Narrow Chat: one surface at a time, floating Back and name circles over the ground, and the composer at the foot.
 - In Search, the query field and Close share the top row. Filters wrap beneath them and stay in place while matches scroll.
 - Management: the Bot details header and tabs stay in place while the selected section scrolls. The Settings dialog holds the keyboard until it closes.
+- Settings: Personal rows precede Space rows, and Preferences is first. The narrow sheet opens on the list.
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, and a private Card is text-only.
 - Mobile: 40px primary controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.
 - Phone sign-in: the decoration is hidden from readers, and reduced motion leaves it still.
-- Localization: Latin product terms keep the display voice.
+- Localization: Chinese uses the product's translated terms. Code, commands, and serialized values stay in English.
 
 ### Accessibility
 

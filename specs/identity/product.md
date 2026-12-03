@@ -93,7 +93,7 @@ Every Space offers invitations. A Local Space's link works only from a device th
 
 The CLI signing in shows a code.
 
-The terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens the Space's Devices section with the code entered; a signed-in User approves it there, or runs `neha device approve`. The CLI then joins the Space on that User's behalf and acts as the User.
+The terminal runs `neha login --device-code`, prints the code and a link, and waits. The link opens Settings → Account with the code entered; a signed-in User approves it there, or runs `neha device approve`. The CLI then joins the Space on that User's behalf and acts as the User.
 
 The code admits one terminal token once, expires after fifteen minutes, and never returns the token itself. The Space keeps only the token's hash, and the terminal saves its session credential only after the Space accepts it for an authenticated command.
 

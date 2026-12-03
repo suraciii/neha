@@ -118,6 +118,14 @@ describe("the roster", () => {
     expect(rule(styles, ".roster__foot")).not.toMatch(
       /(?:^|;)\s*border(?:-(?:top|bottom|left|right))?:/,
     );
+    expect(declaration(rule(styles, ".roster__plugins"), "width")).toBe("100%");
     expect(declaration(rule(styles, ".roster__plugins"), "color")).toBe("var(--ink-2)");
+  });
+
+  it("leaves language and device push controls out of the roster", () => {
+    expect(styles).not.toContain(".locale-switch--head");
+    expect(styles).not.toContain(".locale-switch--foot");
+    expect(styles).not.toContain(".roster__quiet");
+    expect(styles).not.toContain(".notify__panel");
   });
 });

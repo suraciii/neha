@@ -20,103 +20,54 @@ import type {
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
 import Icon from "@/shared/ui/Icon";
 import type { SettingsSection } from "../model/settings";
 import type { AdminComputer, DesktopCapability } from "../model/store";
 import ModelSection from "./ModelSection";
 import AccountSection from "./settings/AccountSection";
-import CatalogSection from "./settings/CatalogSection";
 import ComputersSection from "./settings/ComputersSection";
-import DevicesSection from "./settings/DevicesSection";
+import type { DevicePushSettingController } from "./settings/DevicePushSetting";
+import GeneralSection from "./settings/GeneralSection";
 import InvitationsSection from "./settings/InvitationsSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
+import PreferencesSection from "./settings/PreferencesSection";
 import { createSettingsSectionState } from "./settings/sectionState";
 import VaultSection from "./settings/VaultSection";
 
 // The glyph each section's row shows.
 const SECTION_ICON: Record<SettingsSection, string> = {
+  preferences: "sliders",
   models: "cpu",
   computers: "monitor",
+  general: "settings",
   vault: "lock",
   members: "users",
   invitations: "message",
-  devices: "key",
   notifications: "bell",
-  sending: "send",
-  catalog: "book",
   account: "shield",
-  appearance: "contrast",
 };
 
-// The context each group of sections serves: the Space's runtime, the Space's
-// people, and the signed-in User's own settings.
-type SettingsGroup = "space" | "team" | "personal";
+// Personal settings come first: every User can act on them. Space governance
+// follows, with each group kept inside the five-item working-memory limit.
+type SettingsGroup = "personal" | "space";
 
 const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
-  { group: "space", sections: ["models", "computers", "catalog"] },
-  { group: "team", sections: ["members", "invitations"] },
   {
     group: "personal",
-    sections: ["vault", "devices", "sending", "notifications", "account", "appearance"],
+    sections: ["preferences", "notifications", "vault", "computers", "account"],
+  },
+  {
+    group: "space",
+    sections: ["general", "models", "members", "invitations"],
   },
 ];
 
 // What each group is called in the User's words.
 const GROUP_LABEL: Record<SettingsGroup, MessageKey> = {
   space: "settings.group.space",
-  team: "settings.group.team",
   personal: "settings.group.personal",
 };
-
-// The two in-flight modes, in the order the Sending section offers them: the
-// default first.
-const SENDING_CHOICES: {
-  value: InFlightMode;
-  label: MessageKey;
-  hint: MessageKey;
-  icon: string;
-}[] = [
-  {
-    value: "steer",
-    label: "settings.sending.steer",
-    hint: "settings.sending.steer.hint",
-    icon: "message",
-  },
-  {
-    value: "queue",
-    label: "settings.sending.queue",
-    hint: "settings.sending.queue.hint",
-    icon: "clock",
-  },
-];
-
-// The three theme choices the Appearance section offers, in the order it offers
-// them: the default first, then the two pinned themes.
-const THEME_CHOICES: {
-  value: ThemePreference;
-  label: MessageKey;
-  hint?: MessageKey;
-  icon: string;
-}[] = [
-  {
-    value: "system",
-    label: "settings.appearance.system",
-    hint: "settings.appearance.system.hint",
-    icon: "monitor",
-  },
-  {
-    value: "light",
-    label: "settings.appearance.light",
-    icon: "sun",
-  },
-  {
-    value: "dark",
-    label: "settings.appearance.dark",
-    icon: "moon",
-  },
-];
 
 interface SettingsDialogProps {
   account: Account;
@@ -137,6 +88,7 @@ interface SettingsDialogProps {
   // Whether a User receives the initial Bot. Every User reads it; only the
   // Space Owner and the Admins change it.
   welcomeBot: boolean;
+  spaceSettingsLoaded: boolean;
   // Whether an Admin paused all Standing Work. Every User reads it; only the
   // Space Owner and the Admins change it.
   standingWorkPaused?: boolean;
@@ -171,6 +123,7 @@ interface SettingsDialogProps {
   onSection: (section: SettingsSection | null) => void;
   // Closes the dialog, returning focus to the account menu that opened it.
   onClose: () => void;
+  devicePush: DevicePushSettingController;
   // Creates a Hosted Computer with the name and sharing the User chooses.
   onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
   // Renames a Desktop.
@@ -276,13 +229,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     return changed ?? false;
   }
 
-  // The Sending section keeps the value the User chose while the write is on
-  // its way, then shows what the Space recorded.
-  async function chooseInFlightMode(mode: InFlightMode) {
-    const saved = await props.onInFlightMode(mode);
-    if (!saved) showNote("settings.sending.error");
-  }
-
   // What one section is called, in the User's words.
   function titleOf(section: SettingsSection): string {
     return t(`settings.section.${section}`);
@@ -312,12 +258,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // the pane empty.
   const shown = (): SettingsSection => {
     const chosen = props.section;
-    return chosen !== null && reads(chosen) ? chosen : "models";
+    return chosen !== null && reads(chosen) ? chosen : "preferences";
   };
   // The section the list marks as the one open. A narrow viewport starts on the
   // list, where no section is open yet.
   const active = (): SettingsSection | null =>
-    props.section === null ? (props.mobile ? null : "models") : shown();
+    props.section === null ? (props.mobile ? null : "preferences") : shown();
 
   // The dialog holds the keyboard while it is open, and opening it puts focus
   // on Close, so a keyboard reader can leave the way they arrived.
@@ -425,11 +371,20 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
           <Show when={!props.mobile || props.section !== null}>
             <section class="settings__pane" aria-label={titleOf(shown())}>
+              <PreferencesSection
+                shown={shown() === "preferences"}
+                inFlightMode={props.inFlightMode}
+                busy={props.busy}
+                onInFlightMode={props.onInFlightMode}
+                onNote={showNote}
+              />
+
               <Show when={shown() === "models"}>
                 <ModelSection
                   providers={props.providers}
                   models={props.models}
                   vendors={props.vendors}
+                  catalog={props.catalog}
                   admin={props.account.is_admin}
                   busy={props.busy}
                   onConnect={props.onConnect}
@@ -438,16 +393,23 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onRemove={props.onRemove}
                   onDefault={props.onDefault}
                   onThinking={props.onThinking}
+                  onCatalog={props.onCatalog}
+                  onNote={showNote}
                 />
               </Show>
 
-              <CatalogSection
-                shown={shown() === "catalog"}
-                catalog={props.catalog}
-                admin={props.account.is_admin}
+              <GeneralSection
+                state={sections.members}
+                shown={shown() === "general"}
+                welcomeBot={props.welcomeBot}
+                standingWorkPaused={standingPaused()}
+                loaded={props.spaceSettingsLoaded}
+                loading={props.busy}
+                failed={props.error !== null}
+                canManage={administers()}
                 busy={props.busy}
-                onCatalog={props.onCatalog}
-                onNote={showNote}
+                onWelcomeBot={props.onWelcomeBot}
+                onStandingWorkPaused={chooseStandingWorkPaused}
               />
 
               <ComputersSection
@@ -474,41 +436,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onNote={showNote}
               />
 
-              <Show when={shown() === "sending"}>
-                <section class="settings-section">
-                  <h2 class="settings-section__title">{t("settings.section.sending")}</h2>
-                  <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
-                    <For each={SENDING_CHOICES}>
-                      {(choice) => (
-                        <label class="row settings-choice">
-                          <span class="settings-choice__icon">
-                            <Icon name={choice.icon} size="sm" />
-                          </span>
-                          <span class="row__text">
-                            <span class="row__name">{t(choice.label)}</span>
-                            <span class="row__meta">{t(choice.hint)}</span>
-                          </span>
-                          <input
-                            class="settings-choice__input"
-                            type="radio"
-                            name="in_flight_mode"
-                            value={choice.value}
-                            checked={props.inFlightMode === choice.value}
-                            disabled={props.busy}
-                            onChange={() => void chooseInFlightMode(choice.value)}
-                          />
-                        </label>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
               <NotificationsSection
                 state={sections.notifications}
                 shown={shown() === "notifications"}
                 spaceMuted={props.spaceMuted}
                 onSpaceMuted={props.onSpaceMuted}
+                devicePush={props.devicePush}
               />
 
               <VaultSection
@@ -524,28 +457,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onNote={showNote}
               />
 
-              <DevicesSection
-                shown={shown() === "devices"}
-                busy={props.busy}
-                deviceCode={props.deviceCode}
-                onDeviceCode={props.onDeviceCode}
-                onApproveDevice={props.onApproveDevice}
-                onNote={showNote}
-              />
-
               <MembersSection
                 state={sections.members}
                 shown={shown() === "members"}
                 account={props.account}
                 users={props.users}
-                welcomeBot={props.welcomeBot}
-                standingWorkPaused={standingPaused()}
                 canManage={administers()}
                 busy={props.busy}
                 onSetRole={props.onSetRole}
                 onTransfer={props.onTransfer}
-                onWelcomeBot={props.onWelcomeBot}
-                onStandingWorkPaused={chooseStandingWorkPaused}
                 onAuthenticatorReset={props.onAuthenticatorReset}
                 onNote={showNote}
               />
@@ -568,6 +488,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 account={props.account}
                 users={props.users}
                 sessions={props.sessions}
+                deviceCode={props.deviceCode}
+                onDeviceCode={props.onDeviceCode}
+                onApproveDevice={props.onApproveDevice}
                 busy={props.busy}
                 error={props.error}
                 onAuthenticatorStart={props.onAuthenticatorStart}
@@ -579,37 +502,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onChangePassword={props.onChangePassword}
                 onNote={showNote}
               />
-
-              <Show when={shown() === "appearance"}>
-                <section class="settings-section">
-                  <h2 class="settings-section__title">{t("settings.section.appearance")}</h2>
-                  <div class="rows" role="radiogroup" aria-label={t("settings.appearance.choices")}>
-                    <For each={THEME_CHOICES}>
-                      {(choice) => (
-                        <label class="row settings-choice">
-                          <span class="settings-choice__icon">
-                            <Icon name={choice.icon} size="sm" />
-                          </span>
-                          <span class="row__text">
-                            <span class="row__name">{t(choice.label)}</span>
-                            <Show when={choice.hint}>
-                              {(hint) => <span class="row__meta">{t(hint())}</span>}
-                            </Show>
-                          </span>
-                          <input
-                            class="settings-choice__input"
-                            type="radio"
-                            name="theme"
-                            value={choice.value}
-                            checked={themePreference() === choice.value}
-                            onChange={() => setTheme(choice.value)}
-                          />
-                        </label>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
             </section>
           </Show>
         </div>

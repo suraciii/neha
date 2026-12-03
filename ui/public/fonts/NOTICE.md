@@ -10,6 +10,8 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   (https://github.com/vercel/geist-font).
 - **Noto Sans SC** — Copyright 2014-2021 Adobe (http://www.adobe.com/),
   with Reserved Font Name "Source". Noto is a trademark of Google LLC.
+  The bundled file is a subset of Noto Sans CJK SC Regular that covers the
+  client's Chinese catalog and date labels.
 
 The Space serves these files from its own origin. The client does not request
 fonts from a third-party network.

@@ -42,7 +42,7 @@ A command that names a `<user>` reads a display name first. If the argument is a
 
 `neha login --name <name>` signs in with a password.
 
-`neha login --device-code [--server <origin>]` signs in a terminal that cannot prompt for one: it prints a code and waits while a signed-in User approves it with `neha device approve <code>` or in the browser's Settings, Devices.
+`neha login --device-code [--server <origin>]` signs in a terminal that cannot prompt for one: it prints a code and waits while a signed-in User approves it with `neha device approve <code>` or in the browser's Settings → Account.
 
 The terminal saves its session credential only after the approved token works for an authenticated command; a failed or cancelled sign-in leaves any saved session credential unchanged.
 

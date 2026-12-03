@@ -1,0 +1,162 @@
+import { For, Show } from "solid-js";
+import type { InFlightMode } from "@/shared/api";
+import { locale, type MessageKey, setLocale, t } from "@/shared/i18n";
+import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
+import Icon from "@/shared/ui/Icon";
+
+const SENDING_CHOICES: {
+  value: InFlightMode;
+  label: MessageKey;
+  hint: MessageKey;
+  icon: string;
+}[] = [
+  {
+    value: "steer",
+    label: "settings.sending.steer",
+    hint: "settings.sending.steer.hint",
+    icon: "message",
+  },
+  {
+    value: "queue",
+    label: "settings.sending.queue",
+    hint: "settings.sending.queue.hint",
+    icon: "clock",
+  },
+];
+
+const THEME_CHOICES: {
+  value: ThemePreference;
+  label: MessageKey;
+  hint?: MessageKey;
+  icon: string;
+}[] = [
+  {
+    value: "system",
+    label: "settings.appearance.system",
+    hint: "settings.appearance.system.hint",
+    icon: "monitor",
+  },
+  { value: "light", label: "settings.appearance.light", icon: "sun" },
+  { value: "dark", label: "settings.appearance.dark", icon: "moon" },
+];
+
+export default function PreferencesSection(props: {
+  shown: boolean;
+  inFlightMode: InFlightMode;
+  busy: boolean;
+  onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
+  onNote: (key: MessageKey | null) => void;
+}) {
+  async function chooseInFlightMode(mode: InFlightMode) {
+    const saved = await props.onInFlightMode(mode);
+    if (!saved) props.onNote("settings.sending.error");
+  }
+
+  return (
+    <Show when={props.shown}>
+      <section class="settings-section">
+        <h2 class="settings-section__title">{t("settings.section.preferences")}</h2>
+        <p class="settings-section__meta">{t("settings.preferences.note")}</p>
+
+        <div class="settings-preferences__group">
+          <h3 class="panel__subtitle">{t("settings.appearance.choices")}</h3>
+          <div class="rows" role="radiogroup" aria-label={t("settings.appearance.choices")}>
+            <For each={THEME_CHOICES}>
+              {(choice) => (
+                <label class="row settings-choice">
+                  <span class="settings-choice__icon">
+                    <Icon name={choice.icon} size="sm" />
+                  </span>
+                  <span class="row__text">
+                    <span class="row__name">{t(choice.label)}</span>
+                    <Show when={choice.hint}>
+                      {(hint) => <span class="row__meta">{t(hint())}</span>}
+                    </Show>
+                  </span>
+                  <input
+                    class="settings-choice__input"
+                    type="radio"
+                    name="theme"
+                    value={choice.value}
+                    checked={themePreference() === choice.value}
+                    onChange={() => setTheme(choice.value)}
+                  />
+                </label>
+              )}
+            </For>
+          </div>
+        </div>
+
+        <div class="settings-preferences__group">
+          <h3 class="panel__subtitle">{t("settings.preferences.language")}</h3>
+          <p class="panel__note">{t("settings.preferences.language.note")}</p>
+          <div class="rows" role="radiogroup" aria-label={t("settings.preferences.language")}>
+            <label class="row settings-choice">
+              <span class="settings-choice__icon">
+                <Icon name="globe" size="sm" />
+              </span>
+              <span class="row__text">
+                <span class="row__name">English</span>
+                <span class="row__meta">English (en-US)</span>
+              </span>
+              <input
+                class="settings-choice__input"
+                type="radio"
+                name="language"
+                value="en-US"
+                checked={locale() === "en-US"}
+                onChange={() => setLocale("en-US")}
+              />
+            </label>
+            <label class="row settings-choice">
+              <span class="settings-choice__icon">
+                <Icon name="globe" size="sm" />
+              </span>
+              <span class="row__text">
+                <span class="row__name">简体中文</span>
+                <span class="row__meta">简体中文 (zh-CN)</span>
+              </span>
+              <input
+                class="settings-choice__input"
+                type="radio"
+                name="language"
+                value="zh-CN"
+                checked={locale() === "zh-CN"}
+                onChange={() => setLocale("zh-CN")}
+              />
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-preferences__group">
+          <h3 class="panel__subtitle">{t("settings.sending.choices")}</h3>
+          <p class="panel__note">{t("settings.sending.stopNote")}</p>
+          <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
+            <For each={SENDING_CHOICES}>
+              {(choice) => (
+                <label class="row settings-choice">
+                  <span class="settings-choice__icon">
+                    <Icon name={choice.icon} size="sm" />
+                  </span>
+                  <span class="row__text">
+                    <span class="row__name">{t(choice.label)}</span>
+                    <span class="row__meta">{t(choice.hint)}</span>
+                  </span>
+                  <input
+                    class="settings-choice__input"
+                    type="radio"
+                    name="in_flight_mode"
+                    value={choice.value}
+                    checked={props.inFlightMode === choice.value}
+                    disabled={props.busy}
+                    onChange={() => void chooseInFlightMode(choice.value)}
+                  />
+                </label>
+              )}
+            </For>
+          </div>
+        </div>
+      </section>
+    </Show>
+  );
+}

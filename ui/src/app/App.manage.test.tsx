@@ -236,8 +236,8 @@ async function openBotLoading(): Promise<View> {
   return view;
 }
 
-// Opens the Settings surface on the section the test names: Providers, Models,
-// Computers, Devices, or the catalog.
+// Opens the Settings surface on the section the test names: Models, Computers,
+// or Account.
 async function openSettings(section = "Models"): Promise<View> {
   const view = renderApp();
   await openSettingsSection(view, section);
@@ -1094,19 +1094,24 @@ describe("App management", () => {
       cache_path: "/home/catalog.json",
       model_count: 900,
     };
-    const view = await openSettings("Catalog");
+    const view = await openSettings();
+    expect(view.container.querySelector('.settings__item[data-section="catalog"]')).toBeNull();
+    expect(button(view, "Model catalog").getAttribute("aria-expanded")).toBe("false");
+    press(view, "Model catalog");
+    flush();
+    expect(button(view, "Model catalog").getAttribute("aria-expanded")).toBe("true");
 
-    expect(rowValue(view, "Catalog", "Source")).toContain("https://models.dev/api.json");
-    expect(rowValue(view, "Catalog", "Fetched")).toContain("Nov");
-    expect(rowValue(view, "Catalog", "Providers")).toBe("42");
-    expect(rowValue(view, "Catalog", "Models")).toBe("900");
+    expect(rowValue(view, "Models", "Source")).toContain("https://models.dev/api.json");
+    expect(rowValue(view, "Models", "Fetched")).toContain("Nov");
+    expect(rowValue(view, "Models", "Providers")).toBe("42");
+    expect(rowValue(view, "Models", "Models")).toBe("900");
     // A cache that is due says so.
-    expect(rowValue(view, "Catalog", "Freshness")).toContain("A newer catalog is due.");
+    expect(rowValue(view, "Models", "Freshness")).toContain("A newer catalog is due.");
 
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(1));
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Catalog updated"));
-    await waitFor(() => expect(rowValue(view, "Catalog", "Freshness")).toContain("Up to date"));
+    await waitFor(() => expect(rowValue(view, "Models", "Freshness")).toContain("Up to date"));
   });
 
   it("refreshes the Models a Provider offers", async () => {
@@ -1191,12 +1196,14 @@ describe("App management", () => {
       cache_path: "/home/catalog.json",
       model_count: 40,
     };
-    const view = await openSettings("Catalog");
+    const view = await openSettings();
+    press(view, "Model catalog");
+    flush();
 
-    expect(rowValue(view, "Catalog", "Source")).toContain("Built-in snapshot");
+    expect(rowValue(view, "Models", "Source")).toContain("Built-in snapshot");
     // A cache the Space never wrote names no day.
-    expect(rowValue(view, "Catalog", "Fetched")).toContain("never");
-    expect(anyPanelText(view, "Catalog")).toContain("The last known good catalog is kept.");
+    expect(rowValue(view, "Models", "Fetched")).toContain("never");
+    expect(anyPanelText(view, "Models")).toContain("The last known good catalog is kept.");
   });
 
   it("says when nothing is connected yet", async () => {
@@ -2207,13 +2214,15 @@ describe("App management", () => {
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Access revoked"));
   });
 
-  it("approves a terminal's device code from the Devices section", async () => {
-    const view = await openSettings("Devices");
+  it("approves a terminal's device code from Account", async () => {
+    const view = await openSettings("Account");
 
+    expect(element(view, ".settings-section__title").textContent).toBe("Account");
+    expect(view.container.querySelector('.settings__item[data-section="devices"]')).toBeNull();
     const code = view.container.querySelector<HTMLInputElement>('input[name="device_code"]');
-    expect(code).toBeTruthy();
+    if (!code) throw new Error("no terminal device code field in Account");
     flush(() => {
-      fireEvent.input(code!, { target: { value: "ABCD-2345" } });
+      fireEvent.input(code, { target: { value: "ABCD-2345" } });
     });
     press(view, "Approve sign-in");
     await waitFor(() => expect(space.deviceApprovals).toEqual(["ABCD-2345"]));
@@ -2953,10 +2962,10 @@ describe("App management", () => {
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
-    // One Models section holds the Providers and their Models; Providers has
-    // no row of its own.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(11);
-    expect(element(view, ".settings__item").textContent).toBe("Models");
+    // One Models section holds the Providers, their Models, and the catalog;
+    // Account holds terminal sign-in. Neither has a row of its own.
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(element(view, ".settings__item").textContent).toBe("Preferences");
     // Members and Invitations are two sections now, in the product's order.
     expect(settingsSection(view, "Members")).toBeTruthy();
     expect(settingsSection(view, "Invitations")).toBeTruthy();

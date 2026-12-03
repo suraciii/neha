@@ -125,8 +125,8 @@ Space; it uses the Space's session, and the app closes the window when the
 Space answers the callback.
 
 The system WebView has no Web Push, so the Android app does not receive
-notifications and offers no notification control. The installed browser client
-still does.
+notifications. Settings → Notifications states that this client cannot receive
+them. The installed browser client still does.
 
 ## The shell
 
@@ -214,9 +214,9 @@ A User can mute Notifications within one scope.
 | --- | --- |
 | One Bot | The Bot's details panel and roster row menu |
 | One Group | The Group header |
-| The whole Space | [Settings → Notifications](#notifications) |
+| The whole Space | [Settings → Personal → Notifications](#notifications) |
 
-Each mute belongs to the signed-in User, applies to all that User's devices, and changes no unread or waiting state. Unmuting restores later delivery for that scope. The User can also turn notifications off for this device.
+Each mute belongs to the signed-in User, applies to all that User's devices, and changes no unread or waiting state. Unmuting restores later delivery for that scope. The User can also turn notifications on or off for this device in [Settings → Personal → Notifications](#notifications).
 
 While the User actively uses a desktop client, the client renews an [Active lease](../../CONTEXT.md) for the open Chat or Group. It reports only that conversation, never Message or work content.
 
@@ -234,7 +234,7 @@ A User who joins a Space that already has a default Model receives Neha. The cli
 
 The shell remains during first run. On a viewport 900 CSS pixels or narrower, the steps fill the main area.
 
-1. An Admin connects a Provider in the same card used by Settings. The built-in catalog is the default when it offers a connectable vendor; the custom endpoint remains available in either case.
+1. An Admin connects a Provider in the same card used by Settings → Space → Models. The built-in Catalog is the default when it offers a connectable vendor; the custom endpoint remains available in either case.
 
    A catalog connection takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. A custom connection takes an address, a protocol, an API key, and one Model name, with context and output limits under Advanced. Switching ways clears the API key, and an API key is never displayed again.
 
@@ -298,7 +298,7 @@ The shortcuts in the table reach the page in the browsers the client supports; d
 
 Browsers reserve Cmd/Ctrl+N for a new window and Cmd/Ctrl+Shift+N for a private one, so New Bot takes Cmd/Ctrl+Alt+N; the roster's New Bot entry is the same action. On a Windows layout that puts AltGr on Ctrl+Alt, AltGr+N sends the same chord.
 
-A shortcut other than Cmd/Ctrl+K and Escape does not run while the focus is in a text field. Escape closes the top surface: Search, the Settings dialog, the Bot details panel, the account menu, or the notification panel.
+A shortcut other than Cmd/Ctrl+K and Escape does not run while the focus is in a text field. Escape closes the top surface: Search, the Settings dialog, the Bot details panel, or the account menu.
 
 ## A Chat
 
@@ -556,45 +556,36 @@ The Skills view lists the skills the Space holds and the skills of the User's Bo
 
 The account menu opens the Space's settings in a dialog over the client. Each section states who reads it and who changes it.
 
-The dialog groups its sections under Space, Team, and Personal. On a wide viewport its list marks the selected section and shows that section on the right.
+The dialog groups its sections under Personal and Space. Personal appears first.
 
-On a wide viewport it shows the section the User chose last while the page lives, and the first section when the page has none; the narrow sheet opens on its list.
+| Group | Section | What it holds | Who changes it |
+| --- | --- | --- | --- |
+| Personal | [Preferences](#preferences) | Language, Appearance, and Sending | The signed-in User |
+| Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
+| Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
+| Personal | [Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
+| Personal | [Account](#account) | Identity, password, Sessions, and terminal sign-in | The signed-in User |
+| Space | [General](#general) | First Bot and the Standing Work pause | The Space Owner or an Admin |
+| Space | [Models](#models) | Providers, the default Model, thinking levels, and the Catalog | An Admin |
+| Space | [Computers](#space-computers) | Desktop quotas and managed Computers | The Space Owner or an Admin |
+| Space | [Members](#members) | Users, roles, and Space transfer | The Space Owner |
+| Space | [Invitations](#invitations) | Pending invitations | The Space Owner or an Admin |
+
+Every User reads Preferences, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Space Computers and Invitations.
+
+On a wide viewport the list marks the selected section and shows that section on the right. It shows the section the User chose last while the page lives, and Personal → Preferences when the page has none. The narrow sheet opens on its list.
 
 The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, and holds the keyboard while it is open: Tab and Shift and Tab stay on its own controls, and Escape closes it. It opens on its Close control, and the account menu that opened it takes the focus back when it closes.
 
 On a viewport 900 CSS pixels or narrower, the full-screen sheet opens a section in place of the list. The header names the selected section. Back returns focus to its row in the list.
 
-The Model section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, the action that asks it for them again, and Remove.
+### Preferences
 
-For spending and rate limits, the Model section states that Users configure them with the Provider. It links to [Provider costs and limits](../../docs/usage.md#provider-costs-and-limits) and provides no controls for them.
+The Preferences section holds the signed-in User's Language, Appearance, and Sending choices. [Language](#language) owns the language contract.
 
-Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request. [Model](../model/product.md#providers) covers connecting one.
+#### Appearance
 
-A Space with no Provider shows that empty state with the action that connects one.
-
-A Space with no default Model says so and asks an Admin to choose one.
-
-The Catalog section shows the catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the catalog there. [Model](../model/product.md#catalog) covers the catalog.
-
-An Admin sets the Space's default Model in the Model section. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
-
-An Admin edits the value each thinking level of a manual Provider's Model sends. The Model's row opens a Thinking levels editor; a value left empty sends no reasoning control. A catalog Provider's Model states its own values and offers no editor.
-
-Each Provider shows its own empty state when it offers no Models.
-
-The Devices section accepts the code a terminal shows after `neha login --device-code`. The User confirms that the terminal acts as their account, and the section says the sign-in succeeded. [Identity](../identity/product.md#devices) covers the code.
-
-### Account
-
-The Account section shows who the signed-in User is, the role they hold now, and the clients signed in as them. Each session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
-
-The User signs one session out there, or signs out everywhere after a second press names what it ends. A client whose session is removed stops at once and shows the sign-in screen, including a session removed from another client.
-
-The User changes their password there with the current password and a new one they type twice. The Space ends the account's other sessions, and the panel says so while the current client stays signed in.
-
-### Appearance
-
-The Appearance section offers the User three themes for this browser: System, Light, and Dark. System follows the device's light or dark preference and follows it while the client is open. Light and Dark pin the client to that theme, whatever the device prefers.
+The Appearance subsection offers the User three themes for this browser: System, Light, and Dark. System follows the device's light or dark preference and follows it while the client is open. Light and Dark pin the client to that theme, whatever the device prefers.
 
 The choice applies at once to the page it is chosen on, and it applies before the client paints when it opens again, so a Dark choice shows no light flash. The choice belongs to this browser, for this Space's origin, and never changes the record. The default is System.
 
@@ -602,19 +593,21 @@ A tab of the client that is already open keeps the theme it painted until it ope
 
 The client states the theme it draws to an embedded Card, so an app paints the surface its Chat shows.
 
-### Notifications
+#### Sending
 
-The Notifications section controls the signed-in User's whole-Space mute. The User can mute or unmute the Space there; the roster's Notifications control enables or disables this device.
-
-### Sending
-
-The Sending section chooses how the signed-in User's Messages behave while a Bot's Run works. Steer, the default, joins the working Run at its next step; Queue starts a new Run behind the Bot's active Runs.
+The Sending subsection chooses how the signed-in User's Messages behave while a Bot's Run works. Steer, the default, joins the working Run at its next step; Queue starts a new Run behind the Bot's active Runs.
 
 The choice belongs to the User, applies to every client, and changes no Run already in flight. An open composer takes a change another client records without a reload. [Bot](../bot/product.md#working) covers what the Bot does with each.
 
 While a Run works, the composer says what the next Message does and offers the other mode for that Message alone. The one-shot choice leaves after the send, and the User's recorded choice applies again. A Run that waits queues the Message instead.
 
-Sending a Message never stops a Run. The Sending section states that only Stop ends one.
+Sending a Message never stops a Run. The Sending subsection states that only Stop ends one.
+
+### Notifications
+
+The Notifications section controls the signed-in User's whole-Space mute. The User can mute or unmute the Space there and turn notifications on or off for this device.
+
+A browser that cannot receive notifications says so and offers no enable control. [The installed client](#the-installed-client) owns delivery, Active leases, and the per-scope mutes.
 
 ### Vault
 
@@ -632,15 +625,47 @@ The row of an entry whose value cannot be read shows a needs-attention warning: 
 
 An entry's name never changes, and the section offers no way to rename one. With no entry, the section says that a Bot asks for a credential in a Chat and the entry appears here. [Bot](../bot/product.md#credentials) covers the request.
 
+### Account
+
+The Account section accepts the code a terminal shows after `neha login --device-code`. The User confirms that the terminal acts as their account, and the section says the sign-in succeeded. [Identity](../identity/product.md#devices) covers the code.
+
+The Account section shows who the signed-in User is, the role they hold now, and the clients signed in as them. Each Session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
+
+The User signs one Session out there, or signs out everywhere after a second press names what it ends. A client whose Session is removed stops at once and shows the sign-in screen, including a Session removed from another client.
+
+The User changes their password there with the current password and a new one they type twice. The Space ends the account's other Sessions, and the panel says so while the current client stays signed in.
+
+### General
+
+The General section holds Space-wide policies and emergency controls. Every User reads it; only the Space Owner or an Admin changes it.
+
+The Space Owner or an Admin sets First Bot there, which decides whether a User receives the initial Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
+
+The Space Owner or an Admin also pauses or resumes all Standing Work there. Every User reads whether Standing Work is running or paused, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
+
+### Models
+
+The Models section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, the action that asks it for them again, and Remove.
+
+For spending and rate limits, the Models section states that Users configure them with the Provider. It links to [Provider costs and limits](../../docs/usage.md#provider-costs-and-limits) and provides no controls for them.
+
+Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request. [Model](../model/product.md#providers) covers connecting one.
+
+A Space with no Provider shows that empty state with the action that connects one. A Space with no default Model says so and asks an Admin to choose one.
+
+The Models section also shows the Catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the Catalog there. [Model](../model/product.md#catalog) covers the Catalog.
+
+An Admin sets the Space's default Model in the Models section. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
+
+An Admin edits the value each thinking level of a manual Provider's Model sends. The Model's row opens a Thinking levels editor; a value left empty sends no reasoning control. A Catalog Provider's Model states its own values and offers no editor.
+
+Each Provider shows its own empty state when it offers no Models.
+
 ### Members
 
 The Members section lists the Space's Users and each User's role for every signed-in User. [Identity](../identity/product.md#roles) covers the roles.
 
 The Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
-
-The Space Owner or an Admin also sets First Bot there, which decides whether a User receives the initial Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
-
-The Space Owner or an Admin also pauses or resumes all Standing Work there. Every User reads the pause state, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
 
 ### Invitations
 
@@ -650,19 +675,23 @@ The invitation link and its QR code appear only in the answer that creates them;
 
 A User who is neither the Space Owner nor an Admin sees no Invitations section.
 
-## Computers
+## Personal Computers
 
-The browser client lists the Computers the User added or created: Local Computers and Hosted Computers. It does not list the built-in Space Computer and offers no control for it: every User has one, Bots run on it by default, and it needs no setup. [Computer](../computer/product.md) owns what a Computer is.
+Settings → Personal → Computers lists the Computers the User added or created: Local Computers and Hosted Computers. It does not list the built-in Space Computer and offers no control for it: every User has one, Bots run on it by default, and it needs no setup. [Computer](../computer/product.md) owns what a Computer is.
 
 Each listed Computer shows its name, kind, sharing, and status. A Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
 
 The client shows a Desktop as Asleep, Setting up, or Awake; a Computer without a screen shows Online or Offline. A live screen also offers Take control and I'm done. [Computer](../computer/product.md#desktops) owns what a Desktop is.
 
-On a Space that runs Desktops, a User creates one there, naming it and choosing its sharing. The form shows the per-User quota and stops at the limit. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Space Computer or a paired Computer.
+On a Space that runs Desktops, a User creates one there, naming it and choosing its sharing. The form shows the per-User quota and stops at the limit.
 
-An Admin also sees the Space's per-User and per-Space Desktop quotas there and changes them; a Member reads the quota hint and the section offers no change.
+A Member reads that quota hint and receives no quota control. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Space Computer or a paired Computer.
 
-An Admin also sees a read-only Managed Computers list: each Hosted Computer, its owner, whether it is a Space Computer, its state, and its Bots. A Member sees no such list. A row offers no rename, delete, or open.
+## Space Computers
+
+Only the Space Owner and Admins read Settings → Space → Computers. It shows the Space's per-User and per-Space Desktop quotas and lets those roles change them.
+
+It also shows a read-only Managed Computers list: each Hosted Computer, its owner, whether it is a Space Computer, its state, and its Bots. A Member sees no such list. A row offers no rename, delete, or open.
 
 An online or starting managed Computer offers Stop, which asks a second time; an always-on Space shows why Stop is off instead.
 
@@ -686,11 +715,35 @@ A Bot moves on its own details panel, between the Computers its owner owns.
 
 The client supports English (en-US) and Simplified Chinese (zh-CN).
 
-A first visit follows the browser language. The User can switch language from the sign-in card and from the signed-in client. The choice belongs to the browser and never changes the record.
+A first visit follows the browser language. The User can switch language from the sign-in card and from Settings → Personal → Preferences. The choice belongs to the browser and never changes the record.
 
-The client shows one language switch at a time. A count of Chats uses the product term Chat.
+The signed-in client shows its language switch in Preferences. The sign-in page keeps its own switch.
 
-Product terms stay in English in both locales: Space, Bot, Chat, Computer, Provider, Model, Plugin, MCP server. Dates follow the active locale; times use a 24-hour clock in both locales.
+Code, commands, and serialized values stay in English in both locales. The Chinese interface uses these product terms:
+
+| English term | Chinese interface term |
+| --- | --- |
+| Provider | 模型提供商 / 提供商 |
+| Model | 模型 |
+| Catalog | 模型目录 |
+| Custom endpoint | 自定义 API |
+| API key | API 密钥 |
+| Base URL | 基础 URL |
+| Protocol | API 协议 |
+| Context limit | 上下文窗口（Token） |
+| Max output | 最大输出（Token） |
+| Thinking | 推理等级 |
+| Passkey | 通行密钥 |
+| Vault | 凭证库 |
+| Computer | 计算机 |
+| Standing Work | 自动任务 |
+| Group | 群组 |
+| Chat | 聊天 |
+| Run | 运行 |
+| Desktop | 桌面 |
+| Session | 会话 |
+
+Counts use the same translated term, such as 聊天 for Chat. Dates follow the active locale; times use a 24-hour clock in both locales.
 
 ## Accessibility
 
@@ -713,5 +766,6 @@ A failed command keeps the record the client already shows. The client retries n
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
 - A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
-- A hosted Space's settings still show the local Members, Invitations, Authenticator, and Session controls. It refuses their commands; hiding them and pointing to Your Spaces arrives with memberships.
+- Settings still uses one Computers list. The Personal and Space Computers split is not implemented yet.
+- A Hosted Space's settings still show controls that belong to a Local Space, including Space → General, Space → Members, Space → Invitations, and Account security controls. It refuses their commands; hiding them and pointing to Your Spaces arrives with memberships.
 - The deployment page opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.

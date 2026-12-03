@@ -33,17 +33,34 @@ import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 // theme this browser draws. The dialog shows one list of sections, and the
 // chosen section beside it.
 export type SettingsSection =
+  | "preferences"
   | "models"
   | "computers"
+  | "general"
   | "vault"
   | "members"
   | "invitations"
-  | "devices"
   | "notifications"
-  | "sending"
-  | "catalog"
-  | "account"
-  | "appearance";
+  | "account";
+
+// A phone can keep a section name written by an older client. Read the name it
+// means now rather than leaving the pane on a section this build removed.
+export function normalizeSettingsSection(value: unknown): SettingsSection | null {
+  if (value === "appearance" || value === "sending") return "preferences";
+  if (value === "catalog") return "models";
+  if (value === "devices") return "account";
+  return value === "preferences" ||
+    value === "models" ||
+    value === "computers" ||
+    value === "general" ||
+    value === "vault" ||
+    value === "members" ||
+    value === "invitations" ||
+    value === "notifications" ||
+    value === "account"
+    ? value
+    : null;
+}
 
 interface SpaceSettings {
   welcome_bot: boolean;
@@ -113,6 +130,7 @@ export function createSettings(deps: SettingsDeps) {
         catalog,
         welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
+        spaceSettingsLoaded: true,
         computersCapability: capabilities,
         managing: false,
       });
@@ -160,6 +178,7 @@ export function createSettings(deps: SettingsDeps) {
       patch({
         welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
+        spaceSettingsLoaded: true,
         computersCapability: capabilities,
       });
       // The account's own role may have just changed, so the invitation read
@@ -799,7 +818,7 @@ export function createSettings(deps: SettingsDeps) {
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
   createEffect(
-    () => (deps.open() ? (deps.section() ?? "models") : null),
+    () => (deps.open() ? (deps.section() ?? "preferences") : null),
     (shown) => {
       if (shown === "account") void refreshSessions();
     },
@@ -817,7 +836,7 @@ export function createSettings(deps: SettingsDeps) {
   // The sending preference belongs to the signed-in User, so its section
   // reads it when it opens.
   createEffect(
-    () => deps.open() && deps.section() === "sending",
+    () => deps.open() && (deps.section() === null || deps.section() === "preferences"),
     (shown) => {
       if (shown) void refreshSendingPreference();
     },

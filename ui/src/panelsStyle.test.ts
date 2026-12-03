@@ -48,6 +48,7 @@ const computerCss = read("src", "pages", "chat", "ui", "ComputerPanel.css");
 const computer = read("src", "pages", "chat", "ui", "ComputerPanel.tsx");
 const botPanel = read("src", "pages", "chat", "ui", "BotPanel.tsx");
 const settings = read("src", "pages", "settings", "ui", "SettingsDialog.tsx");
+const preferences = read("src", "pages", "settings", "ui", "settings", "PreferencesSection.tsx");
 const search = read("src", "pages", "search", "ui", "SearchDialog.tsx");
 const appCard = read("src", "pages", "chat", "ui", "AppCard.tsx");
 
@@ -194,8 +195,8 @@ describe("the Settings dialog", () => {
     expect(declaration(rule(styles, ".row + .row"), "border-top")).toBe("1px solid var(--line)");
     expect(declaration(rule(styles, ".row__name"), "font-size")).toBe("var(--text-md)");
     expect(declaration(rule(styles, ".row__meta"), "color")).toBe("var(--ink-4)");
-    // The Appearance choices stay radios on the row's own line.
-    expect(settings).toContain('type="radio"');
+    // The Preferences choices stay radios on the row's own line.
+    expect(preferences).toContain('type="radio"');
   });
 });
 

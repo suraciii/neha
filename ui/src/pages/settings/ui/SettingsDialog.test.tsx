@@ -17,6 +17,7 @@ import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import type { SettingsSection } from "../model/settings";
 import SettingsDialog from "./SettingsDialog";
+import { createDevicePushSetting } from "./settings/DevicePushSetting";
 
 type Props = ComponentProps<typeof SettingsDialog>;
 
@@ -95,6 +96,7 @@ function defaults(): Props {
     users,
     invitations: [],
     welcomeBot: true,
+    spaceSettingsLoaded: true,
     computersCapability: {
       desktops: true,
       limit: 2,
@@ -118,6 +120,7 @@ function defaults(): Props {
     error: null,
     onSection: () => {},
     onClose: () => {},
+    devicePush: createDevicePushSetting(),
     onCreate: async () => true,
     onRename: async () => true,
     onSetDesktopQuotas: async () => true,
@@ -160,8 +163,18 @@ function defaults(): Props {
 function renderDialog(section: SettingsSection, overrides: Partial<Props> = {}) {
   const [current, setCurrent] = createSignal<SettingsSection | null>(section);
   const props = { ...defaults(), ...overrides };
+  const [deviceCode, setDeviceCode] = createSignal(props.deviceCode);
   const view = render(() => (
-    <SettingsDialog {...props} section={current()} onSection={setCurrent} />
+    <SettingsDialog
+      {...props}
+      section={current()}
+      onSection={setCurrent}
+      deviceCode={deviceCode()}
+      onDeviceCode={(code) => {
+        props.onDeviceCode(code);
+        setDeviceCode(code);
+      }}
+    />
   ));
   return {
     ...view,
@@ -229,9 +242,23 @@ describe("SettingsDialog section boundaries", () => {
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
 
     flush(() => setLocale("zh-CN"));
-    expect(note?.textContent).toContain("Model 的花费与限流在 Provider 侧配置");
+    expect(note?.textContent).toContain("模型的花费与限流在模型提供商侧配置");
     expect(note?.textContent).toContain("Space 不保存价格，也不估算金额");
-    expect(link?.textContent).toBe("Provider 花费与限流");
+    expect(link?.textContent).toBe("模型提供商花费与限流");
+  });
+
+  it("removes folded catalog controls from the dialog's focus order", () => {
+    const view = renderDialog("models");
+    expect(() => button(view.container, "Refresh catalog")).toThrow();
+
+    fireEvent.click(button(view.container, "Model catalog"));
+    flush();
+    expect(button(view.container, "Model catalog").getAttribute("aria-expanded")).toBe("true");
+    expect(button(view.container, "Refresh catalog")).toBeTruthy();
+
+    fireEvent.click(button(view.container, "Model catalog"));
+    flush();
+    expect(() => button(view.container, "Refresh catalog")).toThrow();
   });
 
   it("keeps section state across navigation but remounts rows as before", () => {
@@ -263,12 +290,14 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps the shared note through local validation and clears it before a write", async () => {
     const onChangePassword = vi.fn(async () => true);
-    const view = renderDialog("catalog", {
+    const view = renderDialog("models", {
       error: "The Space refused the request.",
       onCatalog: async () => true,
       onChangePassword,
     });
 
+    fireEvent.click(button(view.container, "Model catalog"));
+    flush();
     fireEvent.click(button(view.container, "Refresh catalog"));
     await waitFor(() =>
       expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated"),
@@ -335,11 +364,12 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.querySelector(".invite__qr")).toBeTruthy();
   });
 
-  it("keeps a phone's Account password draft after Back", () => {
+  it("keeps a phone's Account drafts after Back", () => {
     const view = renderDialog("account", { mobile: true });
     type(field(view.container, "current_password"), "current");
     type(field(view.container, "new_password"), "next");
     type(field(view.container, "new_password_again"), "next");
+    type(field(view.container, "device_code"), "ABCD-2345");
 
     back(view.container);
     expect(view.container.querySelector(".settings__pane")).toBeNull();
@@ -348,5 +378,6 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "current_password").value).toBe("current");
     expect(field(view.container, "new_password").value).toBe("next");
     expect(field(view.container, "new_password_again").value).toBe("next");
+    expect(field(view.container, "device_code").value).toBe("ABCD-2345");
   });
 });

@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import { locale, setLocale, t, toggleLocale } from "./i18n";
+import { catalogs, locale, setLocale, t, toggleLocale } from "./i18n";
 
 afterEach(() => {
   flush(() => setLocale("en-US"));
@@ -25,23 +25,46 @@ describe("i18n", () => {
   it("interpolates names", () => {
     expect(t("chat.aria", { name: "Quill" })).toBe("Chat with Quill");
     flush(() => setLocale("zh-CN"));
-    expect(t("chat.aria", { name: "Quill" })).toBe("与 Quill 的 Chat");
+    expect(t("chat.aria", { name: "Quill" })).toBe("与 Quill 的聊天");
   });
 
-  it("keeps product terms and Chinese spacing", () => {
+  it("uses Chinese product terms and spacing", () => {
     flush(() => setLocale("zh-CN"));
-    expect(t("chat.localComputer")).toBe("Local Computer");
-    expect(t("chat.hostedComputer")).toBe("Hosted Computer");
+    expect(t("chat.localComputer")).toBe("本地计算机");
+    expect(t("chat.hostedComputer")).toBe("托管计算机");
     expect(t("chat.new.title", { name: "Nova" })).toBe("和 Nova 打个招呼。");
-    expect(t("chat.aria", { name: "Nova" })).toBe("与 Nova 的 Chat");
+    expect(t("chat.aria", { name: "Nova" })).toBe("与 Nova 的聊天");
     // The action that makes a Bot, in the User's words.
     expect(t("bots.new")).toBe("新建 Bot");
-    expect(t("bots.new.computer")).toBe("Computer");
+    expect(t("bots.new.computer")).toBe("计算机");
     expect(t("bots.new.computer.offline")).toContain("离线");
-    expect(t("bots.new.noProvider")).toContain("Provider");
-    // A Bot's memory copy names the Chat and the Bot with the catalog's spacing.
-    expect(t("bot.memory.empty")).toBe("在 Chat 里让 Bot 记住一些事情。");
+    expect(t("bots.new.noProvider")).toContain("模型提供商");
+    // A Bot's memory copy names the chat and keeps the Bot product term.
+    expect(t("bot.memory.empty")).toBe("在聊天里让 Bot 记住一些事情。");
     expect(t("bot.memory.scope.owner")).toBe("所有者");
+  });
+
+  it("uses the agreed Chinese product vocabulary", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.providers.vendor")).toBe("模型提供商");
+    expect(t("settings.section.models")).toBe("模型");
+    expect(t("settings.catalog.title")).toBe("模型目录");
+    expect(t("setup.provider.custom")).toBe("自定义 API");
+    expect(t("setup.apiKey")).toBe("API 密钥");
+    expect(t("setup.baseUrl")).toBe("基础 URL");
+    expect(t("settings.providers.protocol")).toBe("API 协议");
+    expect(t("setup.contextLimit")).toBe("上下文窗口（Token）");
+    expect(t("setup.maxOutput")).toBe("最大输出（Token）");
+    expect(t("bot.model.thinking")).toBe("推理等级");
+    expect(t("settings.account.passkeys")).toBe("通行密钥");
+    expect(t("settings.section.vault")).toBe("凭证库");
+    expect(t("bots.new.computer")).toBe("计算机");
+    expect(t("bot.standing.title")).toBe("自动任务");
+    expect(t("search.kind.group")).toBe("群组");
+    expect(t("chat.title")).toBe("聊天");
+    expect(t("bot.activity.section.run")).toBe("运行");
+    expect(t("settings.computers.create.action")).toBe("创建桌面");
+    expect(t("settings.account.sessions")).toBe("会话");
   });
 
   it("names what search covers in both locales", () => {
@@ -49,11 +72,10 @@ describe("i18n", () => {
     expect(t("search.kind.message")).toBe("Messages");
     expect(t("search.kind.group")).toBe("Groups");
     flush(() => setLocale("zh-CN"));
-    // The placeholder names the kinds the contract lists, with the product
-    // terms the Chinese catalog keeps in English.
-    expect(t("search.placeholder")).toBe("搜索消息、文件、Bot 和 Group");
+    // The placeholder names the kinds the contract lists in Chinese.
+    expect(t("search.placeholder")).toBe("搜索消息、文件、Bot 和群组");
     expect(t("search.kind.bot")).toBe("Bot");
-    expect(t("search.kind.group")).toBe("Group");
+    expect(t("search.kind.group")).toBe("群组");
     expect(t("search.empty", { query: "预算" })).toBe("没有匹配“预算”的结果。");
   });
 
@@ -75,14 +97,14 @@ describe("i18n", () => {
     expect(t("settings.invitations.hint")).toContain("邀请");
   });
 
-  it("names the Appearance choices and their meaning", () => {
-    expect(t("settings.section.appearance")).toBe("Appearance");
+  it("names the Preferences choices and their meaning", () => {
+    expect(t("settings.section.preferences")).toBe("Preferences");
     expect(t("settings.appearance.system")).toBe("System");
     expect(t("settings.appearance.light")).toBe("Light");
     expect(t("settings.appearance.dark")).toBe("Dark");
     expect(t("settings.appearance.system.hint")).toContain("device");
     flush(() => setLocale("zh-CN"));
-    expect(t("settings.section.appearance")).toBe("外观");
+    expect(t("settings.section.preferences")).toBe("偏好设置");
     expect(t("settings.appearance.system")).toBe("跟随系统");
     expect(t("settings.appearance.light")).toBe("浅色");
     expect(t("settings.appearance.dark")).toBe("深色");
@@ -102,7 +124,56 @@ describe("i18n", () => {
     expect(t("notify.space.label")).toBe("Space 通知");
     expect(t("notify.device.on")).toBe("这台设备的通知已开启。");
     expect(t("settings.section.notifications")).toBe("通知");
-    expect(t("settings.notifications.active.text")).toContain("只发送 Chat 或 Group");
+    expect(t("settings.notifications.active.text")).toContain("只发送聊天或群组");
+  });
+
+  it("groups Settings under Personal and Space", () => {
+    expect(t("settings.group.personal")).toBe("Personal");
+    expect(t("settings.group.space")).toBe("Space");
+    expect(t("settings.section.preferences")).toBe("Preferences");
+    expect(t("settings.section.general")).toBe("General");
+    expect(t("settings.section.computers")).toBe("Computers");
+    expect(t("settings.section.space-computers")).toBe("Computers");
+    expect(catalogs["en-US"]).not.toHaveProperty("settings.group.team");
+    expect(catalogs["en-US"]).not.toHaveProperty("settings.section.appearance");
+    expect(catalogs["en-US"]).not.toHaveProperty("settings.section.sending");
+    expect(catalogs["en-US"]).not.toHaveProperty("settings.section.catalog");
+    expect(catalogs["en-US"]).not.toHaveProperty("settings.section.devices");
+    expect(catalogs["en-US"]).not.toHaveProperty("settings.section.my-computers");
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.group.personal")).toBe("个人");
+    expect(t("settings.group.space")).toBe("Space");
+    expect(t("settings.section.general")).toBe("常规");
+    expect(t("settings.section.computers")).toBe("计算机");
+    expect(t("settings.section.space-computers")).toBe("计算机");
+  });
+
+  it("names the moved Settings blocks and states", () => {
+    expect(t("settings.preferences.note")).toBe(
+      "Appearance and language apply to this browser; Sending applies to every client.",
+    );
+    expect(t("settings.devices.title")).toBe("Terminal sign-in");
+    expect(t("settings.catalog.title")).toBe("Model catalog");
+    expect(t("settings.general.state.on")).toBe("On");
+    expect(t("settings.general.state.off")).toBe("Off");
+    expect(t("settings.general.state.paused")).toBe("Paused");
+    expect(t("settings.general.state.running")).toBe("Running");
+    expect(t("settings.notifications.device.title")).toBe("This device");
+    expect(t("settings.notifications.device.unsupported")).toBe(
+      "This browser cannot receive notifications.",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.preferences.note")).toBe(
+      "外观与语言仅影响当前浏览器；发送方式应用于你的全部客户端。",
+    );
+    expect(t("settings.devices.title")).toBe("终端登录");
+    expect(t("settings.catalog.title")).toBe("模型目录");
+    expect(t("settings.general.state.on")).toBe("已开启");
+    expect(t("settings.general.state.off")).toBe("已关闭");
+    expect(t("settings.general.state.paused")).toBe("已暂停");
+    expect(t("settings.general.state.running")).toBe("运行中");
+    expect(t("settings.notifications.device.title")).toBe("这台设备");
+    expect(t("settings.notifications.device.unsupported")).toBe("此浏览器无法接收通知。");
   });
 
   it("invites a User to join as a Member, never as the Admin", () => {
@@ -142,7 +213,7 @@ describe("i18n", () => {
     flush(() => setLocale("zh-CN"));
     expect(t("roster.nav")).toBe("主导航");
     expect(t("settings.back")).toBe("返回设置");
-    expect(t("roster.start")).toBe("开始 Chat");
+    expect(t("roster.start")).toBe("开始聊天");
     expect(t("roster.startChat", { name: "Nova" })).toBe("和 Nova 打个招呼");
     expect(t("roster.plugins")).toBe("Plugins");
     expect(t("roster.settings")).toBe("设置");

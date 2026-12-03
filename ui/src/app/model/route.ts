@@ -9,7 +9,7 @@ import { createEffect, createSignal, createTrackedEffect, onCleanup, onSettled }
 import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
 import { COMPUTER_PANEL_MEDIA } from "@/pages/chat";
-import type { SettingsSection } from "@/pages/settings";
+import { normalizeSettingsSection, type SettingsSection } from "@/pages/settings";
 import type { Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -201,7 +201,7 @@ export function createRoute(deps: RouteDeps) {
       view: surface,
       settings,
       search,
-      section: typeof entry.section === "string" ? (entry.section as SettingsSection) : null,
+      section: normalizeSettingsSection(entry.section),
       bot,
     };
   }

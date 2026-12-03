@@ -110,18 +110,21 @@ export async function openSettingsSurface(view: View): Promise<void> {
 }
 
 // The section the Settings dialog lists under the name the test gives.
-export function settingsSection(view: View, name: string): HTMLButtonElement {
+export function settingsSection(view: View, name: string, id?: string): HTMLButtonElement {
   const found = Array.from(
     view.container.querySelectorAll<HTMLButtonElement>(".settings__item"),
-  ).find((known) => known.textContent?.trim() === name);
+  ).find(
+    (known) =>
+      (id === undefined || known.dataset.section === id) && known.textContent?.trim() === name,
+  );
   if (!found) throw new Error(`no ${name} section in the Settings dialog`);
   return found;
 }
 
 // Opens one Settings section from the dialog's own list of sections.
-export async function openSettingsSection(view: View, section: string): Promise<void> {
+export async function openSettingsSection(view: View, section: string, id?: string): Promise<void> {
   await openSettingsSurface(view);
-  flush(() => fireEvent.click(settingsSection(view, section)));
+  flush(() => fireEvent.click(settingsSection(view, section, id)));
   await waitFor(() => expect(panelText(view, section)).toBeTruthy());
 }
 
