@@ -39,7 +39,12 @@ export function createMessageTimeline(
   const [rows, setRows] = createSignal<ChatRow[]>([]);
   const visible = () =>
     props.group
-      ? props.messages.filter((message) => !message.thread_id || message.thread_id === message.id)
+      ? props.messages.filter(
+          (message) =>
+            !message.thread_id ||
+            message.thread_id === message.id ||
+            message.id === props.focusMessage,
+        )
       : props.messages;
   // The Message ids the Chat holds now. A row whose id is gone is being retired:
   // its app is asked to tear down, and only its own answer lets the row leave.

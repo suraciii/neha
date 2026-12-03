@@ -82,8 +82,10 @@ export default function GroupThreads(props: GroupThreadsProps) {
       setFailed("thread");
       setError(messageFor(reason));
     } finally {
-      setThreadLoading(false);
-      back?.focus();
+      if (current === threadGeneration) {
+        setThreadLoading(false);
+        back?.focus();
+      }
     }
   }
 
@@ -292,7 +294,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
               </For>
             </ul>
           </Show>
-          <Show when={canPost()}>
+          <Show when={!selected() && canPost()}>
             <div class="group-threads__composer">
               <textarea
                 class="input"

@@ -3739,8 +3739,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       role === null &&
       principal.kind === "user" &&
       principal.id === account()?.id &&
-      group.everyone === undefined &&
-      group.members.filter((known) => known.member.kind === "user").length === 1;
+      group.everyone === undefined;
     try {
       await commands.command(role === null ? "group_grant_revoke" : "group_grant_set", {
         group: group.id,

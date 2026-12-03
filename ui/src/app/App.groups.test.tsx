@@ -651,7 +651,9 @@ describe("App Groups", () => {
     const readView = await openGroup([], readOnly);
     flush(() => fireEvent.click(element(readView, ".chat__name--group")));
     const readMembers = element<HTMLElement>(readView, ".group-sheet");
-    const readThreads = [...readMembers.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")][0];
+    const readThreads = [
+      ...readMembers.querySelectorAll<HTMLButtonElement>(".dialog__head .btn"),
+    ][0];
     if (!readThreads) throw new Error("no Group threads control");
     flush(() => fireEvent.click(readThreads));
     await waitFor(() => expect(readView.container.querySelector(".group-threads")).toBeTruthy());
