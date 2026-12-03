@@ -190,6 +190,24 @@ export default function ChatView(props: ChatViewProps) {
     closeOverlay(closeThreadsLayer);
   }
 
+  // On a phone the members sheet is one history step. Opening Threads from it
+  // replaces that step instead of closing and reopening, so Back still returns
+  // to the Group stream exactly once.
+  function openThreadsFromMembers() {
+    if (!membersOpen()) {
+      openThreads();
+      return;
+    }
+    setMembersOpen(false);
+    const at = overlayClosers.lastIndexOf(closeMembersLayer);
+    if (at !== -1) overlayClosers.splice(at, 1);
+    currentOverlay = null;
+    if (props.mobile && recordedOverlay(props.conversationId) !== null) {
+      history.replaceState({ ...(history.state ?? {}), nehaOverlay: { kind: "threads" } }, "");
+    }
+    openOverlay({ kind: "threads" });
+  }
+
   function openGroupAction(action: GroupAction) {
     openOverlay({ kind: "group-action", action });
   }
@@ -257,10 +275,7 @@ export default function ChatView(props: ChatViewProps) {
         membersOpen={membersOpen()}
         threadsOpen={threadsOpen()}
         groupAction={groupAction()}
-        onOpenThreads={() => {
-          if (membersOpen()) closeMembers();
-          openThreads();
-        }}
+        onOpenThreads={openThreadsFromMembers}
         onCloseMembers={closeMembers}
         onCloseThreads={closeThreads}
         onCloseGroupAction={closeGroupAction}

@@ -56,9 +56,9 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
         {(group) => (
           <GroupMembers
             account={props.account}
-            group={group()}
             users={props.users}
             bots={props.bots ?? []}
+            group={group()}
             onChange={(member, add) => props.onChangeMember?.(member, add) ?? Promise.resolve(null)}
             onChangeGrant={(principal, role) =>
               props.onChangeGrant?.(principal, role) ?? Promise.resolve(null)
@@ -75,6 +75,9 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
       <Show when={props.group && props.threadsOpen ? props.group : null}>
         {(group) => (
           <GroupThreads
+            account={props.account}
+            users={props.users}
+            bots={props.bots ?? []}
             group={group()}
             commands={props.commands}
             onSend={async (text, thread) => {
@@ -83,7 +86,7 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
                 null,
                 thread ? { replyTo: thread } : undefined,
               );
-              return outcome === "sent" ? null : t("group.threads.sendFailed");
+              return outcome === "sent" ? null : outcome;
             }}
             onClose={props.onCloseThreads}
           />

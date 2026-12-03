@@ -639,6 +639,36 @@ describe("App Groups", () => {
     expect(view.container.querySelector(".chat__group-action")).toBeNull();
   });
 
+  it("keeps Thread composers out of a Read-only Group and shows them in an empty one", async () => {
+    const readOnly: Group = {
+      ...groupFixture(),
+      owner: "u3",
+      members: [
+        { member: { kind: "user", id: "u3" }, role: "manage" },
+        { member: { kind: "user", id: "u1" }, role: "read" },
+      ],
+    };
+    const readView = await openGroup([], readOnly);
+    flush(() => fireEvent.click(element(readView, ".chat__name--group")));
+    const readMembers = element<HTMLElement>(readView, ".group-sheet");
+    const readThreads = [...readMembers.querySelectorAll<HTMLButtonElement>(".dialog__head .btn")][0];
+    if (!readThreads) throw new Error("no Group threads control");
+    flush(() => fireEvent.click(readThreads));
+    await waitFor(() => expect(readView.container.querySelector(".group-threads")).toBeTruthy());
+    expect(readView.container.querySelector(".group-threads__composer")).toBeNull();
+
+    const writeView = await openGroup([], groupFixture());
+    flush(() => fireEvent.click(element(writeView, ".chat__name--group")));
+    const writeMembers = element<HTMLElement>(writeView, ".group-sheet");
+    const writeThreads = [
+      ...writeMembers.querySelectorAll<HTMLButtonElement>(".dialog__head .btn"),
+    ][0];
+    if (!writeThreads) throw new Error("no Group threads control");
+    flush(() => fireEvent.click(writeThreads));
+    await waitFor(() => expect(writeView.container.querySelector(".group-threads")).toBeTruthy());
+    expect(writeView.container.querySelector(".group-threads__composer")).toBeTruthy();
+  });
+
   it("closes the Group members sheet before the Chat on a phone Back", async () => {
     const view = await openGroup();
     mobile();

@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { Commands, Group, Message, ThreadSummary } from "@/shared/api";
+import type { Account, Bot, Commands, Group, Message, ThreadSummary, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
@@ -7,10 +7,13 @@ import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 
 interface GroupThreadsProps {
+  account: Account;
+  users: User[];
+  bots: Bot[];
   group: Group;
   commands: Commands;
   // Starts a root Message when `thread` is null, or replies in that Thread.
-  onSend: (text: string, thread: string | null) => Promise<string | null>;
+  onSend: (text: string, thread: string | null) => Promise<"failed" | "unknown" | null>;
   onClose: () => void;
 }
 
@@ -26,7 +29,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
   const [threadLoading, setThreadLoading] = createSignal(false);
   const [text, setText] = createSignal("");
   const [sending, setSending] = createSignal(false);
+  const [failed, setFailed] = createSignal<"threads" | "thread" | null>(null);
   let generation = 0;
+  let threadGeneration = 0;
   let panel: HTMLDivElement | undefined;
   let close: HTMLButtonElement | undefined;
   let back: HTMLButtonElement | undefined;
@@ -44,6 +49,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
   async function load(group: string) {
     const current = ++generation;
     setLoading(true);
+    setFailed(null);
     setError(null);
     try {
       const answer = await props.commands.command<ThreadSummary[]>("group_threads_list", { group });
@@ -52,22 +58,28 @@ export default function GroupThreads(props: GroupThreadsProps) {
       setLoading(false);
     } catch (reason) {
       if (current !== generation) return;
+      setFailed("threads");
       setError(messageFor(reason));
       setLoading(false);
     }
   }
 
   async function open(summary: ThreadSummary) {
+    const current = ++threadGeneration;
     setSelected(summary);
     setThreadLoading(true);
+    setFailed(null);
     setError(null);
     try {
       const answer = await props.commands.command<Message[]>("conversation_read", {
         conversation: props.group.id,
         thread: summary.thread.id,
       });
+      if (current !== threadGeneration) return;
       setMessages(answer);
     } catch (reason) {
+      if (current !== threadGeneration) return;
+      setFailed("thread");
       setError(messageFor(reason));
     } finally {
       setThreadLoading(false);
@@ -76,6 +88,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
   }
 
   function closeThread() {
+    threadGeneration += 1;
     setSelected(null);
     setMessages([]);
     setText("");
@@ -89,11 +102,17 @@ export default function GroupThreads(props: GroupThreadsProps) {
     setError(null);
     const refused = await props.onSend(body, selected()?.thread.id ?? null);
     setSending(false);
-    if (refused) {
-      setError(refused);
+    if (refused === "failed") {
+      setError(t("group.threads.sendFailed"));
       return;
     }
+    // An unknown acknowledgement may already have delivered the Message:
+    // clearing the text is the only safe retry to offer.
     setText("");
+    if (refused === "unknown") {
+      setError(t("group.threads.sendUnknown"));
+      return;
+    }
     if (selected()) {
       await open(selected()!);
       await load(props.group.id);
@@ -113,6 +132,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
     if (restore?.isConnected) restore.focus();
   });
 
+  const canPost = () => {
+    if (props.group.owner === props.account.id) return true;
+    const member = props.group.members.find(
+      (known) => known.member.kind === "user" && known.member.id === props.account.id,
+    );
+    if (member?.role === "post" || member?.role === "manage") return true;
+    return props.group.everyone === "post";
+  };
   const statusLabel = (status: ThreadSummary["status"]) => {
     if (status === "working") return t("chat.working");
     if (status === "waiting") return t("chat.waiting.short");
@@ -125,9 +152,13 @@ export default function GroupThreads(props: GroupThreadsProps) {
     t(count === 1 ? "group.threads.participant.one" : "group.threads.participant.other", {
       count,
     });
-  const authorLabel = (message: Message) => {
-    if (message.author.kind === "bot") return t("group.member");
-    return t("group.member");
+  const authorName = (message: Message) => {
+    if (message.author.kind === "bot") {
+      return props.bots.find((bot) => bot.id === message.author.id)?.name ?? t("group.member");
+    }
+    return (
+      props.users.find((user) => user.id === message.author.id)?.display_name ?? t("group.member")
+    );
   };
 
   return (
@@ -168,7 +199,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 <button
                   class="btn btn--quiet"
                   type="button"
-                  onClick={() => void load(props.group.id)}
+                  onClick={() =>
+                    failed() === "thread" && selected()
+                      ? void open(selected()!)
+                      : void load(props.group.id)
+                  }
                 >
                   {t("group.threads.retry")}
                 </button>
@@ -191,30 +226,38 @@ export default function GroupThreads(props: GroupThreadsProps) {
                   <For each={messages()}>
                     {(message) => (
                       <li class="group-threads__message">
-                        <span class="group-threads__author">{authorLabel(message)}</span>
+                        <span class="group-threads__author">{authorName(message)}</span>
                         <span>{message.text}</span>
+                        <Show when={message.file}>
+                          <span class="group-threads__meta">{t("group.threads.file")}</span>
+                        </Show>
+                        <Show when={message.card}>
+                          <span class="group-threads__meta">{t("group.threads.card")}</span>
+                        </Show>
                       </li>
                     )}
                   </For>
                 </ul>
-                <div class="group-threads__composer">
-                  <textarea
-                    class="input"
-                    ref={composer}
-                    rows={2}
-                    value={text()}
-                    placeholder={t("group.threads.reply")}
-                    onInput={(event) => setText(event.currentTarget.value)}
-                  />
-                  <button
-                    class="btn btn--primary"
-                    type="button"
-                    disabled={sending() || text().trim() === ""}
-                    onClick={() => void send()}
-                  >
-                    {sending() ? t("group.threads.sending") : t("group.threads.replyAction")}
-                  </button>
-                </div>
+                <Show when={canPost()}>
+                  <div class="group-threads__composer">
+                    <textarea
+                      class="input"
+                      ref={composer}
+                      rows={2}
+                      value={text()}
+                      placeholder={t("group.threads.reply")}
+                      onInput={(event) => setText(event.currentTarget.value)}
+                    />
+                    <button
+                      class="btn btn--primary"
+                      type="button"
+                      disabled={sending() || text().trim() === ""}
+                      onClick={() => void send()}
+                    >
+                      {sending() ? t("group.threads.sending") : t("group.threads.replyAction")}
+                    </button>
+                  </div>
+                </Show>
               </>
             )}
           </Show>
@@ -248,6 +291,8 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 )}
               </For>
             </ul>
+          </Show>
+          <Show when={canPost()}>
             <div class="group-threads__composer">
               <textarea
                 class="input"

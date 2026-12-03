@@ -133,7 +133,7 @@ export default function Composer(props: ComposerProps) {
             rows={1}
             placeholder={
               props.group
-                ? t("group.composer.placeholder", { name: props.group.name })
+                ? t("group.composer.newThread")
                 : props.bot
                   ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", {
                       name: props.bot.name,

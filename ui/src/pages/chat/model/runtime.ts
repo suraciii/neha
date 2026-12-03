@@ -3735,6 +3735,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     role: GroupRole | null,
   ): Promise<string | null> {
     updateShell({ error: null });
+    const losesAllAccess =
+      role === null &&
+      principal.kind === "user" &&
+      principal.id === account()?.id &&
+      group.everyone === undefined &&
+      group.members.filter((known) => known.member.kind === "user").length === 1;
     try {
       await commands.command(role === null ? "group_grant_revoke" : "group_grant_set", {
         group: group.id,
@@ -3745,7 +3751,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       try {
         shown = await commands.command<Group>("group_show", { group: group.id });
       } catch (reason) {
-        if (principal.kind === "user" && principal.id === account()?.id) {
+        if (losesAllAccess) {
           forgetGroup(group.id);
           if (chatState.activeGroup?.id === group.id) backToList();
           return null;
