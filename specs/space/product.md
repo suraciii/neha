@@ -37,6 +37,16 @@ A Hosted Computer in a containerized Hosted Space MAY be offline between runs wh
 
 A client shows one Space at a time. The desktop app saves several Spaces on this computer and shows the one the User chooses. [Client](../client/product.md#the-desktop-entry) covers that choice.
 
+### A multi-Space deployment
+
+A multi-Space deployment runs many Spaces for one Operator. The root domain shows the deployment's Account page; each Space answers on its own address, `<address>.<domain>`.
+
+Each Space keeps its own home, Record, keys, Files, Bots, and running state. Another Space's data never appears in it.
+
+An Account creates a Space from the deployment page and becomes its Space Owner. The Space's address is immutable; its name MAY change.
+
+One deployment has one root domain and one Account directory. [Identity](../identity/product.md#multi-space-deployments) covers the Account and Membership split.
+
 ## Starting
 
 [Client](../client/product.md#the-desktop-entry) states how the desktop app starts a Local Space or connects to a Space.
@@ -127,3 +137,4 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 ## Gaps
 
 - Removing a User from a Space, leaving one, and deleting a Space are not yet specified.
+- A multi-Space deployment does not yet invite a second Member, delete a Space, or restore one from a backup.

@@ -1,0 +1,923 @@
+//! Multi-Space hosting: one deployment, one process, many Spaces.
+//!
+//! The hosting layer owns the root domain's Accounts, Sessions, and Space
+//! directory. It opens each Space on demand and answers the hosting layer's
+//! narrow authentication questions through its delegated-auth seam.
+//!
+//! A Space never reads this layer's database. A hosting layer never reads a
+//! Space's record, Vault, or File bytes.
+
+pub mod address;
+mod routes;
+mod store;
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, State};
+use axum::http::header::HOST;
+use axum::http::{Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use neha::id::Id;
+use neha::time::Timestamp;
+use sha2::Sha256;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio::time::Duration;
+use tower::ServiceExt as _;
+
+use crate::home::Home;
+use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
+
+pub use store::{HostAccount, HostError, HostSession, HostSpace, HostStore};
+
+use address::validate;
+
+/// How long one handoff code lives.
+const HANDOFF_TTL: Duration = Duration::from_secs(120);
+/// How long the first Operator's initialization token lives.
+const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// The file the first Operator's token waits in.
+const OPERATOR_TOKEN_FILE: &str = "operator-token";
+
+/// The deployment's hosting configuration.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The deployment's data root: `host/` and `spaces/` live here.
+    pub root: PathBuf,
+    /// The base domain, such as `neha.surac.cloud`.
+    pub domain: String,
+    /// The root domain's origin, such as `https://neha.surac.cloud`.
+    pub origin: String,
+    /// The built browser client directory.
+    pub ui: Option<PathBuf>,
+}
+
+/// A running multi-Space deployment.
+pub struct RunningHosting {
+    /// The address the listener bound.
+    pub addr: SocketAddr,
+    hosting: Arc<Hosting>,
+    task: JoinHandle<()>,
+}
+
+/// The deployment's hosting state.
+pub struct Hosting {
+    config: Config,
+    store: HostStore,
+    key: [u8; 32],
+    spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
+    opening: tokio::sync::Mutex<Opening>,
+    login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
+}
+
+type OpeningCell = Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
+type Opening = HashMap<Id, OpeningCell>;
+
+struct SpaceRuntime {
+    server: Arc<SpaceServer>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl SpaceRuntime {
+    fn router(&self) -> Router {
+        self.server.router()
+    }
+}
+
+impl Drop for SpaceRuntime {
+    fn drop(&mut self) {
+        self.server.close();
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+impl RunningHosting {
+    /// Returns the base domain the deployment serves.
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        self.hosting.domain()
+    }
+
+    /// Stops the listener and every Space this deployment opened.
+    pub async fn shutdown(self) {
+        self.task.abort();
+        for (_, space) in self.hosting.spaces.lock().await.drain() {
+            drop(space);
+        }
+    }
+}
+
+impl std::fmt::Debug for RunningHosting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RunningHosting")
+            .field("addr", &self.addr)
+            .finish()
+    }
+}
+
+impl Hosting {
+    /// Opens the hosting state and serves it on `listener`.
+    pub async fn start(
+        mut config: Config,
+        listener: TcpListener,
+    ) -> Result<RunningHosting, HostingError> {
+        config.origin = config.origin.trim_end_matches('/').to_owned();
+        let addr = listener.local_addr()?;
+        let store = HostStore::open(&config.root).await?;
+        let key = load_or_create_key(&config.root)?;
+        let hosting = Arc::new(Self {
+            config,
+            store,
+            key,
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            login_failures: tokio::sync::Mutex::new(HashMap::new()),
+        });
+        hosting.prepare_operator_token().await?;
+        hosting.reconcile_spaces().await?;
+        let router = hosting.deployment_router();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        Ok(RunningHosting {
+            addr,
+            hosting,
+            task,
+        })
+    }
+
+    /// Returns the deployment's data root.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.config.root
+    }
+
+    /// Returns the deployment database.
+    #[must_use]
+    pub fn store(&self) -> &HostStore {
+        &self.store
+    }
+
+    /// Returns the base domain.
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        &self.config.domain
+    }
+
+    /// Returns the built browser client directory.
+    #[must_use]
+    pub fn ui(&self) -> Option<&PathBuf> {
+        self.config.ui.as_ref()
+    }
+
+    /// Returns the root domain's origin.
+    #[must_use]
+    pub fn public_origin(&self) -> String {
+        self.config.origin.clone()
+    }
+
+    /// Returns the Space's origin from its address.
+    #[must_use]
+    pub fn space_origin(&self, address: &str) -> String {
+        let host = format!("{address}.{}", self.config.domain);
+        let Ok(mut url) = reqwest::Url::parse(&self.config.origin) else {
+            return format!("https://{host}");
+        };
+        if url.set_host(Some(&host)).is_err() {
+            return format!("https://{host}");
+        }
+        url.set_path("");
+        url.to_string().trim_end_matches('/').to_owned()
+    }
+
+    /// Returns whether the deployment has no account yet.
+    pub async fn initialized(&self) -> Result<bool, HostError> {
+        self.store.has_accounts().await
+    }
+
+    /// Returns the account and session a browser cookie names.
+    pub async fn session_from_cookie(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Option<(HostAccount, HostSession)> {
+        let token = cookie_token(headers, &self.session_cookie_name())?;
+        let hash = store::hash_token(token);
+        self.store.authenticate(&hash).await.ok().flatten()
+    }
+
+    /// Returns the cookie name the root domain uses.
+    #[must_use]
+    pub fn session_cookie_name(&self) -> String {
+        if self.public_origin().starts_with("https://") {
+            "__Host-neha_host".to_owned()
+        } else {
+            "neha_host".to_owned()
+        }
+    }
+
+    /// Creates one Space and its owner Membership.
+    pub async fn create_space(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+        name: &str,
+        address: Option<&str>,
+    ) -> Result<HostSpace, HostingError> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err(HostingError::Message(
+                "a Space name is 1 to 64 characters".to_owned(),
+            ));
+        }
+        let active = self.store.active_owned(owner.id).await?;
+        if active >= owner.space_quota {
+            return Err(HostingError::Message(
+                "this Account has no Space left to create".to_owned(),
+            ));
+        }
+        let address = match address {
+            Some(address) => validate(address).map_err(HostingError::Message)?,
+            None => {
+                let known = self.store.addresses().await?;
+                address::suggest(name, |candidate| {
+                    known.iter().any(|address| address == candidate)
+                })
+            }
+        };
+        if !self.store.address_free(&address).await? {
+            return Err(HostingError::Message(
+                "that Space address is taken".to_owned(),
+            ));
+        }
+        let id = Id::new();
+        let space = self
+            .store
+            .insert_space(id, &address, name, owner.id)
+            .await?;
+        match self.open_space(&space).await {
+            Ok(runtime) => {
+                self.store.activate_space(id).await?;
+                self.spaces.lock().await.insert(id, runtime);
+                let mut space = space;
+                space.status = "active".to_owned();
+                Ok(space)
+            }
+            Err(error) => {
+                let _ = self.store.forget_space(id).await;
+                let _ = std::fs::remove_dir_all(self.space_path(id));
+                Err(error)
+            }
+        }
+    }
+
+    /// Renames one Space the account owns.
+    pub async fn rename_space(
+        &self,
+        account: &HostAccount,
+        id: Id,
+        name: &str,
+    ) -> Result<(), HostingError> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err(HostingError::Message(
+                "a Space name is 1 to 64 characters".to_owned(),
+            ));
+        }
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .ok_or_else(|| HostingError::Message("no such Space".to_owned()))?;
+        if space.owner_account_id != account.id {
+            return Err(HostingError::Message("no such Space".to_owned()));
+        }
+        self.store.rename_space(id, name).await?;
+        Ok(())
+    }
+
+    /// Makes a one-time handoff URL for one Space.
+    pub async fn enter_space(
+        &self,
+        account: &HostAccount,
+        session: &HostSession,
+        id: Id,
+    ) -> Result<String, HostingError> {
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .ok_or_else(|| HostingError::Message("no such Space".to_owned()))?;
+        if space.owner_account_id != account.id || space.status != "active" {
+            return Err(HostingError::Message("no such Space".to_owned()));
+        }
+        let code = store::random_token();
+        let hash = store::hash_token(&code);
+        let expires = Timestamp::now().as_microseconds()
+            + i64::try_from(HANDOFF_TTL.as_micros()).unwrap_or(120_000_000);
+        self.store
+            .create_handoff(&hash, id, account.id, session.id, expires)
+            .await?;
+
+        Ok(format!(
+            "{}/__auth?code={code}",
+            self.space_origin(&space.address)
+        ))
+    }
+
+    /// Returns the local path of a Space.
+    pub fn space_path(&self, id: Id) -> PathBuf {
+        self.config.root.join("spaces").join(id.to_string())
+    }
+
+    async fn open_space(
+        self: &Arc<Self>,
+        space: &HostSpace,
+    ) -> Result<Arc<SpaceRuntime>, HostingError> {
+        let home = Home::open(self.space_path(space.id))?;
+        let public_url = Some(self.space_origin(&space.address));
+        let server = SpaceServer::open_delegated(
+            home,
+            self.config.ui.clone(),
+            public_url,
+            None,
+            space.id.to_string(),
+            Arc::clone(self) as Arc<dyn DelegatedAuth>,
+        )
+        .await?;
+        let server = Arc::new(server);
+        let owner = self
+            .store
+            .account(space.owner_account_id)
+            .await?
+            .ok_or_else(|| HostingError::Message("the Space Owner is gone".to_owned()))?;
+        server
+            .provision_delegated_owner(&self.subject(space.id, owner.id), &owner.display_name)
+            .await?;
+        server.catalog.clone().spawn_background();
+        let cursor = server.store.last_seq().await?;
+        let mut tasks = Vec::new();
+        tasks.push(crate::push::spawn(Arc::clone(&server), cursor));
+        tasks.push(
+            crate::expiry::spawn(Arc::clone(&server))
+                .await
+                .map_err(HostingError::Task)?,
+        );
+        tasks.push(
+            crate::standing::spawn(Arc::clone(&server))
+                .await
+                .map_err(HostingError::Task)?,
+        );
+        server.runs.wake_all_deps(&server.run_deps());
+        tasks.retain(|task| !task.is_finished());
+
+        Ok(Arc::new(SpaceRuntime { server, tasks }))
+    }
+
+    /// Returns the running Space for one address, opening it when needed.
+    async fn space(self: &Arc<Self>, address: &str) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        let space = self
+            .store
+            .space_by_address(address)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if space.status != "active" {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if let Some(runtime) = self.spaces.lock().await.get(&space.id).cloned() {
+            return Ok(runtime);
+        }
+        let cell = self
+            .opening
+            .lock()
+            .await
+            .entry(space.id)
+            .or_insert_with(|| Arc::new(tokio::sync::OnceCell::new()))
+            .clone();
+        let result = cell
+            .get_or_init(|| async {
+                self.open_space(&space)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+        match result {
+            Ok(runtime) => {
+                self.spaces
+                    .lock()
+                    .await
+                    .insert(space.id, Arc::clone(runtime));
+                Ok(Arc::clone(runtime))
+            }
+            Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        }
+    }
+
+    /// Returns the root domain's router.
+    fn router(self: &Arc<Self>) -> Router {
+        routes::router(Arc::clone(self))
+    }
+
+    /// Returns the router that dispatches the root domain and its Spaces.
+    fn deployment_router(self: &Arc<Self>) -> Router {
+        Router::new()
+            .fallback(Self::dispatch)
+            .with_state(Arc::clone(self))
+    }
+
+    async fn dispatch(
+        State(hosting): State<Arc<Hosting>>,
+        ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+        request: Request<Body>,
+    ) -> Response {
+        let Some(host) = request
+            .headers()
+            .get(HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(|host| host.split(':').next().unwrap_or(host).to_ascii_lowercase())
+        else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        if host == hosting.config.domain {
+            return match hosting.router().oneshot(request).await {
+                Ok(response) => response,
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+        }
+        let suffix = format!(".{}", hosting.config.domain);
+        let Some(address) = host.strip_suffix(&suffix) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(runtime) = hosting.space(address).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        match runtime.router().oneshot(request).await {
+            Ok(response) => response,
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+
+    /// Returns the pairwise subject one Account has in one Space.
+    fn subject(&self, space: Id, account: Id) -> String {
+        use base64::Engine as _;
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("an HMAC key");
+        mac.update(space.to_string().as_bytes());
+        mac.update(b"\0");
+        mac.update(account.to_string().as_bytes());
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    }
+
+    async fn prepare_operator_token(&self) -> Result<(), HostingError> {
+        if self.store.has_accounts().await? {
+            return Ok(());
+        }
+        let token = match std::env::var("NEHA_OPERATOR_TOKEN") {
+            Ok(token) if !token.trim().is_empty() => token.trim().to_owned(),
+            _ => store::random_token(),
+        };
+        let hash = store::hash_token(&token);
+        let expires = Timestamp::now().as_microseconds()
+            + i64::try_from(OPERATOR_TOKEN_TTL.as_micros()).unwrap_or(86_400_000_000);
+        self.store.create_operator_token(&hash, expires).await?;
+        let path = self.config.root.join("host").join(OPERATOR_TOKEN_FILE);
+        let _ = std::fs::remove_file(&path);
+        write_private(&path, token.as_bytes())?;
+        println!(
+            "Operator setup: open {}/setup and use the one-time token in {}",
+            self.public_origin(),
+            path.display()
+        );
+
+        Ok(())
+    }
+
+    /// Retries a Space a previous start reserved but never opened.
+    async fn reconcile_spaces(self: &Arc<Self>) -> Result<(), HostingError> {
+        let creating = self.store.spaces_by_status("creating").await?;
+        for space in creating {
+            match self.open_space(&space).await {
+                Ok(runtime) => {
+                    self.store.activate_space(space.id).await?;
+                    self.spaces.lock().await.insert(space.id, runtime);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.reconcile_failed",
+                        space = %space.id,
+                        error = %error,
+                        "a reserved Space could not be opened"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Consumes the setup token and returns whether it was valid.
+    pub async fn consume_operator_token(&self, token: &str) -> Result<bool, HostError> {
+        let hash = store::hash_token(token);
+        self.store.consume_operator_token(&hash).await
+    }
+
+    /// Creates the first Operator account and signs it in.
+    pub async fn setup_operator(
+        &self,
+        token: &str,
+        email: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<(HostAccount, String), HostingError> {
+        if self.store.has_accounts().await? {
+            return Err(HostingError::Message(
+                "this deployment already has an account".to_owned(),
+            ));
+        }
+        if !self.consume_operator_token(token).await? {
+            return Err(HostingError::Message(
+                "the setup token is not valid or has expired".to_owned(),
+            ));
+        }
+        let hash = crate::identity::hash_password(password)?;
+        let account = self
+            .store
+            .create_account(email, display_name, &hash, true, 3)
+            .await?;
+        let _ = std::fs::remove_file(self.config.root.join("host").join(OPERATOR_TOKEN_FILE));
+        let token = self.issue_host_session(account.id, "browser", "").await?;
+        Ok((account, token))
+    }
+
+    /// Checks one email and password, signing the client in.
+    pub async fn login(
+        &self,
+        source: IpAddr,
+        email: &str,
+        password: &str,
+    ) -> Result<Option<(HostAccount, String)>, HostingError> {
+        let email = email.trim().to_ascii_lowercase();
+        let source_key = format!("ip:{source}");
+        {
+            let mut failures = self.login_failures.lock().await;
+            prune_failures(&mut failures);
+            if failures.get(&email).is_some_and(|tries| tries.len() >= 5)
+                || failures
+                    .get(&source_key)
+                    .is_some_and(|tries| tries.len() >= 20)
+            {
+                return Err(HostingError::RateLimited);
+            }
+        }
+        let Some((account, hash)) = self.store.account_by_email(&email).await? else {
+            self.record_login_failure(&email, &source_key).await;
+            return Ok(None);
+        };
+        if !crate::identity::password_matches(&hash, password) {
+            self.record_login_failure(&email, &source_key).await;
+            return Ok(None);
+        }
+        self.login_failures.lock().await.remove(&email);
+        let token = self.issue_host_session(account.id, "browser", "").await?;
+        Ok(Some((account, token)))
+    }
+
+    async fn record_login_failure(&self, email: &str, source: &str) {
+        let mut failures = self.login_failures.lock().await;
+        let now = Instant::now();
+        for key in [email, source] {
+            let tries = failures.entry(key.to_owned()).or_default();
+            tries.push(now);
+            tries.retain(|at| now.duration_since(*at) < Duration::from_secs(15 * 60));
+        }
+    }
+
+    async fn issue_host_session(
+        &self,
+        account: Id,
+        kind: &str,
+        name: &str,
+    ) -> Result<String, HostingError> {
+        let token = store::random_token();
+        let hash = store::hash_token(&token);
+        self.store
+            .create_session(account, kind, name, &hash)
+            .await?;
+        Ok(token)
+    }
+
+    /// Ends one host session by its identifier.
+    pub async fn revoke_session(&self, session: Id) -> Result<(), HostingError> {
+        self.store.revoke_session(session).await?;
+        Ok(())
+    }
+
+    /// Returns the cookie attributes a host session uses.
+    #[must_use]
+    pub fn session_cookie(&self, token: &str) -> String {
+        let secure = if self.public_origin().starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        };
+        format!(
+            "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000{secure}",
+            self.session_cookie_name()
+        )
+    }
+
+    /// Returns the cookie that clears the root session.
+    #[must_use]
+    pub fn clear_session_cookie(&self) -> String {
+        let secure = if self.public_origin().starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        };
+        format!(
+            "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
+            self.session_cookie_name()
+        )
+    }
+}
+
+impl DelegatedAuth for Hosting {
+    fn resolve_token<'a>(
+        &'a self,
+        space_id: &'a str,
+        token: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<DelegatedIdentity>, String>> {
+        Box::pin(async move {
+            let Ok(space) = space_id.parse::<Id>() else {
+                return Ok(None);
+            };
+            let Some(session) = self
+                .store
+                .resolve_space_session(space, token)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if !self
+                .store
+                .session_active(session.host_session_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            let Some(space) = self
+                .store
+                .space(space)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if space.status != "active" || space.owner_account_id != session.account_id {
+                return Ok(None);
+            }
+            let Some(account) = self
+                .store
+                .account(session.account_id)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+
+            Ok(Some(DelegatedIdentity {
+                subject: self.subject(space.id, account.id),
+                display_name: account.display_name,
+                host_session_id: session.host_session_id,
+            }))
+        })
+    }
+
+    fn exchange_handoff<'a>(
+        &'a self,
+        space_id: &'a str,
+        code: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<DelegatedSignIn>, String>> {
+        Box::pin(async move {
+            let Ok(space) = space_id.parse::<Id>() else {
+                return Ok(None);
+            };
+            let hash = store::hash_token(code);
+            let Some(handoff) = self
+                .store
+                .consume_handoff(&hash, space)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if !self
+                .store
+                .session_active(handoff.host_session_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            let Some(space) = self
+                .store
+                .space(space)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if space.status != "active" || space.owner_account_id != handoff.account_id {
+                return Ok(None);
+            }
+            let Some(account) = self
+                .store
+                .account(handoff.account_id)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            let token = self
+                .store
+                .issue_space_session(space.id, account.id, handoff.host_session_id)
+                .await
+                .map_err(|error| error.to_string())?;
+
+            Ok(Some(DelegatedSignIn {
+                token,
+                identity: DelegatedIdentity {
+                    subject: self.subject(space.id, account.id),
+                    display_name: account.display_name.clone(),
+                    host_session_id: handoff.host_session_id,
+                },
+            }))
+        })
+    }
+
+    fn session_active<'a>(
+        &'a self,
+        session: Id,
+    ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            self.store
+                .session_active(session)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn revoke_session<'a>(
+        &'a self,
+        session: Id,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.store
+                .revoke_session(session)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn revoke_all<'a>(
+        &'a self,
+        subject: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            // Slice 1 has one owner per Space; find the account whose subject
+            // matches and end its sessions. Slice 2 replaces this with the
+            // membership directory.
+            for space in self
+                .store
+                .all_spaces()
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                if space.status != "active" {
+                    continue;
+                }
+                if self.subject(space.id, space.owner_account_id) == subject {
+                    self.store
+                        .revoke_all(space.owner_account_id)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    return Ok(());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// What can go wrong starting or running the deployment.
+#[derive(Debug, thiserror::Error)]
+pub enum HostingError {
+    /// The deployment database or files failed.
+    #[error("{0}")]
+    Host(#[from] HostError),
+    /// A Space could not open.
+    #[error("{0}")]
+    Server(#[from] ServerError),
+    /// Identity helpers failed.
+    #[error("{0}")]
+    Identity(#[from] crate::identity::IdentityError),
+    /// A file operation failed.
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    /// The Space home could not be opened.
+    #[error("{0}")]
+    Home(#[from] crate::home::HomeError),
+    /// The Space record could not be read.
+    #[error("{0}")]
+    Store(#[from] crate::store::StoreError),
+    /// A background task could not start.
+    #[error("{0}")]
+    Task(String),
+    /// The configuration or request is unusable.
+    #[error("{0}")]
+    Message(String),
+    /// Too many sign-in attempts.
+    #[error("too many sign-in attempts")]
+    RateLimited,
+}
+
+fn prune_failures(failures: &mut HashMap<String, Vec<Instant>>) {
+    let now = Instant::now();
+    failures.retain(|_, tries| {
+        tries.retain(|at| now.duration_since(*at) < Duration::from_secs(15 * 60));
+        !tries.is_empty()
+    });
+}
+
+impl From<crate::error::ApiError> for HostingError {
+    fn from(error: crate::error::ApiError) -> Self {
+        Self::Message(error.to_string())
+    }
+}
+
+fn load_or_create_key(root: &Path) -> Result<[u8; 32], HostingError> {
+    let path = root.join("host").join("host.key");
+    if let Ok(bytes) = std::fs::read(&path) {
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| HostingError::Message("the host key is not 32 bytes".to_owned()))?;
+        return Ok(bytes);
+    }
+    let mut key = [0_u8; 32];
+    use rand::RngExt as _;
+    rand::rng().fill(&mut key);
+    write_private(&path, &key)?;
+    Ok(key)
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    use std::io::Write as _;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn cookie_token<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+    let cookies = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    cookies.split(';').find_map(|cookie| {
+        let (cookie_name, value) = cookie.trim().split_once('=')?;
+        (cookie_name == name).then_some(value)
+    })
+}
+
+#[cfg(test)]
+mod tests;

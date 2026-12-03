@@ -6203,3 +6203,178 @@ html.spaces-page body {
   color: var(--ink-3);
   font-size: var(--text-sm);
 }
+
+/* ==========================================================================
+   Deployment root: sign-in, setup, and Your Spaces
+   The root domain is the deployment's own page, not a Space: it keeps the same
+   neutral ground and control vocabulary, with a narrow single column.
+   ========================================================================== */
+
+.host {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+.host__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px clamp(20px, 5vw, 48px);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.host__bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.host__who {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.host__main {
+  width: min(720px, 100%);
+  margin: 0 auto;
+  padding: clamp(28px, 6vw, 64px) clamp(20px, 5vw, 32px) 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.host__card,
+.host__section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.host__card {
+  padding: clamp(20px, 4vw, 28px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--raised);
+}
+
+.host__card h1,
+.host__section h1,
+.host__card h2 {
+  margin: 0;
+  font-size: clamp(20px, 3vw, 26px);
+  letter-spacing: -0.02em;
+}
+
+.host__card h2 {
+  font-size: 18px;
+}
+
+.host__card form,
+.host__create form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.host__muted {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.host__error {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--accent-wash);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.host__section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.host__spaces {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.host__space {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+}
+
+.host__space-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.host__space-main strong {
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host__address {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host__space-actions,
+.host__rename {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.host__rename .input {
+  width: min(220px, 40vw);
+}
+
+@media (max-width: 640px) {
+  .host__space {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .host__space-actions {
+    justify-content: flex-end;
+  }
+
+  .host__rename {
+    flex-wrap: wrap;
+  }
+
+  .host__rename .input {
+    width: 100%;
+  }
+}

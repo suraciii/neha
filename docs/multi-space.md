@@ -1,0 +1,106 @@
+# Host many Spaces on one deployment
+
+One Neha deployment can host several Spaces for the same people. The root
+domain signs an Account in and lists **Your Spaces**; every Space answers on its
+own address, such as `work.example.com`.
+
+Each Space keeps its own record, files, keys, Bots, and settings. One Space never
+reads another's data.
+
+## Turn it on
+
+A deployment is single-Space unless it is started in multi-Space mode.
+
+```bash
+NEHA_HOME=/srv/neha \
+NEHA_DOMAIN=neha.example.com \
+NEHA_MULTI_SPACE=1 \
+neha serve --port 7337
+```
+
+`--multi-space` does the same thing without the environment variable.
+`NEHA_DOMAIN` names the base domain; the root domain is
+`https://<domain>` and a Space is `https://<address>.<domain>`.
+
+For local development, an HTTP origin works:
+
+```bash
+NEHA_HOME=/tmp/neha-dev \
+NEHA_DOMAIN=localhost \
+NEHA_PUBLIC_URL=http://localhost:7337 \
+NEHA_MULTI_SPACE=1 \
+neha serve --port 7337
+```
+
+`work.localhost` resolves to the machine, so a Space opens at
+`http://work.localhost:7337`.
+
+## The first Account
+
+The first start prints the path of a one-time operator token:
+
+```text
+Operator setup: open https://neha.example.com/setup and use the one-time token in /srv/neha/host/operator-token
+```
+
+Open the root domain, paste the token, and choose the deployment Owner's email,
+display name, and password. The token admits one Account once and expires after
+a day. The file is created with mode `0600` and is removed when the Account is
+made.
+
+Later visits use the email and password at the root domain.
+
+## Your Spaces
+
+The root domain lists the Spaces the Account owns. **Make a Space** asks for a
+name and, optionally, the address:
+
+- an address is 3 to 48 lowercase letters, digits, and hyphens;
+- it starts and ends with a letter or digit and has no `--`;
+- it never changes after the Space is made;
+- a name with only non-ASCII characters gets a generated address.
+
+The row opens the Space at its address. Renaming changes the name the list
+shows, not the address.
+
+## Data layout
+
+```text
+NEHA_HOME/
+├── host/
+│   ├── host.db        Accounts, Sessions, and the Space directory
+│   ├── host.key       The pairwise subject key
+│   └── operator-token The one-time setup token, until used
+└── spaces/
+    └── <space-id>/    One Space home: record, secrets, and workspaces
+```
+
+Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
+same home a single-Space deployment has.
+
+## TLS
+
+A reverse proxy terminates TLS for the root domain and every Space. The proxy
+must preserve the public `Host` and send requests to the Space listener.
+
+Caddy needs a wildcard certificate for `*.<domain>`, which means a DNS
+challenge:
+
+```caddyfile
+neha.example.com, *.neha.example.com {
+	reverse_proxy space:7337
+}
+```
+
+Without the wildcard certificate, browsers cannot reach individual Spaces.
+
+## What is not here yet
+
+- A Space has one Account: its Owner. Inviting a Member, removing one, and
+  leaving a Space arrive with the next Slice.
+- The user CLI has no `neha space` commands yet; use the root domain.
+- Deleting a Space, restoring one from backup, and the operator CLI arrive with
+  later Slices.
+- Hosted Computers on a containerized multi-Space deployment wait for the
+  worker path in the deployment Slice; a Space created there runs its Bots
+  without a worker until then.

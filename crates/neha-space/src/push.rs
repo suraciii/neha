@@ -622,7 +622,6 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
             continue;
         };
         if !server
-            .identity
             .session_exists(notice.account, session)
             .await
             .unwrap_or(false)

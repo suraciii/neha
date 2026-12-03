@@ -14,8 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::identity::Account;
 
 use super::{
-    ApiError, SpaceServer, identity_error, is_browser_authority, path_identity, same_authority,
-    split_authority,
+    ApiError, SpaceServer, is_browser_authority, path_identity, same_authority, split_authority,
 };
 
 pub(super) async fn client_file(
@@ -210,7 +209,12 @@ pub(super) async fn browser_session(server: &SpaceServer, headers: &HeaderMap) -
         return None;
     }
     let token = cookie_token(headers, &server.session_cookie)?;
-    server.identity.authenticate(token).await.ok().flatten()
+    server
+        .authenticate_token(token)
+        .await
+        .ok()
+        .flatten()
+        .map(|authenticated| authenticated.account)
 }
 
 /// An authenticated account.
@@ -246,18 +250,13 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
                     "a session token is required",
                 )
             })?;
-        let authenticated = server
-            .identity
-            .authenticate_session(token)
-            .await
-            .map_err(identity_error)?
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::UNAUTHORIZED,
-                    ErrorCode::Unauthorized,
-                    "the token is not valid",
-                )
-            })?;
+        let authenticated = server.authenticate_token(token).await?.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthorized,
+                "the token is not valid",
+            )
+        })?;
 
         Ok(Self {
             account: authenticated.account,

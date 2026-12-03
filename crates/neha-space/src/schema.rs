@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -241,6 +241,15 @@ const VERSION_TWENTY_EIGHT_STATEMENTS: [&str; 0] = [];
 /// the record vocabulary. No table changes.
 const VERSION_TWENTY_NINE_STATEMENTS: [&str; 0] = [];
 
+/// Version 30 binds a delegated Account subject to a Space's local Membership.
+///
+/// The record keeps writing only the local membership identifier; this table
+/// is the one place a Space learns which delegated identity owns that row.
+const VERSION_THIRTY_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS account_identities (\
+        account_id TEXT PRIMARY KEY, issuer TEXT NOT NULL, \
+        subject TEXT NOT NULL, created_at INTEGER NOT NULL, \
+        UNIQUE(issuer, subject))"];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -278,6 +287,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_TWENTY_SEVEN_STATEMENTS,
     &VERSION_TWENTY_EIGHT_STATEMENTS,
     &VERSION_TWENTY_NINE_STATEMENTS,
+    &VERSION_THIRTY_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -447,7 +457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_vocabulary_migrations_after_twenty_seven_hold_no_statements() {
+    async fn a_version_twenty_seven_database_gains_delegated_identities() {
         let mut connection = connection().await;
         migrate(&mut connection).await.unwrap();
         sqlx::query("PRAGMA user_version = 27")
@@ -457,7 +467,11 @@ mod tests {
 
         migrate(&mut connection).await.unwrap();
 
-        assert_eq!(user_version(&mut connection).await, 29);
+        assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+        assert!(
+            table_exists(&mut connection, "account_identities").await,
+            "no account_identities"
+        );
         let events: i64 = sqlx::query_scalar("SELECT count(*) FROM events")
             .fetch_one(&mut connection)
             .await

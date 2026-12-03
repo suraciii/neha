@@ -1,0 +1,440 @@
+//! The root domain: setup, sign-in, Your Spaces, and the files that render it.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, State};
+use axum::http::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{any, get, patch, post};
+use neha::id::Id;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{HostAccount, HostSession, Hosting, HostingError};
+
+pub(super) fn router(hosting: Arc<Hosting>) -> Router {
+    Router::new()
+        .route("/healthz", get(health))
+        .route("/readyz", get(health))
+        .route("/api/host/config", get(config))
+        .route("/api/host/setup", post(setup))
+        .route("/api/host/login", post(login))
+        .route("/api/host/logout", post(logout))
+        .route("/api/host/me", get(me))
+        .route("/api/host/spaces", get(spaces).post(create_space))
+        .route("/api/host/spaces/{id}", patch(rename_space))
+        .route("/api/host/spaces/{id}/enter", post(enter))
+        .route("/api", any(api_not_found))
+        .route("/api/", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found))
+        .fallback(get(static_file))
+        .with_state(hosting)
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn api_not_found() -> HostApiError {
+    HostApiError::not_found("no such endpoint")
+}
+
+/// An error the root domain answers.
+struct HostApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl HostApiError {
+    fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_argument",
+            message: message.into(),
+        }
+    }
+
+    fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: message.into(),
+        }
+    }
+
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "forbidden",
+            message: message.into(),
+        }
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: message.into(),
+        }
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: message.into(),
+        }
+    }
+
+    fn rate_limited(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "rate_limited",
+            message: message.into(),
+        }
+    }
+}
+
+impl From<HostingError> for HostApiError {
+    fn from(error: HostingError) -> Self {
+        match error {
+            HostingError::Host(super::HostError::EmailTaken) => {
+                Self::forbidden("that email is already registered")
+            }
+            HostingError::Host(super::HostError::AddressTaken) => {
+                Self::forbidden("that Space address is taken")
+            }
+            HostingError::Host(super::HostError::Invalid(message))
+            | HostingError::Message(message) => Self::invalid(message),
+            HostingError::RateLimited => Self::rate_limited("too many sign-in attempts"),
+            other => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.request.failed",
+                    error = %other,
+                    "a hosting request failed"
+                );
+                Self::internal("the deployment hit an internal error")
+            }
+        }
+    }
+}
+
+impl IntoResponse for HostApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(json!({"code": self.code, "message": self.message})),
+        )
+            .into_response()
+    }
+}
+
+impl From<super::HostError> for HostApiError {
+    fn from(error: super::HostError) -> Self {
+        HostingError::Host(error).into()
+    }
+}
+
+/// The root session a request carries.
+struct HostAuthed {
+    account: HostAccount,
+    session: HostSession,
+}
+
+impl FromRequestParts<Arc<Hosting>> for HostAuthed {
+    type Rejection = HostApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        hosting: &Arc<Hosting>,
+    ) -> Result<Self, Self::Rejection> {
+        let Some((account, session)) = hosting.session_from_cookie(&parts.headers).await else {
+            return Err(HostApiError::unauthorized(
+                "sign in to the deployment first",
+            ));
+        };
+        Ok(Self { account, session })
+    }
+}
+
+#[derive(Deserialize)]
+struct SetupRequest {
+    token: String,
+    email: String,
+    display_name: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct CreateSpaceRequest {
+    name: String,
+    #[serde(default)]
+    address: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RenameSpaceRequest {
+    name: String,
+}
+
+fn account_json(account: &HostAccount) -> Value {
+    json!({
+        "id": account.id,
+        "email": account.email,
+        "display_name": account.display_name,
+        "is_operator": account.is_operator,
+        "space_quota": account.space_quota,
+    })
+}
+
+fn set_cookie(response: &mut Response, cookie: String) {
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(SET_COOKIE, value);
+    }
+}
+
+/// Refuses a browser request whose Origin names another site.
+fn require_origin(headers: &HeaderMap, hosting: &Hosting) -> Result<(), HostApiError> {
+    let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
+        return Ok(());
+    };
+    if origin.trim_end_matches('/') == hosting.public_origin().as_str() {
+        return Ok(());
+    }
+    Err(HostApiError::forbidden(
+        "the request did not come from this deployment",
+    ))
+}
+
+async fn config(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, HostApiError> {
+    let initialized = hosting.initialized().await?;
+    let account = if initialized {
+        hosting
+            .session_from_cookie(&headers)
+            .await
+            .map(|(account, _)| account_json(&account))
+    } else {
+        None
+    };
+    Ok(Json(json!({
+        "initialized": initialized,
+        "domain": hosting.domain(),
+        "origin": hosting.public_origin(),
+        "account": account,
+    })))
+}
+
+async fn setup(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    Json(request): Json<SetupRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    if request.password.len() < crate::identity::MIN_PASSWORD_BYTES {
+        return Err(HostApiError::invalid("a password is at least 8 characters"));
+    }
+    let (account, token) = hosting
+        .setup_operator(
+            &request.token,
+            &request.email,
+            &request.display_name,
+            &request.password,
+        )
+        .await?;
+    let mut response = Json(account_json(&account)).into_response();
+    set_cookie(&mut response, hosting.session_cookie(&token));
+    Ok(response)
+}
+
+async fn login(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<LoginRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let Some((account, token)) = hosting
+        .login(source.ip(), &request.email, &request.password)
+        .await?
+    else {
+        return Err(HostApiError::unauthorized(
+            "the email or password is not correct",
+        ));
+    };
+    let mut response = Json(account_json(&account)).into_response();
+    set_cookie(&mut response, hosting.session_cookie(&token));
+    Ok(response)
+}
+
+async fn logout(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    hosting.revoke_session(authed.session.id).await?;
+    let mut response = Json(json!({"signed_out": true})).into_response();
+    set_cookie(&mut response, hosting.clear_session_cookie());
+    Ok(response)
+}
+
+async fn me(authed: HostAuthed) -> Json<Value> {
+    Json(account_json(&authed.account))
+}
+
+async fn spaces(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let spaces = hosting.store().spaces_for_owner(authed.account.id).await?;
+    Ok(Json(json!({"spaces": spaces})))
+}
+
+async fn create_space(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<CreateSpaceRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let space = hosting
+        .create_space(&authed.account, &request.name, request.address.as_deref())
+        .await?;
+    Ok(Json(json!({"space": space})))
+}
+
+async fn rename_space(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<RenameSpaceRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting
+        .rename_space(&authed.account, id, &request.name)
+        .await?;
+    Ok(Json(json!({"renamed": true})))
+}
+
+async fn enter(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let url = hosting
+        .enter_space(&authed.account, &authed.session, id)
+        .await?;
+    Ok(Json(json!({"url": url})))
+}
+
+async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response {
+    let Some(configured) = hosting.ui() else {
+        return HostApiError::not_found("no browser client is configured").into_response();
+    };
+    let Ok(root) = tokio::fs::canonicalize(configured).await else {
+        return HostApiError::not_found("the browser client is missing").into_response();
+    };
+    let requested = uri.path().trim_start_matches('/');
+    let requested = if requested.is_empty() || requested == "setup" || requested == "login" {
+        PathBuf::from("host.html")
+    } else {
+        PathBuf::from(requested)
+    };
+    if requested.is_absolute()
+        || requested
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return HostApiError::not_found("no such file").into_response();
+    }
+    let target = root.join(&requested);
+    let target = match tokio::fs::canonicalize(&target).await {
+        Ok(target) if target.starts_with(&root) && target.is_file() => target,
+        _ if requested.extension().is_some() => {
+            return HostApiError::not_found("no such file").into_response();
+        }
+        _ => match tokio::fs::canonicalize(root.join("host.html")).await {
+            Ok(index) if index.starts_with(&root) && index.is_file() => index,
+            _ => return HostApiError::not_found("the browser client is missing").into_response(),
+        },
+    };
+    let Ok(bytes) = tokio::fs::read(&target).await else {
+        return HostApiError::not_found("no such file").into_response();
+    };
+    let content_type = content_type(&target);
+    let cache = if target
+        .strip_prefix(&root)
+        .is_ok_and(|relative| relative.starts_with("assets"))
+    {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let mut response = ([(CONTENT_TYPE, content_type)], bytes).into_response();
+    response
+        .headers_mut()
+        .insert("cache-control", HeaderValue::from_static(cache));
+    response.headers_mut().insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; \
+             form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             img-src 'self' data:; font-src 'self'; manifest-src 'self'; worker-src 'none'; \
+             connect-src 'self'",
+        ),
+    );
+    response.headers_mut().insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+        .headers_mut()
+        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    response
+        .headers_mut()
+        .insert("x-frame-options", HeaderValue::from_static("DENY"));
+    response
+}
+
+fn content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("json") | Some("map") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}

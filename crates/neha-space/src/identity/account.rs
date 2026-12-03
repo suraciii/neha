@@ -1041,7 +1041,7 @@ pub(super) fn account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Account,
     })
 }
 
-fn validate_display_name(display_name: &str) -> Result<String, IdentityError> {
+pub(super) fn validate_display_name(display_name: &str) -> Result<String, IdentityError> {
     let trimmed = display_name.trim();
     if trimmed.is_empty() || trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
         return Err(IdentityError::InvalidName);
@@ -1050,7 +1050,7 @@ fn validate_display_name(display_name: &str) -> Result<String, IdentityError> {
     Ok(trimmed.to_owned())
 }
 
-fn validate_password(password: &str) -> Result<(), IdentityError> {
+pub(crate) fn validate_password(password: &str) -> Result<(), IdentityError> {
     if password.len() < MIN_PASSWORD_BYTES {
         return Err(IdentityError::WeakPassword);
     }
@@ -1058,10 +1058,20 @@ fn validate_password(password: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
-fn hash_password(password: &str) -> Result<String, IdentityError> {
+pub(crate) fn hash_password(password: &str) -> Result<String, IdentityError> {
     let hash = Argon2::default()
         .hash_password(password.as_bytes())?
         .to_string();
 
     Ok(hash)
+}
+
+/// Checks a password against a stored hash without revealing a bad hash.
+pub(crate) fn password_matches(stored: &str, password: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
 }

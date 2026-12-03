@@ -80,7 +80,7 @@ struct SessionResponse {
 ///
 /// The join records who joined before the invitation is finished; a crash
 /// after this append is settled by the start-up repair.
-async fn append_join(server: &Arc<SpaceServer>, account: &Account) -> Result<(), ApiError> {
+pub(super) async fn append_join(server: &SpaceServer, account: &Account) -> Result<(), ApiError> {
     let joined = EventDraft::new(
         EventKind::UserJoined,
         Author::User(account.id),
@@ -856,6 +856,20 @@ pub(super) async fn logout(
     Authed { account, session }: Authed,
     Json(request): Json<LogoutRequest>,
 ) -> Result<Response, ApiError> {
+    // A delegated Space ends the host session first: the host is the
+    // authority, and a local row alone would let the next request rebuild it.
+    if request.all {
+        if let Some(subject) = server
+            .identity
+            .delegated_subject(account.id)
+            .await
+            .map_err(identity_error)?
+        {
+            server.revoke_host_subject(&subject).await?;
+        }
+    } else {
+        server.revoke_host_session(session.id).await?;
+    }
     let revoked = if request.all {
         server
             .identity

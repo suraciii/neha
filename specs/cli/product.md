@@ -26,6 +26,8 @@ A Bot's shell runs the same CLI with a short-lived run token instead of a sign-i
 
 `neha serve` starts a Space on the machine and prints its address. A Space that has no User prints an invitation link too, and the first User opens the link in an app or a browser to become the Space Owner.
 
+`neha serve --multi-space --domain <domain>` runs a multi-Space deployment. It prints the root address and the one-time operator token's file. The root domain creates the first Account and every Space answers on its own address.
+
 ## Users and invitations
 
 `neha user list` prints each User's role and display name. Every signed-in User MAY run it.
@@ -425,3 +427,4 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 ## Gaps
 
 - The command surface is not yet specified; it follows the topics as their product contracts settle.
+- A multi-Space deployment has no user CLI yet: `neha space list`, `create`, `use`, and `rename` arrive with the next Slice.

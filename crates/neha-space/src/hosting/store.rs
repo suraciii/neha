@@ -1,0 +1,772 @@
+//! The deployment's own database: Accounts, Sessions, and the Space directory.
+//!
+//! This database is the hosting layer's authority. A Space never reads it; it
+//! learns only the narrow facts a delegated session needs.
+
+use std::path::Path;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use neha::id::Id;
+use neha::time::Timestamp;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{Row, SqlitePool};
+use thiserror::Error;
+
+use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
+
+/// The file the deployment database lives in.
+const DATABASE_FILE: &str = "host.db";
+
+/// The schema version this build writes.
+const SCHEMA_VERSION: i64 = 1;
+
+/// What can go wrong in the deployment database.
+#[derive(Debug, Error)]
+pub enum HostError {
+    /// The database failed.
+    #[error("host database error: {0}")]
+    Database(#[from] sqlx::Error),
+    /// A file could not be read or written.
+    #[error("host file error: {0}")]
+    Io(#[from] std::io::Error),
+    /// The email is already used.
+    #[error("that email is already registered")]
+    EmailTaken,
+    /// The Space address is already used.
+    #[error("that Space address is taken")]
+    AddressTaken,
+    /// A value did not fit.
+    #[error("{0}")]
+    Invalid(String),
+}
+
+/// One account of the deployment.
+#[derive(Clone, Debug, Serialize)]
+pub struct HostAccount {
+    /// The account identifier.
+    pub id: Id,
+    /// The address the User signs in with.
+    pub email: String,
+    /// The name the Account shows.
+    pub display_name: String,
+    /// Whether the account runs the deployment.
+    pub is_operator: bool,
+    /// How many new Spaces the account may own.
+    pub space_quota: u32,
+    /// When the account was made.
+    pub created_at: i64,
+}
+
+impl HostAccount {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+        let id: String = row.try_get("id")?;
+        Ok(Self {
+            id: id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            email: row.try_get("email")?,
+            display_name: row.try_get("display_name")?,
+            is_operator: row.try_get::<i64, _>("is_operator")? != 0,
+            space_quota: u32::try_from(row.try_get::<i64, _>("space_quota")?).unwrap_or(0),
+            created_at: row.try_get("created_at")?,
+        })
+    }
+}
+
+/// One signed-in client of the deployment.
+#[derive(Clone, Debug)]
+pub struct HostSession {
+    /// The session identifier.
+    pub id: Id,
+    /// The account it signs in.
+    pub account_id: Id,
+    /// When it signed in.
+    pub created_at: i64,
+    /// When it last acted.
+    pub last_seen: i64,
+}
+
+/// One Space in the deployment directory.
+#[derive(Clone, Debug, Serialize)]
+pub struct HostSpace {
+    /// The immutable identifier.
+    pub id: Id,
+    /// The subdomain prefix.
+    pub address: String,
+    /// The name a person reads.
+    pub name: String,
+    /// The account that owns it.
+    pub owner_account_id: Id,
+    /// `creating`, `active`, `disabled`, or `deleted`.
+    pub status: String,
+    /// When it was made.
+    pub created_at: i64,
+}
+
+impl HostSpace {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+        let id: String = row.try_get("id")?;
+        let owner: String = row.try_get("owner_account_id")?;
+        Ok(Self {
+            id: id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            address: row.try_get("address")?,
+            name: row.try_get("name")?,
+            owner_account_id: owner.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            status: row.try_get("status")?,
+            created_at: row.try_get("created_at")?,
+        })
+    }
+}
+
+/// A credential one Space issued for a host session.
+#[derive(Clone, Debug)]
+pub struct SpaceSession {
+    /// The Space it belongs to.
+    pub space_id: Id,
+    /// The account it signs in.
+    pub account_id: Id,
+    /// The host session that admitted it.
+    pub host_session_id: Id,
+}
+
+/// A handoff the root domain made for one Space.
+#[derive(Clone, Debug)]
+pub struct Handoff {
+    /// The account the handoff admits.
+    pub account_id: Id,
+    /// The host session behind it.
+    pub host_session_id: Id,
+}
+
+/// The deployment's accounts, sessions, and Space directory.
+pub struct HostStore {
+    pool: SqlitePool,
+}
+
+impl HostStore {
+    /// Opens the deployment database under `root/host`.
+    pub async fn open(root: &Path) -> Result<Self, HostError> {
+        let directory = root.join("host");
+        std::fs::create_dir_all(&directory)?;
+        let options = SqliteConnectOptions::new()
+            .filename(directory.join(DATABASE_FILE))
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options.clone())
+            .await?;
+        migrate(&pool).await?;
+
+        Ok(Self { pool })
+    }
+
+    /// Returns whether any account exists.
+    pub async fn has_accounts(&self) -> Result<bool, HostError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(count > 0)
+    }
+
+    /// Creates one account, returning it.
+    pub async fn create_account(
+        &self,
+        email: &str,
+        display_name: &str,
+        password_hash: &str,
+        is_operator: bool,
+        space_quota: u32,
+    ) -> Result<HostAccount, HostError> {
+        let email = normalize_email(email)?;
+        let display_name = display_name.trim();
+        if display_name.is_empty() || display_name.chars().count() > 64 {
+            return Err(HostError::Invalid(
+                "a display name is 1 to 64 characters".to_owned(),
+            ));
+        }
+        let id = Id::new();
+        let created_at = Timestamp::now().as_microseconds();
+        let inserted = sqlx::query(
+            "INSERT INTO accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(&email)
+        .bind(display_name)
+        .bind(password_hash)
+        .bind(is_operator)
+        .bind(i64::from(space_quota))
+        .bind(created_at)
+        .execute(&self.pool)
+        .await;
+        match inserted {
+            Ok(_) => {}
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                return Err(HostError::EmailTaken);
+            }
+            Err(error) => return Err(error.into()),
+        }
+
+        Ok(HostAccount {
+            id,
+            email,
+            display_name: display_name.to_owned(),
+            is_operator,
+            space_quota,
+            created_at,
+        })
+    }
+
+    /// Returns the account one email names, with its password hash.
+    pub async fn account_by_email(
+        &self,
+        email: &str,
+    ) -> Result<Option<(HostAccount, String)>, HostError> {
+        let email = normalize_email(email)?;
+        let row = sqlx::query("SELECT * FROM accounts WHERE email = ?")
+            .bind(&email)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let hash: String = row.try_get("password_hash")?;
+        Ok(Some((HostAccount::from_row(&row)?, hash)))
+    }
+
+    /// Returns one account by identifier.
+    pub async fn account(&self, account: Id) -> Result<Option<HostAccount>, HostError> {
+        let row = sqlx::query("SELECT * FROM accounts WHERE id = ?")
+            .bind(account.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(HostAccount::from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Stores one host session and returns it.
+    pub async fn create_session(
+        &self,
+        account: Id,
+        kind: &str,
+        name: &str,
+        token_hash: &[u8; 32],
+    ) -> Result<HostSession, HostError> {
+        let id = Id::new();
+        let now = Timestamp::now().as_microseconds();
+        sqlx::query(
+            "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(token_hash.as_slice())
+        .bind(account.to_string())
+        .bind(kind)
+        .bind(name)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(HostSession {
+            id,
+            account_id: account,
+            created_at: now,
+            last_seen: now,
+        })
+    }
+
+    /// Returns the account and session a token hash belongs to, when live.
+    pub async fn authenticate(
+        &self,
+        token_hash: &[u8; 32],
+    ) -> Result<Option<(HostAccount, HostSession)>, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let row = sqlx::query(
+            "SELECT a.*, s.id AS session_id, s.created_at AS session_created_at, \
+                    s.last_seen AS session_last_seen \
+             FROM sessions s JOIN accounts a ON a.id = s.account_id \
+             WHERE s.token_hash = ? AND s.last_seen > ? AND s.created_at > ?",
+        )
+        .bind(token_hash.as_slice())
+        .bind(idle)
+        .bind(aged)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let account = HostAccount::from_row(&row)?;
+        let session = HostSession {
+            id: row
+                .try_get::<String, _>("session_id")?
+                .parse()
+                .map_err(|_| sqlx::Error::RowNotFound)?,
+            account_id: account.id,
+            created_at: row.try_get("session_created_at")?,
+            last_seen: row.try_get("session_last_seen")?,
+        };
+        sqlx::query("UPDATE sessions SET last_seen = ? WHERE id = ? AND last_seen < ?")
+            .bind(Timestamp::now().as_microseconds())
+            .bind(session.id.to_string())
+            .bind(Timestamp::now().as_microseconds() - 60_000_000)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(Some((account, session)))
+    }
+
+    /// Returns whether one host session still admits its account.
+    pub async fn session_active(&self, session: Id) -> Result<bool, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let live: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM sessions WHERE id = ? AND last_seen > ? AND created_at > ?",
+        )
+        .bind(session.to_string())
+        .bind(idle)
+        .bind(aged)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(live.is_some())
+    }
+
+    /// Ends one host session and every Space credential it issued.
+    pub async fn revoke_session(&self, session: Id) -> Result<(), HostError> {
+        sqlx::query("DELETE FROM sessions WHERE id = ?")
+            .bind(session.to_string())
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM space_sessions WHERE host_session_id = ?")
+            .bind(session.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Ends every host session of one account.
+    pub async fn revoke_all(&self, account: Id) -> Result<(), HostError> {
+        sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Returns the Spaces one account owns, newest first.
+    pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
+        let rows = sqlx::query(
+            "SELECT * FROM spaces WHERE owner_account_id = ? AND status != 'deleted' \
+             ORDER BY created_at DESC",
+        )
+        .bind(account.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(HostSpace::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns the Space one address names.
+    pub async fn space_by_address(&self, address: &str) -> Result<Option<HostSpace>, HostError> {
+        let row = sqlx::query("SELECT * FROM spaces WHERE address = ?")
+            .bind(address)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(HostSpace::from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Returns every Space address, for an address suggestion.
+    pub async fn addresses(&self) -> Result<Vec<String>, HostError> {
+        let rows = sqlx::query_scalar::<_, String>("SELECT address FROM spaces")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
+    }
+
+    /// Returns every Space, whatever its state.
+    pub async fn all_spaces(&self) -> Result<Vec<HostSpace>, HostError> {
+        let rows = sqlx::query("SELECT * FROM spaces ORDER BY created_at")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(HostSpace::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns the Spaces in one state.
+    pub async fn spaces_by_status(&self, status: &str) -> Result<Vec<HostSpace>, HostError> {
+        let rows = sqlx::query("SELECT * FROM spaces WHERE status = ? ORDER BY created_at")
+            .bind(status)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(HostSpace::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Forgets a Space row a failed create reserved.
+    pub async fn forget_space(&self, id: Id) -> Result<(), HostError> {
+        sqlx::query("DELETE FROM spaces WHERE id = ? AND status = 'creating'")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Returns one Space by identifier.
+    pub async fn space(&self, id: Id) -> Result<Option<HostSpace>, HostError> {
+        let row = sqlx::query("SELECT * FROM spaces WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(HostSpace::from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Reserves a Space row before its home is made.
+    pub async fn insert_space(
+        &self,
+        id: Id,
+        address: &str,
+        name: &str,
+        owner: Id,
+    ) -> Result<HostSpace, HostError> {
+        let created_at = Timestamp::now().as_microseconds();
+        let inserted = sqlx::query(
+            "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
+             VALUES (?, ?, ?, ?, 'creating', ?)",
+        )
+        .bind(id.to_string())
+        .bind(address)
+        .bind(name)
+        .bind(owner.to_string())
+        .bind(created_at)
+        .execute(&self.pool)
+        .await;
+        match inserted {
+            Ok(_) => {}
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                return Err(HostError::AddressTaken);
+            }
+            Err(error) => return Err(error.into()),
+        }
+
+        Ok(HostSpace {
+            id,
+            address: address.to_owned(),
+            name: name.to_owned(),
+            owner_account_id: owner,
+            status: "creating".to_owned(),
+            created_at,
+        })
+    }
+
+    /// Marks a reserved Space active.
+    pub async fn activate_space(&self, id: Id) -> Result<(), HostError> {
+        sqlx::query("UPDATE spaces SET status = 'active' WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Renames one Space.
+    pub async fn rename_space(&self, id: Id, name: &str) -> Result<(), HostError> {
+        sqlx::query("UPDATE spaces SET name = ? WHERE id = ? AND status != 'deleted'")
+            .bind(name)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Counts the active Spaces one account owns.
+    pub async fn active_owned(&self, account: Id) -> Result<u32, HostError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM spaces WHERE owner_account_id = ? AND status = 'active'",
+        )
+        .bind(account.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    /// Stores one handoff code and the session it will admit.
+    pub async fn create_handoff(
+        &self,
+        code_hash: &[u8; 32],
+        space: Id,
+        account: Id,
+        host_session: Id,
+        expires_at: i64,
+    ) -> Result<(), HostError> {
+        sqlx::query(
+            "INSERT INTO handoffs \
+             (code_hash, space_id, account_id, host_session_id, created_at, expires_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(code_hash.as_slice())
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(host_session.to_string())
+        .bind(Timestamp::now().as_microseconds())
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Consumes a handoff code for one Space, answering it once.
+    pub async fn consume_handoff(
+        &self,
+        code_hash: &[u8; 32],
+        space: Id,
+    ) -> Result<Option<Handoff>, HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let mut transaction = self.pool.begin().await?;
+        let consumed = sqlx::query(
+            "UPDATE handoffs SET consumed_at = ? \
+             WHERE code_hash = ? AND space_id = ? AND consumed_at IS NULL AND expires_at > ?",
+        )
+        .bind(now)
+        .bind(code_hash.as_slice())
+        .bind(space.to_string())
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        if consumed.rows_affected() == 0 {
+            transaction.rollback().await?;
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            "SELECT account_id, host_session_id FROM handoffs WHERE code_hash = ? AND space_id = ?",
+        )
+        .bind(code_hash.as_slice())
+        .bind(space.to_string())
+        .fetch_one(&mut *transaction)
+        .await?;
+        let account: String = row.try_get("account_id")?;
+        let host_session: String = row.try_get("host_session_id")?;
+        transaction.commit().await?;
+
+        Ok(Some(Handoff {
+            account_id: account
+                .parse()
+                .map_err(|_| HostError::Invalid("bad account id".to_owned()))?,
+            host_session_id: host_session
+                .parse()
+                .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+        }))
+    }
+
+    /// Stores a Space credential for one host session, returning its token.
+    pub async fn issue_space_session(
+        &self,
+        space: Id,
+        account: Id,
+        host_session: Id,
+    ) -> Result<String, HostError> {
+        let token = random_token();
+        let token_hash = hash_token(&token);
+        sqlx::query(
+            "INSERT INTO space_sessions \
+             (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Id::new().to_string())
+        .bind(token_hash.as_slice())
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(host_session.to_string())
+        .bind(Timestamp::now().as_microseconds())
+        .bind(Timestamp::now().as_microseconds())
+        .execute(&self.pool)
+        .await?;
+
+        Ok(token)
+    }
+
+    /// Resolves a Space credential to the host session behind it.
+    pub async fn resolve_space_session(
+        &self,
+        space: Id,
+        token: &str,
+    ) -> Result<Option<SpaceSession>, HostError> {
+        let token_hash = hash_token(token);
+        let row = sqlx::query(
+            "SELECT space_id, account_id, host_session_id FROM space_sessions \
+             WHERE token_hash = ? AND space_id = ?",
+        )
+        .bind(token_hash.as_slice())
+        .bind(space.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(SpaceSession {
+            space_id: row
+                .try_get::<String, _>("space_id")?
+                .parse()
+                .map_err(|_| HostError::Invalid("bad space id".to_owned()))?,
+            account_id: row
+                .try_get::<String, _>("account_id")?
+                .parse()
+                .map_err(|_| HostError::Invalid("bad account id".to_owned()))?,
+            host_session_id: row
+                .try_get::<String, _>("host_session_id")?
+                .parse()
+                .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+        }))
+    }
+
+    /// Stores the one-time token that creates the first Operator.
+    pub async fn create_operator_token(
+        &self,
+        token_hash: &[u8; 32],
+        expires_at: i64,
+    ) -> Result<(), HostError> {
+        sqlx::query("INSERT INTO operator_tokens (token_hash, expires_at) VALUES (?, ?)")
+            .bind(token_hash.as_slice())
+            .bind(expires_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Consumes the initialization token, when it is still valid.
+    pub async fn consume_operator_token(&self, token_hash: &[u8; 32]) -> Result<bool, HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let updated = sqlx::query(
+            "UPDATE operator_tokens SET used_at = ? \
+             WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+        )
+        .bind(now)
+        .bind(token_hash.as_slice())
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    /// Returns whether a Space address is free.
+    pub async fn address_free(&self, address: &str) -> Result<bool, HostError> {
+        let taken: Option<i64> = sqlx::query_scalar("SELECT 1 FROM spaces WHERE address = ?")
+            .bind(address)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(taken.is_none())
+    }
+}
+
+async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(pool)
+        .await?;
+    if version > SCHEMA_VERSION {
+        return Err(HostError::Invalid(
+            "the host database is newer than this build".to_owned(),
+        ));
+    }
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let mut transaction = pool.begin().await?;
+    for statement in SCHEMA {
+        sqlx::query(statement).execute(&mut *transaction).await?;
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {SCHEMA_VERSION}"
+    )))
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+
+    Ok(())
+}
+
+const SCHEMA: [&str; 7] = [
+    "CREATE TABLE IF NOT EXISTS accounts (\
+        id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+        display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+        is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+        created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS sessions (\
+        id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+        account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+        created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS spaces (\
+        id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
+        name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
+        status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS space_sessions (\
+        id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+        space_id TEXT NOT NULL, account_id TEXT NOT NULL, \
+        host_session_id TEXT NOT NULL, created_at INTEGER NOT NULL, \
+        last_seen INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS handoffs (\
+        code_hash BLOB PRIMARY KEY, space_id TEXT NOT NULL, \
+        account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, \
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, \
+        consumed_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS operator_tokens (\
+        token_hash BLOB PRIMARY KEY, expires_at INTEGER NOT NULL, used_at INTEGER)",
+    "CREATE INDEX IF NOT EXISTS spaces_owner ON spaces(owner_account_id, status)",
+];
+
+/// Returns the cutoffs a live host session is newer than.
+fn liveness_cutoffs(now: i64) -> (i64, i64) {
+    (
+        now.saturating_sub(SESSION_IDLE_TTL_SECS.saturating_mul(1_000_000)),
+        now.saturating_sub(SESSION_AGE_TTL_SECS.saturating_mul(1_000_000)),
+    )
+}
+
+/// Normalizes and checks an email address.
+fn normalize_email(email: &str) -> Result<String, HostError> {
+    let email = email.trim().to_ascii_lowercase();
+    if email.len() > 254
+        || !email.contains('@')
+        || email.starts_with('@')
+        || email.ends_with('@')
+        || email.chars().any(char::is_whitespace)
+    {
+        return Err(HostError::Invalid(
+            "enter an email address, such as you@example.com".to_owned(),
+        ));
+    }
+    Ok(email)
+}
+
+/// Makes a random URL-safe secret.
+pub(crate) fn random_token() -> String {
+    use rand::RngExt as _;
+    let mut bytes = [0_u8; 32];
+    rand::rng().fill(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Returns a secret's SHA-256 digest.
+pub(crate) fn hash_token(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
