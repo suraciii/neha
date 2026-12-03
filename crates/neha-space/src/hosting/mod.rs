@@ -164,6 +164,9 @@ pub struct RunningHosting {
 }
 
 /// The deployment's hosting state.
+type MemberCleanupLock = Arc<tokio::sync::Mutex<()>>;
+type MemberCleanupLocks = tokio::sync::Mutex<HashMap<(Id, Id), MemberCleanupLock>>;
+
 pub struct Hosting {
     config: Config,
     store: HostStore,
@@ -171,7 +174,7 @@ pub struct Hosting {
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
     shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
-    member_cleanups: tokio::sync::Mutex<HashMap<(Id, Id), Arc<tokio::sync::Mutex<()>>>>,
+    member_cleanups: MemberCleanupLocks,
     member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
