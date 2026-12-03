@@ -215,11 +215,7 @@ pub(super) fn apply_state_changed(
     );
     let allowed = allowed || task.state == TaskState::Ready && data.state == TaskState::Waiting;
     if !allowed {
-        // A derived transition may have moved the Task between the command's
-        // read and this apply. Record the event without poisoning the record;
-        // the projection keeps the state its dependencies justify.
-        task.changed_seq = event.seq;
-        return Ok(());
+        return Err("a Task changes between allowed states".to_owned());
     }
     if data.state == TaskState::Claimed && (data.run.is_none() || data.bot.is_none()) {
         return Err("a claimed Task names its Run and Bot".to_owned());

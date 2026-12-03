@@ -1231,12 +1231,28 @@ pub(crate) async fn create_from_bot(
     groups: &crate::commands::GroupLocks,
     runs: &crate::runs::RunQueue,
     bot: Id,
+    run: Id,
     acting: Id,
     group: Id,
     text: String,
     tags: Vec<String>,
     needs: Vec<Id>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
+    let gate = runs.gate(bot).await;
+    {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let live = state.runs.get(&run).is_some_and(|run| {
+            matches!(
+                run.status,
+                crate::state::RunStatus::Queued
+                    | crate::state::RunStatus::Running
+                    | crate::state::RunStatus::Waiting
+            )
+        });
+        if !live {
+            return Err(ApiError::conflict("the Run already ended"));
+        }
+    }
     let (message, task, initial) = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         if !state.groups.contains_key(&group) {
@@ -1308,6 +1324,7 @@ pub(crate) async fn create_from_bot(
         None,
     )
     .await?;
+    drop(gate);
     let queued = schedule_group(store, state, groups, runs, group).await?;
     Ok((result, queued))
 }
@@ -1327,6 +1344,7 @@ pub(crate) fn list_from_bot(
 pub(crate) async fn settle_from_bot(
     store: &crate::store::Store,
     state: &std::sync::Mutex<crate::state::State>,
+    runs: &crate::runs::RunQueue,
     bot: Id,
     acting: Id,
     run: Id,
@@ -1334,8 +1352,20 @@ pub(crate) async fn settle_from_bot(
     target: TaskState,
     reason: Option<String>,
 ) -> Result<serde_json::Value, ApiError> {
+    let _gate = runs.gate(bot).await;
     let owner = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        let live = state.runs.get(&run).is_some_and(|run| {
+            matches!(
+                run.status,
+                crate::state::RunStatus::Queued
+                    | crate::state::RunStatus::Running
+                    | crate::state::RunStatus::Waiting
+            )
+        });
+        if !live {
+            return Err(ApiError::conflict("the Run already ended"));
+        }
         let task = task(&state, task_id)?;
         if task.active_run != Some(run) || task.claimed_by != Some(bot) {
             return Err(ApiError::forbidden("this Run does not own the Task"));

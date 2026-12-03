@@ -596,6 +596,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 self.groups,
                                 log.runs,
                                 log.bot,
+                                log.run,
                                 log.acting,
                                 log.chat,
                                 text,
@@ -630,8 +631,8 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 _ => unreachable!(),
                             };
                             match crate::commands::board::settle_from_bot(
-                                log.store, log.state, log.bot, log.acting, log.run, task, target,
-                                reason,
+                                log.store, log.state, log.runs, log.bot, log.acting, log.run, task,
+                                target, reason,
                             )
                             .await
                             {
