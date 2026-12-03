@@ -169,6 +169,7 @@ pub struct Hosting {
     key: [u8; 32],
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
+    shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
@@ -369,6 +370,7 @@ impl Hosting {
             key,
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             code_requests: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
@@ -1074,6 +1076,18 @@ impl Hosting {
 
     /// Removes a Space from the serving maps and stops its runtime.
     async fn stop_space_runtime(&self, id: Id) {
+        // Freeze and delete both stop one Space; the second waits for the
+        // first, so neither can answer while the other still has an open in
+        // flight.
+        let stopping = {
+            let mut shutdowns = self.shutdowns.lock().await;
+            Arc::clone(
+                shutdowns
+                    .entry(id)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _stopping = stopping.lock().await;
         // An open may already own the OnceCell. Waiting for it here means no
         // later initializer can start Runs after the delete answer.
         let opening = self.opening.lock().await.remove(&id);
