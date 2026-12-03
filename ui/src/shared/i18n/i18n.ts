@@ -1319,6 +1319,8 @@ const en = {
   "settings.computers.quotas.change": "Change quotas",
   "settings.computers.quotas.perUser": "Per User",
   "settings.computers.quotas.perSpace": "Per Space",
+  "settings.computers.quotas.range": "Enter a whole number from 1 to 4294967295.",
+  "settings.computers.quotas.relation": "Per User cannot exceed Per Space.",
   "settings.computers.quotas.done": "Desktop quotas saved",
   "settings.computers.admin.title": "Managed Computers",
   "settings.computers.admin.hint": "Never shows Chat content.",
@@ -1338,6 +1340,7 @@ const en = {
   "settings.computers.desktop.create": "Create Desktop",
   "settings.computers.desktop.quota": "{used} of {limit} Desktops used",
   "settings.computers.desktop.quota.one": "{used} of {limit} Desktop used",
+  "settings.computers.desktop.userFull": "You have reached your Desktop limit.",
   "settings.computers.desktop.full": "This Space has reached its Desktop limit.",
   "settings.computers.desktop.unavailable":
     "This Space does not run managed Desktops. Bots run on the Space Computer or a paired Computer.",
@@ -2837,6 +2840,8 @@ const zh: Record<MessageKey, string> = {
   "settings.computers.quotas.change": "修改配额",
   "settings.computers.quotas.perUser": "每位用户",
   "settings.computers.quotas.perSpace": "每个 Space",
+  "settings.computers.quotas.range": "请输入 1 到 4294967295 之间的整数。",
+  "settings.computers.quotas.relation": "每位用户配额不能超过每个 Space 配额。",
   "settings.computers.quotas.done": "桌面配额已保存",
   "settings.computers.admin.title": "托管的计算机",
   "settings.computers.admin.hint": "不显示聊天内容。",
@@ -2855,6 +2860,7 @@ const zh: Record<MessageKey, string> = {
   "settings.computers.desktop.create": "创建桌面",
   "settings.computers.desktop.quota": "已用 {used}/{limit} 个桌面",
   "settings.computers.desktop.quota.one": "已用 {used}/{limit} 个桌面",
+  "settings.computers.desktop.userFull": "你的桌面数量已达上限。",
   "settings.computers.desktop.full": "这个 Space 的桌面数量已达上限。",
   "settings.computers.desktop.unavailable":
     "这个 Space 不提供托管桌面。Bot 运行在 Space 计算机或已配对的计算机上。",

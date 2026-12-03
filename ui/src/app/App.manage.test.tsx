@@ -238,9 +238,9 @@ async function openBotLoading(): Promise<View> {
 
 // Opens the Settings surface on the section the test names: Models, Computers,
 // or Account.
-async function openSettings(section = "Models"): Promise<View> {
+async function openSettings(section = "Models", id?: string): Promise<View> {
   const view = renderApp();
-  await openSettingsSection(view, section);
+  await openSettingsSection(view, section, id);
   return view;
 }
 
@@ -1726,7 +1726,7 @@ describe("App management", () => {
     space.bot.computer = "p1";
     space.computersCapability.desktops = true;
     space.otherBot.computer = "p9";
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     const rows = view.container.querySelectorAll(".rows .row");
     // The Computers the User added or created are listed, including one no Bot
@@ -1755,6 +1755,11 @@ describe("App management", () => {
     // way into a Bot's details: that panel opens from a Chat's header alone.
     expect(anyPanelText(view, "Computers")).toContain("Scout · Only its Workspace");
     expect(view.container.querySelector(".bot-panel")).toBeNull();
+    // The personal list never reads or shows the Space's Admin inventory,
+    // even when the signed-in User is an Admin.
+    expect(space.asked).not.toContain("computer_admin_inventory");
+    expect(view.container.querySelector(".admin-computers")).toBeNull();
+    expect(view.container.textContent).not.toContain("Desktop quotas");
   });
 
   it("explains the Space Computer when the list holds none of the User's own", async () => {
@@ -1762,7 +1767,7 @@ describe("App management", () => {
     space.bot.computer = "p5";
     space.otherBot.computer = "p5";
     space.computersCapability.desktops = true;
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     expect(view.container.querySelector(".side-empty__title")?.textContent).toBe(
       "No Computer added yet",
@@ -1778,7 +1783,7 @@ describe("App management", () => {
     // known about its machine, so the summary asks rather than claiming either
     // a fence or the machine user's own rights.
     space.computer.sandboxed = null;
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     expect(anyPanelText(view, "Computers")).toContain(
       "Waiting for this Computer to say what it allows",
@@ -1795,7 +1800,7 @@ describe("App management", () => {
     space.computer.sandboxed = false;
     space.computer.supports_grants = false;
     space.computer.supports_full_access = false;
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     expect(anyPanelText(view, "Computers")).toContain("Shell runs as the machine user");
     // The Bot's own details panel says the same thing about the same Computer.
@@ -1816,7 +1821,7 @@ describe("App management", () => {
 
   it("creates a shared Hosted Computer from the Computers list", async () => {
     space.computersCapability.desktops = true;
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     // The form asks for a name and who may use it, and waits for the name.
     await waitFor(() => expect(button(view, "Create Desktop").disabled).toBe(true));
@@ -1844,7 +1849,7 @@ describe("App management", () => {
 
   it("hides Desktop creation when this Space runs no managed Desktops", async () => {
     space.computers = [space.hostedComputer];
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() =>
       expect(view.container.textContent).toContain("This Space does not run managed Desktops"),
@@ -1883,7 +1888,7 @@ describe("App management", () => {
         bots: [],
       },
     ];
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "space-computers");
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Desktop quotas"));
     expect(anyPanelText(view, "Computers")).toContain("3 per User · 10 per Space");
@@ -1928,12 +1933,74 @@ describe("App management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("0 of 3 Desktops used"));
     expect(view.container.textContent).not.toContain("Desktop quotas");
     expect(view.container.textContent).not.toContain("Change quotas");
     expect(view.container.querySelector(".admin-computers")).toBeNull();
+    // A Member reads Personal Computers, not Space Computers or its inventory.
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(8);
+    expect(settingsSection(view, "Computers", "computers").getAttribute("aria-current")).toBe(
+      "page",
+    );
+    expect(
+      view.container.querySelector('.settings__item[data-section="space-computers"]'),
+    ).toBeNull();
+    expect(space.asked).not.toContain("computer_admin_inventory");
+  });
+
+  it("stops at the per-User Desktop quota and names that limit", async () => {
+    space.computers = [
+      {
+        ...space.hostedComputer,
+        id: "mine",
+        name: "My Desktop",
+        space: false,
+      },
+    ];
+    space.computersCapability = {
+      desktops: true,
+      limit: 1,
+      used: 1,
+      space_limit: 3,
+      space_used: 1,
+      always_on: false,
+    };
+    const view = await openSettings("Computers", "computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("1 of 1 Desktop used"));
+    expect(anyPanelText(view, "Computers")).toContain("You have reached your Desktop limit.");
+    expect(anyPanelText(view, "Computers")).not.toContain(
+      "This Space has reached its Desktop limit.",
+    );
+    expect(button(view, "Create Desktop").disabled).toBe(true);
+  });
+
+  it("stops at the per-Space Desktop quota before the User's own limit", async () => {
+    space.computers = [
+      {
+        ...space.hostedComputer,
+        id: "mine",
+        owner: space.account.id,
+        name: "My Desktop",
+        space: false,
+      },
+    ];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 1,
+      space_limit: 1,
+      space_used: 2,
+      always_on: false,
+    };
+    const view = await openSettings("Computers", "computers");
+
+    await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("1 of 3 Desktops used"));
+    expect(anyPanelText(view, "Computers")).toContain("This Space has reached its Desktop limit.");
+    expect(anyPanelText(view, "Computers")).not.toContain("You have reached your Desktop limit.");
+    expect(button(view, "Create Desktop").disabled).toBe(true);
   });
 
   it("reads Desktop quotas again when another Admin changes them", async () => {
@@ -1945,7 +2012,7 @@ describe("App management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "space-computers");
     await waitFor(() =>
       expect(anyPanelText(view, "Computers")).toContain("3 per User · 10 per Space"),
     );
@@ -1957,7 +2024,6 @@ describe("App management", () => {
     await waitFor(() =>
       expect(anyPanelText(view, "Computers")).toContain("1 per User · 2 per Space"),
     );
-    expect(anyPanelText(view, "Computers")).toContain("0 of 1 Desktop used");
   });
 
   it("lists every managed Computer for an Admin", async () => {
@@ -1995,9 +2061,10 @@ describe("App management", () => {
         bots: [],
       },
     ];
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "space-computers");
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Managed Computers"));
+    expect(space.asked).toContain("computer_admin_inventory");
     const block = view.container.querySelector<HTMLElement>(".admin-computers");
     if (block === null) throw new Error("no Managed Computers block");
     expect(block.textContent).toContain("Linus Box");
@@ -2006,6 +2073,14 @@ describe("App management", () => {
     expect(block.textContent).toContain("Linus Space");
     expect(block.textContent).toContain("Space Computer");
     expect(block.textContent).toContain("No Bots");
+    // Inventory rows are read-only: only the confirmed Stop acts on a row.
+    expect(block.querySelector('[name="computer_rename"]')).toBeNull();
+    expect(block.querySelector('[name="computer_name"]')).toBeNull();
+    expect(
+      Array.from(block.querySelectorAll("button")).some((known) =>
+        ["Rename", "Delete", "Wake", "Make shared"].includes(known.textContent?.trim() ?? ""),
+      ),
+    ).toBe(false);
   });
 
   it("force-stops a managed Computer after a second press", async () => {
@@ -2031,7 +2106,7 @@ describe("App management", () => {
         bots: [{ id: "b9", name: "Quill" }],
       },
     ];
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "space-computers");
 
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
     const block = () => {
@@ -2078,7 +2153,7 @@ describe("App management", () => {
         bots: [],
       },
     ];
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "space-computers");
 
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
     const block = view.container.querySelector<HTMLElement>(".admin-computers");
@@ -2093,7 +2168,7 @@ describe("App management", () => {
     ).toBe(false);
   });
 
-  it("refreshes Managed Computers after an Admin creates and deletes a Desktop", async () => {
+  it("refreshes the Admin inventory when Space Computers reopens after personal writes", async () => {
     space.computersCapability = {
       desktops: true,
       limit: 3,
@@ -2103,25 +2178,34 @@ describe("App management", () => {
       always_on: false,
     };
     space.adminComputers = [];
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
-    await waitFor(() =>
-      expect(anyPanelText(view, "Computers")).toContain("No managed Computers yet."),
-    );
+    expect(space.asked).not.toContain("computer_admin_inventory");
     type(view, "computer_name", "Work");
+    const inventoryReads = () =>
+      space.asked.filter((name) => name === "computer_admin_inventory").length;
+    const beforeCreate = inventoryReads();
     press(view, "Create Desktop");
     await waitFor(() =>
       expect(space.computerCreates).toEqual([{ name: "Work", sharing: "exclusive" }]),
     );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop created"));
+    expect(inventoryReads()).toBe(beforeCreate);
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
     await waitFor(() =>
       expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Work"),
     );
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
     await waitFor(() => expect(button(view, "Delete").disabled).toBe(false));
 
     press(view, "Delete");
     await waitFor(() => expect(button(view, "Delete Work?")).toBeTruthy());
+    const beforeDelete = inventoryReads();
     press(view, "Delete Work?");
     await waitFor(() => expect(space.computerDeletes.length).toBe(1));
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop deleted"));
+    expect(inventoryReads()).toBe(beforeDelete);
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
     await waitFor(() =>
       expect(view.container.querySelector(".admin-computers")?.textContent).toContain(
         "No managed Computers yet.",
@@ -2139,7 +2223,7 @@ describe("App management", () => {
       always_on: false,
     };
     space.adminComputers = [];
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "space-computers");
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
 
     space.adminComputers = [
@@ -2178,7 +2262,7 @@ describe("App management", () => {
       always_on: false,
     };
     space.adminComputers = [];
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "space-computers");
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
 
     flush(() => fireEvent.click(settingsSection(view, "Models")));
@@ -2197,7 +2281,7 @@ describe("App management", () => {
         bots: [],
       },
     ];
-    flush(() => fireEvent.click(settingsSection(view, "Computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
     await waitFor(() =>
       expect(view.container.querySelector(".admin-computers")?.textContent).toContain(
         "Switched Box",
@@ -2225,7 +2309,7 @@ describe("App management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Asleep"));
     expect(anyPanelText(view, "Computers")).toContain("1 of 3 Desktops used");
@@ -2272,7 +2356,7 @@ describe("App management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Awake"));
     expect(button(view, "Stop")).toBeTruthy();
@@ -2299,7 +2383,7 @@ describe("App management", () => {
       space_used: 0,
       always_on: true,
     };
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Awake"));
     expect(maybeButton(view, "Stop")).toBeNull();
@@ -2326,7 +2410,7 @@ describe("App management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
     press(view, "Rename");
@@ -2370,7 +2454,7 @@ describe("App management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
     press(view, "Rename");
@@ -2399,7 +2483,7 @@ describe("App management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() =>
       expect(view.container.querySelector('button[aria-label="Open Scout desktop"]')).toBeTruthy(),
@@ -2418,7 +2502,7 @@ describe("App management", () => {
   it("makes an exclusive Hosted Computer shared", async () => {
     space.hostedComputer.space = false;
     space.hostedComputer.sharing = "exclusive";
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     const row = () => view.container.querySelectorAll(".rows .row")[2];
     expect(row()?.querySelector(".row__name")?.textContent).toBe("Space Computer");
@@ -2452,7 +2536,7 @@ describe("App management", () => {
     // is a blank, and its kind and sharing still say what it is.
     space.computer.workspace = "";
     space.otherComputer.workspace = "";
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     const rows = Array.from(view.container.querySelectorAll(".rows .row"));
     expect(rows.map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
@@ -2470,7 +2554,7 @@ describe("App management", () => {
   it("resets a Hosted Computer from the Computers list", async () => {
     space.bot.computer = "p1";
     space.hostedComputer.space = false;
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     const rows = view.container.querySelectorAll(".rows .row");
     // Only a Hosted Computer offers a reset: a Local one belongs to its machine.
@@ -2492,7 +2576,7 @@ describe("App management", () => {
 
   it("revokes a Local Computer from the Computers list, asking twice", async () => {
     space.hostedComputer.space = false;
-    const view = await openSettings("Computers");
+    const view = await openSettings("Computers", "computers");
 
     const rows = view.container.querySelectorAll(".rows .row");
     // Only a Local Computer has a credential to revoke.
@@ -3337,7 +3421,7 @@ describe("App management", () => {
       // The list is the whole sheet: no section is open beside it.
       expect(view.container.querySelector(".settings__pane")).toBeNull();
 
-      flush(() => fireEvent.click(button(view, "Computers")));
+      flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
       await waitFor(() => expect(anyPanelText(view, "Computers")).toBeTruthy());
       expect(view.container.querySelector(".settings__nav")).toBeNull();
 
@@ -3367,16 +3451,18 @@ describe("App management", () => {
     expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
     // One Models section holds the Providers, their Models, and the catalog;
     // Account holds terminal sign-in. Neither has a row of its own.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(element(view, ".settings__item").textContent).toBe("Preferences");
     // Members and Invitations are two sections now, in the product's order.
     expect(settingsSection(view, "Members")).toBeTruthy();
     expect(settingsSection(view, "Invitations")).toBeTruthy();
     expect(settingsSection(view, "Notifications")).toBeTruthy();
+    expect(settingsSection(view, "Computers", "computers")).toBeTruthy();
+    expect(settingsSection(view, "Computers", "space-computers")).toBeTruthy();
     // The dialog opens on Close, so the keyboard is inside it at once.
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Settings");
 
-    flush(() => fireEvent.click(button(view, "Computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
     await waitFor(() => expect(anyPanelText(view, "Computers")).toBeTruthy());
     // One section shows at a time.
     expect(view.container.querySelectorAll(".settings__pane .settings-section")).toHaveLength(1);
@@ -3386,7 +3472,9 @@ describe("App management", () => {
     await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
     await openSettingsSurface(view);
     await waitFor(() => expect(anyPanelText(view, "Computers")).toBeTruthy());
-    expect(settingsSection(view, "Computers").getAttribute("aria-current")).toBe("page");
+    expect(settingsSection(view, "Computers", "computers").getAttribute("aria-current")).toBe(
+      "page",
+    );
   });
 
   it("reaches the Settings sections from a Chat that is already open", async () => {

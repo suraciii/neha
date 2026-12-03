@@ -2,7 +2,7 @@ import { createMemo, For, Show } from "solid-js";
 import type { Bot, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
-import type { AdminComputer, DesktopCapability } from "../../model/store";
+import type { DesktopCapability } from "../../model/store";
 import InlineConfirm from "../InlineConfirm";
 import type { SectionProps } from "./SectionProps";
 import type { createComputersSectionState } from "./sectionState";
@@ -33,16 +33,12 @@ function stateOf(computer: Computer): string {
 export default function ComputersSection(
   props: SectionProps & {
     state: ReturnType<typeof createComputersSectionState>;
-    admin: boolean;
     computers: Computer[];
     bots: Bot[];
     computersCapability: DesktopCapability;
-    adminComputers: AdminComputer[];
     busy: boolean;
     onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
     onRename: (computer: string, name: string) => Promise<boolean>;
-    onSetDesktopQuotas: (perUser: number, perSpace: number) => Promise<boolean>;
-    onStopAdminComputer: (computer: string) => Promise<boolean>;
     onOpenDesktop: (bot: string) => void;
     onWake: (computer: string) => Promise<boolean>;
     onStop: (computer: string) => Promise<boolean>;
@@ -64,14 +60,6 @@ export default function ComputersSection(
     setRenaming,
     renameDraft,
     setRenameDraft,
-    editingQuotas,
-    setEditingQuotas,
-    quotaUserDraft,
-    setQuotaUserDraft,
-    quotaSpaceDraft,
-    setQuotaSpaceDraft,
-    armedAdminStop,
-    setArmedAdminStop,
     computerName,
     setComputerName,
     computerSharing,
@@ -112,10 +100,13 @@ export default function ComputersSection(
             { count: bot.grants.length },
           );
   };
+  const desktopQuotaFull = () =>
+    props.computersCapability.used >= props.computersCapability.limit ||
+    props.computersCapability.space_used >= props.computersCapability.space_limit;
 
   async function createComputer() {
     const name = computerName().trim();
-    if (name === "" || props.busy) return;
+    if (name === "" || props.busy || desktopQuotaFull()) return;
     props.onNote(null);
     if (await props.onCreate({ name, sharing: computerSharing() })) {
       setComputerName("");
@@ -142,65 +133,6 @@ export default function ComputersSection(
     if (await props.onRename(computer, name)) {
       cancelRename();
       props.onNote("settings.computers.rename.done");
-    }
-  }
-
-  function beginQuotas() {
-    setQuotaUserDraft(String(props.computersCapability.limit));
-    setQuotaSpaceDraft(String(props.computersCapability.space_limit));
-    setEditingQuotas(true);
-  }
-
-  function cancelQuotas() {
-    setEditingQuotas(false);
-  }
-
-  const quotasValid = () => {
-    const perUser = Number(quotaUserDraft());
-    const perSpace = Number(quotaSpaceDraft());
-    return (
-      Number.isInteger(perUser) &&
-      Number.isInteger(perSpace) &&
-      perUser >= 1 &&
-      perSpace >= 1 &&
-      perUser <= perSpace
-    );
-  };
-
-  async function saveQuotas() {
-    if (!quotasValid() || props.busy) return;
-    const perUser = Number(quotaUserDraft());
-    const perSpace = Number(quotaSpaceDraft());
-    props.onNote(null);
-    if (await props.onSetDesktopQuotas(perUser, perSpace)) {
-      setEditingQuotas(false);
-      props.onNote("settings.computers.quotas.done");
-    }
-  }
-
-  function onQuotaKey(event: KeyboardEvent) {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      if (quotasValid()) void saveQuotas();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      cancelQuotas();
-    }
-  }
-
-  function adminComputerState(computer: AdminComputer): string {
-    if (computer.starting) return t("computer.state.starting");
-    if (computer.asleep) return t("computer.state.asleep");
-    return t("computer.state.awake");
-  }
-
-  async function stopAdminComputer(computer: string) {
-    if (props.busy) return;
-    props.onNote(null);
-    if (await props.onStopAdminComputer(computer)) {
-      setArmedAdminStop(null);
-      props.onNote("settings.computers.admin.stop.done");
     }
   }
 
@@ -482,6 +414,10 @@ export default function ComputersSection(
           <p class="panel__note">{t("bot.computer.reset.hint")}</p>
         </Show>
 
+        <Show when={props.computersCapability.desktops && props.computersCapability.always_on}>
+          <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
+        </Show>
+
         <Show
           when={props.computersCapability.desktops}
           fallback={<p class="panel__note">{t("settings.computers.desktop.unavailable")}</p>}
@@ -524,11 +460,7 @@ export default function ComputersSection(
               <button
                 class="btn btn--primary"
                 type="submit"
-                disabled={
-                  props.busy ||
-                  computerName().trim() === "" ||
-                  props.computersCapability.used >= props.computersCapability.limit
-                }
+                disabled={props.busy || computerName().trim() === "" || desktopQuotaFull()}
               >
                 {props.busy
                   ? t("settings.computers.create.creating")
@@ -548,136 +480,18 @@ export default function ComputersSection(
               )}
             </span>
             <Show when={props.computersCapability.used >= props.computersCapability.limit}>
+              <span class="field__hint">{t("settings.computers.desktop.userFull")}</span>
+            </Show>
+            <Show
+              when={
+                props.computersCapability.used < props.computersCapability.limit &&
+                props.computersCapability.space_used >= props.computersCapability.space_limit
+              }
+            >
               <span class="field__hint">{t("settings.computers.desktop.full")}</span>
             </Show>
             <span class="field__hint">{t("settings.computers.create.hint")}</span>
           </form>
-        </Show>
-
-        <Show when={props.computersCapability.desktops && props.admin}>
-          <div class="panel__form">
-            <h3 class="panel__subtitle">{t("settings.computers.quotas.title")}</h3>
-            <Show
-              when={editingQuotas()}
-              fallback={
-                <>
-                  <p class="panel__note">
-                    {t("settings.computers.quotas.summary", {
-                      per_user: props.computersCapability.limit,
-                      per_space: props.computersCapability.space_limit,
-                    })}
-                  </p>
-                  <div class="panel__foot panel__foot--end">
-                    <button class="btn" type="button" onClick={beginQuotas}>
-                      {t("settings.computers.quotas.change")}
-                    </button>
-                  </div>
-                </>
-              }
-            >
-              <div class="field-row">
-                <label class="field">
-                  <span class="field__label">{t("settings.computers.quotas.perUser")}</span>
-                  <input
-                    class="input"
-                    type="number"
-                    min={1}
-                    step={1}
-                    name="desktop_quotas_per_user"
-                    value={quotaUserDraft()}
-                    onInput={(event) => setQuotaUserDraft(event.currentTarget.value)}
-                    onKeyDown={onQuotaKey}
-                  />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("settings.computers.quotas.perSpace")}</span>
-                  <input
-                    class="input"
-                    type="number"
-                    min={1}
-                    step={1}
-                    name="desktop_quotas_per_space"
-                    value={quotaSpaceDraft()}
-                    onInput={(event) => setQuotaSpaceDraft(event.currentTarget.value)}
-                    onKeyDown={onQuotaKey}
-                  />
-                </label>
-              </div>
-              <div class="panel__foot panel__foot--end">
-                <button class="btn" type="button" onClick={cancelQuotas}>
-                  {t("common.cancel")}
-                </button>
-                <button
-                  class="btn btn--primary"
-                  type="button"
-                  disabled={props.busy || !quotasValid()}
-                  onClick={() => void saveQuotas()}
-                >
-                  {t("common.save")}
-                </button>
-              </div>
-            </Show>
-          </div>
-        </Show>
-
-        <Show when={props.admin && props.computersCapability.desktops}>
-          <div class="panel__form admin-computers">
-            <h3 class="panel__subtitle">{t("settings.computers.admin.title")}</h3>
-            <p class="panel__note">{t("settings.computers.admin.hint")}</p>
-            <Show
-              when={props.adminComputers.length > 0}
-              fallback={<p class="panel__note">{t("settings.computers.admin.empty")}</p>}
-            >
-              <div class="rows">
-                <For each={props.adminComputers}>
-                  {(computer) => (
-                    <div class="row">
-                      <span class="row__text">
-                        <span class="row__name">{computer.name}</span>
-                        <span class="chips">
-                          <span class="chip">
-                            {computer.space
-                              ? t("settings.computers.admin.space")
-                              : t("settings.computers.admin.hosted")}
-                          </span>
-                        </span>
-                        <span class="row__meta">
-                          {computer.owner_name} · {adminComputerState(computer)}
-                        </span>
-                        <span class="row__meta">
-                          {computer.bots.length === 0
-                            ? t("settings.computers.admin.noBots")
-                            : computer.bots.map((bot) => bot.name).join(", ")}
-                        </span>
-                      </span>
-                      <div class="row__actions">
-                        <Show
-                          when={
-                            !props.computersCapability.always_on &&
-                            (computer.online || computer.starting)
-                          }
-                        >
-                          <InlineConfirm
-                            armed={armedAdminStop() === computer.id}
-                            label={t("settings.computers.admin.stop")}
-                            confirmLabel={t("settings.computers.admin.stopArmed")}
-                            hint={t("settings.computers.admin.stop.hint")}
-                            disabled={props.busy}
-                            onArm={() => setArmedAdminStop(computer.id)}
-                            onCancel={() => setArmedAdminStop(null)}
-                            onConfirm={() => stopAdminComputer(computer.id)}
-                          />
-                        </Show>
-                      </div>
-                    </div>
-                  )}
-                </For>
-              </div>
-            </Show>
-            <Show when={props.computersCapability.always_on}>
-              <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
-            </Show>
-          </div>
         </Show>
 
         <form

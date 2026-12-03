@@ -723,17 +723,9 @@ Each listed Computer shows its name, kind, sharing, and status. A Computer also 
 
 The client shows a Desktop as Asleep, Setting up, or Awake; a Computer without a screen shows Online or Offline. A live screen also offers Take control and I'm done. [Computer](../computer/product.md#desktops) owns what a Desktop is.
 
-On a Space that runs Desktops, a User creates one there, naming it and choosing its sharing. The form shows the per-User quota and stops at the limit.
+On a Space that runs Desktops, a User creates one there, naming it and choosing its sharing. The form shows the User's usage against the per-User Desktop quota. It stops when either quota is full and names whether the User's or the Space's limit was reached.
 
 A Member reads that quota hint and receives no quota control. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Space Computer or a paired Computer.
-
-## Space Computers
-
-Only the Space Owner and Admins read Settings → Space → Computers. It shows the Space's per-User and per-Space Desktop quotas and lets those roles change them.
-
-It also shows a read-only Managed Computers list: each Hosted Computer, its owner, whether it is a Space Computer, its state, and its Bots. A Member sees no such list. A row offers no rename, delete, or open.
-
-An online or starting managed Computer offers Stop, which asks a second time; an always-on Space shows why Stop is off instead.
 
 A Hosted Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each Desktop row offers Wake while the Desktop is asleep and Stop while it is starting or awake, unless the Space keeps Desktops awake.
 
@@ -741,17 +733,27 @@ Each Bot on a Desktop is a chip; choosing it opens that Bot's Chat and Screen. A
 
 On a phone, opening a Desktop's Bot replaces the Settings entry, so the system Back returns to the screen before Settings.
 
-The owner resets a Hosted Computer from that list. The reset asks for confirmation and names what it deletes. [Computer](../computer/product.md#keeping-files) covers the reset.
+The owner resets a Hosted Computer from the Personal Computers list. The reset asks for confirmation and names what it deletes. [Computer](../computer/product.md#keeping-files) covers the reset.
 
-The owner revokes a Local Computer from that list. The revocation asks for confirmation, deletes the machine's credential, and disconnects it. The record stays offline with its Bots assigned and waiting; pairing again creates a new Computer.
+The owner revokes a Local Computer from the Personal Computers list. The revocation asks for confirmation, deletes the machine's credential, and disconnects it. The record stays offline with its Bots assigned and waiting; pairing again creates a new Computer.
 
 [Computer](../computer/product.md#revoking-a-local-computer) covers revocation.
 
-The Computers list shows a Permissions block for a Local Computer that declares screen-control support. Before the Computer reports them, the block shows the unknown state; after a report it shows one row for each reported permission, naming the permission and its state. An empty report shows no rows.
+The Personal Computers list shows a Permissions block for a Local Computer that declares screen-control support. Before the Computer reports them, the block shows the unknown state; after a report it shows one row for each reported permission, naming the permission and its state. An empty report shows no rows.
 
 Each row offers Check again. On the Computer's machine the row also offers Open system settings; on another machine it says where the permission is granted. A permission the Computer reports as unknown shows unknown, never granted or denied.
 
 A Bot moves on its own details panel, between the Computers its owner owns.
+
+## Space Computers
+
+Only the Space Owner and Admins read Settings → Space → Computers. It shows the Space's per-User and per-Space Desktop quotas and lets those roles change them.
+
+It also shows a read-only Managed Computers list: each Hosted Computer, its owner, whether it is a Space Computer, its state, and its Bots. Only this section reads that inventory; Personal Computers never does.
+
+A Member sees no such list. A row offers no rename, delete, or open.
+
+An online or starting managed Computer offers Stop, which asks a second time; an always-on Space shows why Stop is off instead.
 
 ## Language
 
@@ -808,6 +810,5 @@ A failed command keeps the record the client already shows. The client retries n
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
 - A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
-- Settings still uses one Computers list. The Personal and Space Computers split is not implemented yet.
 - A Hosted Space's settings still show controls that belong to a Local Space, including Space → General, Space → Members, Space → Invitations, and Account security controls. It refuses their commands; hiding them and pointing to Your Spaces arrives with memberships.
 - The deployment page opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.

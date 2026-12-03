@@ -70,7 +70,7 @@ To pair this Computer, sign in to https://neha.example.com and enter code 7K3M-9
 Waiting for approval...
 ```
 
-Sign in to the Space on any client and enter the code. The browser client offers the field under Settings, Computers, Add a Computer; the CLI does it with `neha computer add <code>`. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
+Sign in to the Space on any client and enter the code. The browser client offers the field under Settings → Personal → Computers; the CLI does it with `neha computer add <code>`. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
 
 ```text
 Paired Computer <computer-id> with https://neha.example.com.
@@ -112,7 +112,7 @@ Each line gives one Computer's id, name, kind, sharing, online state, and worksp
 <computer-id>  Computer        local   shared  offline
 ```
 
-Every User owns a built-in Space Computer. It appears in this list once the Space has created it, which happens the first time a Bot needs one; the browser client's Settings, Computers section does not list it.
+Every User owns a built-in Space Computer. It appears in this list once the Space has created it, which happens the first time a Bot needs one. The browser client's Settings → Personal → Computers does not list it; Settings → Space → Computers shows it in the Admin's Managed Computers list.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 
@@ -231,7 +231,7 @@ A Local Computer is online while its daemon holds the channel to the Space. A pr
 
 A worker-backed Hosted Computer wakes when it has queued work and stops after an idle period. The operator chooses the idle period and whether a Computer stays awake; [Run a Space in containers](container.md#hosted-computers) covers the settings. A run already in flight when the worker stops is recorded as failed or unknown, as for any Computer whose channel goes away.
 
-On a worker-backed deployment, a Desktop may be renamed, woken, or stopped from the browser client's Computers list, and an empty Desktop may be deleted there. Choosing a Bot's chip on a Desktop opens that Bot's Chat and Screen. A Desktop with a Bot is refused until its Bots move off, and the Space Computer is never deleted. The operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Computers. An Admin also reads every Hosted Computer and can force-stop its worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
+On a worker-backed deployment, a Desktop may be renamed, woken, or stopped from the browser client's Settings → Personal → Computers list, and an empty Desktop may be deleted there. Choosing a Bot's chip on a Desktop opens that Bot's Chat and Screen. A Desktop with a Bot is refused until its Bots move off, and the Space Computer is never deleted. The operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Computers. An Admin also reads every Hosted Computer and can force-stop its worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
 The Space and the daemon must use the same version. The channel speaks version 9, and the Space refuses a daemon whose channel version does not match. A daemon left on an older version connects and is refused; restart it with the matching `neha computer run`.
 

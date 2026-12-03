@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type {
   Account,
   AuthenticatorStart,
@@ -33,6 +33,7 @@ import InvitationsSection from "./settings/InvitationsSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
 import PreferencesSection from "./settings/PreferencesSection";
+import SpaceComputersSection from "./settings/SpaceComputersSection";
 import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
 import VaultSection from "./settings/VaultSection";
 
@@ -41,6 +42,7 @@ const SECTION_ICON: Record<SettingsSection, string> = {
   preferences: "sliders",
   models: "cpu",
   computers: "monitor",
+  "space-computers": "monitor",
   general: "settings",
   vault: "lock",
   members: "users",
@@ -60,7 +62,7 @@ const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] =
   },
   {
     group: "space",
-    sections: ["general", "models", "members", "invitations"],
+    sections: ["general", "models", "space-computers", "members", "invitations"],
   },
 ];
 
@@ -74,7 +76,7 @@ interface SettingsDialogProps {
   account: Account;
   providers: Provider[];
   models: Model[];
-  // Every Computer this Space can use, which is what the Computers section lists.
+  // The Computers the signed-in User added or created, listed under Personal.
   computers: Computer[];
   // Every Bot, so a Computer says which Bots work on it.
   bots: Bot[];
@@ -241,12 +243,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
   // Whether this User may read one section. A section this build does not know
   // is never readable, so a step an older client wrote falls back to the first
-  // section. A User who is neither the Space Owner nor an Admin sees no
-  // Invitations section: that list belongs to the accounts that manage
-  // invitations.
+  // section. A User who is neither the Space Owner nor an Admin sees no Space
+  // Computers or Invitations section: those lists belong to the accounts that
+  // administer the Space.
   const reads = (section: SettingsSection) =>
     SETTINGS_GROUPS.some(({ sections }) => sections.includes(section)) &&
-    (section !== "invitations" || administers());
+    ((section !== "space-computers" && section !== "invitations") || administers());
 
   // The same sections under the group that names their context. A group whose
   // only rows this User may not read draws no heading.
@@ -258,13 +260,23 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
   // The section the pane shows. A page that has not chosen one yet shows the
   // first section, which is where its list starts. A section this User may not
-  // read — a remembered Invitations choice after a role change, or a step an
-  // older client wrote — falls back to that first section rather than leaving
-  // the pane empty.
+  // read — a remembered Space Computers or Invitations choice after a role
+  // change, or a step an older client wrote — falls back to that first section
+  // rather than leaving the pane empty.
   const shown = (): SettingsSection => {
     const chosen = props.section;
     return chosen !== null && reads(chosen) ? chosen : "preferences";
   };
+  // A role change can replace the visible pane without going through a row's
+  // Back or selection. Disarm whatever confirmation that pane held, while
+  // keeping its drafts for if the User regains the section.
+  createEffect(
+    () => ({
+      section: shown(),
+      administers: administers(),
+    }),
+    () => disarmSettingsConfirmations(sections),
+  );
   // The section the list marks as the one open. A narrow viewport starts on the
   // list, where no section is open yet.
   const active = (): SettingsSection | null =>
@@ -424,16 +436,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <ComputersSection
                 state={sections.computers}
                 shown={shown() === "computers"}
-                admin={props.account.is_admin}
                 computers={props.computers}
                 bots={props.bots}
                 computersCapability={props.computersCapability}
-                adminComputers={props.adminComputers}
                 busy={props.busy}
                 onCreate={props.onCreate}
                 onRename={props.onRename}
-                onSetDesktopQuotas={props.onSetDesktopQuotas}
-                onStopAdminComputer={props.onStopAdminComputer}
                 onOpenDesktop={props.onOpenDesktop}
                 onWake={props.onWake}
                 onStop={props.onStop}
@@ -444,6 +452,18 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onRevoke={props.onRevoke}
                 onNote={showNote}
               />
+
+              <Show when={shown() === "space-computers" && administers()}>
+                <SpaceComputersSection
+                  state={sections.spaceComputers}
+                  capability={props.computersCapability}
+                  adminComputers={props.adminComputers}
+                  busy={props.busy}
+                  onSetDesktopQuotas={props.onSetDesktopQuotas}
+                  onStopAdminComputer={props.onStopAdminComputer}
+                  onNote={showNote}
+                />
+              </Show>
 
               <NotificationsSection
                 state={sections.notifications}

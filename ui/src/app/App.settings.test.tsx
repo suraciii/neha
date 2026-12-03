@@ -7,10 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
 import {
   button,
+  drain,
   element,
   mobile,
   openSettingsSurface,
   panelText,
+  record,
   renderApp,
   settingsSection,
   useView,
@@ -22,6 +24,29 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 type View = ReturnType<typeof renderApp>;
+
+function deferred() {
+  let resolve = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function adminComputer(id: string, name: string) {
+  return {
+    id,
+    owner: "u3",
+    owner_name: "Linus",
+    name,
+    space: false,
+    online: true,
+    screen: true,
+    asleep: false,
+    starting: false,
+    bots: [],
+  };
+}
 
 // Every control the dialog holds that can take focus, in the order Tab walks
 // them: the same set the dialog's own trap keeps the keyboard inside.
@@ -202,21 +227,22 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    const names = [
-      "Preferences",
-      "Notifications",
-      "Vault",
-      "Computers",
-      "Account",
-      "General",
-      "Models",
-      "Members",
-      "Invitations",
+    const names: [string, string][] = [
+      ["Preferences", "preferences"],
+      ["Notifications", "notifications"],
+      ["Vault", "vault"],
+      ["Computers", "computers"],
+      ["Account", "account"],
+      ["General", "general"],
+      ["Models", "models"],
+      ["Computers", "space-computers"],
+      ["Members", "members"],
+      ["Invitations", "invitations"],
     ];
-    for (const name of names) {
-      flush(() => fireEvent.click(settingsSection(view, name)));
+    for (const [name, id] of names) {
+      flush(() => fireEvent.click(settingsSection(view, name, id)));
       await waitFor(() => expect(panelText(view, name)).toBeTruthy());
-      expect(settingsSection(view, name).getAttribute("aria-current")).toBe("page");
+      expect(settingsSection(view, name, id).getAttribute("aria-current")).toBe("page");
     }
     // Every section stays on the list, including the last one chosen.
     expect(view.container.querySelectorAll(".settings__item")).toHaveLength(names.length);
@@ -239,13 +265,16 @@ describe("the Settings dialog", () => {
         title: "Personal",
         sections: ["Preferences", "Notifications", "Vault", "Computers", "Account"],
       },
-      { title: "Space", sections: ["General", "Models", "Members", "Invitations"] },
+      {
+        title: "Space",
+        sections: ["General", "Models", "Computers", "Members", "Invitations"],
+      },
     ]);
     // The first group is the one the wide pane opens on.
     expect(element(view, ".settings__item").textContent?.trim()).toBe("Preferences");
   });
 
-  it("leaves Invitations out of a Member's Space group", async () => {
+  it("leaves Space Computers and Invitations out of a Member's list", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
     const view = renderApp();
@@ -256,15 +285,167 @@ describe("the Settings dialog", () => {
     const spaceGroup = groups.find(
       (group) => group.querySelector(".settings__group-title")?.textContent === "Space",
     );
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(8);
     expect(
       Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
       ),
     ).toEqual(["General", "Models", "Members"]);
-    expect(
-      Array.from(view.container.querySelectorAll(".settings__item")).some(
-        (item) => item.textContent?.trim() === "Invitations",
+    expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
+    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
+
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    expect(space.asked).not.toContain("computer_admin_inventory");
+  });
+
+  it("does not read the Space inventory after an Admin's Personal Computer write", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+
+    fireEvent.input(element<HTMLInputElement>(view, '[name="computer_name"]'), {
+      target: { value: "Personal Desktop" },
+    });
+    flush();
+    await waitFor(() => expect(button(view, "Create Desktop").disabled).toBe(false));
+    flush(() => fireEvent.click(button(view, "Create Desktop")));
+    await waitFor(() =>
+      expect(space.computerCreates).toEqual([{ name: "Personal Desktop", sharing: "exclusive" }]),
+    );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop created"));
+    expect(space.asked).not.toContain("computer_admin_inventory");
+  });
+
+  it("does not fill the Space inventory from a response that lands after leaving it", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const first = deferred();
+    const second = deferred();
+    space.holds.computer_admin_inventory = [first.promise, second.promise];
+    space.adminComputers = [];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
+    await drain();
+
+    flush(() => fireEvent.click(settingsSection(view, "Models")));
+    await waitFor(() => expect(panelText(view, "Models")).toBeTruthy());
+    space.adminComputers = [adminComputer("late", "Late Box")];
+    first.resolve();
+    await waitFor(() =>
+      expect(space.asked.filter((command) => command === "computer_admin_inventory")).toHaveLength(
+        1,
       ),
-    ).toBe(false);
+    );
+
+    // The fresh read is held too, so a stale answer cannot be hidden by it.
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
+    await drain();
+    expect(view.container.querySelector(".admin-computers")?.textContent).not.toContain("Late Box");
+    second.resolve();
+    await waitFor(() =>
+      expect(space.asked.filter((command) => command === "computer_admin_inventory")).toHaveLength(
+        2,
+      ),
+    );
+  });
+
+  it("keeps only the newest overlapping Space inventory response", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const first = deferred();
+    const second = deferred();
+    space.holds.computer_admin_inventory = [first.promise, second.promise];
+    space.adminComputers = [];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
+    await drain();
+
+    space.adminComputers = [adminComputer("new", "Newest Box")];
+    record("neha.computer.created", {
+      computer: "new",
+      owner: "u3",
+      kind: "hosted",
+      name: "Newest Box",
+    });
+    await drain();
+    second.resolve();
+    await waitFor(() =>
+      expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Newest Box"),
+    );
+
+    space.adminComputers = [adminComputer("old", "Stale Box")];
+    first.resolve();
+    await waitFor(() =>
+      expect(space.asked.filter((command) => command === "computer_admin_inventory")).toHaveLength(
+        2,
+      ),
+    );
+    await drain();
+    expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Newest Box");
+    expect(view.container.querySelector(".admin-computers")?.textContent).not.toContain(
+      "Stale Box",
+    );
+  });
+
+  it("falls back to Preferences and forgets the inventory after a role downgrade", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 1,
+      space_limit: 10,
+      space_used: 1,
+      always_on: false,
+    };
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "space-computers")));
+    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    const inventoryReads = () =>
+      space.asked.filter((command) => command === "computer_admin_inventory").length;
+    expect(inventoryReads()).toBeGreaterThan(0);
+    const before = inventoryReads();
+
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
+    record("neha.user.updated", { user: space.account.id, role: "member" });
+
+    await waitFor(() => expect(panelText(view, "Preferences")).toBeTruthy());
+    expect(settingsSection(view, "Preferences").getAttribute("aria-current")).toBe("page");
+    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(8);
+    expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
+    expect(view.container.querySelector(".admin-computers")).toBeNull();
+    expect(inventoryReads()).toBe(before);
   });
 });

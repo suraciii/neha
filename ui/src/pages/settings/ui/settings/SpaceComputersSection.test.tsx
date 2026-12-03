@@ -1,0 +1,344 @@
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { type ComponentProps, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "@/shared/i18n";
+import type { AdminComputer, DesktopCapability } from "../../model/store";
+import SpaceComputersSection from "./SpaceComputersSection";
+import { createSpaceComputersSectionState } from "./sectionState";
+
+type Props = ComponentProps<typeof SpaceComputersSection>;
+
+const capability: DesktopCapability = {
+  desktops: true,
+  limit: 3,
+  used: 1,
+  space_limit: 5,
+  space_used: 1,
+  always_on: false,
+};
+
+const rangeMessage = "Enter a whole number from 1 to 4294967295.";
+const relationMessage = "Per User cannot exceed Per Space.";
+
+function makeAdminComputer(overrides: Partial<AdminComputer> = {}): AdminComputer {
+  return {
+    id: "c1",
+    owner: "u1",
+    owner_name: "Ada",
+    name: "Work",
+    space: false,
+    online: true,
+    screen: true,
+    asleep: false,
+    starting: false,
+    bots: [],
+    ...overrides,
+  };
+}
+
+function defaults(overrides: Partial<Props> = {}): Props {
+  return {
+    state: createSpaceComputersSectionState(),
+    capability: { ...capability },
+    adminComputers: [],
+    busy: false,
+    onSetDesktopQuotas: async () => true,
+    onStopAdminComputer: async () => true,
+    onNote: () => {},
+    ...overrides,
+  };
+}
+
+function renderSection(overrides: Partial<Props> = {}) {
+  const props = defaults(overrides);
+  const view = render(() => <SpaceComputersSection {...props} />);
+  return { ...view, props };
+}
+
+function press(element: Element) {
+  fireEvent.click(element);
+  flush();
+}
+
+function quotaInputs(view: ReturnType<typeof renderSection>) {
+  return {
+    perUser: view.getByRole("spinbutton", { name: "Per User" }) as HTMLInputElement,
+    perSpace: view.getByRole("spinbutton", { name: "Per Space" }) as HTMLInputElement,
+  };
+}
+
+beforeEach(() => setLocale("en-US"));
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("SpaceComputersSection quotas", () => {
+  it("initializes drafts from the capability and saves valid quotas", async () => {
+    const onSetDesktopQuotas = vi.fn(async () => true);
+    const onNote = vi.fn();
+    const view = renderSection({ onSetDesktopQuotas, onNote });
+
+    expect(view.getByText("3 per User · 5 per Space")).toBeTruthy();
+    press(view.getByRole("button", { name: "Change quotas" }));
+    const { perUser, perSpace } = quotaInputs(view);
+    expect(perUser.value).toBe("3");
+    expect(perSpace.value).toBe("5");
+    expect(perUser.getAttribute("aria-invalid")).toBe("false");
+    expect(perUser.hasAttribute("aria-describedby")).toBe(false);
+
+    flush(() => fireEvent.input(perUser, { target: { value: "2" } }));
+    flush(() => fireEvent.input(perSpace, { target: { value: "4" } }));
+    press(view.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(onSetDesktopQuotas).toHaveBeenCalledWith(2, 4));
+    expect(onNote).toHaveBeenNthCalledWith(1, null);
+    expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.quotas.done");
+    await waitFor(() => expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull());
+  });
+
+  it.each([
+    { perUser: "", perSpace: "5", invalid: "perUser" },
+    { perUser: "1.5", perSpace: "5", invalid: "perUser" },
+    { perUser: "0", perSpace: "5", invalid: "perUser" },
+    { perUser: "-1", perSpace: "5", invalid: "perUser" },
+    { perUser: "4294967296", perSpace: "4294967295", invalid: "perUser" },
+    { perUser: "2", perSpace: "", invalid: "perSpace" },
+    { perUser: "2", perSpace: "1.5", invalid: "perSpace" },
+    { perUser: "2", perSpace: "0", invalid: "perSpace" },
+    { perUser: "2", perSpace: "-1", invalid: "perSpace" },
+    { perUser: "1", perSpace: "4294967296", invalid: "perSpace" },
+  ])("rejects out-of-range quotas $perUser / $perSpace", ({ perUser, perSpace, invalid }) => {
+    const onSetDesktopQuotas = vi.fn(async () => true);
+    const view = renderSection({ onSetDesktopQuotas });
+    press(view.getByRole("button", { name: "Change quotas" }));
+    const inputs = quotaInputs(view);
+
+    flush(() => fireEvent.input(inputs.perUser, { target: { value: perUser } }));
+    flush(() => fireEvent.input(inputs.perSpace, { target: { value: perSpace } }));
+    expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    const error = view.getByText(rangeMessage);
+    const invalidInput = invalid === "perUser" ? inputs.perUser : inputs.perSpace;
+    const validInput = invalid === "perUser" ? inputs.perSpace : inputs.perUser;
+    expect(error.closest("label")).toBe(invalidInput.closest("label"));
+    expect(invalidInput.getAttribute("aria-invalid")).toBe("true");
+    expect(invalidInput.getAttribute("aria-describedby")).toBe(error.id);
+    expect(validInput.getAttribute("aria-invalid")).toBe("false");
+    expect(validInput.hasAttribute("aria-describedby")).toBe(false);
+    expect(view.queryByText(relationMessage)).toBeNull();
+    fireEvent.keyDown(inputs.perUser, { key: "Enter" });
+    flush();
+    expect(onSetDesktopQuotas).not.toHaveBeenCalled();
+  });
+
+  it("rejects a per-User quota above the per-Space quota with a relation error", () => {
+    const onSetDesktopQuotas = vi.fn(async () => true);
+    const view = renderSection({ onSetDesktopQuotas });
+    press(view.getByRole("button", { name: "Change quotas" }));
+    const inputs = quotaInputs(view);
+
+    flush(() => fireEvent.input(inputs.perUser, { target: { value: "6" } }));
+    flush(() => fireEvent.input(inputs.perSpace, { target: { value: "5" } }));
+    const error = view.getByText(relationMessage);
+    expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    expect(view.queryByText(rangeMessage)).toBeNull();
+    for (const input of [inputs.perUser, inputs.perSpace]) {
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(input.getAttribute("aria-describedby")).toBe(error.id);
+    }
+    fireEvent.keyDown(inputs.perUser, { key: "Enter" });
+    flush();
+    expect(onSetDesktopQuotas).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { perUser: "1", perSpace: "1" },
+    { perUser: "4294967295", perSpace: "4294967295" },
+  ])("accepts the quota boundaries $perUser / $perSpace", async ({ perUser, perSpace }) => {
+    const onSetDesktopQuotas = vi.fn(async () => true);
+    const view = renderSection({ onSetDesktopQuotas });
+    press(view.getByRole("button", { name: "Change quotas" }));
+    const inputs = quotaInputs(view);
+
+    flush(() => fireEvent.input(inputs.perUser, { target: { value: perUser } }));
+    flush(() => fireEvent.input(inputs.perSpace, { target: { value: perSpace } }));
+    expect(view.queryByText(rangeMessage)).toBeNull();
+    expect(view.queryByText(relationMessage)).toBeNull();
+    expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
+    press(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onSetDesktopQuotas).toHaveBeenCalledWith(Number(perUser), Number(perSpace)),
+    );
+  });
+
+  it("saves on Enter and cancels on Escape without writing", async () => {
+    const onSetDesktopQuotas = vi.fn(async () => true);
+    const view = renderSection({ onSetDesktopQuotas });
+    press(view.getByRole("button", { name: "Change quotas" }));
+    const entered = quotaInputs(view);
+    flush(() => fireEvent.input(entered.perUser, { target: { value: "2" } }));
+    fireEvent.keyDown(entered.perUser, { key: "Enter" });
+    await waitFor(() => expect(onSetDesktopQuotas).toHaveBeenCalledWith(2, 5));
+    await waitFor(() => expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull());
+
+    press(view.getByRole("button", { name: "Change quotas" }));
+    const escaped = quotaInputs(view);
+    flush(() => fireEvent.input(escaped.perSpace, { target: { value: "4" } }));
+    const notCancelled = fireEvent.keyDown(escaped.perSpace, { key: "Escape" });
+    flush();
+
+    expect(notCancelled).toBe(false);
+    expect(view.queryByRole("spinbutton", { name: "Per Space" })).toBeNull();
+    expect(onSetDesktopQuotas).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the editor and draft after a refused save", async () => {
+    const onSetDesktopQuotas = vi.fn(async () => false);
+    const onNote = vi.fn();
+    const view = renderSection({ onSetDesktopQuotas, onNote });
+    press(view.getByRole("button", { name: "Change quotas" }));
+    const { perUser } = quotaInputs(view);
+    flush(() => fireEvent.input(perUser, { target: { value: "2" } }));
+    press(view.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(onSetDesktopQuotas).toHaveBeenCalledWith(2, 5));
+    expect(perUser.value).toBe("2");
+    expect(onNote).toHaveBeenCalledWith(null);
+    expect(onNote).not.toHaveBeenCalledWith("settings.computers.quotas.done");
+    expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("does not save while another write is busy", () => {
+    const onSetDesktopQuotas = vi.fn(async () => true);
+    const view = renderSection({ busy: true, onSetDesktopQuotas });
+    press(view.getByRole("button", { name: "Change quotas" }));
+
+    expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(quotaInputs(view).perUser, { key: "Enter" });
+    flush();
+    expect(onSetDesktopQuotas).not.toHaveBeenCalled();
+  });
+
+  it("shows no Desktop management when the Space does not run Desktops", () => {
+    const view = renderSection({
+      capability: { ...capability, desktops: false },
+      adminComputers: [makeAdminComputer()],
+    });
+
+    expect(view.queryByText("Desktop quotas")).toBeNull();
+    expect(view.queryByText("Managed Computers")).toBeNull();
+    expect(view.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(
+      view.getByText(
+        "This Space does not run managed Desktops. Bots run on the Space Computer or a paired Computer.",
+      ),
+    ).toBeTruthy();
+  });
+});
+
+describe("SpaceComputersSection managed inventory", () => {
+  it("shows owner, kind, state, and Bots as read-only metadata", () => {
+    const view = renderSection({
+      adminComputers: [
+        makeAdminComputer({ bots: [{ id: "b1", name: "AdaBot" }] }),
+        makeAdminComputer({
+          id: "space",
+          name: "Built-in",
+          owner_name: "Bob",
+          space: true,
+          asleep: true,
+        }),
+      ],
+    });
+    const rows = view.container.querySelectorAll<HTMLElement>(".admin-computers .row");
+    expect(rows).toHaveLength(2);
+    const hosted = rows[0];
+    const space = rows[1];
+    if (!hosted || !space) throw new Error("missing managed Computer row");
+
+    expect(within(hosted).getByText("Work")).toBeTruthy();
+    expect(within(hosted).getByText("Hosted Computer")).toBeTruthy();
+    expect(within(hosted).getByText("Ada · Awake")).toBeTruthy();
+    expect(within(hosted).getByText("AdaBot")).toBeTruthy();
+    expect(within(space).getByText("Space Computer")).toBeTruthy();
+    expect(within(space).getByText("Bob · Asleep")).toBeTruthy();
+    expect(within(space).getByText("No Bots")).toBeTruthy();
+
+    for (const row of rows) {
+      expect(row.textContent).not.toMatch(/Workspace|Chat/);
+      expect(within(row).queryByRole("button", { name: /Rename|Delete|Open/i })).toBeNull();
+      expect(row.querySelector("input, select, textarea, a")).toBeNull();
+    }
+  });
+
+  it("offers Stop only for online or starting managed Computers", () => {
+    const view = renderSection({
+      adminComputers: [
+        makeAdminComputer({ id: "online", name: "Online" }),
+        makeAdminComputer({ id: "starting", name: "Starting", online: false, starting: true }),
+        makeAdminComputer({ id: "asleep", name: "Asleep", online: false, asleep: true }),
+        makeAdminComputer({ id: "offline", name: "Offline", online: false }),
+      ],
+    });
+    const rows = view.container.querySelectorAll<HTMLElement>(".admin-computers .row");
+    expect(rows).toHaveLength(4);
+
+    for (const [index, expected] of [
+      [0, true],
+      [1, true],
+      [2, false],
+      [3, false],
+    ] as const) {
+      const row = rows[index];
+      if (!row) throw new Error(`no managed Computer row ${index}`);
+      expect(within(row).queryByRole("button", { name: "Stop" }) !== null).toBe(expected);
+    }
+  });
+
+  it("asks for inline confirmation before an Admin Stop", async () => {
+    const onStopAdminComputer = vi.fn(async () => true);
+    const onNote = vi.fn();
+    const view = renderSection({
+      adminComputers: [makeAdminComputer()],
+      onStopAdminComputer,
+      onNote,
+    });
+    const trigger = view.getByRole("button", { name: "Stop" });
+
+    press(trigger);
+    expect(onStopAdminComputer).not.toHaveBeenCalled();
+    const cancel = view.getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(
+      view.getByText(
+        "This stops the Desktop and its running work. Its files and Workspace stay saved.",
+      ),
+    ).toBeTruthy();
+
+    press(cancel);
+    const restoredTrigger = view.getByRole("button", { name: "Stop" });
+    await waitFor(() => expect(document.activeElement).toBe(restoredTrigger));
+    expect(onStopAdminComputer).not.toHaveBeenCalled();
+
+    press(restoredTrigger);
+    press(view.getByRole("button", { name: "Stop this Desktop?" }));
+    await waitFor(() => expect(onStopAdminComputer).toHaveBeenCalledWith("c1"));
+    expect(onNote).toHaveBeenNthCalledWith(1, null);
+    expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.admin.stop.done");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Stop" })),
+    );
+  });
+
+  it("explains why Stop is off in an always-on Space", () => {
+    const view = renderSection({
+      capability: { ...capability, always_on: true },
+      adminComputers: [makeAdminComputer()],
+    });
+
+    expect(view.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Stop this Desktop?" })).toBeNull();
+    expect(view.getByText("This Space keeps Desktops awake; Stop is off.")).toBeTruthy();
+  });
+});

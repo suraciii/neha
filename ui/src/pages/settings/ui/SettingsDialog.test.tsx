@@ -16,6 +16,7 @@ import {
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import type { SettingsSection } from "../model/settings";
+import type { AdminComputer } from "../model/store";
 import SettingsDialog from "./SettingsDialog";
 import { createDevicePushSetting } from "./settings/DevicePushSetting";
 
@@ -60,6 +61,18 @@ const computer = {
   supports_full_access: true,
   sandboxed: true,
 } satisfies Computer;
+const adminComputer: AdminComputer = {
+  id: "admin-c1",
+  owner: "u2",
+  owner_name: "Grace",
+  name: "Grace Box",
+  space: false,
+  online: true,
+  screen: true,
+  asleep: false,
+  starting: false,
+  bots: [],
+};
 const sessions: Session[] = [
   {
     id: "s1",
@@ -299,6 +312,76 @@ describe("SettingsDialog section boundaries", () => {
 
     fireEvent.click(button(view.container, "Approve sign-in?"));
     await waitFor(() => expect(onApproveDevice).toHaveBeenCalledWith("ABCD-2345"));
+  });
+
+  it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
+    const view = renderDialog("computers", { adminComputers: [adminComputer] });
+    type(field(view.container, "computer_name"), "Personal Desktop");
+    type(field(view.container, "pairing_code"), "ABCD-2345");
+    fireEvent.click(button(view.container, "Reset Workspace"));
+    flush();
+    expect(button(view.container, "Reset Nova's Computer?")).toBeTruthy();
+
+    view.open("space-computers");
+    expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
+    expect(view.container.querySelector('[name="pairing_code"]')).toBeNull();
+    fireEvent.click(button(view.container, "Change quotas"));
+    flush();
+    type(field(view.container, "desktop_quotas_per_user"), "4");
+    type(field(view.container, "desktop_quotas_per_space"), "8");
+    fireEvent.click(button(view.container, "Stop"));
+    flush();
+    expect(button(view.container, "Stop this Desktop?")).toBeTruthy();
+
+    view.open("computers");
+    expect(field(view.container, "computer_name").value).toBe("Personal Desktop");
+    expect(field(view.container, "pairing_code").value).toBe("ABCD-2345");
+    expect(button(view.container, "Reset Workspace")).toBeTruthy();
+    expect(() => button(view.container, "Reset Nova's Computer?")).toThrow();
+    expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
+
+    view.open("space-computers");
+    expect(field(view.container, "desktop_quotas_per_user").value).toBe("4");
+    expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
+    expect(button(view.container, "Stop")).toBeTruthy();
+    expect(() => button(view.container, "Stop this Desktop?")).toThrow();
+    expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
+  });
+
+  it("disarms a Space confirmation after a demotion and keeps its draft on promotion", () => {
+    const [currentAccount, setCurrentAccount] = createSignal(account);
+    const [section, setSection] = createSignal<SettingsSection | null>("space-computers");
+    const props = defaults();
+    const view = render(() => (
+      <SettingsDialog
+        {...props}
+        account={currentAccount()}
+        section={section()}
+        onSection={setSection}
+        adminComputers={[adminComputer]}
+      />
+    ));
+
+    fireEvent.click(button(view.container, "Change quotas"));
+    flush();
+    type(field(view.container, "desktop_quotas_per_user"), "4");
+    type(field(view.container, "desktop_quotas_per_space"), "8");
+    fireEvent.click(button(view.container, "Stop"));
+    flush();
+    expect(button(view.container, "Stop this Desktop?")).toBeTruthy();
+
+    flush(() => setCurrentAccount({ ...account, role: "member", is_admin: false }));
+    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
+      "Preferences",
+    );
+    expect(view.container.querySelector(".admin-computers")).toBeNull();
+
+    flush(() => setCurrentAccount(account));
+    expect(view.container.querySelector(".admin-computers")).toBeTruthy();
+    expect(field(view.container, "desktop_quotas_per_user").value).toBe("4");
+    expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
+    expect(button(view.container, "Stop")).toBeTruthy();
+    expect(() => button(view.container, "Stop this Desktop?")).toThrow();
   });
 
   it("disarms terminal approval on Escape without sending", () => {
