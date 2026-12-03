@@ -396,7 +396,15 @@ export type BoardDeleted = {
 /**
  * The Board.
  */
-board: string, };
+board: string, 
+/**
+ * The Board's owner, for the deletion's audience.
+ */
+owner?: string, 
+/**
+ * The Groups the Board was attached to, for the deletion's audience.
+ */
+groups?: Array<string>, };
 
 /**
  * The data of `neha.board.updated`.
@@ -2501,6 +2509,10 @@ task: string,
  * The new named Bot, when the change names one.
  */
 assignee?: string, 
+/**
+ * Whether the change removes the current assignee.
+ */
+clear_assignee?: boolean, 
 /**
  * The new labels, when the change replaces them.
  */

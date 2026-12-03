@@ -58,6 +58,9 @@ pub(super) enum TaskCommand {
         /// Remove every dependency.
         #[arg(long)]
         clear_needs: bool,
+        /// Remove the current assignee.
+        #[arg(long)]
+        clear_assignee: bool,
     },
 }
 
@@ -163,12 +166,16 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             needs,
             clear_tags,
             clear_needs,
+            clear_assignee,
         } => {
             if clear_tags && !tags.is_empty() {
                 bail!("--clear-tags and --tag cannot be combined");
             }
             if clear_needs && !needs.is_empty() {
                 bail!("--clear-needs and --needs cannot be combined");
+            }
+            if clear_assignee && bot.is_some() {
+                bail!("--clear-assignee and --bot cannot be combined");
             }
             let assignee = resolve_one_bot(&credential, bot.as_deref()).await?;
             let tags = if clear_tags {
@@ -189,6 +196,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 &credential,
                 CommandCall::TaskUpdate {
                     task,
+                    clear_assignee: clear_assignee.then_some(true),
                     assignee,
                     tags,
                     needs,

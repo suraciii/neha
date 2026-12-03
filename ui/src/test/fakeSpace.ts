@@ -2400,15 +2400,23 @@ export class FakeCommands {
       case "board_list":
         return JSON.parse(
           JSON.stringify(
-            space.boards.filter((board) => board.owner === account.id || account.is_admin),
+            space.boards.filter(
+              (board) =>
+                board.owner === account.id ||
+                account.is_admin ||
+                space.groups.some((group) => group.board_id === board.board && readsGroup(group)),
+            ),
           ),
         ) as T;
       case "board_show": {
         const asked = args as { board: string };
         const known = space.boards.find((board) => board.board === asked.board);
-        if (!known || (known.owner !== account.id && !account.is_admin)) {
-          throw refuseCommand("not_found", "no such Board");
-        }
+        const readable =
+          known &&
+          (known.owner === account.id ||
+            account.is_admin ||
+            space.groups.some((group) => group.board_id === known.board && readsGroup(group)));
+        if (!readable) throw refuseCommand("not_found", "no such Board");
         return JSON.parse(JSON.stringify(known)) as T;
       }
       case "group_board_set": {
@@ -2567,6 +2575,7 @@ export class FakeCommands {
       case "task_update": {
         const asked = args as {
           task: string;
+          clear_assignee?: boolean;
           assignee?: string | null;
           tags?: string[] | null;
           needs?: string[] | null;
@@ -2576,6 +2585,12 @@ export class FakeCommands {
         requireTaskManager(known);
         const group = space.groups.find((candidate) => candidate.id === known.group);
         if (!group) throw refuseCommand("not_found", "no such Group");
+        if (asked.clear_assignee && asked.assignee) {
+          throw refuseCommand(
+            "invalid_argument",
+            "a Task can name or clear its assignee, not both",
+          );
+        }
         if (asked.assignee) {
           const member = group.members.find(
             (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
@@ -2598,6 +2613,7 @@ export class FakeCommands {
         space.taskUpdates.push(asked);
         const next: TaskView = {
           ...known,
+          ...(asked.clear_assignee ? { assignee: null } : {}),
           ...(asked.assignee ? { assignee: asked.assignee } : {}),
           ...(asked.tags !== undefined && asked.tags !== null ? { tags: [...asked.tags] } : {}),
           ...(asked.needs !== undefined && asked.needs !== null ? { needs: [...asked.needs] } : {}),
@@ -2607,6 +2623,7 @@ export class FakeCommands {
         space.tasks = space.tasks.map((task) => (task.task === next.task ? next : task));
         emit("neha.task.updated", {
           task: next.task,
+          ...(asked.clear_assignee ? { clear_assignee: true } : {}),
           ...(asked.assignee ? { assignee: asked.assignee } : {}),
           ...(asked.tags !== undefined && asked.tags !== null ? { tags: next.tags } : {}),
           ...(asked.needs !== undefined && asked.needs !== null ? { needs: next.needs } : {}),

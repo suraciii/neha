@@ -8,7 +8,7 @@ This guide follows [Chat in a Group](groups.md). The product contracts are [Boar
 
 The roster offers **Boards** and **All Tasks** below the Conversations.
 
-- **Boards** lists your Boards. Choose one to manage its name, claimant Bots, tag filter, and attached Groups, and to read its Tasks.
+- **Boards** lists Boards you own and Boards attached to Groups you can read. Board owners manage a Board's name, claimant Bots, and tag filters; Group managers attach or detach the Board used by their Group and read the Tasks they can access.
 - **All Tasks** lists every Task you can read across Boards, grouped by state.
 - A Group header's **Board** view shows the Tasks on that Group's attached Board.
 
@@ -34,9 +34,9 @@ A Group has at most one Board. In a Board's **Attached Groups** section, choose 
 
 **Detach** removes that Group's Board. The Tasks stay in their Group Threads; they leave the Board because the Group is no longer attached.
 
-In the Group's **Board** view, a User with Group `Manage` can also choose **Detach Board** directly. This works even when the Board belongs to another User and is not listed in the manager's Boards surface.
+In the Group's **Board** view, a User with Group `Manage` can also choose **Detach Board** directly. This works even when another User owns the attached Board.
 
-A User with Group `Manage` attaches or detaches. A Board owner manages the Board's own name, claimants, and tags. Deleting a Board detaches every Group that used it and deletes no Task.
+A User with Group `Manage` attaches or detaches. A Group manager can see and choose a Board already attached to a Group they can read, even when another User owns it, but only the Board owner edits its name, claimants, and tags. Deleting a Board detaches every Group that used it and deletes no Task.
 
 ## Create or promote a Task
 
@@ -47,7 +47,7 @@ In a Group Stream, a Root offers **Create Task** and **Promote to Task** when yo
 
 The Group Board view also offers **New Task** for a new Root.
 
-The form accepts an optional assignee Bot member with `Post`, comma-separated tags, and dependency Tasks. A Task with an incomplete need is `Waiting`; when every need is complete, it becomes `Ready`.
+The form accepts an optional assignee Bot member with `Post`, comma-separated tags, and dependency Tasks. Editing an assigned Task offers **Unassigned** to clear the assignee. A Task with an incomplete need is `Waiting`; when every need is complete, it becomes `Ready`.
 
 ## Work on a Task
 

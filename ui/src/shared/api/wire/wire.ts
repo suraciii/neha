@@ -51,6 +51,7 @@ import type {
 import type {
   ActionView,
   ApprovalAudienceView,
+  BoardView,
   BotTombstone,
   BotView,
   ChatStatus,
@@ -70,6 +71,7 @@ import type {
   StandingWorkFireView,
   StandingWorkView,
   StepView,
+  TaskView,
   ThreadSummary,
   UserView,
   CreatedInvitation as WireCreatedInvitation,
@@ -328,34 +330,8 @@ export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots" | "hand
   handoff?: Handoff;
 };
 export type Card = CardData;
-
-// The Space's Task and Board projections. These shapes live in
-// `crates/neha-space/src/state.rs`; until that crate exports them with ts-rs,
-// the client states the exact wire fields here rather than guessing new ones.
-export interface TaskView {
-  task: string;
-  group: string;
-  root_message: string;
-  thread: string;
-  owner: string;
-  assignee: string | null;
-  tags: string[];
-  needs: string[];
-  state: TaskState;
-  active_run: string | null;
-  claimed_by: string | null;
-  created: string;
-  changed_seq: string;
-}
-
-export interface BoardView {
-  board: string;
-  owner: string;
-  name: string;
-  claimants: string[];
-  tags: string[];
-  created: string;
-}
+// The Space's projections are generated from Rust; re-export them here.
+export type { BoardView, TaskView };
 
 export type QuestionView = WireQuestionView & { closed?: boolean };
 

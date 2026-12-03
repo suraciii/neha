@@ -394,12 +394,18 @@ pub(super) async fn task_update(
     command_id: Id,
     fingerprint: String,
     task_id: Id,
+    clear_assignee: bool,
     assignee: Option<Id>,
     tags: Option<Vec<String>>,
     needs: Option<Vec<Id>>,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
+    }
+    if clear_assignee && assignee.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a Task can name or clear its assignee, not both",
+        ));
     }
     let (group, root_message) = {
         let state = context
@@ -502,6 +508,7 @@ pub(super) async fn task_update(
     };
     let data = TaskUpdated {
         task: task_id,
+        clear_assignee: clear_assignee.then_some(true),
         assignee,
         tags,
         needs,
@@ -997,7 +1004,22 @@ pub(super) async fn board_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    {
+    // Serialize with every attach/detach, including a Group created while
+    // this deletion waits. The audience and the detach events must describe
+    // the attachments at the commit.
+    let _attachments = context.board_attachments.lock().await;
+    let group_ids = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.groups.keys().copied().collect::<Vec<_>>()
+    };
+    let _group_locks = context.groups.lock_many(&group_ids).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let (owner, groups) = {
         let state = context
             .state
             .lock()
@@ -1009,18 +1031,43 @@ pub(super) async fn board_delete(
         if view.owner != account.id {
             return Err(ApiError::forbidden("only the Board owner deletes it"));
         }
-    }
+        let groups = state
+            .groups
+            .values()
+            .filter(|group| group.board_id == Some(board))
+            .map(|group| group.id)
+            .collect::<Vec<_>>();
+        (view.owner, groups)
+    };
     let result = json!({"board": board});
+    let mut drafts = Vec::new();
+    for group in &groups {
+        drafts.push(EventDraft::new(
+            EventKind::GroupBoardSet,
+            Author::User(account.id),
+            serde_json::to_value(GroupBoardSet {
+                group: *group,
+                board: None,
+            })
+            .map_err(json_error)?,
+        ));
+    }
+    drafts.push(EventDraft::new(
+        EventKind::BoardDeleted,
+        Author::User(account.id),
+        serde_json::to_value(BoardDeleted {
+            board,
+            owner: Some(owner),
+            groups,
+        })
+        .map_err(json_error)?,
+    ));
     let appended = append(
         context.store,
         context.state,
         command_id,
         fingerprint,
-        vec![EventDraft::new(
-            EventKind::BoardDeleted,
-            Author::User(account.id),
-            serde_json::to_value(BoardDeleted { board }).map_err(json_error)?,
-        )],
+        drafts,
         Some(result.clone()),
         None,
     )
@@ -1036,6 +1083,20 @@ pub(super) async fn board_delete(
     })
 }
 
+/// A Board is readable by its owner, an admin, or a reader of a Group it is
+/// attached to: the Group's Board view names it and its Tasks.
+fn reads_board(
+    state: &crate::state::State,
+    board: &crate::state::BoardView,
+    account: &Account,
+) -> bool {
+    board.owner == account.id
+        || account.is_admin
+        || state.groups.values().any(|group| {
+            group.board_id == Some(board.board) && state.reads_group(group.id, account.id).is_some()
+        })
+}
+
 pub(super) fn board_list(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1044,7 +1105,7 @@ pub(super) fn board_list(
         let mut boards = state
             .boards
             .values()
-            .filter(|board| board.owner == account.id || account.is_admin)
+            .filter(|board| reads_board(state, board, account))
             .cloned()
             .collect::<Vec<_>>();
         boards.sort_by_key(|board| (board.created, board.board));
@@ -1063,7 +1124,7 @@ pub(super) fn board_show(
             .get(&board)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        if board.owner != account.id && !account.is_admin {
+        if !reads_board(state, &board, account) {
             return Err(ApiError::not_found("no such Board"));
         }
         Ok(json!(board))
@@ -1081,6 +1142,7 @@ pub(super) async fn group_board_set(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let _attachments = context.board_attachments.lock().await;
     let _group_lock = context.groups.lock_many(&[group]).await;
     {
         let state = context

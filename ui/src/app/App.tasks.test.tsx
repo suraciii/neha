@@ -585,6 +585,19 @@ describe("App Tasks and Boards", () => {
     fireEvent.submit(form.querySelector("form")!);
     await waitFor(() => expect(space.taskUpdates).toContainEqual({ task: "t1", tags: ["urgent"] }));
     expect(space.groupMessages).toHaveLength(messagesBefore + 1);
+    await waitFor(() => expect(view.container.querySelector(".task-form")).toBeNull());
+
+    flush(() => fireEvent.click(button(view, "Edit Task")));
+    form = element<HTMLElement>(view, ".task-form");
+    flush(() =>
+      fireEvent.change(form.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
+        target: { value: "" },
+      }),
+    );
+    fireEvent.submit(form.querySelector("form")!);
+    await waitFor(() =>
+      expect(space.taskUpdates).toContainEqual({ task: "t1", clear_assignee: true }),
+    );
   });
 
   it("keeps a canceled need visible and removable in the Task editor", async () => {

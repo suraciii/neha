@@ -1047,6 +1047,59 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_board_notifies_its_owner_and_attached_group_readers() {
+        use neha::record::{Author, EventKind};
+        use std::collections::HashSet;
+
+        let owner = Id::new();
+        let reader = Id::new();
+        let outsider = Id::new();
+        let group = Id::new();
+        let board = Id::new();
+        let deleted = event(
+            EventKind::BoardDeleted,
+            Author::User(owner),
+            None,
+            serde_json::json!({"board": board, "owner": owner, "groups": [group]}),
+        );
+        let reader_view = super::Visibility {
+            readable_groups: HashSet::from([group]),
+            readable_chats_known: true,
+            ..Default::default()
+        };
+        let outsider_view = super::Visibility {
+            readable_chats_known: true,
+            ..Default::default()
+        };
+        assert!(super::visible_to(owner, &deleted, &outsider_view));
+        assert!(super::visible_to(reader, &deleted, &reader_view));
+        assert!(!super::visible_to(outsider, &deleted, &outsider_view));
+        let two_groups = event(
+            EventKind::BoardDeleted,
+            Author::User(owner),
+            None,
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "groups": [group, Id::new()],
+            }),
+        );
+        let projected = super::event_for_account(reader, two_groups, &reader_view, &HashSet::new())
+            .expect("an attached Group reader receives the deletion");
+        assert!(projected.data.get("owner").is_none());
+        assert!(projected.data.get("groups").is_none());
+
+        let legacy = event(
+            EventKind::BoardDeleted,
+            Author::User(owner),
+            None,
+            serde_json::json!({"board": board}),
+        );
+        assert!(super::visible_to(owner, &legacy, &outsider_view));
+        assert!(!super::visible_to(outsider, &legacy, &outsider_view));
+    }
+
+    #[test]
     fn a_group_spectator_reads_question_results_but_not_run_details() {
         use neha::record::{Author, EventKind};
         use std::collections::{HashMap, HashSet};

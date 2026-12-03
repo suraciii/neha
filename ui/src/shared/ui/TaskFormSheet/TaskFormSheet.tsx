@@ -107,9 +107,10 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         if (props.task.needs.join("\u0000") !== chosenNeeds.join("\u0000")) {
           patch.needs = chosenNeeds;
         }
-        // A null assignee is not a clearing operation on the current wire.
         if (chosenAssignee && chosenAssignee !== props.task.assignee) {
           patch.assignee = chosenAssignee;
+        } else if (!chosenAssignee && props.task.assignee) {
+          patch.clear_assignee = true;
         }
         if (Object.keys(patch).length > 1) {
           await props.commands.command("task_update", patch);
@@ -175,9 +176,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
               value={assignee()}
               onChange={(event) => setAssignee(event.currentTarget.value)}
             >
-              <Show when={!props.task || props.task.assignee === null}>
-                <option value="">{t("task.unassigned")}</option>
-              </Show>
+              <option value="">{t("task.unassigned")}</option>
               <For each={bots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
             </select>
           </label>
