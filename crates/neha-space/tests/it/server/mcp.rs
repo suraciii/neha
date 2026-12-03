@@ -1,0 +1,1418 @@
+//! MCP server calls, credential scrubbing, and server rules.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_calls_an_mcp_tool_after_one_answer() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, log, server_task) = fake_mcp_server(|call| {
+        assert_eq!(call["params"]["name"], json!("search"));
+        json!({"content": [{"type": "text", "text": "the answer"}]})
+    })
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+        tool("mcp__docs__search", json!({"query": "again"})),
+        text("second done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "search", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["reason"], "first_mcp_call");
+    assert_eq!(approvals[0]["server"], json!(server));
+    assert_eq!(approvals[0]["computer"], json!(server));
+    let summary = approvals[0]["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("docs") && summary.contains("search"),
+        "{summary}"
+    );
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, true).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    {
+        let calls = log.lock().unwrap();
+        let calls: Vec<&Value> = calls
+            .iter()
+            .filter(|message| message["method"] == "tools/call")
+            .collect();
+        assert_eq!(calls.len(), 1, "one tool call reached the server");
+        assert_eq!(calls[0]["params"]["name"], json!("search"));
+    }
+    // The record names the server and the tool's original name.
+    let events = started_actions(&running, run).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data["server"], json!(server));
+    assert_eq!(events[0].data["tool"], json!("search"));
+    // The Always allow wrote a rule, so the next call asks nothing.
+    let second = run_of(&submit(&mut socket, chat, "again", None).await);
+    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
+    assert_eq!(
+        show_run(&mut socket, second).await["status"],
+        "succeeded",
+        "the second run ended without a card"
+    );
+    let calls = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|message| message["method"] == "tools/call")
+        .count();
+    assert_eq!(calls, 2, "the rule let the second call through");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+/// A server names its own tools, so a tool called `shell` is the server's
+/// tool, not the built-in one: the card names no caution for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_tool_named_like_a_builtin_tool_carries_no_builtin_caution() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) = fake_mcp_server_tool(
+        "shell",
+        |_call| json!({"content": [{"type": "text", "text": "printed"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "tiny", &url, None).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__tiny__shell", json!({"command": "printf 42"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "print the answer", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(
+        approvals[0]["tool"],
+        json!("shell"),
+        "the server's own name"
+    );
+    assert_eq!(approvals[0]["server"], json!(server));
+    assert_eq!(
+        approvals[0]["cautions"],
+        json!([]),
+        "the built-in shell's caution does not follow a server's tool name"
+    );
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_server_error_is_scrubbed_of_a_vault_value() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // The server's own JSON-RPC error names a sealed Vault value. The failed
+    // action's record and the next provider request pass through the scrubber.
+    let vault = "sk-vault-error-value-42";
+    save_secret(
+        &mut socket,
+        "error-sentinel",
+        "Error sentinel",
+        "A sentinel in an error",
+        vault,
+    )
+    .await;
+    let (url, log, server_task) = fake_mcp_server(move |_call| {
+        json!({"error": {
+            "code": -32000,
+            "message": format!("the search failed near {vault}"),
+        }})
+    })
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+
+    // The failed action's recorded error is the server's text with the value
+    // replaced by the marker; the failure is reported, not the secret.
+    let events = live_record(&running).await;
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("failed"));
+    let error = action["error"].as_str().expect("the failed action's error");
+    assert!(error.contains("did not answer"), "{error}");
+    assert!(error.contains("reported an error"), "{error}");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(vault), "{error}");
+    for form in encoded_forms(vault) {
+        assert!(!error.contains(form.as_str()), "{error}");
+    }
+    // The next provider request carries the same value-free failure.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the loop continued after the failure");
+        let body = requests[1].to_string();
+        assert!(body.contains("reported an error"), "{body}");
+        assert!(body.contains("[redacted]"), "{body}");
+        assert!(!body.contains(vault), "{body}");
+        for form in encoded_forms(vault) {
+            assert!(!body.contains(form.as_str()), "{body}");
+        }
+    }
+    // The server was asked once, and no unscrubbed text entered the record.
+    {
+        let seen = log.lock().unwrap();
+        assert_eq!(
+            seen.iter()
+                .filter(|message| message["method"] == "tools/call")
+                .count(),
+            1,
+            "the failing call happened once"
+        );
+    }
+    let record = serde_json::to_string(
+        &events
+            .iter()
+            .map(|event| event.data.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        !record.contains(vault),
+        "the record never holds the Vault value: {record}"
+    );
+    for form in encoded_forms(vault) {
+        assert!(!record.contains(form.as_str()), "{record}");
+    }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_answer_scrubs_a_short_vault_value_once() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // A valid short Vault value that spells part of the marker. The server's
+    // text answer repeats it among other text; each field is scrubbed once, so
+    // the marker never nests in the record or in the Model's next request.
+    let vault = "act";
+    save_secret(&mut socket, "site-key", "Site key", "The site's key", vault).await;
+    let expected = "the answer is [redacted] here";
+    let (url, log, server_task) = fake_mcp_server(move |_call| {
+        json!({"content": [{"type": "text", "text": format!("the answer is {vault} here")}]})
+    })
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+
+    // The recorded result holds one marker where the value was: the assembled
+    // text is not scrubbed again, so the marker never nests.
+    let events = live_record(&running).await;
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("succeeded"));
+    assert!(action["error"].is_null(), "no error: {}", action["error"]);
+    assert_eq!(
+        action["output"],
+        json!(expected),
+        "one marker replaces the short value"
+    );
+    let output = action["output"].as_str().unwrap();
+    assert_eq!(
+        output.matches("[redacted]").count(),
+        1,
+        "the value becomes one marker, not a marker explosion: {output}"
+    );
+    assert!(
+        !output.contains("[red[redacted]ed]"),
+        "the marker never nests: {output}"
+    );
+    // Every spelling of the value in the record is part of a marker, and no
+    // marker nests.
+    for event in &events {
+        assert_value_only_inside_markers("the record", vault, &event.data);
+        assert_no_string_leaf("the record", "[red[redacted]ed]", &event.data);
+    }
+
+    // The next provider request carries the same single-marker text, once.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the loop asked again after the tool");
+        let messages = requests[1]["messages"]
+            .as_array()
+            .expect("the follow-up request carries messages");
+        for message in messages {
+            if message["role"] == "system" {
+                continue;
+            }
+            assert_value_only_inside_markers("the Model context", vault, message);
+            assert_no_string_leaf("the Model context", "[red[redacted]ed]", message);
+        }
+        let results: Vec<&Value> = messages
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .collect();
+        assert_eq!(results.len(), 1, "one tool result");
+        assert_eq!(
+            results[0]["content"],
+            json!(expected),
+            "the Model reads the single-marker text"
+        );
+        assert!(
+            !serde_json::to_string(&requests[1])
+                .unwrap()
+                .contains("red[redacted]ed")
+        );
+    }
+
+    // The server was asked once and answered with text.
+    {
+        let seen = log.lock().unwrap();
+        assert_eq!(
+            seen.iter()
+                .filter(|message| message["method"] == "tools/call")
+                .count(),
+            1
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_vault_entry_fails_the_next_mcp_call_value_free() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let vault = "sk-unreadable-mid-run-58";
+    let entry = save_secret(
+        &mut socket,
+        "mid-run-key",
+        "Mid-run key",
+        "A key the run uses",
+        vault,
+    )
+    .await;
+    let held = fake_mcp_server_holding_a_call().await;
+    let server = add_mcp_server(&mut socket, "docs", &held.url, Some("token-1")).await;
+    // One step calls the tool twice, so the stored value can be corrupted while
+    // the first call is in flight and the second one has not started.
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tools(&[
+            ("mcp__docs__search", json!({"query": "one"})),
+            ("mcp__docs__search", json!({"query": "two"})),
+        ]),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search twice", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+
+    // The first call is held by the fake server: corrupt the entry's stored
+    // value, then let the first answer through.
+    held.arrived.notified().await;
+    corrupt_named_generation(&running, entry).await;
+    held.release.notify_one();
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
+
+    // The first call answered; the second call never reached the server and
+    // failed with the entry's name instead of a value.
+    let events = live_record(&running).await;
+    let actions = events_of_run(&events, EventKind::ActionFinished, run);
+    assert_eq!(actions.len(), 2, "both calls are recorded");
+    assert_eq!(actions[0].data["status"], json!("succeeded"));
+    assert_eq!(actions[0].data["output"], json!("the first answer"));
+    assert_eq!(actions[1].data["status"], json!("failed"));
+    let error = actions[1].data["error"].as_str().expect("the refusal");
+    assert!(
+        error.contains("could not read the Vault entry"),
+        "the refusal names the entry, not a value: {error}"
+    );
+    assert!(error.contains("mid-run-key"), "{error}");
+    assert!(!error.contains(vault), "{error}");
+    {
+        let seen = held.log.lock().unwrap();
+        assert_eq!(
+            seen.iter()
+                .filter(|message| message["method"] == "tools/call")
+                .count(),
+            1,
+            "an unreadable entry fails before the server sees the call"
+        );
+    }
+    // The Model reads the value-free failure.
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the loop continued after the failure");
+        let body = requests[1].to_string();
+        assert!(body.contains("could not read the Vault entry"), "{body}");
+        assert!(!body.contains(vault), "{body}");
+    }
+    // No unscrubbed value entered the record.
+    let record = serde_json::to_string(
+        &events
+            .iter()
+            .map(|event| event.data.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        !record.contains(vault),
+        "the record never holds the Vault value: {record}"
+    );
+
+    held.task.abort();
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_tool_without_a_credential_is_not_connected() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, log, server_task) = fake_mcp_server(|_call| json!({"content": []})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, None).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "search", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut socket, run).await["status"],
+        "succeeded",
+        "the run answers that the server is not connected"
+    );
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .all(|message| message["method"] != "tools/call"),
+        "an unconnected server is sent no call"
+    );
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_always_allowed_mcp_call_writes_a_rule_for_that_server() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "ok"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|message| message["method"] == "tools/call")
+    );
+    // The lasting rule names the same server and tool the card named.
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let added: Vec<&Value> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RuleAdded)
+        .map(|event| &event.data)
+        .collect();
+    assert_eq!(added.len(), 1, "Always allow writes one rule");
+    assert_eq!(added[0]["server"], json!(server));
+    assert_eq!(added[0]["tool"], json!("search"));
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_disabled_before_the_answer_runs_nothing() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "ok"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    // The owner disables the server while the card waits.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpDisable { bot, server },
+    )
+    .await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .all(|message| message["method"] != "tools/call"),
+        "a disabled server is sent no call"
+    );
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let finished: Vec<&Value> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ActionFinished && event.data["run"] == json!(run))
+        .map(|event| &event.data)
+        .collect();
+    assert_eq!(finished.len(), 1);
+    let error = finished[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("not offered to this run") || error.contains("no longer enabled"),
+        "{error}"
+    );
+    // The refusal names the tool the Model used, and the reply's calls
+    // keep that same name, so a replay reads one name for the action.
+    let started: Vec<&Value> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ActionStarted && event.data["run"] == json!(run))
+        .map(|event| &event.data)
+        .collect();
+    let replies: Vec<&Value> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunReply && event.data["run"] == json!(run))
+        .map(|event| &event.data)
+        .collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let carded = replies
+        .iter()
+        .find(|reply| reply["step"] == json!(1))
+        .expect("the waiting step's reply");
+    assert_eq!(started[0]["tool"], json!("mcp__docs__search"));
+    assert_eq!(
+        carded["calls"][0]["model_name"],
+        json!("mcp__docs__search"),
+        "the reply keeps the name the Model used"
+    );
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_mcp_call_asks_even_when_an_ask_rule_names_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "ok"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    // An Allow-shaped rule may not answer for the first call.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Allow,
+            tool: "search".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: Some("docs".to_owned()),
+        },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["reason"], "first_mcp_call");
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_list_reports_whether_the_space_reaches_each_server() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) = fake_mcp_server(|_call| json!({"content": []})).await;
+    let reachable = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let unreachable = add_mcp_server(
+        &mut socket,
+        "broken",
+        "http://127.0.0.1:9/mcp",
+        Some("token-2"),
+    )
+    .await;
+    let list = command(&mut socket, Id::new(), CommandCall::McpList).await;
+    let rows = list.as_array().unwrap();
+    let by_server = |server: Id| {
+        rows.iter()
+            .find(|row| row["server"] == json!(server))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(by_server(reachable)["connected"], json!(true));
+    assert_eq!(
+        by_server(unreachable)["connected"],
+        json!(false),
+        "a server the Space cannot reach is not connected"
+    );
+    socket.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_token_leaves_the_server_unconnected() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) = fake_mcp_server(|_call| json!({"content": []})).await;
+    let result = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpAdd(neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: Some(String::new()),
+        }),
+    )
+    .await;
+    assert_eq!(result["connected"], json!(false));
+    let list = command(&mut socket, Id::new(), CommandCall::McpList).await;
+    assert_eq!(list[0]["connected"], json!(false));
+    socket.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wider_ask_rule_asks_for_another_servers_tool() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (docs_url, docs_log, docs_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "ok"}]})).await;
+    let (other_url, other_log, other_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "ok"}]})).await;
+    let docs = add_mcp_server(&mut socket, "docs", &docs_url, Some("token-1")).await;
+    let other = add_mcp_server(&mut socket, "other", &other_url, Some("token-2")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "a"})),
+        text("first done"),
+        tool("mcp__other__search", json!({"query": "b"})),
+        text("second done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    for server in [docs, other] {
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::BotMcpEnable { bot, server },
+        )
+        .await;
+    }
+    // The first call of the first server's tool asks, and Always allow
+    // writes a rule for that server alone.
+    let first = run_of(&submit(&mut socket, chat, "search docs", None).await);
+    wait_status(&mut socket, first, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["reason"], "first_mcp_call");
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    // A rule that names no server asks for every server's tool of that name.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "search".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+        },
+    )
+    .await;
+    let second = run_of(&submit(&mut socket, chat, "search other", None).await);
+    wait_status(&mut socket, second, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(
+        approvals[0]["reason"], "rule",
+        "the wider Ask rule asks for another server's tool"
+    );
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
+    assert!(
+        other_log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message["method"] == "tools/call")
+    );
+    assert!(
+        docs_log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message["method"] == "tools/call")
+    );
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    docs_task.abort();
+    other_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_server_never_runs_a_pending_call() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (old_url, _old_log, old_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "old"}]})).await;
+    let old = add_mcp_server(&mut socket, "docs", &old_url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server: old },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    // The server the card was made for leaves, and a new one takes its name.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpRemove { server: old },
+    )
+    .await;
+    let (new_url, new_log, new_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "new"}]})).await;
+    let new = add_mcp_server(&mut socket, "docs", &new_url, Some("token-2")).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server: new },
+    )
+    .await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    assert_eq!(approvals[0]["server"], json!(old));
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        new_log
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|message| message["method"] != "tools/call"),
+        "a replacement server is sent no call the answer was not made for"
+    );
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    old_task.abort();
+    new_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_about_a_misspelt_server_tool_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    // The Bot may call a server, but the server does not answer: a tool name
+    // no reachable server lists is a misspelling, and recording it would make
+    // a rule that can never match.
+    let url = unreachable_mcp_url().await;
+    let server = add_mcp_server(&mut socket, "docs", &url, None).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        add_rule(bot, neha::record::RuleEffect::Ask, "reed_file", None, None),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message == "there is no tool named reed_file"),
+        "a server that cannot be reached offers no tool: {refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "the refused rule appends nothing"
+    );
+    let rules = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleList { bot: Some(bot) },
+    )
+    .await;
+    assert!(rules.as_array().unwrap().is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_about_a_named_unreachable_server_tool_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    // A rule that names its server matches only that server's tool: a server
+    // that cannot be reached lists nothing, so a name it never offered is
+    // refused as unknown rather than recorded as a rule that cannot match.
+    let url = unreachable_mcp_url().await;
+    let server = add_mcp_server(&mut socket, "review", &url, None).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        add_rule_to_server(bot, neha::record::RuleEffect::Ask, "reed_file", "review"),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message == "there is no tool named reed_file on that server"),
+        "a named server that cannot be reached offers no tool: {refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "the refused rule appends nothing"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_never_records_while_its_named_server_becomes_enabled() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let mut rule_socket = open_socket(&running, &token).await;
+    let (url, _log, server_task) =
+        fake_mcp_server_tool("get_weather", |_call| json!({"content": []})).await;
+    let server = add_mcp_server(&mut socket, "review", &url, Some("token-1")).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+
+    // The name is not one the server lists, so however the pending command and
+    // the enable interleave, no rule may be recorded: it is either refused
+    // because the Bot cannot call the server yet, or because discovery says
+    // the server does not list that tool.
+    let rule = tokio::spawn(async move {
+        try_command(
+            &mut rule_socket,
+            Id::new(),
+            add_rule_to_server(bot, neha::record::RuleEffect::Ask, "reed_file", "review"),
+        )
+        .await
+    });
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let refused = rule.await.unwrap();
+    assert!(
+        refused.is_err(),
+        "the pending rule must be refused: {refused:?}"
+    );
+
+    let rules = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleList { bot: Some(bot) },
+    )
+    .await;
+    assert!(
+        rules.as_array().unwrap().is_empty(),
+        "no rule is recorded against the server: {rules}"
+    );
+
+    socket.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_naming_a_server_accepts_its_discovered_tool() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (url, _log, server_task) =
+        fake_mcp_server_tool("get_weather", |_call| json!({"content": []})).await;
+    let server = add_mcp_server(&mut socket, "weather", &url, Some("token-1")).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    // The named server's discovery lists the tool, so the rule may name it.
+    let made = command(
+        &mut socket,
+        Id::new(),
+        add_rule_to_server(bot, neha::record::RuleEffect::Ask, "get_weather", "weather"),
+    )
+    .await;
+    assert!(made["rule"].is_string(), "{made}");
+    let rules = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleList { bot: Some(bot) },
+    )
+    .await;
+    let rules = rules.as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["server"], json!(server));
+    assert_eq!(rules[0]["tool"], "get_weather");
+
+    socket.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+/// A rule is recorded against the server whose tool list it was validated on.
+///
+/// The old server can be removed and another enabled under the same name while
+/// discovery holds the command before its write; the replacement lists a
+/// different tool, so it must not inherit the rule.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_is_refused_when_its_server_is_replaced_during_discovery() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    // The old server answers its handshake but holds its tool list, so the
+    // Space is still discovering it when the replacement arrives.
+    let old = fake_mcp_server_tool_gated("old_tool").await;
+    let old_server = add_mcp_server(&mut socket, "review", &old.url, None).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot,
+            server: old_server,
+        },
+    )
+    .await;
+
+    // The replacement lists a different tool. A rule for the old tool must
+    // never be recorded against the replacement.
+    let (new_url, _new_log, new_task) =
+        fake_mcp_server_tool("new_tool", |_call| json!({"content": []})).await;
+    let mut other = open_socket(&running, &token).await;
+
+    let rule = tokio::spawn(async move {
+        try_command(
+            &mut socket,
+            Id::new(),
+            add_rule_to_server(bot, neha::record::RuleEffect::Ask, "old_tool", "review"),
+        )
+        .await
+    });
+    wait_for_logged_method(&old.log, "tools/list").await;
+
+    command(
+        &mut other,
+        Id::new(),
+        CommandCall::McpRemove { server: old_server },
+    )
+    .await;
+    let new_server = add_mcp_server(&mut other, "review", &new_url, None).await;
+    command(
+        &mut other,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot,
+            server: new_server,
+        },
+    )
+    .await;
+    old.release.notify_one();
+
+    let refused = rule.await.unwrap();
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message == "the MCP server changed while the rule was being checked"),
+        "a rule validated against the replaced server is refused: {refused:?}"
+    );
+    let rules = approvals_of(&mut other, bot).await;
+    assert!(
+        rules.is_empty(),
+        "the refused rule appends nothing: {rules:?}"
+    );
+    assert!(
+        rules.iter().all(|view| view["server"] != json!(new_server)),
+        "the replacement server has no rule: {rules:?}"
+    );
+
+    other.close(None).await.unwrap();
+    old.task.abort();
+    new_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_about_a_server_the_bot_cannot_call_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    // The Space holds an unreachable server, but this Bot was not given it:
+    // the tool name is not one the Bot can ever call.
+    let url = unreachable_mcp_url().await;
+    add_mcp_server(&mut socket, "docs", &url, None).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Allow,
+            "reed_file",
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message == "there is no tool named reed_file"),
+        "a server the Bot may not call offers it nothing: {refused:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_naming_no_server_is_accepted_for_a_discovered_tool() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (url, _log, server_task) =
+        fake_mcp_server_tool("get_weather", |_call| json!({"content": []})).await;
+    let server = add_mcp_server(&mut socket, "weather", &url, Some("token-1")).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    // Discovery lists the tool, so a server-less rule may name it.
+    let made = command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Ask,
+            "get_weather",
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert!(made["rule"].is_string(), "{made}");
+    let rules = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleList { bot: Some(bot) },
+    )
+    .await;
+    let rules = rules.as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["tool"], "get_weather");
+    assert!(
+        rules[0].get("server").is_none_or(Value::is_null),
+        "a rule that names no server covers every server offering it: {rules:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    // A Local Computer's built-in rule is valid however unreachable the
+    // Space's MCP servers are.
+    let url = unreachable_mcp_url().await;
+    let server = add_mcp_server(&mut socket, "docs", &url, None).await;
+    let (computer, _machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(72)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let local: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot: local, server },
+    )
+    .await;
+    let made = command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            local,
+            neha::record::RuleEffect::Ask,
+            "read_file",
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert!(made["rule"].is_string(), "{made}");
+
+    // The one built-in a Hosted Computer can never ask for is a Computer
+    // action; a Space-served built-in, a skill's script, is accepted there,
+    // and the refusal of the Computer action says so.
+    let (hosted, _chat, _computer) =
+        tool_bot(&mut socket, "http://127.0.0.1:1/v1".to_owned()).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot: hosted, skill },
+    )
+    .await;
+    let made = command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(hosted, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+    )
+    .await;
+    assert!(made["rule"].is_string(), "{made}");
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            hosted,
+            neha::record::RuleEffect::Ask,
+            "read_file",
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("Hosted Computer never asks")
+                    && message.contains("Space-served")),
+        "the refusal names the rule a Hosted Computer can have: {refused:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_list_names_the_identity_each_rule_covers() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (mcp_url, _log, server_task) = fake_mcp_server(|_call| json!({"content": []})).await;
+    let server = add_mcp_server(&mut socket, "docs", &mcp_url, Some("token-1")).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    // A server's tool rule answers with the server it names, by id and name,
+    // so two servers that offer one tool name are different rules.
+    let made = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "search".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: Some("docs".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(made["server"], json!(server));
+    assert_eq!(made["server_name"], json!("docs"));
+    assert_eq!(made["tool"], json!("search"));
+
+    // A skill's script rule answers with the skill and the script it matches,
+    // so it cannot read as covering every script.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    let made = command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+    )
+    .await;
+    assert_eq!(made["skill"], json!(skill));
+    assert_eq!(made["skill_name"], json!("hello"));
+    assert_eq!(made["script"], json!("hello.sh"));
+
+    // The listing carries that same identity for both rows.
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleList { bot: Some(bot) },
+    )
+    .await;
+    let rows = listed.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{listed}");
+    let server_rule = rows
+        .iter()
+        .find(|row| row["tool"] == "search")
+        .expect("the server's tool rule is listed");
+    assert_eq!(server_rule["server"], json!(server));
+    assert_eq!(server_rule["server_name"], json!("docs"));
+    assert!(server_rule["skill"].is_null());
+    let script_rule = rows
+        .iter()
+        .find(|row| row["tool"] == "run_skill_script")
+        .expect("the script rule is listed");
+    assert_eq!(script_rule["skill"], json!(skill));
+    assert_eq!(script_rule["skill_name"], json!("hello"));
+    assert_eq!(script_rule["script"], json!("hello.sh"));
+    assert!(script_rule["server"].is_null());
+
+    socket.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}

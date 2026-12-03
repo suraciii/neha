@@ -1,0 +1,1040 @@
+//! File upload, download, persistence, and storage failures.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_identical_uploads_record_one_file() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    let uploads: Vec<_> = (0..8)
+        .map(|_| {
+            upload(
+                &running,
+                &token,
+                chat,
+                "notes.txt",
+                "text/plain",
+                b"read me".to_vec(),
+            )
+        })
+        .collect();
+    let responses = futures_util::future::join_all(uploads).await;
+    let mut ids = Vec::new();
+    for response in responses {
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let file: Value = response.json().await.unwrap();
+        ids.push(serde_json::from_value::<Id>(file["id"].clone()).unwrap());
+    }
+
+    assert!(
+        ids.windows(2).all(|pair| pair[0] == pair[1]),
+        "every upload answers with the same File: {ids:?}"
+    );
+    let files = file_list(&mut socket, chat).await;
+    assert_eq!(files.len(), 1, "{files:?}");
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_uploads_with_its_session_cookie() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    // Sign in the way the browser does, on the host its page is served
+    // from: the token arrives as a cookie and the request carries the
+    // page's own Origin.
+    let page = running.browser_url();
+    let login = reqwest::Client::new()
+        .post(format!("{page}/api/login"))
+        .header("origin", page.clone())
+        .json(&json!({"display_name": "Ada", "password": "correct horse battery"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), reqwest::StatusCode::OK);
+    let cookie = login
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .expect("a sign-in sets the session cookie")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let upload = |origin: String| {
+        let cookie = cookie.clone();
+        let url = running.browser_url();
+        async move {
+            reqwest::Client::new()
+                .post(format!("{url}/api/chats/{chat}/files"))
+                .query(&[("name", "notes.txt"), ("media_type", "text/plain")])
+                .header("cookie", cookie)
+                .header("origin", origin)
+                .body("read me")
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    let accepted = upload(page.clone()).await;
+    assert_eq!(accepted.status(), reqwest::StatusCode::OK);
+    let file: Value = accepted.json().await.unwrap();
+    let id: Id = serde_json::from_value(file["id"].clone()).unwrap();
+
+    let download = reqwest::Client::new()
+        .get(format!("{page}/api/files/{id}"))
+        .header("cookie", cookie.clone())
+        .header("origin", page.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), reqwest::StatusCode::OK);
+    assert_eq!(download.bytes().await.unwrap().as_ref(), b"read me");
+
+    let foreign = upload("http://evil.example".to_owned()).await;
+    assert_eq!(foreign.status(), reqwest::StatusCode::FORBIDDEN);
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_sent_with_a_message_and_downloaded() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    // A subscriber receives the record so far, then every new File live.
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                limit: Some(100),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { events, .. } = next_frame(&mut socket).await else {
+        panic!("expected a snapshot");
+    };
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::FileAdded)
+    );
+
+    let response = upload(
+        &running,
+        &token,
+        chat,
+        "hello world.txt",
+        "text/plain",
+        b"abc".to_vec(),
+    )
+    .await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let first: Value = response.json().await.unwrap();
+    let file: Id = serde_json::from_value(first["id"].clone()).unwrap();
+    assert_eq!(first["chat"], json!(chat));
+    assert_eq!(first["name"], "hello world.txt");
+    assert_eq!(first["media_type"], "text/plain");
+    assert_eq!(first["size"], 3);
+    assert_eq!(first["sha256"], ABC);
+    assert_eq!(first["author"]["kind"], "user");
+    assert!(first.get("acting").is_none());
+
+    // The same bytes are stored once, however many Files carry them.
+    let again: Value = upload(
+        &running,
+        &token,
+        chat,
+        "copy.txt",
+        "text/plain",
+        b"abc".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_ne!(again["id"], first["id"]);
+    assert_eq!(again["sha256"], ABC);
+    let objects: Vec<_> = std::fs::read_dir(running.server_home().join("blobs").join(&ABC[..2]))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(objects, [std::ffi::OsStr::new(ABC)]);
+
+    // Each upload wrote one event, which the subscriber received live.
+    let mut added = Vec::new();
+    for summary in [&first, &again] {
+        match next_frame(&mut socket).await {
+            ServerFrame::Event { event } => {
+                assert_eq!(json!(event.seq), summary["seq"]);
+                added.push(event);
+            }
+            other => panic!("expected the File's event, got {other:?}"),
+        }
+    }
+    assert!(
+        added
+            .iter()
+            .all(|event| event.kind == EventKind::FileAdded && event.data["sha256"] == ABC)
+    );
+    assert_eq!(added[0].data["file"], json!(file));
+    // The Chat lists the Files in the order they were sent.
+    assert_eq!(file_list(&mut socket, chat).await, vec![first, again]);
+
+    // A Message carries the File with no text.
+    let (base, provider_task) = scripted_provider(vec![text("Hello from fake")]).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let sent = send_file(&mut socket, chat, file).await;
+    assert_eq!(sent["status"], "succeeded");
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    assert_eq!(messages[0]["file"], json!(file));
+    assert_eq!(messages[0]["text"], "");
+    assert!(messages[1]["file"].is_null());
+
+    let response = download(&running, &token, file).await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/plain");
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename*=UTF-8''hello%20world.txt"
+    );
+    assert_eq!(response.bytes().await.unwrap(), b"abc".as_slice());
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_stays_with_the_account_of_its_chat() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let mine: Value = upload(
+        &running,
+        &token,
+        chat,
+        "notes.txt",
+        "text/plain",
+        b"abc".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let file: Id = serde_json::from_value(mine["id"].clone()).unwrap();
+
+    // Without a session neither route answers.
+    let anonymous = reqwest::Client::new();
+    let route = format!("{}/api/chats/{chat}/files", running.url());
+    let upload_anon = anonymous
+        .post(&route)
+        .query(&[("name", "a.txt"), ("media_type", "text/plain")])
+        .body("abc")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload_anon.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let download_anon = anonymous
+        .get(format!("{}/api/files/{file}", running.url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download_anon.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // An unknown Chat is not found.
+    let unknown = upload(
+        &running,
+        &token,
+        Id::new(),
+        "a.txt",
+        "text/plain",
+        b"abc".to_vec(),
+    )
+    .await;
+    assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // Another account may neither write to the Chat nor read its Files.
+    let grace = add_joined_account(&running, "Grace").await;
+    let foreign = upload(
+        &running,
+        &grace,
+        chat,
+        "a.txt",
+        "text/plain",
+        b"abc".to_vec(),
+    )
+    .await;
+    assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
+    let foreign = download(&running, &grace, file).await;
+    assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
+    let mut grace_socket = open_socket(&running, &grace).await;
+    assert!(matches!(
+        try_command(&mut grace_socket, Id::new(), CommandCall::FileList { chat }).await,
+        Err((ErrorCode::NotFound, _))
+    ));
+
+    // A Message may only carry a File of its own Chat.
+    let helper = command(
+        &mut grace_socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Helper".to_owned(),
+            computer: None,
+            thinking: None,
+
+            model: None,
+            picture: None,
+        }),
+    )
+    .await;
+    let helper_chat: Id = serde_json::from_value(helper["chat"]["id"].clone()).unwrap();
+    assert!(matches!(
+        try_command(
+            &mut grace_socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: helper_chat,
+                text: String::new(),
+                file: Some(file),
+
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+            }),
+        )
+        .await,
+        Err((ErrorCode::InvalidArgument, _))
+    ));
+
+    // Nothing of Grace's attempts reached either Chat.
+    assert!(file_list(&mut grace_socket, helper_chat).await.is_empty());
+    assert_eq!(file_list(&mut socket, chat).await.len(), 1);
+    socket.close(None).await.unwrap();
+    grace_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_upload_records_one_file() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    let first: Value = upload(
+        &running,
+        &token,
+        chat,
+        "notes.txt",
+        "text/plain",
+        b"read me".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let retried: Value = upload(
+        &running,
+        &token,
+        chat,
+        "notes.txt",
+        "text/plain",
+        b"read me".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+
+    // A retry answers with the File it recorded the first time.
+    assert_eq!(retried, first);
+    assert_eq!(file_list(&mut socket, chat).await, vec![first]);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_the_blob_store_cannot_hold_records_no_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    let blobs = running.server_home().join("blobs");
+    let writable = std::fs::metadata(&blobs).unwrap().permissions();
+    std::fs::set_permissions(&blobs, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = upload(
+        &running,
+        &token,
+        chat,
+        "notes.txt",
+        "text/plain",
+        b"read me".to_vec(),
+    )
+    .await;
+    std::fs::set_permissions(&blobs, writable).unwrap();
+
+    // The bytes could not be written, so no File is recorded.
+    assert_eq!(refused.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(file_list(&mut socket, chat).await.is_empty());
+
+    // Once the store can write again the same upload succeeds.
+    let stored = upload(
+        &running,
+        &token,
+        chat,
+        "notes.txt",
+        "text/plain",
+        b"read me".to_vec(),
+    )
+    .await;
+    assert_eq!(stored.status(), reqwest::StatusCode::OK);
+    assert_eq!(file_list(&mut socket, chat).await.len(), 1);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_at_the_size_limit_is_kept_and_one_byte_more_is_refused() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    // Exactly the limit is a File, even though it is far larger than the
+    // server's default body limit.
+    let at_limit: Value = upload(
+        &running,
+        &token,
+        chat,
+        "notes.txt",
+        "text/plain",
+        vec![b'x'; MAX_FILE_BYTES as usize],
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(at_limit["size"], MAX_FILE_BYTES);
+
+    let over = upload(
+        &running,
+        &token,
+        chat,
+        "huge.bin",
+        "application/octet-stream",
+        vec![0; MAX_FILE_BYTES as usize + 1],
+    )
+    .await;
+    assert_eq!(over.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+    let body: Value = over.json().await.unwrap();
+    assert_eq!(body["code"], "invalid_argument");
+
+    for (name, media_type) in [
+        ("", "text/plain"),
+        (".", "text/plain"),
+        ("a/b.txt", "text/plain"),
+        ("notes.txt", ""),
+        ("notes.txt", "text/plain\n"),
+    ] {
+        let refused = upload(&running, &token, chat, name, media_type, b"abc".to_vec()).await;
+        assert_eq!(
+            refused.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "{name:?} with {media_type:?}"
+        );
+        let body: Value = refused.json().await.unwrap();
+        assert_eq!(body["code"], "invalid_argument");
+    }
+    let missing_type = reqwest::Client::new()
+        .post(format!("{}/api/chats/{chat}/files", running.url()))
+        .query(&[("name", "notes.txt")])
+        .bearer_auth(&token)
+        .body("abc")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_type.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Only the File at the limit was recorded or stored.
+    assert_eq!(file_list(&mut socket, chat).await, vec![at_limit]);
+    let stored = std::fs::read_dir(running.server_home().join("blobs"))
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name() != "tmp")
+        .count();
+    assert_eq!(stored, 1, "the refused upload left no bytes behind");
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_run_token_only_reaches_its_own_chat() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let (_, other_chat, _) = create_bot(&mut socket).await;
+    let acting = {
+        let state = running.test_fields().state.lock().unwrap();
+        state.bots[&bot].owner
+    };
+    let issued = |run, chat, expires| {
+        let mut state = running.test_fields().state.lock().unwrap();
+        state.issue_bot_token(neha_space::state::BotToken {
+            bot,
+            chat,
+            run,
+            acting,
+            expires,
+        })
+    };
+    let bot_token = issued(
+        Id::new(),
+        chat,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
+    let client = reqwest::Client::new();
+    let uploaded: Value = client
+        .post(format!("{}/api/bot/files", running.url()))
+        .query(&[("name", "bot.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&bot_token)
+        .body("from the bot".to_owned())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    assert_eq!(uploaded["name"], "bot.txt");
+
+    // The token posts as the Bot, only into its own Chat.
+    let posted: Value = client
+        .post(format!("{}/api/bot/messages", running.url()))
+        .bearer_auth(&bot_token)
+        .json(&serde_json::json!({"chat": chat, "file": file}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let message: Id = serde_json::from_value(posted["message"].clone()).unwrap();
+    {
+        let state = running.test_fields().state.lock().unwrap();
+        let message = state
+            .messages
+            .iter()
+            .find(|view| view.id == message)
+            .unwrap();
+        assert_eq!(message.author, Author::Bot(bot));
+    }
+    let forbidden = client
+        .post(format!("{}/api/bot/messages", running.url()))
+        .bearer_auth(&bot_token)
+        .json(&serde_json::json!({"chat": other_chat, "file": file}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
+    // The token sends File Messages only; a text-only Message is refused
+    // and records nothing.
+    let before = {
+        let state = running.test_fields().state.lock().unwrap();
+        state.messages.len()
+    };
+    let text_only = client
+        .post(format!("{}/api/bot/messages", running.url()))
+        .bearer_auth(&bot_token)
+        .json(&serde_json::json!({"chat": chat, "text": "just words"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(text_only.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        running.test_fields().state.lock().unwrap().messages.len(),
+        before,
+        "a refused Bot Message records nothing"
+    );
+
+    // The bytes come back, and a bad or expired token is refused.
+    let response = client
+        .get(format!("{}/api/bot/files/{file}", running.url()))
+        .bearer_auth(&bot_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"from the bot");
+    let expired = issued(
+        Id::new(),
+        chat,
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    );
+    for bad in ["not-a-token".to_owned(), expired] {
+        let response = client
+            .post(format!("{}/api/bot/messages", running.url()))
+            .bearer_auth(bad)
+            .json(&serde_json::json!({"chat": chat, "text": "hello"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, session) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let acting = {
+        let state = running.test_fields().state.lock().unwrap();
+        state.bots[&bot].owner
+    };
+    let bot_token = {
+        let mut state = running.test_fields().state.lock().unwrap();
+        state.issue_bot_token(neha_space::state::BotToken {
+            bot,
+            chat,
+            run: Id::new(),
+            acting,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        })
+    };
+    let client = reqwest::Client::new();
+    let command_id = Id::new();
+    let saved: Value = client
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", command_id.to_string()),
+            ("title", "Q3 report".to_owned()),
+        ])
+        .bearer_auth(&bot_token)
+        .body("<h1>Q3</h1>")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page: Id = serde_json::from_value(saved["page"].clone()).unwrap();
+    let card: Id = serde_json::from_value(saved["message"].clone()).unwrap();
+    assert_eq!(saved["version"], 1);
+
+    let shown = command(&mut socket, Id::new(), CommandCall::PageShow { page }).await;
+    assert_eq!(shown["title"], "Q3 report");
+    assert_eq!(shown["current_version"], 1);
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    let message = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["id"] == json!(card))
+        .unwrap();
+    assert_eq!(message["card"]["kind"], "page");
+    assert_eq!(message["card"]["input"]["page"], json!(page));
+    assert_eq!(message["card"]["input"]["version"], 1);
+
+    let library = command(&mut socket, Id::new(), CommandCall::PageLibrary { bot }).await;
+    assert_eq!(library["pages"].as_array().unwrap().len(), 1);
+    assert!(library["files"].as_array().unwrap().is_empty());
+
+    let content = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(content.status(), reqwest::StatusCode::OK);
+    let policy = content
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("default-src 'none'"));
+    assert_eq!(content.text().await.unwrap(), "<h1>Q3</h1>");
+    let unauthenticated = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    command(&mut socket, Id::new(), CommandCall::PageDelete { page }).await;
+    let gone = client
+        .get(format!("{}/api/pages/{page}/content", running.url()))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), reqwest::StatusCode::NOT_FOUND);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_file_message_names_the_run_that_sent_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let run = Id::new();
+    let acting = {
+        let state = running.test_fields().state.lock().unwrap();
+        state.bots[&bot].owner
+    };
+    let bot_token = {
+        let mut state = running.test_fields().state.lock().unwrap();
+        state.issue_bot_token(neha_space::state::BotToken {
+            bot,
+            chat,
+            run,
+            acting,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        })
+    };
+    let client = reqwest::Client::new();
+    let uploaded: Value = client
+        .post(format!("{}/api/bot/files", running.url()))
+        .query(&[("name", "out.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&bot_token)
+        .body("from the bot".to_owned())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+
+    // The Bot's run token posts the File Message, which names its run.
+    let posted: Value = client
+        .post(format!("{}/api/bot/messages", running.url()))
+        .bearer_auth(&bot_token)
+        .json(&serde_json::json!({"chat": chat, "file": file}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let message: Id = serde_json::from_value(posted["message"].clone()).unwrap();
+    {
+        let state = running.test_fields().state.lock().unwrap();
+        let view = state
+            .messages
+            .iter()
+            .find(|view| view.id == message)
+            .expect("the File Message is recorded");
+        assert_eq!(view.author, Author::Bot(bot));
+        assert_eq!(view.file, Some(file));
+        assert_eq!(
+            view.run,
+            Some(run),
+            "a Bot's File Message names the run that sent it"
+        );
+    }
+
+    // The Chat read the Web client follows carries the same binding.
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    let wire = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(message))
+        .expect("the File Message is readable");
+    assert_eq!(wire["author"]["kind"], "bot");
+    assert_eq!(wire["file"], json!(file));
+    assert_eq!(wire["run"], json!(run));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_from_before_runs_were_named_still_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = test_home(dir.path());
+    let first = crate::start(root.clone(), 0).await.unwrap();
+    let invite = first.invite.clone().unwrap();
+    let (mut socket, _token) = admin(&first, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let owner = {
+        let state = first.test_fields().state.lock().unwrap();
+        state.bots[&bot].owner
+    };
+    socket.close(None).await.unwrap();
+    first.shutdown().await;
+
+    // A record written before a Message named its Run holds no run.
+    let message = Id::new();
+    let store = Store::open(&root).await.unwrap();
+    store
+        .append(AppendRequest::new(
+            Id::new(),
+            "legacy-message",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "old words"}),
+            )],
+        ))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let second = crate::start(root.clone(), 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, &token).await;
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead { chat, from: None },
+    )
+    .await;
+    let read = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(message))
+        .expect("the old Message is readable");
+    assert_eq!(read["text"], "old words");
+    assert_eq!(read["run"], Value::Null);
+
+    socket.close(None).await.unwrap();
+    second.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = crate::start(test_home(dir.path()), 0).await.unwrap();
+    let invite = first.invite.clone().unwrap();
+    let (mut socket, token) = admin(&first, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let uploaded: Value = upload(
+        &first,
+        &token,
+        chat,
+        "report.csv",
+        "text/csv",
+        b"a,b\n1,2\n".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    socket.close(None).await.unwrap();
+    first.shutdown().await;
+
+    let second = crate::start(test_home(dir.path()), 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, &token).await;
+    assert_eq!(file_list(&mut socket, chat).await, vec![uploaded]);
+    let response = download(&second, &token, file).await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/csv");
+    assert_eq!(response.bytes().await.unwrap(), b"a,b\n1,2\n".as_slice());
+    socket.close(None).await.unwrap();
+    second.shutdown().await;
+}
+
+#[test]
+fn a_space_keeps_files_in_s3() {
+    test_s3::block_on(async {
+        let Some(storage) = test_s3::storage() else {
+            return;
+        };
+        let (dir, running, invite) = running_with_config(&s3_config(&storage)).await;
+        assert_eq!(
+            running.storage().to_string(),
+            format!(
+                "s3://{}/{} at {}",
+                storage.bucket, storage.prefix, storage.endpoint
+            )
+        );
+        let (mut socket, token) = admin(&running, &invite).await;
+        let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+        let uploaded: Value = upload(
+            &running,
+            &token,
+            chat,
+            "notes.txt",
+            "text/plain",
+            b"read me".to_vec(),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+        let sha = uploaded["sha256"].as_str().unwrap();
+        let response = download(&running, &token, file).await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"read me");
+
+        // The bytes went under the configured prefix, and the home kept none.
+        assert_eq!(
+            test_s3::objects(&storage).await,
+            [(format!("{}/{}", &sha[..2], sha), 7)]
+        );
+        assert!(
+            std::fs::read_dir(running.server_home().join("blobs"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "the local blob directory stays empty"
+        );
+
+        // A restart reads the same bytes back from S3.
+        socket.close(None).await.unwrap();
+        running.shutdown().await;
+        let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
+        let token = sign_in(&restarted, "Ada").await;
+        let mut socket = open_socket(&restarted, &token).await;
+        let response = download(&restarted, &token, file).await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"read me");
+        socket.close(None).await.unwrap();
+        restarted.shutdown().await;
+    });
+}
+
+#[test]
+fn a_space_refuses_a_store_it_cannot_use() {
+    test_s3::block_on(async {
+        let Some(storage) = test_s3::storage() else {
+            return;
+        };
+        let bucket = format!("neha-missing-{}", Id::new());
+        let config = format!(
+            "[storage]\nbackend = \"s3\"\nbucket = \"{bucket}\"\nregion = \"{}\"\n\
+                 prefix = \"{}\"\nendpoint = \"{}\"\n",
+            storage.region, storage.prefix, storage.endpoint
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+
+        let Err(error) = SpaceServer::open(Home::open(dir.path()).unwrap()).await else {
+            panic!("a store the Space cannot use must refuse the start");
+        };
+
+        assert!(matches!(error, ServerError::FileStore { .. }), "{error}");
+        let message = error.to_string();
+        assert!(message.contains("File store"), "{message}");
+        assert!(message.contains(&bucket), "{message}");
+    });
+}
+
+#[test]
+fn a_file_whose_bytes_are_gone_answers_internal() {
+    test_s3::block_on(async {
+        let Some(storage) = test_s3::storage() else {
+            return;
+        };
+        let (_dir, running, invite) = running_with_config(&s3_config(&storage)).await;
+        let (mut socket, token) = admin(&running, &invite).await;
+        let (_bot, chat, _computer) = create_bot(&mut socket).await;
+        let uploaded: Value = upload(
+            &running,
+            &token,
+            chat,
+            "notes.txt",
+            "text/plain",
+            b"read me".to_vec(),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+        test_s3::delete(&storage, uploaded["sha256"].as_str().unwrap()).await;
+
+        // The record still names the File but its bytes are gone: the store
+        // answered, it just has nothing to return. That is not an outage.
+        let refused = download(&running, &token, file).await;
+
+        assert_eq!(refused.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        let body: Value = refused.json().await.unwrap();
+        assert_eq!(body["code"], "internal");
+        assert_eq!(
+            file_list(&mut socket, chat).await,
+            vec![uploaded],
+            "the File is still recorded"
+        );
+        socket.close(None).await.unwrap();
+        running.shutdown().await;
+    });
+}
+
+#[test]
+fn an_upload_to_a_store_that_is_down_answers_unavailable() {
+    test_s3::block_on(async {
+        let Some(_storage) = test_s3::storage() else {
+            return;
+        };
+        // A Space whose store cannot be reached still starts and serves: the
+        // bytes are the only thing the store holds, so uploads fail alone. A
+        // signed request needs the credentials the S3 gate requires; the
+        // environment-free check of the same classification lives in `blobs`.
+        let config = "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\n\
+                          region = \"us-east-1\"\nendpoint = \"http://127.0.0.1:1\"\n";
+        let (_dir, running, invite) = running_with_config(config).await;
+        let (mut socket, token) = admin(&running, &invite).await;
+        let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+        let refused = upload(
+            &running,
+            &token,
+            chat,
+            "notes.txt",
+            "text/plain",
+            b"read me".to_vec(),
+        )
+        .await;
+
+        assert_eq!(refused.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = refused.json().await.unwrap();
+        assert_eq!(body["code"], "unavailable");
+        assert!(
+            file_list(&mut socket, chat).await.is_empty(),
+            "an unreachable store records no File"
+        );
+        socket.close(None).await.unwrap();
+        running.shutdown().await;
+    });
+}

@@ -1,0 +1,908 @@
+//! Screen watching, ownership, reconnects, and queue limits.
+
+use super::*;
+
+// A screen is relayed: the Space asks the Computer for it on the control
+// channel, the Computer answers on a connection of its own, and the viewer
+// reads the picture from the Space.
+#[tokio::test]
+async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    // The Bot works on the machine the test paired, which is the Computer whose
+    // screen a viewer asks for.
+    let moved = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+    assert_eq!(moved["bot"]["computer"], json!(computer));
+
+    // The viewer's connection: the Space answers by asking the Computer.
+    let viewer_url = format!("ws://{}/api/screens/{bot}", running.addr);
+    let mut request = viewer_url.into_client_request().unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {account_token}").parse().unwrap(),
+    );
+    let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+
+    let asked = next_host_frame(&mut device).await;
+    let (session, asked_bot) = match asked {
+        HostFrame::ScreenOpen {
+            session,
+            bot: asked,
+        } => (session, asked),
+        other => panic!("expected a screen request, got {other:?}"),
+    };
+    assert_eq!(asked_bot, bot.to_string());
+
+    // The Computer's own connection for that session carries the picture.
+    let mut worker_request = format!(
+        "ws://{}/api/computer/screen?session={session}",
+        running.addr
+    )
+    .into_client_request()
+    .unwrap();
+    worker_request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {machine}").parse().unwrap(),
+    );
+    let (mut picture, _) = tokio_tungstenite::connect_async(worker_request)
+        .await
+        .unwrap();
+    picture
+        .send(Message::Binary(vec![1, 2, 3].into()))
+        .await
+        .unwrap();
+
+    let seen = viewer.next().await.unwrap().unwrap();
+    assert_eq!(seen, Message::Binary(vec![1, 2, 3].into()));
+
+    // The viewer's own messages reach the Computer's connection unchanged.
+    viewer
+        .send(Message::Binary(vec![9, 8].into()))
+        .await
+        .unwrap();
+    let answered = picture.next().await.unwrap().unwrap();
+    assert_eq!(answered, Message::Binary(vec![9, 8].into()));
+
+    // A screen that fails says why to the viewer waiting on it.
+    send_device(
+        &mut device,
+        DeviceFrame::ScreenFailed {
+            session: session.clone(),
+            reason: "the screen did not start".to_owned(),
+        },
+    )
+    .await;
+    let told = viewer.next().await.unwrap().unwrap();
+    let Message::Text(text) = told else {
+        panic!("a failed screen is told in words, got {told:?}");
+    };
+    let told: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(told["error"], "the screen did not start");
+
+    viewer.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A watch belongs to the sign-in that opened it: ending that session closes
+// the viewer, so a device whose credential was removed cannot keep watching
+// or controlling its Bot's Desktop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_closes_when_its_sign_in_ends() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    let moved = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+    assert_eq!(moved["bot"]["computer"], json!(computer));
+
+    let mut viewer = open_viewer(&running, bot, &account_token).await;
+    let asked = next_host_frame(&mut device).await;
+    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
+
+    // The client signs out, which ends the session the watch was opened with.
+    let out = reqwest::Client::new()
+        .post(format!("{}/api/logout", running.url()))
+        .bearer_auth(&account_token)
+        .json(&json!({"all": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), reqwest::StatusCode::OK);
+
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the viewer is told its session was removed");
+    assert_eq!(
+        told,
+        json!({"error": "this session was removed", "code": "unauthorized"})
+    );
+    // The Computer hears the watch end, so one still starting a Desktop for
+    // it stops instead of waiting for a viewer that is gone.
+    let closed = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut device))
+        .await
+        .expect("the Computer is told the watch ended");
+    assert!(
+        matches!(closed, HostFrame::ScreenClose { .. }),
+        "the watch closes on the Computer, got {closed:?}"
+    );
+    // The Space closes its side rather than leaving the watch open.
+    let ended = tokio::time::timeout(Duration::from_secs(5), viewer.next())
+        .await
+        .expect("the viewer stream ends");
+    assert!(
+        matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "the watch ends, got {ended:?}"
+    );
+
+    drop(device);
+    drop(socket);
+    running.shutdown().await;
+}
+
+// A Hosted Computer the Space runs in its own process has no display: its
+// view says so, and a watch is answered at once instead of waiting out the
+// attach limit for a channel that cannot come.
+#[tokio::test]
+async fn a_process_local_hosted_computer_refuses_a_screen_at_once() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, computer) = hosted_bot(&mut socket).await;
+
+    // The Chat gates its Screen control on this view.
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let view = listed
+        .as_array()
+        .and_then(|views| views.iter().find(|view| view["id"] == json!(computer)))
+        .expect("the Bot's Computer is listed");
+    assert_eq!(view["screen"], json!(false), "the Chat offers no screen");
+
+    // The watch comes back well inside the 30s attach limit.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("a screenless Computer answers its watch at once");
+    assert_eq!(
+        told,
+        json!({"error": "this Computer has no screen", "code": "no_screen"})
+    );
+    assert!(
+        running.test_fields().screens.watched_bots().is_empty(),
+        "the refusal opens no screen session"
+    );
+
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A worker-backed Hosted Computer declares a screen in every view, so the
+// Chat offers one whether or not its worker is awake.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_backed_hosted_computer_declares_a_screen() {
+    let (_dir, running, invite, _tokens, supervisor_task) = worker_running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (_bot, _chat, computer) = hosted_bot(&mut socket).await;
+
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let view = listed
+        .as_array()
+        .and_then(|views| views.iter().find(|view| view["id"] == json!(computer)))
+        .expect("the Bot's Computer is listed");
+    assert_eq!(view["screen"], json!(true), "the Chat offers its screen");
+
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+// A Computer that reconnects is told which screens a User still holds, so a
+// screen stays paused until the User is done and its desktop is kept up.
+#[tokio::test]
+async fn a_reconnected_computer_is_told_which_screens_a_user_holds() {
+    let (_dir, running, invite) = running().await;
+    neha_space::test_support::server::set_control_grace(&running, Duration::from_secs(30));
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+
+    // The viewer leaves without giving the screen back, then the machine's
+    // channel drops and comes back: the Space restates the hold, so the new
+    // channel keeps the screen paused and its desktop up for the account.
+    viewer.close(None).await.unwrap();
+    expect_held_through_grace(&mut device, &session).await;
+    device.close(None).await.unwrap();
+    let mut reconnected = connect_computer(&running, &machine, computer).await;
+    let frame = tokio::time::timeout(Duration::from_secs(5), next_control_mode(&mut reconnected))
+        .await
+        .expect("the reconnected Computer is told the screen is held");
+    match frame {
+        HostFrame::ControlMode {
+            session: held,
+            controlled,
+            held: lease,
+            ..
+        } => {
+            assert_eq!(held, session);
+            assert!(
+                !controlled,
+                "the viewer is gone; its account's grace still holds the screen"
+            );
+            assert!(lease, "the reconnected Computer keeps the desktop up");
+        }
+        other => panic!("expected the restated control, got {other:?}"),
+    }
+
+    reconnected.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A Bot that moves to another Computer cannot be watched on the old one: the
+// Space ends the session itself, so a client that misses the move still stops.
+#[tokio::test]
+async fn moving_a_bot_ends_the_watch_on_its_old_computer() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _admin_token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    // The fake Computer's channel stays open: its socket being dropped is what
+    // takes it offline.
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+    // The destination is a Hosted Computer this Space creates: a move does not
+    // need it online, only committed.
+    let target = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerCreate(ComputerCreate {
+            name: "Target".to_owned(),
+            sharing: ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let other: Id = serde_json::from_value(target["id"].clone()).unwrap();
+
+    let token = sign_in(&running, "Ada").await;
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    // The watch is on the old Computer and waits for its picture; its User
+    // then takes the screen.
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: held,
+            controlled,
+            held: lease,
+            ..
+        } => {
+            assert_eq!(held, session);
+            assert!(controlled);
+            assert!(lease);
+        }
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: other,
+        },
+    )
+    .await;
+
+    // The viewer is told why its watch ended before the connection closes.
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the viewer is told the Bot moved");
+    assert_eq!(told, json!({"error": "the Bot moved", "code": "moved"}));
+
+    // The move ends the watch and the control of the screen the Bot left: the
+    // Computer is told both, and the control's end names the move in the
+    // record.
+    let mut screen_closed = false;
+    let mut control_ended = false;
+    while !screen_closed || !control_ended {
+        match next_host_frame(&mut device).await {
+            HostFrame::ScreenClose {
+                session: closed_session,
+            } => {
+                assert_eq!(closed_session, session);
+                screen_closed = true;
+            }
+            HostFrame::ControlMode {
+                session: ended_session,
+                controlled,
+                held,
+                ..
+            } => {
+                assert_eq!(ended_session, session);
+                assert!(!controlled);
+                assert!(!held, "the move ends the hold");
+                control_ended = true;
+            }
+            other => panic!("expected the move's notices, got {other:?}"),
+        }
+    }
+
+    // The Space ended the viewer's session too: its connection closes.
+    let mut closed = false;
+    for _ in 0..40 {
+        match tokio::time::timeout(std::time::Duration::from_millis(250), viewer.next()).await {
+            Ok(None) | Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) => {
+                closed = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            Err(_) => {}
+        }
+    }
+    assert!(closed, "the watch on the old Computer ends with the move");
+
+    let changes = await_screen_control_events(&running, 2).await;
+    assert_eq!(changes[0]["action"], "claimed");
+    assert_eq!(
+        changes[1]["action"], "moved",
+        "the record names the move as what ended the control: {changes:?}"
+    );
+    assert_eq!(changes[1]["session"], json!(session));
+    assert_eq!(changes[1]["controller"], changes[0]["controller"]);
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A Bot that moves while its old Computer is asleep must not be woken for a
+// stale screen: the watch ends promptly and the reconnected Computer is never
+// asked for that Bot.
+#[tokio::test]
+async fn a_move_while_the_old_computer_sleeps_ends_the_watch_and_sends_nothing() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _admin_token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+    // The old Computer goes to sleep, and a viewer opens its watch anyway: the
+    // watch is what would wake it.
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+
+    let token = sign_in(&running, "Ada").await;
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let target = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerCreate(ComputerCreate {
+            name: "Target".to_owned(),
+            sharing: ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let other: Id = serde_json::from_value(target["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: other,
+        },
+    )
+    .await;
+
+    // The viewer is told the Bot moved and its socket closes promptly, well
+    // before the attach deadline.
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the viewer is told why its watch ended");
+    assert_eq!(told, json!({"error": "the Bot moved", "code": "moved"}));
+    let mut closed = false;
+    for _ in 0..20 {
+        match tokio::time::timeout(std::time::Duration::from_millis(200), viewer.next()).await {
+            Ok(None) | Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) => {
+                closed = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            Err(_) => {}
+        }
+    }
+    assert!(
+        closed,
+        "a move ends a watch waiting for a sleeping Computer"
+    );
+
+    // The old Computer reconnects: the Space never asked it for the moved
+    // Bot's screen.
+    let mut online = connect_computer(&running, &machine, computer).await;
+    let mut asked = false;
+    for _ in 0..10 {
+        match tokio::time::timeout(std::time::Duration::from_millis(150), online.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                if let Ok(HostFrame::ScreenOpen { .. }) = serde_json::from_str(text.as_str()) {
+                    asked = true;
+                    break;
+                }
+            }
+            Ok(None) | Ok(Some(Err(_))) => break,
+            Ok(Some(Ok(Message::Close(_)))) => break,
+            _ => {}
+        }
+    }
+    assert!(!asked, "a moved Bot is never asked for on the old Computer");
+    online.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_screen_needs_a_signed_in_owner_and_an_online_computer() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+
+    // No credentials, and a Computer's token, are both refused.
+    let anonymous = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    assert!(
+        tokio_tungstenite::connect_async(anonymous).await.is_err(),
+        "a screen needs a signed-in session"
+    );
+    let mut machine_request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    machine_request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {machine}").parse().unwrap(),
+    );
+    assert!(
+        tokio_tungstenite::connect_async(machine_request)
+            .await
+            .is_err(),
+        "a Computer's token does not watch a screen"
+    );
+
+    // An unknown Bot has no screen.
+    let mut unknown = format!("ws://{}/api/screens/{}", running.addr, Id::new())
+        .into_client_request()
+        .unwrap();
+    unknown
+        .headers_mut()
+        .insert("authorization", format!("Bearer {owner}").parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(unknown).await.is_err());
+
+    // An offline Computer has no screen to serve.
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+    // A sleeping worker is woken by the watch itself, so a viewer connects and
+    // is told that the Computer is offline once the wait ends.
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {owner}").parse().unwrap());
+    let (mut offline, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("a watch is accepted while the Computer wakes");
+    // The watch waits for the Computer instead of refusing it: the socket stays
+    // open, which is what lets a sleeping worker be woken by this demand.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(600), offline.next())
+            .await
+            .is_err(),
+        "the watch waits for the Computer"
+    );
+    offline.close(None).await.unwrap();
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A Computer whose bounded queue is full cannot take a new watch: the viewer
+// is told why at once instead of waiting for a picture that cannot arrive.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_computer_queue_refuses_a_new_screen() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, bot, mut device) = bot_on_machine(&mut socket, &running).await;
+
+    // The writer is paused, so the Space-side queue fills to the bound. The
+    // watch is accepted; only the request for the picture is refused.
+    let (reached, release_writer) =
+        neha_space::test_support::server::pause_writer_for_test(computer);
+    let link = running
+        .test_fields()
+        .links
+        .link(computer)
+        .expect("the Computer's channel is up");
+    let waiting = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move {
+            link.act(
+                1,
+                bot,
+                Action::Shell {
+                    command: "true".to_owned(),
+                },
+                None,
+                &Default::default(),
+                &[],
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the writer waits on the Action");
+    while link.notify(HostFrame::Ping) {}
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("a full queue answers the watch now");
+    assert_eq!(
+        told,
+        json!({"error": "the Computer is not taking new work", "code": "not_taking_work"})
+    );
+
+    release_writer.notify_one();
+    waiting.abort();
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A User who held the screen before answering a takeover card binds that
+// request as soon as they accept it: the acceptance becomes the wait for
+// control, and I'm done resumes the run with the accepted instruction.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "request_takeover",
+            json!({"reason": "Sign in to the bank, then tell me."}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let run = run_of(&submit(&mut socket, chat, "sign in", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
+    let request: Id = serde_json::from_value(shown["waiting"]["request"].clone())
+        .expect("the request names its identity");
+
+    // The User takes the screen before answering the card.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    // Accepting the card finds the screen already held: the request becomes
+    // the wait for control at once instead of waiting for a claim nobody sends.
+    let answered = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TakeoverDecide {
+            run,
+            request,
+            take_control: true,
+        },
+    )
+    .await;
+    assert_eq!(answered["waiting"]["reason"], "control", "{answered}");
+    let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
+    assert_eq!(
+        shown["waiting"]["reason"], "control",
+        "the accepted card binds the screen the User holds: {shown}"
+    );
+    assert_eq!(shown["waiting"]["answer"], "take_control");
+    let waits = run_events(&running, run, EventKind::RunWaiting).await;
+    assert_eq!(
+        waits.len(),
+        3,
+        "the request, the acceptance, then the held screen: {waits:?}"
+    );
+    assert_eq!(waits[2].data["reason"], "control");
+
+    // I'm done gives the screen back and resumes the run as the accepted
+    // takeover, reading the fresh-screenshot sentence.
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let resumed = run_events(&running, run, EventKind::RunResumed).await;
+    assert_eq!(resumed.len(), 1, "the release resumes the run: {resumed:?}");
+    assert_eq!(resumed[0].data["reason"], "takeover_accepted");
+    {
+        let requests = recorded.lock().unwrap();
+        assert!(
+            requests
+                .iter()
+                .any(|request| system_text(request).contains("take a fresh screenshot")),
+            "the resumed run reads the accepted instruction: {requests:?}"
+        );
+    }
+    // The record replays from scratch with one resume for the one wait.
+    let mut replayed = neha_space::state::State::default();
+    running
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    assert_eq!(
+        replayed.runs[&run].status,
+        neha::record::RunStatus::Succeeded
+    );
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A viewer reconnects inside its grace while a terminal gives the screen back:
+// the inheritance and the notice it sends are one step under the screen's
+// guard, so the Computer never hears about a hold the Space already ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_reconnect_that_races_a_release_leaves_the_worker_free() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    neha_space::test_support::server::set_control_grace(&running, Duration::from_secs(30));
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![text("hi")]).await;
+    let (bot, _chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    let computer: Id = serde_json::from_value(shown["computer"]["id"].clone()).unwrap();
+
+    let mut first = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut first).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut first, true).await;
+
+    // The viewer leaves: the grace keeps the screen and its desktop.
+    first.close(None).await.unwrap();
+    expect_held_through_grace(&mut device, &session).await;
+
+    // The same account reconnects. Its inherited control is decided, and the
+    // Computer is told, while the screen's guard is held; a terminal release
+    // that lands in between waits for the whole step.
+    let (reached, release_inherit) =
+        neha_space::test_support::server::pause_inherit_for_test(computer);
+    let mut second = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the reconnection waits before it states the control");
+
+    let mut releaser = open_socket(&running, &owner).await;
+    let mut releasing = tokio::spawn(async move {
+        command(
+            &mut releaser,
+            Id::new(),
+            CommandCall::ControlRelease { bot },
+        )
+        .await
+    });
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut releasing).await;
+    assert!(
+        early.is_err(),
+        "the release waits for the inherited control to be stated: {:?}",
+        early.map(|result| result
+            .map(|value| value.to_string())
+            .map_err(|error| error.to_string()))
+    );
+    release_inherit.notify_one();
+    let released = releasing.await.expect("the release task ends");
+    assert_eq!(released["action"], "released", "{released}");
+
+    // The Computer hears the inherited hold and then its end; its final mode
+    // matches the Space's final state.
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the inherited control, got {other:?}"),
+    }
+    expect_control_state(&mut second, true).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            controlled, held, ..
+        } => {
+            assert!(!controlled);
+            assert!(!held);
+        }
+        other => panic!("expected the release, got {other:?}"),
+    }
+    expect_control_state(&mut second, false).await;
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .held_screen(computer, bot)
+            .is_none()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), next_control_mode(&mut device))
+            .await
+            .is_err(),
+        "no stale control notice follows the release"
+    );
+
+    second.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A release and the pump's free-screen resume read the same wait: the screen's
+// guard serializes them so the record holds one resume, and the record replays
+// from scratch with the run's status valid.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_races_the_free_screen_resume_records_one_resume() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "true"})),
+        tool("shell", json!({"command": "true"})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    let computer: Id = serde_json::from_value(shown["computer"]["id"].clone()).unwrap();
+
+    // Both transitions are installed before the run: the pump reads the free
+    // screen after the run stands aside, and a release reads the same wait.
+    let (release_reached, release_wait) =
+        neha_space::test_support::server::pause_release_before_resume_for_test(computer);
+    let (resume_reached, resume_wait) =
+        neha_space::test_support::server::pause_resume_control_if_free_for_test(bot);
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    let run = run_of(&submit(&mut socket, chat, "run true", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    tokio::time::timeout(Duration::from_secs(5), resume_reached.notified())
+        .await
+        .expect("the free-screen resume waits");
+
+    let mut releaser = open_socket(&running, &owner).await;
+    let releasing = tokio::spawn(async move {
+        command(
+            &mut releaser,
+            Id::new(),
+            CommandCall::ControlRelease { bot },
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), release_reached.notified())
+        .await
+        .expect("the release waits before recording its resume");
+
+    // Both paths read the wait. The resume waits for the release's guard; the
+    // release records the one resume.
+    resume_wait.notify_one();
+    release_wait.notify_one();
+    let released = releasing.await.expect("the release task ends");
+    assert_eq!(released["action"], "released", "{released}");
+
+    // The resumed run runs the action it stood before, once.
+    let (id, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action { id, action, .. } => break (id, action),
+            HostFrame::ControlMode { .. } => continue,
+            other => panic!("expected the stood-aside action, got {other:?}"),
+        }
+    };
+    assert!(matches!(action, WireAction::Shell { .. }), "{action:?}");
+    reply_action(&mut device, id, ActionStatus::Succeeded, "true").await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let resumed = run_events(&running, run, EventKind::RunResumed).await;
+    assert_eq!(resumed.len(), 1, "one wait records one resume: {resumed:?}");
+
+    // The record replays from scratch: the second resume would be rejected.
+    let mut replayed = neha_space::state::State::default();
+    running
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    assert_eq!(
+        replayed.runs[&run].status,
+        neha::record::RunStatus::Succeeded
+    );
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
