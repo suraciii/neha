@@ -3814,6 +3814,10 @@ export class FakeCommands {
         type UnsupportedCommandName =
           | "computer_add"
           | "conversation_list"
+          | "group_bot_subscribe"
+          | "group_grant_revoke"
+          | "group_grant_set"
+          | "group_threads_list"
           | "mcp_sign_in_finish"
           | "plugin_install_pinned"
           | "plugin_preview"

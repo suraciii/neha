@@ -63,7 +63,9 @@ A move to a Computer that does not serve the access the Bot carries is refused, 
 
 ## Pages
 
-A Bot authors Pages in the Chat it works in through its shell CLI. The Page's owner is the User the run acts for, and the Bot remains its only author. [Library](../library/product.md#pages) owns creation, versions, sharing, and deletion, and [CLI](../cli/product.md#pages) owns the commands.
+A Bot authors Pages in the Chat or Group it works in through its shell CLI. The Page's owner is the User the run acts for, and the Bot remains its only author. A Page created in a Group defaults to Group access.
+
+[Library](../library/product.md#pages) owns creation, versions, sharing, and deletion, and [CLI](../cli/product.md#pages) owns the commands.
 
 A Page save is a shell action, so it waits on the shell approval and follows the Computer's write fence like any other shell command. It has no separate approval.
 
@@ -88,7 +90,7 @@ The default scope is the owner's Chats; a Chat entry belongs to that Chat's User
 | --- | --- | --- | --- |
 | Owner | The owner's Chats | The owner | The owner |
 | User | One other User's Chat | That User | That User, and the owner |
-| Group | The Group where it was learned | Every member of the Group | Its author, and the owner |
+| Group | The Group where it was learned | Every User with Group `Read` | Its author, and the owner |
 
 When a User asks a Bot to remember something, it keeps the entry at the scope of that conversation. A User can ask what the Bot remembers. The Bot answers from the entries that apply to that request, and it deletes an entry when the User who can clear it asks.
 
@@ -134,7 +136,7 @@ In a Group, a Bot MAY send an ordinary addressed Message to another Bot member t
 
 The source Bot MAY then end its stage silently; the Space does not stop the source Run for it.
 
-The send is available only in a Group. It cannot address the source Bot, a Bot outside the Group, or a User, and the chain it forms follows the limits [Board](../board/product.md#handoffs) states.
+The send is available only in a Group. It can address the source Bot, but not a Bot outside the Group or a User. The chain it forms follows the limits [Board](../board/product.md#handoffs) states.
 
 A Bot's screen belongs to its Computer, not to the User: another Bot on the same Computer shares its machine user and can reach its display. The Computer is the security boundary; the screen card governs the actions the record shows, not the machine user's reach.
 
@@ -154,25 +156,25 @@ Only the owner changes the Grant, on the Bot's details panel or with `neha bot s
 
 An allowed User sees the Bot in the roster and opens a Chat with it. That Chat is the User's own: the owner cannot read it, answer its Approvals, or stop its Runs. [Chat](../messaging/chat/product.md#opening-a-chat) owns the Chat.
 
-A User who is not allowed sees the Bot's name and picture in shared Group history and no live Bot work or private details.
+A User who is not allowed sees no Chat with the Bot. In a Group, Group Grants decide whether that User sees the Bot's Messages and live work.
 
-The owner takes the Grant away by setting the mode back to `owner_only` or by naming fewer Users. The Bot and its Chats leave that User's view at once, and the Bot leaves any Group they share.
+The owner takes the Grant away by setting the mode back to `owner_only` or by naming fewer Users. The Bot leaves that User's Bot roster and Chats at once; Group visibility follows Group Grants.
 
 The record keeps the Chat and the Group history. A Grant that comes back returns the same Chat.
 
-When a User loses the Grant on a Bot they share a Group with, the Bot leaves that Group. The User stays in the Group, and the Bot's work in that Group ends.
+Losing a global Bot Grant alone does not change a Group Grant or remove the Bot from a Group. Group Grants decide whether the Bot stays and whether its work continues.
 
 Taking the Grant away leaves no Run acting with nobody able to stop it: the User it acts for MAY stop it, and the Bot's owner MAY stop it once the Grant no longer covers that User.
 
 When the Bot's Computer is a Local Computer, the client states the machine risk where the owner changes its Grant: an allowed User makes the Bot act on that machine and approves those actions themselves. Nothing in the record limits that sharing, and the owner withdraws it at any time.
 
-## Group response mode
+## Group subscriptions
 
-A Bot's Group response mode is `mentions` or `all`; `mentions` is the default. In `all`, an unaddressed Group Message also starts a Run for that Bot. An explicit User address still starts no Bot.
+A Bot has one subscription in each Group: `mentions`, the default, or `new_threads`. `mentions` answers an address, a Reply to that Bot, or a Handoff. `new_threads` also answers an unaddressed new top-level Message.
 
-Only the Bot's owner changes the mode, on the Bot's details panel or with `neha bot response`. The mode applies to every Group and does not change Chat routing.
+A User with Group `Manage` changes the subscription for that Group. The Bot has no global Group response mode, and Chat routing is unchanged.
 
-In `all`, a Bot MAY finish without a Message. A silent success writes no empty Message and starts no Notification or unread state.
+In `new_threads`, a Bot MAY finish without a Message. A silent success writes no empty Message and starts no Notification or unread state.
 
 ## Working
 
@@ -186,7 +188,7 @@ A request that fails or reaches its Action or wall-clock limit ends without read
 
 While a request waits for an answer, a new Message queues behind the Bot's active requests. The Chat shows how many requests are ahead of it.
 
-In a Group, a new Message steers the Bot's working Request for the same Acting User, exactly as in a Chat; one from another User queues behind it. Sending never stops a Request. Only the Acting User MAY stop a Request.
+In a Group, a new Message in the same Thread steers the Bot's working Request for the same Acting User; one from another User queues behind it. Sending never stops a Request. Only the Acting User MAY stop an ordinary Request; Board Runs follow [Board](../board/product.md#blocked-work).
 
 A Message that answers an open Question follows [Questions](#questions) instead.
 
@@ -216,7 +218,7 @@ It also asks before a screen action of a Bot on a Hosted Computer, unless this r
 
 It also asks before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there covers that tool or that script.
 
-Only the User the Bot acts for answers the approval. An Allow lets the waiting action run, and an Always allow also covers later actions of that kind.
+In a Chat, only the User the Bot acts for answers the approval. In a Group, any User with `Post` or `Manage` can answer, and Allow covers one action. An Always allow also covers later actions of that kind in a Chat.
 
 A folder grant is the owner's: a User the Bot is shared with allows one action at a time, and only the owner makes the lasting grant it asks about.
 
@@ -238,7 +240,7 @@ A Run whose request waits for an answer keeps no place in the queue, so runs alr
 
 A Deny ends the run, and the Bot says that it stopped.
 
-A request from a run a User's Message started has no time limit. By default, a request from a run no User started expires after 30 minutes; the Space's Operator sets the period in the Space's configuration.
+A request from a run a User's Message started has no time limit. By default, a request from a run no User started expires after 30 minutes; the Space's Operator sets the period in the Space's configuration. A Board Task's Question or Approval has no unattended-request expiry.
 
 The Bot does not run an expired action. It receives `expired` as that tool call's result, and the run continues. The Bot says that the action expired.
 
@@ -246,7 +248,7 @@ A request also ends when the User leaves the conversation, the Computer is revok
 
 ## Questions
 
-A Bot MAY ask the Acting User a Question within a Run. The Bot writes one Message with a `question` Card in the Chat or Group where the Run works.
+A Bot MAY ask a Question within a Run. The Bot writes one Message with a `question` Card in the Chat or Group where the Run works.
 
 | Part | Rule |
 | --- | --- |
@@ -254,7 +256,7 @@ A Bot MAY ask the Acting User a Question within a Run. The Bot writes one Messag
 | Options | Optional; two through six choices |
 | Supporting text | Optional |
 
-Only the Acting User MAY answer. An answer becomes one User Message in that conversation.
+In a Chat, only the Acting User MAY answer. In a Group, any User with `Post` or `Manage` MAY answer. An answer becomes one User Message in that conversation.
 
 | Answer | What the Message carries |
 | --- | --- |
@@ -266,7 +268,7 @@ The Card's Send control submits the same answer.
 
 Skip answers `skipped` and writes no Message.
 
-A new Message from the Acting User in that conversation also answers the open Question instead of queuing a new Run.
+In a Chat, a new Message from the Acting User also answers the open Question instead of queuing a new Run. In a Group, a Message from any User who can answer also settles it.
 
 The answer is recorded even when the Run cannot resume; the resumed Run then fails and says why.
 
@@ -274,15 +276,15 @@ The Bot receives the answer or `skipped`, and the Run continues. The Card shows 
 
 One Run has at most one pending Question. A new Question does not affect a pending Card of another Run.
 
-The request limits in [Asking before an action](#asking-before-an-action) apply to a Question.
+The request limits in [Asking before an action](#asking-before-an-action) apply to a Question, except a Board Task Question has no unattended-request expiry.
 
 An expired Question writes no answer Message. The Bot receives `expired`, and the Run continues. The Bot says that the Question expired.
 
 ```mermaid
 stateDiagram-v2
     [*] --> waiting
-    waiting --> answered: Acting User answers
-    waiting --> skipped: Acting User chooses Skip
+    waiting --> answered: Authorized User answers
+    waiting --> skipped: Authorized User chooses Skip
     waiting --> expired: Unattended request reaches its limit
     waiting --> cancelled: Run or request ends
     answered --> [*]
@@ -293,7 +295,7 @@ stateDiagram-v2
 
 ## Actions that always ask
 
-These actions always need the Acting User's Allow, and a lasting rule never covers them:
+These actions always need an Allow, and a lasting rule never covers them:
 
 - Changing the Bot's Ask or Allow rules, its access, meaning who MAY use it or which folders it MAY write, its Model, or its Computer.
 - Accepting a Bot connection from another owner.

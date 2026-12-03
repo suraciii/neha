@@ -19,7 +19,6 @@ Owned by [messaging](../product.md). A Notification depends on [Chat](../chat/pr
 | A [Standing Work](../../bot/product.md#standing-work) produces a result | The User who created the Standing Work |
 | A Bot waits for a User: a Question, an Approval, or a Credential request | The User it acts for |
 | A User is addressed with `@` in a Group | That User |
-| `@all` in a Group | Every User member, including the sender when the sender is a User |
 | A Bot's ordinary Group post without addressing anyone | Nobody |
 
 A Bot's progress never starts a Notification, and a stopped Run starts none: it leaves no reply, and its end is not the Bot finishing work.
@@ -55,7 +54,7 @@ The Space uses the User's fresh Active leases to suppress push delivery.
 | Notification | Push suppressed when |
 | --- | --- |
 | Completion: a Bot's completed or failed result | The User has a fresh Active lease |
-| Address: a User is named with `@`, or `@all` names every User member | The User has a fresh Active lease that names the Group of the Message |
+| Address: a User is named with `@` | The User has a fresh Active lease that names the Group of the Message |
 | Waiting: a Question, an Approval, or a Credential request | The User has a fresh Active lease that names the request's Chat or Group |
 
 Without the listed condition, the usual delivery rules apply.

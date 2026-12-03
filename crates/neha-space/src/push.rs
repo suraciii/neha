@@ -635,9 +635,13 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         let (allowed, suppressed) = match server.state.lock() {
             Ok(state) => (
                 state.reads_conversation(notice.conversation, notice.account)
-                    && notice
-                        .bot
-                        .is_none_or(|bot| state.can_use_bot(bot, notice.account).is_some()),
+                    && if state.groups.contains_key(&notice.conversation) {
+                        true
+                    } else {
+                        notice
+                            .bot
+                            .is_none_or(|bot| state.can_use_bot(bot, notice.account).is_some())
+                    },
                 state.notification_muted(notice.account, notice.scope, notice.bot)
                     || server.presence.suppresses(
                         notice.account,
@@ -736,10 +740,11 @@ fn finished(event: &Event, state: &State) -> Option<Notice> {
         if !addressed || event.acting != Some(run.acting) {
             return None;
         }
-        if !group
-            .members
-            .iter()
-            .any(|member| member.member == neha::record::GroupMemberRef::User { id: author })
+        if !group.public()
+            && !group
+                .members
+                .iter()
+                .any(|member| member.member == neha::record::GroupMemberRef::User { id: author })
         {
             return None;
         }
@@ -748,8 +753,11 @@ fn finished(event: &Event, state: &State) -> Option<Notice> {
     if !state.reads_conversation(run.chat, account) {
         return None;
     }
-    // A User whose access was taken away gets no notice about the Bot.
-    state.can_use_bot(run.bot, account)?;
+    // In a Chat, a User whose Bot Access was taken away gets no notice. A Group
+    // notice follows the Group Grant instead.
+    if !state.groups.contains_key(&run.chat) {
+        state.can_use_bot(run.bot, account)?;
+    }
     let title = state
         .bots
         .get(&run.bot)
@@ -803,7 +811,9 @@ fn waiting_notice(
     if event_acting != acting || !state.reads_conversation(chat, acting) {
         return None;
     }
-    state.can_use_bot(bot, acting)?;
+    if !state.groups.contains_key(&chat) {
+        state.can_use_bot(bot, acting)?;
+    }
     let title = state
         .bots
         .get(&bot)
@@ -868,15 +878,17 @@ fn mentions(event: &Event, state: &State) -> Vec<Notice> {
     let Some(group) = state.groups.get(&data.chat) else {
         return Vec::new();
     };
-    let mut users = Vec::new();
-    for member in &group.members {
-        let neha::record::GroupMemberRef::User { id: user } = member.member else {
-            continue;
-        };
-        if data.mentions.contains(&user) {
-            users.push(user);
-        }
-    }
+    let public = group.public();
+    let mut users = data
+        .mentions
+        .iter()
+        .filter(|user| {
+            group.members.iter().any(
+                |member| matches!(member.member, neha::record::GroupMemberRef::User { id } if id == **user),
+            ) || (public && state.users.contains_key(user))
+        })
+        .copied()
+        .collect::<Vec<_>>();
     users.sort_unstable();
     users.dedup();
     let title = group.name.clone();
@@ -1760,7 +1772,10 @@ mod tests {
                 members: vec![crate::state::GroupMemberView {
                     member: neha::record::GroupMemberRef::User { id: user },
                     added_by: None,
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
                 }],
+                everyone: None,
                 status: crate::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
@@ -1925,16 +1940,23 @@ mod tests {
                     crate::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::User { id: owner },
                         added_by: None,
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
                     },
                     crate::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::User { id: other },
                         added_by: None,
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
                     },
                     crate::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::Bot { id: bot },
                         added_by: Some(owner),
+                        role: neha::record::GroupRole::Post,
+                        subscription: Some(neha::record::GroupBotSubscription::Mentions),
                     },
                 ],
+                everyone: None,
                 status: crate::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
@@ -1956,6 +1978,7 @@ mod tests {
             runs: Vec::new(),
             mentions: vec![bot],
             all_bots: false,
+            thread_id: None,
             reply_to: None,
             handoff: None,
             compacted: Some(false),

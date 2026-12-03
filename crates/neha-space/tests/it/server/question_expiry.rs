@@ -232,6 +232,7 @@ async fn group_with_two_bots(fixture: &mut Fixture) -> (Id, Id) {
                 name: "Team".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.local.bot, second],
+                public: false,
             }),
         )
         .await["group"]
@@ -243,6 +244,25 @@ async fn group_with_two_bots(fixture: &mut Fixture) -> (Id, Id) {
 
 async fn send_group(socket: &mut Socket, group: Id, text: &str, mentions: Vec<Id>) -> Value {
     command(
+        socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: text.to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions,
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await
+}
+
+async fn send_group_wire(socket: &mut Socket, group: Id, text: &str, mentions: Vec<Id>) -> Value {
+    command_wire(
         socket,
         Id::new(),
         CommandCall::MessageSend(MessageSend {
@@ -933,6 +953,7 @@ async fn start_handoff_on(
                 name: "Handoff".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.local.bot, target],
+                public: false,
             }),
         )
         .await["group"]
@@ -1314,7 +1335,7 @@ async fn an_unaddressed_group_message_answers_the_only_pending_question() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn group_message_addressing_another_bot_still_answers_the_question() {
+async fn a_group_writer_message_answers_the_question_and_addresses_another_bot() {
     let mut fixture = fixture(vec![
         tool("ask_user", json!({"text": "Continue?"})),
         hold("B working"),
@@ -1335,35 +1356,46 @@ async fn group_message_addressing_another_bot_still_answers_the_question() {
     let requested = next_event(&mut fixture.events, EventKind::QuestionRequested, Some(run)).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
 
-    send_group(&mut member, group, "Bob starts B", vec![second]).await;
+    let answered = send_group_wire(&mut member, group, "Bob starts B", vec![second]).await;
+    assert!(
+        answered["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|target| {
+                target["kind"] == "answered" && target["question"] == json!(question)
+            })
+    );
     wait_for_requests(&fixture.recorded, 2).await;
-    {
-        let state = fixture.running.test_fields().state.lock().unwrap();
-        assert!(state.question(question).unwrap().pending());
-        assert_eq!(state.runs[&run].status, neha_space::RunStatus::Waiting);
-    }
-    let addressed = send_group(&mut fixture.local.socket, group, "Work B", vec![second]).await;
-    let b_run: Id = serde_json::from_value(addressed["runs"][0]["run"].clone()).unwrap();
-    next_event(&mut fixture.events, EventKind::QuestionDecided, Some(run)).await;
-    next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
-    fixture.gates[0].open();
-    next_event(&mut fixture.events, EventKind::RunFinished, Some(b_run)).await;
     {
         let state = fixture.running.test_fields().state.lock().unwrap();
         assert_eq!(
             state.question(question).unwrap().decision,
             Some(QuestionDecision::Answered {
-                text: "Work B".to_owned(),
+                text: "Bob starts B".to_owned(),
                 option: None,
             })
         );
     }
+    let b_run: Id = serde_json::from_value(
+        answered["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|target| target["kind"] == "queued")
+            .unwrap()["run"]
+            .clone(),
+    )
+    .unwrap();
+    fixture.gates[0].open();
+    wait_status(&mut fixture.local.socket, run, "succeeded").await;
+    wait_status(&mut member, b_run, "succeeded").await;
     member.close(None).await.unwrap();
     fixture.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unaddressed_group_message_answers_even_when_another_bot_is_all() {
+async fn an_unaddressed_group_writer_message_answers_the_question() {
     let mut fixture = fixture(vec![
         tool("ask_user", json!({"text": "Continue?"})),
         hold("B working"),
@@ -1385,37 +1417,44 @@ async fn an_unaddressed_group_message_answers_even_when_another_bot_is_all() {
     command(
         &mut fixture.local.socket,
         Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
+        CommandCall::GroupBotSubscribe {
+            group,
             bot: second,
-            name: None,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            response_mode: Some(neha::surface::BotResponseMode::All),
-        }),
+            subscription: neha::record::GroupBotSubscription::NewThreads,
+        },
     )
     .await;
     let (mut member, _) = group_member(&mut fixture, group, "Bob").await;
-    send_group(&mut member, group, "Bob starts B", Vec::new()).await;
+    let answered = send_group_wire(&mut member, group, "Bob starts B", Vec::new()).await;
+    assert!(
+        answered["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|target| {
+                target["kind"] == "answered" && target["question"] == json!(question)
+            })
+    );
     wait_for_requests(&fixture.recorded, 2).await;
-    let answered = send_group(&mut fixture.local.socket, group, "Continue", Vec::new()).await;
-    let b_run: Id = serde_json::from_value(answered["runs"][0]["run"].clone()).unwrap();
-    next_event(&mut fixture.events, EventKind::QuestionDecided, Some(run)).await;
-    next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
+    let b_run: Id = serde_json::from_value(
+        answered["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|target| target["kind"] == "queued")
+            .unwrap()["run"]
+            .clone(),
+    )
+    .unwrap();
     fixture.gates[0].open();
-    next_event(&mut fixture.events, EventKind::RunFinished, Some(b_run)).await;
+    wait_status(&mut fixture.local.socket, run, "succeeded").await;
+    wait_status(&mut member, b_run, "succeeded").await;
     {
         let state = fixture.running.test_fields().state.lock().unwrap();
         assert_eq!(
             state.question(question).unwrap().decision,
             Some(QuestionDecision::Answered {
-                text: "Continue".to_owned(),
+                text: "Bob starts B".to_owned(),
                 option: None,
             })
         );
@@ -1425,7 +1464,7 @@ async fn an_unaddressed_group_message_answers_even_when_another_bot_is_all() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn group_spectators_read_question_answers_and_skips_but_not_run_details() {
+async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
     let mut fixture = fixture(vec![
         tool("ask_user", json!({"text": "First?"})),
         text("First done."),
@@ -1451,12 +1490,15 @@ async fn group_spectators_read_question_answers_and_skips_but_not_run_details() 
     let (mut spectator, _) = group_member(&mut fixture, group, "Bob").await;
     subscribe(&mut spectator).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
-    decide_question(
-        &mut fixture,
-        question,
-        QuestionDecision::Answered {
-            text: "Yes".to_owned(),
-            option: None,
+    command(
+        &mut spectator,
+        Id::new(),
+        CommandCall::QuestionDecide {
+            question,
+            decision: QuestionDecision::Answered {
+                text: "Yes".to_owned(),
+                option: None,
+            },
         },
     )
     .await;

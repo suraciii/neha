@@ -1446,6 +1446,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
                 name: "Race".to_owned(),
                 users: vec![creator],
                 bots: vec![fixture.local.bot],
+                public: false,
             }),
         )
         .await["group"]
@@ -1634,7 +1635,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .seq;
     let removed = events
         .iter()
-        .find(|event| event.kind == EventKind::GroupMemberRemoved)
+        .find(|event| event.kind == EventKind::GroupGrantRevoked)
         .unwrap()
         .seq;
     assert!(queued < removed);
@@ -2045,6 +2046,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
                 name: "Visibility".to_owned(),
                 users: vec![member_id],
                 bots: vec![fixture.local.bot],
+                public: false,
             }),
         )
         .await["group"]
@@ -2199,6 +2201,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
                 name: "Team".to_owned(),
                 users: vec![other],
                 bots: vec![fixture.local.bot],
+                public: false,
             }),
         )
         .await["group"]

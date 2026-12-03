@@ -7,7 +7,7 @@
 use std::sync::Mutex;
 
 use neha::id::Id;
-use neha::record::{ApprovalReason, Author, EventDraft, EventKind, RuleEffect};
+use neha::record::{ApprovalReason, Author, EventDraft, EventKind, GroupRole, RuleEffect};
 use serde_json::{Value, json};
 
 use crate::approvals::{derived_rule, persistable_grant, rule_covers, screen_answer_rules};
@@ -47,20 +47,30 @@ pub(super) async fn approval_decide(
         state.approval(approval).cloned()
     }
     .ok_or_else(|| ApiError::not_found("no such Approval"))?;
-    if view.acting != account.id {
-        return Err(ApiError::forbidden(
-            "only the User the Bot acts for answers an approval",
-        ));
-    }
     let group = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let group = state.groups.contains_key(&view.chat);
+        if group {
+            if !state
+                .group_role(view.chat, account.id)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+            {
+                return Err(ApiError::forbidden(
+                    "only a Group writer answers an approval",
+                ));
+            }
+        } else if view.acting != account.id {
+            return Err(ApiError::forbidden(
+                "only the User the Bot acts for answers an approval",
+            ));
+        }
         if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
             return Err(ApiError::not_found("no such Approval"));
         }
-        state.groups.contains_key(&view.chat)
+        group
     };
     if group && lasting {
         return Err(ApiError::invalid_argument(
@@ -72,9 +82,13 @@ pub(super) async fn approval_decide(
     } else {
         None
     };
-    // Taking the Bot's access away takes the right to answer what it waits
-    // for, even a card the record still lists in that Chat.
-    can_use_bot_or_not_found(context, view.bot, account.id)?;
+    // A Chat keeps its one User's Bot Access; a Group answers under its
+    // Grants, and the Bot's own access is checked when it joins.
+    if !group {
+        // Taking the Bot's access away takes the right to answer what it
+        // waits for, even a card the record still lists in that Chat.
+        can_use_bot_or_not_found(context, view.bot, account.id)?;
+    }
     if view.reason == ApprovalReason::Grant && lasting {
         // A lasting answer writes a folder grant for every later run on the
         // owner's Computer, so only the owner widens its machine access. The

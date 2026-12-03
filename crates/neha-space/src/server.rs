@@ -1216,6 +1216,8 @@ mod tests {
                 "bot": bot,
                 "chat": group,
                 "acting": actor,
+                "computer": Id::new(),
+                "action": Id::new(),
                 "tool": "shell",
                 "arguments": {"command": "printf private-token"},
                 "summary": "shell: printf private-token",
@@ -1225,6 +1227,7 @@ mod tests {
         );
         let view = super::Visibility {
             readable_groups: HashSet::from([group]),
+            posting_groups: HashSet::from([group]),
             known_groups: HashSet::from([group]),
             approval_conversations: HashMap::from([(approval, group)]),
             run_conversations: HashMap::from([(Id::new(), group)]),
@@ -1237,14 +1240,28 @@ mod tests {
         assert_eq!(audience.data["approval"], json!(approval));
         assert_eq!(audience.data["conversation"], json!(group));
         assert_eq!(audience.data["waiting_on"], json!(actor));
+        assert_eq!(audience.data["can_answer"], true);
+        assert_eq!(
+            audience.data["arguments"]["command"],
+            "printf private-token"
+        );
+        assert_eq!(audience.data["summary"], "shell: printf private-token");
+        assert_eq!(audience.data["cwd"], "/private");
+        assert!(audience.data.get("computer").is_some());
+        assert!(audience.data.get("action").is_some());
+
+        let read_only = super::Visibility {
+            posting_groups: HashSet::new(),
+            ..view.clone()
+        };
+        let audience =
+            super::event_for_account(member, requested.clone(), &read_only, &capabilities)
+                .expect("a Read-only Group reader sees the Approval");
         assert_eq!(audience.data["can_answer"], false);
-        for field in ["arguments", "summary", "cwd", "computer", "action"] {
-            assert!(
-                audience.data.get(field).is_none(),
-                "the audience reads {field}"
-            );
-        }
-        assert!(!audience.data.to_string().contains("private-token"));
+        assert_eq!(
+            audience.data["arguments"]["command"],
+            "printf private-token"
+        );
 
         let actor_view = super::event_for_account(actor, requested, &view, &capabilities)
             .expect("the Acting User reads the complete Approval");

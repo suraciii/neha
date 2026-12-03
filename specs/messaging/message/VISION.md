@@ -10,7 +10,7 @@ Everything exchanged in Neha — words, a file, a result, a request — is a Mes
 
 A Message is a unit of a Chat's or a Group's stream, written by a User or a Bot.
 
-Its content is text, and it can carry a File or a Card; any Message can carry a Thread.
+Its content is text, and it can carry a File or a Card. A Group's top-level Message starts a Thread, and its Replies belong to that Thread.
 
 A Message records its author, its time, and the conversation it belongs to. A Bot's Message also records the User whose authority it acted under.
 
@@ -22,7 +22,7 @@ One kind of unit for everything exchanged lets the stream, Threads, and notifica
 
 A Card keeps its data inside its text, checked when written, so a program reads fields and a user reads a card from the same Message.
 
-A Thread is single-level under its Message, so it carries to any surface with one level and keeps the root it answers.
+A Thread is single-level under its Root, so it carries to any surface with one level and keeps the Root it answers.
 
 The author is recorded from the verified identity, so a Bot speaks as itself and a User as themselves, and a Bot's Message shows whose authority it used.
 
@@ -38,7 +38,7 @@ The author is recorded from the verified identity, so a Bot speaks as itself and
 ## What this enables
 
 - Users and Bots read the same record.
-- A Task is a Message with state, so filters, notifications, and Threads already work on it.
+- A Task is a Group Root Message with state, so filters, notifications, and Threads already work on it.
 - A Bot's result lands as a Message wherever the work was given.
 - Carrying a Message to another surface keeps everything a program needs.
 

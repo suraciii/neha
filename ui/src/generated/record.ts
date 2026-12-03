@@ -741,7 +741,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.notification.muted" | "neha.user.in_flight_mode";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.notification.muted" | "neha.user.in_flight_mode";
 
 /**
  * The data of `neha.file.added`.
@@ -771,6 +771,28 @@ size: number,
  * Its lowercase hex SHA-256.
  */
 sha256: string, };
+
+/**
+ * How a Bot answers new Messages in one Group.
+ */
+export type GroupBotSubscription = "mentions" | "new_threads";
+
+/**
+ * The data of `neha.group.bot_subscription_set`.
+ */
+export type GroupBotSubscriptionSet = { 
+/**
+ * The Group.
+ */
+group: string, 
+/**
+ * The Bot whose subscription changed.
+ */
+bot: string, 
+/**
+ * How it answers new Messages.
+ */
+subscription: GroupBotSubscription, };
 
 /**
  * The data of `neha.group.created`.
@@ -804,7 +826,41 @@ deleted_by: string,
 /**
  * The User members who could read it before deletion.
  */
-members: Array<string>, };
+members: Array<string>, 
+/**
+ * Whether everyone in the Space could read it before deletion.
+ */
+was_public?: boolean, };
+
+/**
+ * The data of `neha.group.grant_revoked`.
+ */
+export type GroupGrantRevoked = { 
+/**
+ * The Group.
+ */
+group: string, 
+/**
+ * The principal whose role is revoked.
+ */
+principal: GroupPrincipal, };
+
+/**
+ * The data of `neha.group.grant_set`.
+ */
+export type GroupGrantSet = { 
+/**
+ * The Group.
+ */
+group: string, 
+/**
+ * The principal the role applies to.
+ */
+principal: GroupPrincipal, 
+/**
+ * The role it holds.
+ */
+role: GroupRole, };
 
 /**
  * The data of `neha.group.member_added`.
@@ -844,6 +900,20 @@ member: GroupMemberRef,
  * The User who removed the member.
  */
 removed_by: string, };
+
+/**
+ * Who a Group's role applies to.
+ */
+export type GroupPrincipal = { "kind": "user", id: string, } | { "kind": "bot", id: string, } | { "kind": "everyone" };
+
+/**
+ * The part of a Group a principal may use.
+ *
+ * The roles are ordered: `Manage` includes `Post`, and `Post` includes
+ * `Read`. An owner holds `Manage` implicitly and the record never grants or
+ * revokes it.
+ */
+export type GroupRole = "read" | "post" | "manage";
 
 /**
  * The data of the wire-only `neha.group.state_changed` projection.

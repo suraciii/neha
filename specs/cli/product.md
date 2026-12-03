@@ -224,9 +224,15 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat files --group <group>` prints the Group's Files in record order. `neha search <query> --group <group>` narrows Search to that Group's Messages and Files.
 
-`neha group leave <group>` leaves a Group the caller does not own. `neha group delete <group>` deletes a Group the caller owns.
+`neha group leave <group>` leaves a private Group the caller does not own. A public Group refuses Leave because `Everyone` keeps its Read Grant. `neha group delete <group>` deletes a Group the caller owns.
 
-`neha bot response <bot> mentions|all` sets the Bot owner's Group response mode.
+`neha group grant set <group> --user <id-or-name> <read|post|manage>` sets a User Grant. `neha group grant set <group> --bot <id-or-name>` sets a Bot's fixed Post Grant. `neha group grant set <group> --everyone <read|post>` sets the User-wide Grant.
+
+`neha group grant revoke <group> --user <id-or-name>`, `--bot <id-or-name>`, or `--everyone` revokes one Grant. The Group Owner's implicit Manage Grant cannot be revoked.
+
+`neha group grant list <group>` prints each principal and role. `neha group bot subscribe <group> <bot> mentions|new_threads` sets one Bot's Group subscription.
+
+`neha group board set <group> (<board-id> | --none)` attaches or detaches the Group's one Board.
 
 `neha bot delete <bot>` deletes a Bot after confirmation. It stops the Bot's Runs, removes its private Chats and details, deletes its Pages, and leaves deleted-name tombstones in Groups.
 
@@ -234,15 +240,15 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 | Command | What it does |
 | --- | --- |
-| `neha group create <name> --user <id-or-name>... --bot <id-or-name>...` | Creates a Group |
+| `neha group create <name> [--public] [--board <id>] --user <id-or-name>... --bot <id-or-name>...` | Creates a Group |
 | `neha group list` | Lists the caller's Groups |
-| `neha group show <group>` | Prints the Group's members |
-| `neha group member add <group> --user <id-or-name>` or `--bot <id-or-name>` | Adds one member |
-| `neha group member remove <group> --user <id-or-name>` or `--bot <id-or-name>` | Removes one member |
-| `neha group leave <group>` | Leaves a Group the caller does not own |
+| `neha group show <group>` | Prints the Group's Grants, Bot subscriptions, and attached Board |
+| `neha group leave <group>` | Leaves a private Group the caller does not own |
 | `neha group delete <group>` | Deletes a Group the caller owns |
 
-`neha chat send --group <group>` sends to a Group. `--bot <id-or-name>` repeats for explicit Bot addresses, `--user <id-or-name>` names a User, and `--all-bots` names every Bot. `--reply-to <message>` supplies a Reply within that Group.
+`neha chat send --group <group> [--thread <id>]` sends to a Group. Without `--thread`, it starts a new Thread.
+
+`--bot <id-or-name>` repeats for explicit Bot addresses, `--user <id-or-name>` names a User, and `--all-bots` names every explicitly added Bot. `--reply-to <message>` supplies a Reply within that Group.
 
 A Group send accepts `--file` and refuses `--cwd`; Group working directories are not available yet.
 
@@ -262,6 +268,28 @@ A command waiting on a Run prints `The run was stopped before it finished.` only
 
 A `neha chat send` that meets a waiting Credential request asks for the value with a prompt that hides it and submits it.
 
+## Threads
+
+`neha thread list <group>` prints the Group's Threads by latest activity. `neha thread open <group> ...` starts a Thread, and `neha thread reply <thread-id> ...` adds a single-level Reply to its Root.
+
+`neha thread read <thread-id>` prints the Root and its Replies oldest first. A Chat id is refused because a Chat has no Threads.
+
+## Tasks
+
+`neha task create <group> "<text>" [--assignee <bot>] [--tag <t>...] [--needs <id>...]` creates a Task on a new Group Thread Root. `neha task promote <root-msg-id>` promotes an existing Group Root without changing its text.
+
+`neha task list [--board <b> | --group <g>] [--state <s..>] [--tag <t..>] [--assignee <bot>]` lists readable Tasks. `neha task show <id>` prints one Task and its `active_run`.
+
+`neha task assign <id> --bot <bot>` changes the assignee. `neha task cancel <id>` cancels a Task, and `neha task reopen <id>` moves a completed Task to ready. Task commands refuse a Chat id.
+
+## Boards
+
+`neha board create <name> [--claimant <bot>...] [--tag <t>...]` creates a Board. `neha board list` lists readable Boards, and `neha board show <id>` prints one Board and its attached Groups.
+
+`neha board update <id> [--name <name>] [--claimant <bot>...] [--tag <t>...]` changes its name, claimants, or persistent tag filter. `neha board delete <id>` deletes it and detaches its Groups.
+
+Board scheduling uses only built-in Bots. The CLI exposes no external-Agent claim, wait, or renew command.
+
 ## Pages
 
 A Bot's shell saves a Page with `neha page save --file <path> --title <title>`; the Page belongs to the User the run acts for. `--page <id>` appends a version to the Bot's Page and takes no title. Only a Bot's run token creates or updates Page content.
@@ -275,10 +303,11 @@ A User's credential reads and manages Pages:
 | `neha page rename <id> <title>` | Renames the Page; owner only |
 | `neha page share <id> --people <ids>…` | Shares with named Users; owner only |
 | `neha page share <id> --space` | Shares with the Space; owner only |
+| `neha page share <id> --group <group>` | Shares with Users who have Group `Read`; owner only |
 | `neha page share <id>` | Makes the Page private; owner only |
 | `neha page delete <id>` | Deletes the Page; owner only |
 
-A shared Page is readable through `page show` and in its viewer, not only through the source Chat. [Library](../library/product.md#reading-and-sharing) owns access and versions.
+A shared Page is readable through `page show` and in its viewer, not only through its source Conversation. [Library](../library/product.md#reading-and-sharing) owns access and versions.
 
 ## Search
 
@@ -366,7 +395,7 @@ The step and call index follow. An answered Question also prints its answer Mess
 
 | State | What `question show` reports |
 | --- | --- |
-| `waiting` | The acting User has not answered |
+| `waiting` | No authorized User has answered |
 | `answered` | The recorded answer and its Message |
 | `skipped` | The Question was skipped and has no answer Message |
 | `expired` | The unattended request reached its expiry |

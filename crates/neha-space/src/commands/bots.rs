@@ -8,7 +8,6 @@
 use neha::id::Id;
 use neha::record::{
     Author, BotAccess, ComputerSharing, EventDraft, EventKind, FULL_ACCESS_CONSENT_VERSION,
-    GroupMemberRef,
 };
 use neha::surface::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotSharing, BotUpdate,
@@ -759,12 +758,11 @@ pub(super) async fn bot_delete(
     }
     for group in &member_groups {
         drafts.push(EventDraft::new(
-            EventKind::GroupMemberRemoved,
+            EventKind::GroupGrantRevoked,
             Author::User(account.id),
             json!({
                 "group": group,
-                "member": {"kind": "bot", "id": bot},
-                "removed_by": account.id,
+                "principal": {"kind": "bot", "id": bot},
             }),
         ));
     }
@@ -809,11 +807,12 @@ pub(super) async fn bot_sharing(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    // The access and a run's start snapshot are one order: take the locks a
-    // run start takes, then re-read, so the record decides which access a
-    // starting run keeps.
+    // A Bot's global access no longer changes Group Grants or ends Group work.
+    // The decision lock still orders the read with an Approval answer.
     let _decisions = context.approvals.lock().await;
-    let (result, access, changed, affected_groups) = {
+    let _admit = context.runs.admit(arguments.bot).await;
+    let _gate = context.runs.gate(arguments.bot).await;
+    let (result, access, changed) = {
         let state = context
             .state
             .lock()
@@ -824,25 +823,6 @@ pub(super) async fn bot_sharing(
             .clone();
         let access = checked_bot_access(&state, bot.owner, arguments.access)?;
         let changed = bot.access != access;
-        let affected_groups = state
-            .groups
-            .values()
-            .filter(|group| {
-                group.members.iter().any(
-                    |member| matches!(member.member, GroupMemberRef::Bot { id } if id == bot.id),
-                )
-            })
-            .filter(|group| {
-                group.members.iter().any(|member| {
-                    if let GroupMemberRef::User { id } = member.member {
-                        bot.access.allows(bot.owner, id) && !access.allows(bot.owner, id)
-                    } else {
-                        false
-                    }
-                })
-            })
-            .map(|group| group.id)
-            .collect::<Vec<_>>();
         let mut result = viewed_bot(
             &state,
             &bot,
@@ -851,7 +831,7 @@ pub(super) async fn bot_sharing(
         )?;
         result["access"] = serde_json::to_value(&access).map_err(json_error)?;
         result["user"] = json!(account.id);
-        (result, access, changed, affected_groups)
+        (result, access, changed)
     };
     if !changed {
         // A repeated share is the same answer, and recording it keeps its
@@ -868,59 +848,14 @@ pub(super) async fn bot_sharing(
             events: Vec::new(),
         });
     }
-    let mut affected_groups = affected_groups;
-    affected_groups.sort_unstable();
-    affected_groups.dedup();
-    let _groups = context.groups.lock_many(&affected_groups).await;
-    let _admit = context.runs.admit(arguments.bot).await;
-    let _gate = context.runs.gate(arguments.bot).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let mut drafts = Vec::new();
-    let mut confirmations = Vec::new();
-    let affected_runs = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let mut affected = Vec::new();
-        for group in &affected_groups {
-            let runs = state
-                .chat_active_runs(*group)
-                .into_iter()
-                .filter(|run| run.bot == arguments.bot)
-                .cloned()
-                .collect::<Vec<_>>();
-            affected.push((*group, runs));
-        }
-        affected
-    };
-    for (group, runs) in affected_runs {
-        for run in runs {
-            let (mut ended, confirmation) = stop_end_events(context, &run)?;
-            confirmations.extend(crate::commands::maybe_settle_legacy_command(
-                run.settles_command,
-                run.command,
-                confirmation,
-            ));
-            drafts.append(&mut ended);
-        }
-        drafts.push(EventDraft::new(
-            EventKind::GroupMemberRemoved,
-            Author::User(account.id),
-            json!({
-                "group": group,
-                "member": {"kind": "bot", "id": arguments.bot},
-                "removed_by": account.id,
-            }),
-        ));
-    }
-    drafts.push(EventDraft::new(
+    let drafts = vec![EventDraft::new(
         EventKind::BotAccessChanged,
         Author::User(account.id),
         json!({"bot": arguments.bot, "access": access}),
-    ));
+    )];
     let appended = append_confirming(
         context.store,
         context.state,
@@ -928,7 +863,7 @@ pub(super) async fn bot_sharing(
         fingerprint,
         drafts,
         Some(result.clone()),
-        confirmations,
+        Vec::new(),
     )
     .await?;
     if appended.existing {

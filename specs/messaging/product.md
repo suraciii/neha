@@ -41,10 +41,10 @@ A Card has a kind. [Message](message/product.md) states how a Message carries a 
 
 | Kind | What it holds | What the User does with it | Owner |
 | --- | --- | --- | --- |
-| Approval | An action and its details | Allows, always allows, or denies | [Bot](../bot/product.md#asking-before-an-action) |
+| Approval | An action and its details | Allows or denies; a Chat can always allow | [Bot](../bot/product.md#asking-before-an-action) |
 | `question` | A question, optional options, and optional supporting text | Answers or skips | [Bot](../bot/product.md#questions) |
 | Takeover request | A Bot's ask for the User to take control | Takes control or declines | [Computer](../computer/product.md) |
-| Task | A state, an owner, an assignee, tags, and dependencies | Creates, assigns, or cancels by its condition; a Bot claims it | [Board](../board/product.md) |
+| Task | A state, an owner, an assignee, tags, and dependencies | Creates, assigns, cancels, or reopens; the Board schedules it | [Board](../board/product.md) |
 | Page Card | A Page and the version its Message showed | Opens it | [Library](../library/product.md#page-card) |
 | Dashboard | A Page that shows live figures | Reads it | — |
 | App | An interactive tool from an MCP server | Uses it | [Plugin](../plugin/product.md) |

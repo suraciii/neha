@@ -1,7 +1,7 @@
 //! The acting User's answer to a Question.
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, QuestionDecision};
+use neha::record::{Author, EventDraft, EventKind, GroupRole, QuestionDecision};
 use serde_json::json;
 
 use crate::conversation::drafts::MessageDraft;
@@ -36,20 +36,33 @@ pub(super) async fn question_decide(
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Question"))?
     };
-    if view.acting != account.id {
-        return Err(ApiError::forbidden(
-            "only the User the Bot acts for answers a Question",
-        ));
-    }
-    can_use_bot_or_not_found(context, view.bot, account.id)?;
-    {
+    let group = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let group = state.groups.contains_key(&view.chat);
+        if group {
+            if !state
+                .group_role(view.chat, account.id)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+            {
+                return Err(ApiError::forbidden(
+                    "only a Group writer answers a Question",
+                ));
+            }
+        } else if view.acting != account.id {
+            return Err(ApiError::forbidden(
+                "only the User the Bot acts for answers a Question",
+            ));
+        }
         if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
             return Err(ApiError::not_found("no such Question"));
         }
+        group
+    };
+    if !group {
+        can_use_bot_or_not_found(context, view.bot, account.id)?;
     }
     decision
         .validate()

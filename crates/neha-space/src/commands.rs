@@ -126,8 +126,9 @@ pub use bots::welcome_bot;
 use bots::{bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update};
 pub use chats::file_upload;
 use chats::{
-    chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list, group_create,
-    group_delete, group_leave, group_list, group_member_add, group_member_remove, group_show,
+    chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list,
+    group_bot_subscribe, group_create, group_delete, group_grant_revoke, group_grant_set,
+    group_leave, group_list, group_member_add, group_member_remove, group_show, group_threads_list,
     record_file,
 };
 use computers::{
@@ -624,6 +625,42 @@ pub async fn execute(
         }
         CommandCall::GroupList => group_list(context, account),
         CommandCall::GroupShow { group } => group_show(context, account, group),
+        CommandCall::GroupGrantSet {
+            group,
+            principal,
+            role,
+        } => {
+            group_grant_set(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                group,
+                principal,
+                role,
+            )
+            .await
+        }
+        CommandCall::GroupGrantRevoke { group, principal } => {
+            group_grant_revoke(context, account, command_id, fingerprint, group, principal).await
+        }
+        CommandCall::GroupBotSubscribe {
+            group,
+            bot,
+            subscription,
+        } => {
+            group_bot_subscribe(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                group,
+                bot,
+                subscription,
+            )
+            .await
+        }
+        CommandCall::GroupThreadsList { group } => group_threads_list(context, account, group),
         CommandCall::GroupMemberAdd { group, member } => {
             group_member_add(context, account, command_id, fingerprint, group, member).await
         }
@@ -652,9 +689,11 @@ pub async fn execute(
             page_delete(context, account, command_id, fingerprint, page).await
         }
         CommandCall::ChatRead { chat, from } => chat_read(context, account, chat, from),
-        CommandCall::ConversationRead { conversation, from } => {
-            conversation_read(context, account, conversation, from)
-        }
+        CommandCall::ConversationRead {
+            conversation,
+            from,
+            thread,
+        } => conversation_read(context, account, conversation, from, thread),
         CommandCall::Search(arguments) => read(context.state, |state| {
             serde_json::to_value(search(state, account.id, &arguments)?).map_err(json_error)
         }),
@@ -2674,6 +2713,7 @@ mod prompt_tests {
             runs: Vec::new(),
             mentions: Vec::new(),
             all_bots: false,
+            thread_id: None,
             reply_to: None,
             handoff: None,
             compacted: None,
@@ -2693,6 +2733,7 @@ mod prompt_tests {
                 name: "Team".to_owned(),
                 created: Timestamp::UNIX_EPOCH,
                 members: Vec::new(),
+                everyone: None,
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
@@ -2762,6 +2803,7 @@ mod prompt_tests {
                 name: "Team".to_owned(),
                 created: Timestamp::UNIX_EPOCH,
                 members: Vec::new(),
+                everyone: None,
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
@@ -2812,6 +2854,7 @@ mod prompt_tests {
             runs: Vec::new(),
             mentions: Vec::new(),
             all_bots: false,
+            thread_id: None,
             reply_to: None,
             handoff: None,
             compacted: None,
@@ -2830,6 +2873,7 @@ mod prompt_tests {
                 name: "Team".to_owned(),
                 created: Timestamp::UNIX_EPOCH,
                 members: Vec::new(),
+                everyone: None,
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),

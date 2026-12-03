@@ -370,6 +370,7 @@ mod search_tests {
             runs: Vec::new(),
             mentions: Vec::new(),
             all_bots: false,
+            thread_id: None,
             reply_to: None,
             handoff: None,
             compacted: None,

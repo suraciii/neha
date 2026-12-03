@@ -2597,6 +2597,7 @@ async fn group_fixture_with_presence(
             name: "Launch".to_owned(),
             users: vec![member_id],
             bots: bots.clone(),
+            public: false,
         }),
     )
     .await;
@@ -2627,6 +2628,7 @@ async fn group_history(fixture: &mut GroupFixture) -> Vec<Value> {
         CommandCall::ConversationRead {
             conversation: fixture.group,
             from: None,
+            thread: None,
         },
     )
     .await
@@ -2650,6 +2652,7 @@ async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
         CommandCall::ConversationRead {
             conversation: fixture.group,
             from: None,
+            thread: None,
         },
     )
     .await;
@@ -2672,6 +2675,7 @@ async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
             CommandCall::ConversationRead {
                 conversation: fixture.group,
                 from: None,
+                thread: None,
             },
         )
         .await
@@ -2695,6 +2699,7 @@ async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
         CommandCall::ConversationRead {
             conversation: fixture.group,
             from: None,
+            thread: None,
         },
     )
     .await;
@@ -2704,6 +2709,7 @@ async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
         CommandCall::ConversationRead {
             conversation: fixture.group,
             from: None,
+            thread: None,
         },
     )
     .await;
@@ -2711,6 +2717,387 @@ async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
 
     late.close(None).await.unwrap();
     outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() {
+    let (mut fixture, mut outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Text("ok".to_owned())]).await;
+    let created = command(
+        &mut fixture.owner,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "News".to_owned(),
+            users: vec![fixture.member_id],
+            bots: vec![fixture.bots[0]],
+            public: true,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+
+    // Everyone reads a public Group, member or not.
+    let shown = command(&mut outsider, CommandCall::GroupShow { group }).await;
+    assert_eq!(shown["everyone"], "read");
+    assert_eq!(shown["members"].as_array().unwrap().len(), 3);
+    assert!(
+        command(
+            &mut outsider,
+            CommandCall::ConversationRead {
+                conversation: group,
+                from: None,
+                thread: None,
+            },
+        )
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty()
+    );
+    // Read is not Post.
+    assert_eq!(
+        try_command(
+            &mut outsider,
+            CommandCall::MessageSend(group_message(group, "hello")),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden
+    );
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupGrantSet {
+            group,
+            principal: neha::record::GroupPrincipal::Everyone,
+            role: neha::record::GroupRole::Post,
+        },
+    )
+    .await;
+    command(
+        &mut outsider,
+        CommandCall::MessageSend(group_message(group, "hello")),
+    )
+    .await;
+
+    // A public Group resolves a name to any User in the Space, member or not.
+    let users = command(&mut fixture.owner, CommandCall::UserList).await;
+    let outsider_id: Id = serde_json::from_value(
+        users
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|user| user["display_name"] == "Mallory")
+            .unwrap()["id"]
+            .clone(),
+    )
+    .unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::MessageSend(group_message(group, "@Mallory hello")),
+    )
+    .await;
+    let history = command(
+        &mut fixture.owner,
+        CommandCall::ConversationRead {
+            conversation: group,
+            from: None,
+            thread: None,
+        },
+    )
+    .await;
+    let mentioned = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "@Mallory hello")
+        .unwrap();
+    assert_eq!(mentioned["mentions"], json!([outsider_id]));
+
+    // `@all` names every Bot, never a User.
+    command(
+        &mut fixture.owner,
+        CommandCall::MessageSend(group_message(group, "@all standup")),
+    )
+    .await;
+    let history = command(
+        &mut fixture.owner,
+        CommandCall::ConversationRead {
+            conversation: group,
+            from: None,
+            thread: None,
+        },
+    )
+    .await;
+    let all = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "@all standup")
+        .unwrap();
+    assert_eq!(all["all_bots"], true);
+    assert!(all["mentions"].as_array().unwrap().is_empty());
+
+    // A public Group has no leave; a User mutes it instead.
+    assert_eq!(
+        try_command(&mut fixture.member, CommandCall::GroupLeave { group })
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::GroupMemberRemove {
+                group,
+                member: GroupMemberRef::User {
+                    id: fixture.member_id,
+                },
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden,
+        "member_remove cannot become a public leave"
+    );
+
+    // Revoking everyone closes the Group again.
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupGrantRevoke {
+            group,
+            principal: neha::record::GroupPrincipal::Everyone,
+        },
+    )
+    .await;
+    assert_eq!(
+        try_command(
+            &mut outsider,
+            CommandCall::ConversationRead {
+                conversation: group,
+                from: None,
+                thread: None,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupGrantSet {
+            group,
+            principal: neha::record::GroupPrincipal::Everyone,
+            role: neha::record::GroupRole::Post,
+        },
+    )
+    .await;
+    let retry = Id::new();
+    let grant = CommandCall::GroupGrantSet {
+        group,
+        principal: neha::record::GroupPrincipal::Everyone,
+        role: neha::record::GroupRole::Post,
+    };
+    let first = try_command_with_id(&mut fixture.owner, retry, grant.clone())
+        .await
+        .unwrap();
+    let second = try_command_with_id(&mut fixture.owner, retry, grant)
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first["user"], json!(fixture.owner_id));
+
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupBotSubscribe {
+            group,
+            bot: fixture.bots[0],
+            subscription: neha::record::GroupBotSubscription::NewThreads,
+        },
+    )
+    .await;
+    let shown = command(&mut fixture.owner, CommandCall::GroupShow { group }).await;
+    let bot = shown["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|member| member["member"]["id"] == fixture.bots[0].to_string())
+        .unwrap();
+    assert_eq!(bot["subscription"], "new_threads");
+
+    subscribe(&mut outsider).await;
+    command(&mut fixture.owner, CommandCall::GroupDelete { group }).await;
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap();
+    let deleted = events
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::GroupDeleted)
+        .unwrap();
+    assert_eq!(deleted.data["was_public"], true);
+    let broadcast = wait_event(&mut outsider, EventKind::GroupDeleted).await;
+    assert_eq!(broadcast["was_public"], true);
+    assert_eq!(
+        try_command(&mut fixture.owner, CommandCall::GroupShow { group })
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::NotFound
+    );
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_thread_keeps_every_reply_under_its_root() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let root = group_send(&mut fixture.owner, group_message(fixture.group, "root")).await;
+    let root: Id = serde_json::from_value(root["message"].clone()).unwrap();
+    let mut reply = group_message(fixture.group, "reply");
+    reply.reply_to = Some(root);
+    let reply = group_send(&mut fixture.owner, reply).await;
+    let reply: Id = serde_json::from_value(reply["message"].clone()).unwrap();
+    let mut nested = group_message(fixture.group, "nested");
+    nested.reply_to = Some(reply);
+    let nested = group_send(&mut fixture.owner, nested).await;
+    let nested: Id = serde_json::from_value(nested["message"].clone()).unwrap();
+    let second = group_send(&mut fixture.owner, group_message(fixture.group, "second")).await;
+    let second: Id = serde_json::from_value(second["message"].clone()).unwrap();
+
+    let thread = command(
+        &mut fixture.member,
+        CommandCall::ConversationRead {
+            conversation: fixture.group,
+            from: None,
+            thread: Some(root),
+        },
+    )
+    .await;
+    let thread = thread.as_array().unwrap();
+    assert_eq!(thread.len(), 3);
+    assert_eq!(thread[0]["id"], root.to_string());
+    assert_eq!(thread[1]["thread_id"], root.to_string());
+    assert_eq!(thread[2]["thread_id"], root.to_string());
+    assert_eq!(thread[2]["reply_to"], reply.to_string());
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::ConversationRead {
+                conversation: fixture.group,
+                from: None,
+                thread: Some(nested),
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound,
+        "only a Root names a Thread"
+    );
+
+    let list = command(
+        &mut fixture.member,
+        CommandCall::GroupThreadsList {
+            group: fixture.group,
+        },
+    )
+    .await;
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["thread"]["id"], second.to_string());
+    let root_thread = list
+        .iter()
+        .find(|summary| summary["thread"]["id"] == root.to_string())
+        .unwrap();
+    assert_eq!(root_thread["thread"]["reply_count"], 2);
+    assert_eq!(root_thread["thread"]["latest"]["preview"], "nested");
+    assert_eq!(root_thread["status"], "idle");
+
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_reply_stays_in_the_thread_it_answers() {
+    let (mut fixture, _outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Text("bot reply".to_owned())]).await;
+    let mut root = group_message(fixture.group, "@Scout root");
+    root.mentions.push(fixture.bots[0]);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+
+    let history = group_history(&mut fixture).await;
+    let reply = history
+        .iter()
+        .find(|message| message["text"] == "bot reply")
+        .unwrap();
+    assert_eq!(reply["thread_id"], root.to_string());
+    let list = command(
+        &mut fixture.member,
+        CommandCall::GroupThreadsList {
+            group: fixture.group,
+        },
+    )
+    .await;
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["thread"]["id"], root.to_string());
+    assert_eq!(list[0]["thread"]["reply_count"], 1);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downgrading_a_user_stops_that_users_runs_and_keeps_read_access() {
+    let (mut fixture, _outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Hold("held".to_owned())]).await;
+    let mut message = group_message(fixture.group, "@Scout work");
+    message.mentions.push(fixture.bots[0]);
+    let sent = group_send(&mut fixture.member, message).await;
+    let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupGrantSet {
+            group: fixture.group,
+            principal: neha::record::GroupPrincipal::User {
+                id: fixture.member_id,
+            },
+            role: neha::record::GroupRole::Read,
+        },
+    )
+    .await;
+    group_run(&mut fixture.member, run, "cancelled").await;
+    assert!(
+        command(
+            &mut fixture.member,
+            CommandCall::ConversationRead {
+                conversation: fixture.group,
+                from: None,
+                thread: None,
+            },
+        )
+        .await
+        .as_array()
+        .is_some_and(|messages| !messages.is_empty())
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::MessageSend(group_message(fixture.group, "read only")),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden
+    );
     fixture.close().await;
 }
 
@@ -2794,8 +3181,8 @@ async fn group_addresses_resolve_unique_names_all_replies_and_users() {
         .unwrap();
     assert_eq!(addressed["mentions"], json!([fixture.member_id]));
 
-    // Once a member is named `all`, the handwritten alias names only it. The
-    // structured picker address still chooses every Bot.
+    // A member named `all` never captures the structured address: `@all` still
+    // names every Bot, including that member.
     let created = command(
         &mut fixture.owner,
         CommandCall::BotCreate(BotCreate {
@@ -2826,16 +3213,16 @@ async fn group_addresses_resolve_unique_names_all_replies_and_users() {
     .await;
     let alias = group_send(
         &mut fixture.owner,
-        group_message(fixture.group, "@all now names a member"),
+        group_message(fixture.group, "@all now names every Bot"),
     )
     .await;
-    assert_eq!(queued_bots(&alias), vec![all_bot]);
-    let mut picker = group_message(fixture.group, "every Bot from the picker");
-    picker.all_bots = true;
-    let picker = group_send(&mut fixture.owner, picker).await;
     let mut every_bot = fixture.bots.clone();
     every_bot.push(all_bot);
     every_bot.sort_unstable();
+    assert_eq!(queued_bots(&alias), every_bot);
+    let mut picker = group_message(fixture.group, "every Bot from the picker");
+    picker.all_bots = true;
+    let picker = group_send(&mut fixture.owner, picker).await;
     assert_eq!(queued_bots(&picker), every_bot);
 
     _outsider.close(None).await.unwrap();
@@ -2919,7 +3306,7 @@ async fn one_message_queues_multiple_runs_and_its_retry_keeps_the_snapshot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_group_approval_is_redacted_for_others_and_only_its_actor_answers() {
+async fn a_group_approval_is_visible_to_group_writers_and_they_may_answer() {
     let (mut fixture, mut outsider) = group_fixture(
         &["Scout"],
         vec![
@@ -2949,38 +3336,12 @@ async fn a_group_approval_is_redacted_for_others_and_only_its_actor_answers() {
     assert_eq!(audience.len(), 1);
     assert_eq!(audience[0]["conversation"], fixture.group.to_string());
     assert_eq!(audience[0]["waiting_on"], fixture.owner_id.to_string());
-    assert_eq!(audience[0]["can_answer"], false);
-    for field in [
-        "arguments",
-        "summary",
-        "cwd",
-        "lasting_scope",
-        "computer",
-        "action",
-    ] {
-        assert!(
-            audience[0].get(field).is_none(),
-            "the audience sees {field}: {audience:?}"
-        );
-    }
-    assert!(!audience[0].to_string().contains("private-token"));
+    assert_eq!(audience[0]["can_answer"], true);
+    assert_eq!(audience[0]["arguments"]["command"], "printf private-token");
+    assert!(audience[0]["summary"].is_string());
     assert_eq!(
         try_command(
             &mut fixture.member,
-            CommandCall::ApprovalDecide {
-                approval: approval_id,
-                allow: true,
-                lasting: false,
-            },
-        )
-        .await
-        .unwrap_err()
-        .0,
-        ErrorCode::Forbidden
-    );
-    assert_eq!(
-        try_command(
-            &mut fixture.owner,
             CommandCall::ApprovalDecide {
                 approval: approval_id,
                 allow: true,
@@ -2992,6 +3353,17 @@ async fn a_group_approval_is_redacted_for_others_and_only_its_actor_answers() {
         .0,
         ErrorCode::InvalidArgument
     );
+    command(
+        &mut fixture.member,
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: true,
+            lasting: false,
+        },
+    )
+    .await;
+    let stopped = command(&mut fixture.owner, CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
     for socket in [&mut fixture.member, &mut outsider] {
         assert_eq!(
             try_command(socket, CommandCall::RunShow { run })
@@ -3014,32 +3386,6 @@ async fn a_group_approval_is_redacted_for_others_and_only_its_actor_answers() {
         .0,
         ErrorCode::NotFound
     );
-
-    command(
-        &mut fixture.owner,
-        CommandCall::ApprovalDecide {
-            approval: approval_id,
-            allow: false,
-            lasting: false,
-        },
-    )
-    .await;
-    group_run(&mut fixture.owner, run, "failed").await;
-    let events = fixture
-        .running
-        .test_fields()
-        .store
-        .events_from(neha::seq::Seq::ZERO, 100_000)
-        .await
-        .unwrap();
-    assert!(
-        events
-            .events
-            .iter()
-            .all(|event| event.kind != EventKind::ActionStarted
-                || event.data["run"] != run.to_string()),
-        "a denied Group action never starts"
-    );
     assert!(
         command(
             &mut fixture.owner,
@@ -3058,7 +3404,7 @@ async fn a_group_approval_is_redacted_for_others_and_only_its_actor_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn removing_group_members_and_revoking_access_end_the_affected_runs() {
+async fn removing_group_members_ends_runs_but_revoking_global_access_does_not() {
     let (mut fixture, mut _outsider) = group_fixture(
         &["Scout"],
         vec![
@@ -3098,6 +3444,7 @@ async fn removing_group_members_and_revoking_access_end_the_affected_runs() {
             CommandCall::ConversationRead {
                 conversation: fixture.group,
                 from: None,
+                thread: None,
             },
         )
         .await
@@ -3153,8 +3500,8 @@ async fn removing_group_members_and_revoking_access_end_the_affected_runs() {
     )
     .await;
 
-    // Losing Bot Access removes the Bot from the Group and ends its Runs, while
-    // the User keeps the Group and its complete Message history.
+    // Losing global Bot Access leaves the Group Grant, the Bot membership,
+    // the Run, and the complete Message history unchanged.
     let member_sent = group_send(&mut fixture.member, addressed).await;
     let member_run: Id = serde_json::from_value(member_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.member, member_run, "running").await;
@@ -3168,8 +3515,8 @@ async fn removing_group_members_and_revoking_access_end_the_affected_runs() {
     )
     .await;
     assert_eq!(
-        group_run(&mut fixture.member, member_run, "cancelled").await["status"],
-        "cancelled"
+        group_run(&mut fixture.member, member_run, "running").await["status"],
+        "running"
     );
     let shown = command(
         &mut fixture.member,
@@ -3186,13 +3533,15 @@ async fn removing_group_members_and_revoking_access_end_the_affected_runs() {
             .any(|member| { member["member"] == json!({"kind": "user", "id": fixture.member_id}) })
     );
     assert!(
-        !shown["members"]
+        shown["members"]
             .as_array()
             .unwrap()
             .iter()
             .any(|member| { member["member"] == json!({"kind": "bot", "id": fixture.bots[0]}) })
     );
     assert_eq!(group_history(&mut fixture).await, history);
+    fixture.provider.release(2);
+    group_run(&mut fixture.member, member_run, "succeeded").await;
 
     _outsider.close(None).await.unwrap();
     fixture.close().await;
@@ -3298,6 +3647,7 @@ async fn a_bot_owner_outside_the_group_can_remove_but_not_add_its_bot() {
             name: "Second".to_owned(),
             users: vec![fixture.owner_id],
             bots: vec![bot],
+            public: false,
         }),
     )
     .await;
@@ -3349,6 +3699,7 @@ async fn a_bot_owner_outside_the_group_can_remove_but_not_add_its_bot() {
             name: "Refused".to_owned(),
             users: vec![fixture.owner_id],
             bots: vec![bot],
+            public: false,
         }),
     )
     .await
@@ -3404,27 +3755,6 @@ async fn a_group_send_snapshot_survives_interruption_and_restart() {
 
 // ---- Group completion (M7-B2) ----
 
-async fn group_response_mode(fixture: &mut GroupFixture, mode: neha::surface::BotResponseMode) {
-    command(
-        &mut fixture.owner,
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            bot: fixture.bots[0],
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            response_mode: Some(mode),
-        }),
-    )
-    .await;
-}
-
 async fn group_search(socket: &mut Socket, query: &str, file: bool) -> Value {
     command(
         socket,
@@ -3470,7 +3800,7 @@ async fn group_upload(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_all_mode_bot_answers_unaddressed_messages_and_empty_replies_are_silent() {
+async fn a_new_threads_subscription_answers_unaddressed_roots_and_empty_replies_are_silent() {
     let (mut fixture, mut _outsider) = group_fixture(
         &["Scout"],
         vec![
@@ -3480,10 +3810,18 @@ async fn an_all_mode_bot_answers_unaddressed_messages_and_empty_replies_are_sile
     )
     .await;
 
-    // The default mentions mode leaves an unaddressed Message alone.
+    // The default mentions subscription leaves an unaddressed Message alone.
     let ignored = group_send(&mut fixture.owner, group_message(fixture.group, "ignored")).await;
     assert!(queued_bots(&ignored).is_empty());
-    group_response_mode(&mut fixture, neha::surface::BotResponseMode::All).await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupBotSubscribe {
+            group: fixture.group,
+            bot: fixture.bots[0],
+            subscription: neha::record::GroupBotSubscription::NewThreads,
+        },
+    )
+    .await;
 
     let quiet = group_send(&mut fixture.owner, group_message(fixture.group, "quiet")).await;
     assert_eq!(queued_bots(&quiet), fixture.bots);
@@ -3669,6 +4007,7 @@ async fn leaving_stops_only_its_user_and_deletion_ends_everyone_and_notifies_mem
             CommandCall::ConversationRead {
                 conversation: fixture.group,
                 from: None,
+                thread: None,
             },
         )
         .await
@@ -3750,6 +4089,7 @@ async fn leaving_stops_only_its_user_and_deletion_ends_everyone_and_notifies_mem
                 CommandCall::ConversationRead {
                     conversation: fixture.group,
                     from: None,
+                    thread: None,
                 },
             )
             .await
@@ -4638,6 +4978,7 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
             CommandCall::ConversationRead {
                 conversation: group,
                 from: None,
+                thread: None,
             },
         )
         .await,
@@ -5079,7 +5420,7 @@ async fn delivery_group_mentions_address_only_users_and_explicit_finishes_addres
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (1, 2));
+    assert_eq!((owner.count(), member.count()), (0, 1));
     group_send(
         &mut fixture.owner,
         group_message(fixture.group, "ordinary post"),
@@ -5093,7 +5434,7 @@ async fn delivery_group_mentions_address_only_users_and_explicit_finishes_addres
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (1, 2));
+    assert_eq!((owner.count(), member.count()), (0, 1));
     let mut addressed = group_message(fixture.group, "@Scout work");
     addressed.mentions.push(fixture.bots[0]);
     let queued = group_send(&mut fixture.owner, addressed).await;
@@ -5107,7 +5448,7 @@ async fn delivery_group_mentions_address_only_users_and_explicit_finishes_addres
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (2, 2));
+    assert_eq!((owner.count(), member.count()), (1, 1));
     owner.task.abort();
     member.task.abort();
     fixture.close().await;
@@ -5773,8 +6114,8 @@ async fn delivery_mute_replay_does_not_require_current_group_membership() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn delivery_named_all_member_receives_only_its_own_address() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+async fn delivery_named_all_user_is_not_addressed_by_the_structured_alias() {
+    let (mut fixture, _outsider) = group_fixture(&[], vec![]).await;
     let secret = make_invite(&mut fixture.owner).await;
     let (_all_user, all_id, all_token) = member_socket(&fixture.running, &secret, "all").await;
     command(
@@ -5802,7 +6143,7 @@ async fn delivery_named_all_member_receives_only_its_own_address() {
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((all_device.count(), owner_device.count()), (1, 0));
+    assert_eq!((all_device.count(), owner_device.count()), (0, 0));
     all_device.task.abort();
     owner_device.task.abort();
     fixture.close().await;
@@ -5914,7 +6255,7 @@ async fn delivery_bot_reply_mentions_are_recorded_and_obey_bot_mute() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn delivery_bot_reply_all_addresses_every_user_including_the_sender() {
+async fn delivery_bot_reply_all_addresses_bots_not_users() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout"],
         vec![GroupReply::Text("@all Bot reply".to_owned())],
@@ -5937,15 +6278,15 @@ async fn delivery_bot_reply_all_addresses_every_user_including_the_sender() {
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (2, 1));
+    assert_eq!((owner.count(), member.count()), (1, 0));
     let history = group_history(&mut fixture).await;
     let reply = history
         .iter()
         .find(|message| message["text"] == "@all Bot reply")
         .unwrap();
     let mentions = reply["mentions"].as_array().unwrap();
-    assert!(mentions.contains(&json!(fixture.owner_id)));
-    assert!(mentions.contains(&json!(fixture.member_id)));
+    assert!(!mentions.contains(&json!(fixture.owner_id)));
+    assert!(!mentions.contains(&json!(fixture.member_id)));
     owner.task.abort();
     member.task.abort();
     fixture.close().await;
@@ -6046,6 +6387,7 @@ async fn delivery_recovered_final_message_keeps_group_mentions_and_push() {
         CommandCall::ConversationRead {
             conversation: group,
             from: None,
+            thread: None,
         },
     )
     .await;

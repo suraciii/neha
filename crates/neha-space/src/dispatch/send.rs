@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, GroupMemberRef, InFlightMode};
+use neha::record::{
+    Author, EventDraft, EventKind, GroupBotSubscription, GroupMemberRef, GroupRole, InFlightMode,
+};
 use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
 use serde_json::{Value, json};
 
@@ -28,7 +30,7 @@ use crate::commands::{
     existing, existing_outcome, json_error, message_bot, recorded_outcome,
 };
 use crate::conversation::access::{
-    require_group_bot_access, require_group_file, require_readable_conversation, require_reply,
+    require_group_file, require_readable_conversation, require_reply,
 };
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::{GroupRoute, resolve_group_route};
@@ -92,6 +94,13 @@ pub(crate) async fn message_send(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         require_readable_conversation(&state, arguments.chat, account.id)?;
+        if is_group
+            && !state
+                .group_role(arguments.chat, account.id)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        {
+            return Err(ApiError::forbidden("a Group reader cannot post"));
+        }
     }
     if is_group && let Some(file) = arguments.file {
         let state = context
@@ -170,6 +179,18 @@ pub(crate) async fn message_send(
         }
         for bot in &lock_bots {
             plan.gate(context.runs, *bot).await;
+        }
+        if is_group {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            if !state
+                .group_role(arguments.chat, account.id)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+            {
+                return Err(ApiError::forbidden("a Group reader cannot post"));
+            }
         }
         let current = {
             let state = context
@@ -363,13 +384,13 @@ pub(crate) async fn message_send(
         run_ids.push(run);
         queued.insert(*bot, (run, positions[bot]));
         let allow_silent = is_group
+            && arguments.reply_to.is_none()
             && context
                 .state
                 .lock()
                 .map_err(|_| ApiError::internal("state lock"))?
-                .bots
-                .get(bot)
-                .is_some_and(|bot| bot.response_mode == neha::surface::BotResponseMode::All);
+                .bot_subscription(arguments.chat, *bot)
+                == Some(GroupBotSubscription::NewThreads);
         drafts.push(admission::queued_draft(
             &NewRun {
                 bot: *bot,
@@ -517,9 +538,14 @@ fn pending_question_candidates(
         .questions_in(chat)
         .into_iter()
         .filter(|question| {
-            question.acting == account
-                && question.pending()
-                && state.can_use_bot(question.bot, account).is_some()
+            let eligible = if state.groups.contains_key(&chat) {
+                state
+                    .group_role(chat, account)
+                    .is_some_and(|role| role.includes(GroupRole::Post))
+            } else {
+                question.acting == account && state.can_use_bot(question.bot, account).is_some()
+            };
+            eligible && question.pending()
         })
         .filter_map(|question| {
             let run = state.runs.get(&question.run)?;
@@ -605,6 +631,14 @@ pub(crate) async fn bot_handoff_message(
         let group = state
             .reads_group(chat, token.acting)
             .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        if !state
+            .group_role(chat, token.acting)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        {
+            return Err(ApiError::forbidden(
+                "the acting User cannot post in the Group",
+            ));
+        }
         let has_bot = |bot: Id| {
             group
                 .members
@@ -614,7 +648,6 @@ pub(crate) async fn bot_handoff_message(
         if !has_bot(token.bot) || !has_bot(to) {
             return Err(ApiError::not_found("no such Group Bot"));
         }
-        require_group_bot_access(&state, to, token.acting)?;
         if file.is_some_and(|file| state.file_of(chat, file).is_none()) {
             return Err(ApiError::invalid_argument(
                 "a handoff File must belong to the same Group",
@@ -667,12 +700,7 @@ pub(crate) async fn bot_handoff_message(
     if let Some(file) = file {
         message_draft = message_draft.file(file);
     }
-    let allow_silent = state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .bots
-        .get(&to)
-        .is_some_and(|bot| bot.response_mode == neha::surface::BotResponseMode::All);
+    let allow_silent = false;
     let drafts = vec![
         message_draft.into_draft(),
         admission::queued_draft(

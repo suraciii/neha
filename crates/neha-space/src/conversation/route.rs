@@ -2,19 +2,18 @@
 //!
 //! A Chat names its one Bot. A Group resolves its addresses from the Members
 //! the caller named, the names or `@all` in the text, the Message a Reply
-//! answers, and the Bots whose response mode answers everything. The rules are
-//! pure reads of the projection; recording the Message is the caller's job.
+//! answers, and the Bots subscribed to every new Thread. The rules are pure
+//! reads of the projection; recording the Message is the caller's job.
 
 use std::collections::BTreeMap;
 
 use neha::id::Id;
-use neha::record::{Author, GroupMemberRef};
+use neha::record::{Author, GroupBotSubscription, GroupMemberRef};
 use neha::surface::MessageSend;
 
 use crate::state::{GroupMemberView, State};
 
 use super::Error;
-use super::access::require_group_bot_access;
 
 /// The parsed Bot targets and visible addresses of a Group Message.
 struct GroupAddresses {
@@ -48,7 +47,7 @@ pub(crate) fn resolve_message_mentions(
         .get(&group)
         .ok_or_else(|| Error::not_found("no such Group"))?;
 
-    Ok(resolve_group_addresses(state, &view.members, text, &[], false)?.mentions)
+    Ok(resolve_group_addresses(state, &view.members, view.public(), text, &[], false)?.mentions)
 }
 
 /// Resolves the Bots a Group Message names and the Users it addresses.
@@ -64,6 +63,7 @@ pub(crate) fn resolve_group_route(
     let addresses = resolve_group_addresses(
         state,
         &view.members,
+        view.public(),
         &arguments.text,
         &arguments.mentions,
         arguments.all_bots,
@@ -92,22 +92,15 @@ pub(crate) fn resolve_group_route(
             bots.push(id);
         }
     }
-    if mentions.is_empty() && !all_bots {
+    if mentions.is_empty() && !all_bots && arguments.reply_to.is_none() {
         for member in &view.members {
             if let GroupMemberRef::Bot { id } = member.member
-                && state
-                    .bots
-                    .get(&id)
-                    .is_some_and(|bot| bot.response_mode == neha::surface::BotResponseMode::All)
+                && state.bot_subscription(group, id) == Some(GroupBotSubscription::NewThreads)
             {
                 bots.push(id);
             }
         }
     }
-    for bot in &bots {
-        require_group_bot_access(state, *bot, account)?;
-    }
-
     Ok(GroupRoute {
         bots,
         mentions,
@@ -118,6 +111,7 @@ pub(crate) fn resolve_group_route(
 fn resolve_group_addresses(
     state: &State,
     members: &[GroupMemberView],
+    public: bool,
     text: &str,
     structured_mentions: &[Id],
     mut all_bots: bool,
@@ -128,11 +122,20 @@ fn resolve_group_addresses(
         let member = members
             .iter()
             .map(|member| member.member)
-            .find(|member| member.id() == *id)
-            .ok_or_else(|| Error::invalid_argument("a mention must name a Group member"))?;
-        mentions.push(*id);
-        if let GroupMemberRef::Bot { id } = member {
-            bots.push(id);
+            .find(|member| member.id() == *id);
+        match member {
+            Some(member) => {
+                mentions.push(*id);
+                if let GroupMemberRef::Bot { id } = member {
+                    bots.push(id);
+                }
+            }
+            None if public && state.users.contains_key(id) => mentions.push(*id),
+            None => {
+                return Err(Error::invalid_argument(
+                    "a mention must name a Group member",
+                ));
+            }
         }
     }
     if all_bots {
@@ -142,14 +145,28 @@ fn resolve_group_addresses(
             }
         }
     }
-    let mut names = BTreeMap::<String, Vec<GroupMemberRef>>::new();
-    for member in members {
-        if let Some(name) = group_member_name(state, member.member) {
-            names.entry(name).or_default().push(member.member);
+    let mut addressable = members
+        .iter()
+        .map(|member| member.member)
+        .collect::<Vec<_>>();
+    if public {
+        for user in state.users.keys() {
+            addressable.push(GroupMemberRef::User { id: *user });
         }
     }
-    let mut named_all = false;
+    let mut names = BTreeMap::<String, Vec<GroupMemberRef>>::new();
+    for member in addressable {
+        if let Some(name) = group_member_name(state, member) {
+            let named = names.entry(name).or_default();
+            if !named.contains(&member) {
+                named.push(member);
+            }
+        }
+    }
     for (name, members) in names {
+        if name == "all" {
+            continue;
+        }
         let needle = format!("@{name}");
         let mut found = false;
         for (at, _) in text.match_indices(&needle) {
@@ -161,9 +178,6 @@ fn resolve_group_addresses(
         if !found {
             continue;
         }
-        if name == "all" {
-            named_all = true;
-        }
         if members.len() != 1 {
             continue;
         }
@@ -173,18 +187,14 @@ fn resolve_group_addresses(
             bots.push(id);
         }
     }
-    if !named_all
-        && text
-            .match_indices("@all")
-            .any(|(at, text)| mention_at(text, at, text.len()))
+    if text
+        .match_indices("@all")
+        .any(|(at, text)| mention_at(text, at, text.len()))
     {
         all_bots = true;
         for member in members {
-            match member.member {
-                GroupMemberRef::Bot { id } => bots.push(id),
-                // The parsed address also names every User for notification
-                // delivery; push never rescans the Message text.
-                GroupMemberRef::User { id } => mentions.push(id),
+            if let GroupMemberRef::Bot { id } = member.member {
+                bots.push(id);
             }
         }
     }

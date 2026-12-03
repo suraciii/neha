@@ -6,10 +6,14 @@
 //! `crate::conversation`, and shared record/replay helpers in the parent
 //! module.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, FileAdded, GroupMemberRef};
+use neha::record::{
+    Author, EventDraft, EventKind, FileAdded, GroupBotSubscription, GroupBotSubscriptionSet,
+    GroupGrantRevoked, GroupGrantSet, GroupMemberRef, GroupPrincipal, GroupRole,
+};
 use neha::seq::Seq;
 use neha::surface::{FileSummary, GroupCreate};
 use serde_json::json;
@@ -67,9 +71,9 @@ pub(super) async fn group_create(
             if !state.users.contains_key(user) {
                 return Err(ApiError::invalid_argument(format!("no such User: {user}")));
             }
-            for bot in &bots {
-                require_group_bot_access(&state, *bot, *user)?;
-            }
+        }
+        for bot in &bots {
+            require_group_bot_access(&state, *bot, account.id)?;
         }
     }
     let group = Id::new();
@@ -80,27 +84,46 @@ pub(super) async fn group_create(
     )];
     for user in users {
         drafts.push(EventDraft::new(
-            EventKind::GroupMemberAdded,
+            EventKind::GroupGrantSet,
             Author::User(account.id),
-            json!({
-                "group": group,
-                "member": {"kind": "user", "id": user},
-                "added_by": account.id,
-            }),
+            serde_json::to_value(GroupGrantSet {
+                group,
+                principal: GroupPrincipal::User { id: user },
+                role: GroupRole::Post,
+            })
+            .map_err(json_error)?,
         ));
     }
     for bot in bots {
         drafts.push(EventDraft::new(
-            EventKind::GroupMemberAdded,
+            EventKind::GroupGrantSet,
             Author::User(account.id),
-            json!({
-                "group": group,
-                "member": {"kind": "bot", "id": bot},
-                "added_by": account.id,
-            }),
+            serde_json::to_value(GroupGrantSet {
+                group,
+                principal: GroupPrincipal::Bot { id: bot },
+                role: GroupRole::Post,
+            })
+            .map_err(json_error)?,
         ));
     }
-    let result = json!({"group": group, "created": true, "user": account.id});
+    if arguments.public {
+        drafts.push(EventDraft::new(
+            EventKind::GroupGrantSet,
+            Author::User(account.id),
+            serde_json::to_value(GroupGrantSet {
+                group,
+                principal: GroupPrincipal::Everyone,
+                role: GroupRole::Read,
+            })
+            .map_err(json_error)?,
+        ));
+    }
+    let result = json!({
+        "group": group,
+        "created": true,
+        "user": account.id,
+        "public": arguments.public,
+    });
     let appended = append(
         context.store,
         context.state,
@@ -145,8 +168,15 @@ pub(super) async fn group_member_add(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
-            .reads_group(group, account.id)
+            .groups
+            .get(&group)
             .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        let Some(held) = state.group_role(group, account.id) else {
+            return Err(ApiError::not_found("no such Group"));
+        };
+        if !held.includes(GroupRole::Manage) {
+            return Err(ApiError::forbidden("only a Group manager adds a member"));
+        }
         if view.members.iter().any(|added| added.member == member) {
             return Err(ApiError::invalid_argument(
                 "the member already belongs to the Group",
@@ -154,18 +184,13 @@ pub(super) async fn group_member_add(
         }
         match member {
             GroupMemberRef::User { id } => {
-                if view.owner != account.id {
-                    return Err(ApiError::forbidden("only the Group Owner adds a User"));
+                if view.owner == id {
+                    return Err(ApiError::invalid_argument(
+                        "the Group Owner already belongs to the Group",
+                    ));
                 }
                 if !state.users.contains_key(&id) {
                     return Err(ApiError::invalid_argument(format!("no such User: {id}")));
-                }
-                for added in &view.members {
-                    if let GroupMemberRef::Bot { id: bot } = added.member
-                        && let Err(error) = require_group_bot_access(&state, bot, id)
-                    {
-                        return Err(error.into());
-                    }
                 }
             }
             GroupMemberRef::Bot { id } => {
@@ -179,20 +204,22 @@ pub(super) async fn group_member_add(
                 {
                     return Err(ApiError::invalid_argument("a Group holds at most ten Bots"));
                 }
-                for added in &view.members {
-                    if let GroupMemberRef::User { id: user } = added.member
-                        && let Err(error) = require_group_bot_access(&state, id, user)
-                    {
-                        return Err(error.into());
-                    }
-                }
             }
         }
     }
+    let principal = match member {
+        GroupMemberRef::User { id } => GroupPrincipal::User { id },
+        GroupMemberRef::Bot { id } => GroupPrincipal::Bot { id },
+    };
     let draft = EventDraft::new(
-        EventKind::GroupMemberAdded,
+        EventKind::GroupGrantSet,
         Author::User(account.id),
-        json!({"group": group, "member": member, "added_by": account.id}),
+        serde_json::to_value(GroupGrantSet {
+            group,
+            principal,
+            role: GroupRole::Post,
+        })
+        .map_err(json_error)?,
     );
     let result = json!({"group": group, "user": account.id});
     let appended = append(
@@ -257,6 +284,87 @@ pub(super) async fn group_leave(
     .await
 }
 
+/// The Users whose effective Group role falls below Post after a change.
+enum StopGroup {
+    /// One explicit User Grant.
+    User(Id),
+    /// The Everyone Grant; explicit Post holders keep their work.
+    Everyone {
+        owner: Id,
+        explicit_post: HashSet<Id>,
+    },
+}
+
+/// Ends every active Run in a Group that matches, under the Bots' gates.
+///
+/// The returned guards stay alive until the caller records the grant change,
+/// so no Run can be admitted between the stop and the change.
+async fn end_group_runs(
+    context: &CommandContext<'_>,
+    group: Id,
+    select: impl Fn(&crate::state::RunView) -> bool,
+) -> Result<
+    (
+        Vec<EventDraft>,
+        Vec<(Id, serde_json::Value)>,
+        Vec<tokio::sync::OwnedMutexGuard<()>>,
+    ),
+    ApiError,
+> {
+    let bots = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .groups
+            .get(&group)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        let mut bots = view
+            .members
+            .iter()
+            .filter_map(|member| match member.member {
+                GroupMemberRef::Bot { id } => Some(id),
+                GroupMemberRef::User { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        bots.sort_unstable();
+        bots.dedup();
+        bots
+    };
+    let mut guards = Vec::new();
+    for bot in &bots {
+        guards.push(context.runs.admit(*bot).await);
+    }
+    for bot in &bots {
+        guards.push(context.runs.gate(*bot).await);
+    }
+    let runs = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .chat_active_runs(group)
+            .into_iter()
+            .filter(|run| select(run))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut drafts = Vec::new();
+    let mut confirmations = Vec::new();
+    for run in runs {
+        let (mut ended, confirmation) = stop_end_events(context, &run)?;
+        confirmations.extend(crate::commands::maybe_settle_legacy_command(
+            run.settles_command,
+            run.command,
+            confirmation,
+        ));
+        drafts.append(&mut ended);
+    }
+    Ok((drafts, confirmations, guards))
+}
+
 async fn remove_group_member(
     context: &CommandContext<'_>,
     account: &Account,
@@ -271,19 +379,14 @@ async fn remove_group_member(
     }
     let _decisions = context.approvals.lock().await;
     let _group = context.groups.lock_many(&[group]).await;
-    let bots = {
+    let (bots, keep_post) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let bot_owner = match member {
-            GroupMemberRef::Bot { id } => state.bots.get(&id).map(|bot| bot.owner == account.id),
-            GroupMemberRef::User { .. } => Some(false),
-        };
         let view = state
             .groups
             .get(&group)
-            .filter(|_| bot_owner.unwrap_or(false) || state.user_in_group(group, account.id))
             .ok_or_else(|| ApiError::not_found("no such Group"))?;
         let removed = view
             .members
@@ -291,16 +394,33 @@ async fn remove_group_member(
             .find(|added| added.member == member)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Group member"))?;
+        let manager = state
+            .group_role(group, account.id)
+            .is_some_and(|role| role.includes(GroupRole::Manage));
         match member {
             GroupMemberRef::User { id } => {
+                if view.owner == id {
+                    return Err(ApiError::forbidden("the Group Owner cannot leave"));
+                }
+                if id == account.id && view.public() {
+                    return Err(ApiError::forbidden(
+                        "a public Group has no leave; mute it instead",
+                    ));
+                }
                 if self_leave {
-                    if id != account.id || view.owner == account.id {
+                    if id != account.id {
+                        return Err(ApiError::forbidden("only the member may leave the Group"));
+                    }
+                    if view.public() {
                         return Err(ApiError::forbidden(
-                            "only a non-owner member leaves a Group",
+                            "a public Group has no leave; mute it instead",
                         ));
                     }
-                } else if view.owner != account.id || id == view.owner {
-                    return Err(ApiError::forbidden("only the Group Owner removes a User"));
+                } else if !manager {
+                    if state.group_role(group, account.id).is_none() {
+                        return Err(ApiError::not_found("no such Group"));
+                    }
+                    return Err(ApiError::forbidden("only a Group manager removes a User"));
                 }
             }
             GroupMemberRef::Bot { id } => {
@@ -308,10 +428,10 @@ async fn remove_group_member(
                     .bots
                     .get(&id)
                     .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-                if view.owner != account.id
-                    && removed.added_by != Some(account.id)
-                    && bot.owner != account.id
-                {
+                if !manager && removed.added_by != Some(account.id) && bot.owner != account.id {
+                    if state.group_role(group, account.id).is_none() {
+                        return Err(ApiError::not_found("no such Group"));
+                    }
                     return Err(ApiError::forbidden("this User cannot remove the Group Bot"));
                 }
             }
@@ -329,7 +449,10 @@ async fn remove_group_member(
         }
         bots.sort_unstable();
         bots.dedup();
-        bots
+        let keep_post = view
+            .everyone
+            .is_some_and(|role| role.includes(GroupRole::Post));
+        (bots, keep_post)
     };
     let mut admits = Vec::new();
     for bot in &bots {
@@ -353,7 +476,7 @@ async fn remove_group_member(
             .chat_active_runs(group)
             .into_iter()
             .filter(|run| match member {
-                GroupMemberRef::User { id } => run.acting == id,
+                GroupMemberRef::User { id } => run.acting == id && !keep_post,
                 GroupMemberRef::Bot { id } => run.bot == id,
             })
             .cloned()
@@ -368,10 +491,14 @@ async fn remove_group_member(
         ));
         drafts.append(&mut ended);
     }
+    let principal = match member {
+        GroupMemberRef::User { id } => GroupPrincipal::User { id },
+        GroupMemberRef::Bot { id } => GroupPrincipal::Bot { id },
+    };
     drafts.push(EventDraft::new(
-        EventKind::GroupMemberRemoved,
+        EventKind::GroupGrantRevoked,
         Author::User(account.id),
-        json!({"group": group, "member": member, "removed_by": account.id}),
+        serde_json::to_value(GroupGrantRevoked { group, principal }).map_err(json_error)?,
     ));
     let result = json!({"group": group, "user": account.id});
     let appended = append_confirming(
@@ -408,7 +535,7 @@ pub(super) async fn group_delete(
     }
     let _decisions = context.approvals.lock().await;
     let _group = context.groups.lock_many(&[group]).await;
-    let (bots, members) = {
+    let (bots, members, public) = {
         let state = context
             .state
             .lock()
@@ -438,7 +565,7 @@ pub(super) async fn group_delete(
             })
             .collect::<Vec<_>>();
         members.sort_unstable();
-        (bots, members)
+        (bots, members, view.public())
     };
     let mut admits = Vec::new();
     for bot in &bots {
@@ -476,7 +603,12 @@ pub(super) async fn group_delete(
     drafts.push(EventDraft::new(
         EventKind::GroupDeleted,
         Author::User(account.id),
-        json!({"group": group, "deleted_by": account.id, "members": members}),
+        json!({
+            "group": group,
+            "deleted_by": account.id,
+            "members": members,
+            "was_public": public,
+        }),
     ));
     let result = json!({"group": group, "deleted": true, "user": account.id});
     let appended = append_confirming(
@@ -661,6 +793,13 @@ pub(super) async fn record_file(
         if !state.reads_conversation(chat, owner) {
             return Err(ApiError::not_found("no such Conversation"));
         }
+        if state.groups.contains_key(&chat)
+            && !state
+                .group_role(chat, owner)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+        {
+            return Err(ApiError::forbidden("a Group reader cannot post a File"));
+        }
     }
     // The name and type are refused before the bytes take any room.
     FileAdded::check_name(&name)
@@ -803,6 +942,397 @@ pub(super) fn group_show(
     })
 }
 
+/// Sets one principal's role in a Group.
+pub(super) async fn group_grant_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+    principal: GroupPrincipal,
+    role: GroupRole,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _decisions = context.approvals.lock().await;
+    let _group = context.groups.lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let affected = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .groups
+            .get(&group)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        let Some(held) = state.group_role(group, account.id) else {
+            return Err(ApiError::not_found("no such Group"));
+        };
+        if !held.includes(GroupRole::Manage) {
+            return Err(ApiError::forbidden("only a Group manager sets a role"));
+        }
+        let mut affected: Option<StopGroup> = None;
+        match principal {
+            GroupPrincipal::User { id } => {
+                if id == view.owner {
+                    return Err(ApiError::invalid_argument(
+                        "the Group Owner's role is implicit",
+                    ));
+                }
+                if !state.users.contains_key(&id) {
+                    return Err(ApiError::invalid_argument(format!("no such User: {id}")));
+                }
+                let after = role.max(view.everyone.unwrap_or(GroupRole::Read));
+                if state
+                    .group_role(group, id)
+                    .is_some_and(|before| before.includes(GroupRole::Post))
+                    && !after.includes(GroupRole::Post)
+                {
+                    affected = Some(StopGroup::User(id));
+                }
+            }
+            GroupPrincipal::Bot { id } => {
+                if role != GroupRole::Post {
+                    return Err(ApiError::invalid_argument("a Bot holds Post"));
+                }
+                require_group_bot_access(&state, id, account.id)?;
+                if !view
+                    .members
+                    .iter()
+                    .any(|member| matches!(member.member, GroupMemberRef::Bot { id: held } if held == id))
+                    && view
+                        .members
+                        .iter()
+                        .filter(|member| matches!(member.member, GroupMemberRef::Bot { .. }))
+                        .count()
+                        >= 10
+                {
+                    return Err(ApiError::invalid_argument("a Group holds at most ten Bots"));
+                }
+            }
+            GroupPrincipal::Everyone => {
+                if role == GroupRole::Manage {
+                    return Err(ApiError::invalid_argument(
+                        "everyone holds Read or Post, never Manage",
+                    ));
+                }
+                if !role.includes(GroupRole::Post)
+                    && view
+                        .everyone
+                        .is_some_and(|held| held.includes(GroupRole::Post))
+                {
+                    let explicit_post = view
+                        .members
+                        .iter()
+                        .filter_map(|member| match member.member {
+                            GroupMemberRef::User { id }
+                                if member.role.includes(GroupRole::Post) =>
+                            {
+                                Some(id)
+                            }
+                            _ => None,
+                        })
+                        .collect::<HashSet<_>>();
+                    affected = Some(StopGroup::Everyone {
+                        owner: view.owner,
+                        explicit_post,
+                    });
+                }
+            }
+        }
+        affected
+    };
+    let (mut drafts, confirmations, _guards) = match &affected {
+        Some(StopGroup::User(id)) => {
+            end_group_runs(context, group, |run| run.acting == *id).await?
+        }
+        Some(StopGroup::Everyone {
+            owner,
+            explicit_post,
+        }) => {
+            end_group_runs(context, group, |run| {
+                run.acting != *owner && !explicit_post.contains(&run.acting)
+            })
+            .await?
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let draft = EventDraft::new(
+        EventKind::GroupGrantSet,
+        Author::User(account.id),
+        serde_json::to_value(GroupGrantSet {
+            group,
+            principal,
+            role,
+        })
+        .map_err(json_error)?,
+    );
+    let result = json!({
+        "group": group,
+        "principal": principal,
+        "role": role,
+        "user": account.id,
+    });
+    drafts.push(draft);
+    let appended = append_confirming(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        confirmations,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Revokes one principal's role in a Group.
+pub(super) async fn group_grant_revoke(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+    principal: GroupPrincipal,
+) -> Result<Outcome, ApiError> {
+    match principal {
+        GroupPrincipal::User { id } => {
+            remove_group_member(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                group,
+                GroupMemberRef::User { id },
+                id == account.id,
+            )
+            .await
+        }
+        GroupPrincipal::Bot { id } => {
+            remove_group_member(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                group,
+                GroupMemberRef::Bot { id },
+                false,
+            )
+            .await
+        }
+        GroupPrincipal::Everyone => {
+            revoke_everyone(context, account, command_id, fingerprint, group).await
+        }
+    }
+}
+
+async fn revoke_everyone(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _decisions = context.approvals.lock().await;
+    let _group = context.groups.lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let affected = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .groups
+            .get(&group)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        let Some(held) = state.group_role(group, account.id) else {
+            return Err(ApiError::not_found("no such Group"));
+        };
+        if !held.includes(GroupRole::Manage) {
+            return Err(ApiError::forbidden("only a Group manager revokes a role"));
+        }
+        if view.everyone.is_none() {
+            return Err(ApiError::invalid_argument(
+                "everyone holds no role in the Group",
+            ));
+        }
+        let mut affected = None;
+        if view
+            .everyone
+            .is_some_and(|held| held.includes(GroupRole::Post))
+        {
+            let explicit_post = view
+                .members
+                .iter()
+                .filter_map(|member| match member.member {
+                    GroupMemberRef::User { id } if member.role.includes(GroupRole::Post) => {
+                        Some(id)
+                    }
+                    _ => None,
+                })
+                .collect::<HashSet<_>>();
+            affected = Some(StopGroup::Everyone {
+                owner: view.owner,
+                explicit_post,
+            });
+        }
+        affected
+    };
+    let (mut drafts, confirmations, _guards) = match &affected {
+        Some(StopGroup::Everyone {
+            owner,
+            explicit_post,
+        }) => {
+            end_group_runs(context, group, |run| {
+                run.acting != *owner && !explicit_post.contains(&run.acting)
+            })
+            .await?
+        }
+        Some(StopGroup::User(id)) => {
+            end_group_runs(context, group, |run| run.acting == *id).await?
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let draft = EventDraft::new(
+        EventKind::GroupGrantRevoked,
+        Author::User(account.id),
+        serde_json::to_value(GroupGrantRevoked {
+            group,
+            principal: GroupPrincipal::Everyone,
+        })
+        .map_err(json_error)?,
+    );
+    let result = json!({
+        "group": group,
+        "principal": {"kind": "everyone"},
+        "user": account.id,
+    });
+    drafts.push(draft);
+    let appended = append_confirming(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        confirmations,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Sets how one Bot answers new Messages in a Group.
+pub(super) async fn group_bot_subscribe(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+    bot: Id,
+    subscription: GroupBotSubscription,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _decisions = context.approvals.lock().await;
+    let _group = context.groups.lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let Some(held) = state.group_role(group, account.id) else {
+            return Err(ApiError::not_found("no such Group"));
+        };
+        if !held.includes(GroupRole::Manage) {
+            return Err(ApiError::forbidden(
+                "only a Group manager sets a subscription",
+            ));
+        }
+        if state.bot_role(group, bot).is_none() {
+            return Err(ApiError::not_found("no such Group Bot"));
+        }
+    }
+    let draft = EventDraft::new(
+        EventKind::GroupBotSubscriptionSet,
+        Author::User(account.id),
+        serde_json::to_value(GroupBotSubscriptionSet {
+            group,
+            bot,
+            subscription,
+        })
+        .map_err(json_error)?,
+    );
+    let result = json!({
+        "group": group,
+        "bot": bot,
+        "subscription": subscription,
+        "user": account.id,
+    });
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Lists a Group's Threads, most recently active first.
+pub(super) fn group_threads_list(
+    context: &CommandContext<'_>,
+    account: &Account,
+    group: Id,
+) -> Result<Outcome, ApiError> {
+    read(context.state, |state| {
+        state
+            .reads_group(group, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        serde_json::to_value(state.threads_of(group)).map_err(json_error)
+    })
+}
+
 /// Lists the Files in a Conversation the caller may read.
 pub(super) fn file_list(
     context: &CommandContext<'_>,
@@ -838,12 +1368,25 @@ pub(super) fn conversation_read(
     account: &Account,
     conversation: Id,
     from: Option<Seq>,
+    thread: Option<Id>,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        state
-            .reads_conversation(conversation, account.id)
-            .then(|| state.messages_of(conversation, from))
-            .ok_or_else(|| ApiError::not_found("no such Conversation"))
-            .and_then(|messages| serde_json::to_value(messages).map_err(json_error))
+        if !state.reads_conversation(conversation, account.id) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+        let messages = state.messages_of(conversation, from);
+        let messages = match thread {
+            None => messages,
+            Some(thread) => {
+                if state.thread(conversation, thread).is_none() {
+                    return Err(ApiError::not_found("no such Thread"));
+                }
+                messages
+                    .into_iter()
+                    .filter(|message| message.thread_id == Some(thread))
+                    .collect()
+            }
+        };
+        serde_json::to_value(messages).map_err(json_error)
     })
 }

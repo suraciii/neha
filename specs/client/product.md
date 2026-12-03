@@ -4,14 +4,14 @@
 
 Owned by client. Every client reaches a Space through the command surface that [Space](../space/design.md#the-command-surface) owns. Identity owns the session token, and messaging owns the record a Chat shows.
 
-The **browser client** is the Space-served client a User reaches over HTTP and one WebSocket. It joins a Space, signs in, and carries one-to-one Chat.
+The **browser client** is the Space-served client a User reaches over HTTP and one WebSocket. It joins a Space, signs in, and carries Chats, Groups, and Boards.
 
 ## Laws
 
 1. The Space serves the browser client from its own origin.
 2. The browser client keeps its session token only in the Space's HttpOnly cookie.
 3. The browser client never puts the token in JavaScript state, local storage, or a URL.
-4. The browser client shows only the signed-in User's Chats, Groups, and Bots.
+4. The browser client shows only the Chats, Groups, and Bots the signed-in User can read.
 5. A browser client reaches one Space.
 
 ## Joining
@@ -150,27 +150,43 @@ When the User has no Bots, the roster shows its empty state. When the roster lis
 
 ## Groups
 
-The roster lists the User's Groups below their Chats. A Group row shows its name, member pictures, latest Message, and the User's state for that Group.
+The roster lists private Groups the User can read and every public Group below their Chats. A Group row shows its name, member pictures, latest Message, and the User's state for that Group.
 
-**New Group** opens a sheet that asks for a name and User and Bot members. The member picker offers Users of the Space and Bots the caller MAY use. The Group opens after it is created.
+**New Group** opens a sheet that asks for a name, User and Bot members, and whether the Group is public. The member picker offers Users of the Space and Bots the caller can add. The Group opens after it is created.
 
-A Group header names the Group and shows its member pictures and state. Selecting the members control opens a sheet with the Group's Users and Bots. The Group Owner MAY add or remove Users; a member MAY add a Bot; the Group Owner, a Bot's adder, or the Bot's owner MAY remove that Bot.
+A Group header names the Group and shows its view switch, member pictures, and state. Selecting the members control opens a sheet with User and Bot Grants, the `Everyone` role, and each Bot's subscription. The Group Owner and Users with `Manage` change Grants; a Bot's owner can remove its Bot.
 
-The Group composer uses the Chat's pill and can attach a File. Its mention picker selects Users, Bots, or every Bot and sends resolved member ids. Replying to a Bot's Message addresses that Bot when the composer has no explicit mention.
+A Group has three views: `Stream`, `Threads`, and `Board`. The client remembers the selected view for each Group in this browser. The default is `Stream`, and the choice creates no Record.
 
-A handoff Message names the source Bot, the target Bot, and its place in the chain. It remains an ordinary Group Message that every current member can read.
+In `Stream`, the composer starts a new Thread and its placeholder says `Start a new thread…`. Each Root card shows the latest Reply preview and a reply count such as `N replies`.
 
-The Group header offers Leave for a non-owner and Delete for the Group Owner. Both ask for confirmation; leaving closes only that Group, and deleting removes it from every current member's surface.
+On a viewport 1280 CSS pixels or wider, sending a top-level Message opens that Thread in the right panel and moves focus there. On a viewport 900 CSS pixels or narrower, a Thread opens as a single pushed surface with Back.
+
+`Threads` lists active Threads by latest activity and offers a new-Thread composer. `Board` shows the attached Board's Tasks by state. Every view opens the same `ThreadView`.
+
+The Group composer uses the Chat's pill and can attach a File. Its mention picker selects Users, Bots, or every explicitly added Bot and sends resolved principal ids. In a public Group, the User picker can name any User of the Space.
+
+Replying to a Bot's Message addresses that Bot when the composer has no explicit mention. A Handoff Message names the source Bot, the target Bot, and its place in the chain.
+
+The Group header offers Mute for every Group. A private Group also offers Leave for a non-owner and Delete for the Group Owner. Leave and Delete ask for confirmation; deleting removes the Group from every reader's surface.
 
 The Bot owner can delete a Bot from its details panel after a confirmation. The Bot and its Chats leave the client, and Group Messages from that Bot keep their place with a deleted-name marker.
 
 A Group Message names its author. A Bot's picture and name resolve from that Message's author, not from one Group Bot.
 
-The Group header shows the same state marks as a Chat. Waiting for you appears only for the User whose request waits; other members see whom the Group waits for.
+The Group header shows the same state marks as a Chat. Waiting for you appears only for the User whose request waits; other readers see whom the Group waits for.
 
-An Approval follows the Group's visibility rule. A member who is not the Acting User sees a read-only card with the Bot, tool, cautions, and waiting User, and no action details or answer controls.
+Every Group reader sees the standard Approval Card and its action details. Users with `Post` or `Manage` receive Allow once and Deny; Read-only Users receive no answer controls.
 
-A Question follows the Group's visibility rule. Every member sees the Question Card and whom it waits for; only the Acting User receives answer controls.
+Every Group reader sees the standard Question Card and whom it waits for. Users with `Post` or `Manage` receive answer and Skip controls; Read-only Users receive none.
+
+## Boards
+
+The roster offers **Boards** and **All Tasks**. A Board shows readable Tasks from its attached Groups; **All Tasks** shows every readable Task across Boards.
+
+A Board view groups Tasks by state and filters by tags. A client-side assignee narrowing changes no Board. Selecting a Task opens its Group `ThreadView`.
+
+The Boards surface creates and manages Boards, their claimants, tags, and attached Groups. A User with Group `Manage` can attach or detach that Group's one Board.
 
 ## The installed client
 
@@ -182,7 +198,7 @@ An installed client keeps its shell when the Space cannot be reached and offers 
 
 An installed browser client can receive a system notification when a Bot finishes or fails a run or waits on a request Card; [Notification](../messaging/notification/product.md#what-starts-a-notification) lists those requests. Notifications are off until the User enables them on that device. On iPhone and iPad, Web Push requires the installed Home Screen app; the client shows that prerequisite.
 
-A Notification names what happened and who caused it, carries no work content, and opens its Chat or Group at the reply Message or request Card. Bot work names the Bot; `@` addressing names the sender.
+A Notification names what happened and who caused it, carries no work content, and opens its Chat or Group Thread at the reply Message or request Card. Bot work names the Bot; `@` addressing names the sender.
 
 A User can mute Notifications within one scope.
 
@@ -382,7 +398,7 @@ The HTML runs in a sandbox with no same-origin access, network, forms, popups, o
 
 The owner sees Rename, Share, and Delete in the viewer; a reader who is not the owner sees none. Rename changes the title without adding a version.
 
-Share offers Private, People, and Space; there is no link or Group option. Delete asks once and then closes the viewer.
+Share offers Private, People, Space, and Group. Group access follows the named Group's Grants. Delete asks once and then closes the viewer.
 
 A Page viewer that loads, has no Page, or cannot read one states loading, unavailable, or the failure in place of the HTML. Losing access closes the viewer or replaces it with the unavailable state; no title or content stays on screen.
 

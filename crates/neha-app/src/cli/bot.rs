@@ -75,14 +75,6 @@ pub(super) enum BotCommand {
         /// Its new name.
         name: String,
     },
-    /// Set how your Bot answers unaddressed Group Messages.
-    Response {
-        /// The Bot identifier.
-        bot: Id,
-        /// Answer only addressed Messages, or every Group Message.
-        #[arg(value_parser = parse_response_mode)]
-        response_mode: neha::surface::BotResponseMode,
-    },
     /// Show your Bot's file access.
     Access {
         /// The Bot identifier.
@@ -202,15 +194,6 @@ pub(super) enum BotMcpCommand {
         /// The MCP server identifier.
         server: Id,
     },
-}
-
-/// Parses a Bot's Group response mode.
-fn parse_response_mode(value: &str) -> Result<neha::surface::BotResponseMode> {
-    match value {
-        "mentions" => Ok(neha::surface::BotResponseMode::Mentions),
-        "all" => Ok(neha::surface::BotResponseMode::All),
-        other => bail!("a response mode is mentions or all, not {other:?}"),
-    }
 }
 
 /// A Bot update that changes nothing yet, for a caller to name its one change.
@@ -408,21 +391,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                 id_of(&result, "id")?,
                 text_of(&result, "name")?
             );
-        }
-        BotCommand::Response { bot, response_mode } => {
-            let result = client::command(
-                &credential,
-                CommandCall::BotUpdate(BotUpdate {
-                    response_mode: Some(response_mode),
-                    ..access_update(bot)
-                }),
-            )
-            .await?;
-            let mode = match response_mode {
-                neha::surface::BotResponseMode::Mentions => "mentions",
-                neha::surface::BotResponseMode::All => "all",
-            };
-            println!("Bot {} response mode: {mode}.", id_of(&result, "id")?);
         }
         BotCommand::Access { bot } => {
             let shown = client::command(&credential, CommandCall::BotShow { bot }).await?;

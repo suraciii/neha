@@ -18,7 +18,7 @@ Owned by [messaging](../product.md). Search depends on [Message](../message/prod
 | Bot | Its name, among the Bots the User can use | Its Chat with the User |
 | Group | Its name | The Group |
 
-A User's own Chats and the Groups they belong to are searched. Another User's Chats, deleted content, the Vault, and a Bot's memory are never searched.
+A User's own Chats and the Groups they can read are searched. Another User's Chats, deleted content, the Vault, and a Bot's memory are never searched.
 
 ## Asking
 
@@ -32,5 +32,4 @@ Results are grouped by kind, each showing where it is, who wrote it, when, and a
 
 ## Gaps
 
-- A Group result is matched by its name and opens only for a current member.
 - A search answers one bounded page: the newest 20 matches per kind, and up to 100 after a widening. It offers no further page or cursor, so matches beyond the widened page are unreachable from a search.
