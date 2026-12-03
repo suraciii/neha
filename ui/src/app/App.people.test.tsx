@@ -370,6 +370,9 @@ describe("Settings Members and Invitations", () => {
     // The first press arms the revoke; the second takes the invitation away.
     fireEvent.click(rowButton(userRow(view, "Alice"), "Revoke"));
     await waitFor(() => expect(button(view, "Confirm revoke")).toBeTruthy());
+    expect(userRow(view, "Alice").textContent).toContain(
+      "This cancels the invitation. The link no longer admits anyone.",
+    );
     expect(space.invitationRevokes).toHaveLength(0);
 
     fireEvent.click(rowButton(userRow(view, "Alice"), "Confirm revoke"));
@@ -400,6 +403,9 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() =>
       expect(rowButton(userRow(view, "Grace"), "Transfer to Grace?")).toBeTruthy(),
     );
+    expect(userRow(view, "Grace").textContent).toContain(
+      "This makes Grace the Space Owner. You become an Admin and keep access.",
+    );
     expect(space.transfers).toHaveLength(0);
 
     fireEvent.click(rowButton(userRow(view, "Grace"), "Transfer to Grace?"));
@@ -417,6 +423,21 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Space transferred"),
     );
+  });
+
+  it("keeps the last note while a transfer is armed and cancelled", async () => {
+    const view = await openSettings("Members");
+
+    press(view, "Make Admin");
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Role saved"));
+    press(view, "Transfer Space");
+    await waitFor(() => expect(button(view, "Transfer to Grace?")).toBeTruthy());
+    expect(element(view, ".dialog__note").textContent).toBe("Role saved");
+
+    press(view, "Cancel");
+    await waitFor(() => expect(button(view, "Transfer Space")).toBeTruthy());
+    expect(element(view, ".dialog__note").textContent).toBe("Role saved");
+    expect(space.transfers).toHaveLength(0);
   });
 
   it("lets an Admin invite without offering role changes", async () => {

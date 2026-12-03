@@ -1,0 +1,162 @@
+import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
+
+// A destructive action stays on its row until the User confirms it. The first
+// press only arms the action; Cancel and Escape put the keyboard back without
+// writing. The component never registers a shortcut layer: Settings and the
+// Model picker already own that stack.
+export default function InlineConfirm(props: {
+  armed: boolean;
+  label: string;
+  confirmLabel: string;
+  hint: string;
+  disabled?: boolean;
+  working?: boolean;
+  onArm: () => void;
+  onCancel: () => void;
+  onConfirm: () => Promise<void>;
+  fallback?: HTMLElement | null;
+}) {
+  const [working, setWorking] = createSignal(false);
+  const hintId = createUniqueId();
+  let trigger: HTMLButtonElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
+  let confirmButton: HTMLButtonElement | undefined;
+  let group: HTMLFieldSetElement | undefined;
+  let ownerDialog: HTMLElement | null = null;
+  let submitting = false;
+  const afterRender = (focus: () => void) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(focus);
+    else setTimeout(focus, 0);
+  };
+
+  createEffect(
+    () => props.armed,
+    (armed, previous) => {
+      // A pane can reopen with an action already armed. Only the press that armed
+      // it moves focus; restoring the pane must leave the section Back in control.
+      if (armed && previous === false) {
+        ownerDialog ??= group?.closest<HTMLElement>(".dialog") ?? null;
+        afterRender(() => cancelButton?.focus());
+      }
+    },
+  );
+
+  createEffect(
+    () => props.armed,
+    (armed) => {
+      if (!armed) return;
+      const onEscape = (event: KeyboardEvent) => {
+        if (event.key !== "Escape" || !group?.contains(event.target as Node)) return;
+        if (working() || submitting) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        cancel();
+      };
+      document.addEventListener("keydown", onEscape, true);
+      return () => document.removeEventListener("keydown", onEscape, true);
+    },
+  );
+
+  function cancel() {
+    if (working() || submitting) return;
+    ownerDialog ??= group?.closest<HTMLElement>(".dialog") ?? null;
+    props.onCancel();
+    afterRender(() => {
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+      else focusFallback();
+    });
+  }
+
+  function focusFallback() {
+    const target = props.fallback ?? ownerDialog?.querySelector<HTMLElement>(".dialog__close");
+    target?.focus();
+  }
+
+  async function confirm() {
+    if (submitting) return;
+    ownerDialog ??= group?.closest<HTMLElement>(".dialog") ?? null;
+    submitting = true;
+    setWorking(true);
+    try {
+      await props.onConfirm();
+    } finally {
+      submitting = false;
+      setWorking(false);
+      afterRender(() => {
+        const active = document.activeElement;
+        const ownsFocus =
+          active === null ||
+          active === document.body ||
+          active === confirmButton ||
+          active === cancelButton ||
+          active === trigger;
+        if (!ownsFocus) return;
+        if (props.armed) {
+          if (cancelButton?.isConnected) cancelButton.focus();
+          else focusFallback();
+          return;
+        }
+        if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+        else focusFallback();
+      });
+    }
+  }
+
+  return (
+    <Show
+      when={props.armed}
+      fallback={
+        <button
+          ref={trigger}
+          class="btn btn--quiet"
+          type="button"
+          disabled={props.disabled}
+          onClick={props.onArm}
+        >
+          {props.label}
+        </button>
+      }
+    >
+      <fieldset
+        ref={(element) => {
+          group = element;
+          ownerDialog = element.closest<HTMLElement>(".dialog");
+        }}
+        class="inline-confirm"
+      >
+        <legend class="inline-confirm__hint" id={hintId}>
+          {props.hint}
+        </legend>
+        <div class="inline-confirm__actions">
+          <button
+            ref={cancelButton}
+            class="btn btn--quiet"
+            type="button"
+            aria-describedby={hintId}
+            disabled={working() || props.working}
+            onClick={cancel}
+          >
+            {t("common.cancel")}
+          </button>
+          <button
+            ref={confirmButton}
+            class="btn btn--danger"
+            type="button"
+            aria-describedby={hintId}
+            disabled={working() || props.working || props.disabled}
+            onClick={() => void confirm()}
+          >
+            <Icon name="alert" size="sm" />
+            {props.confirmLabel}
+          </button>
+        </div>
+      </fieldset>
+    </Show>
+  );
+}

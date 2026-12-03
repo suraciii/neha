@@ -5,6 +5,7 @@ import type { CatalogVendor, Model, Provider } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
+import { createModelSectionState } from "./settings/sectionState";
 
 const vendors: CatalogVendor[] = [
   {
@@ -65,6 +66,7 @@ const models = [
 
 function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps {
   return {
+    state: createModelSectionState(),
     providers,
     models,
     vendors,

@@ -1467,7 +1467,7 @@ describe("App management", () => {
     expect(remove.disabled).toBe(false);
     press(view, "Remove");
     await waitFor(() => expect(button(view, "Remove Provider")).toBeTruthy());
-    expect(element(view, ".provider-line__state").textContent).toBe(
+    expect(element(view, ".inline-confirm__hint").textContent).toBe(
       "This removes its Models and saved API key. Bots using it fail on their next request.",
     );
     press(view, "Remove Provider");
@@ -2048,13 +2048,11 @@ describe("App management", () => {
     };
 
     fireEvent.click(adminButton("Stop"));
-    await waitFor(() => expect(adminButton("Stop worker?")).toBeTruthy());
-    fireEvent.click(adminButton("Stop worker?"));
+    await waitFor(() => expect(adminButton("Stop this Desktop?")).toBeTruthy());
+    fireEvent.click(adminButton("Stop this Desktop?"));
     await waitFor(() => expect(space.adminStops).toEqual(["c1"]));
     await waitFor(() => expect(block().textContent).toContain("Asleep"));
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Desktop worker stopped"),
-    );
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop stopped"));
   });
 
   it("offers no Stop on managed Computers when the Space keeps them awake", async () => {
@@ -2089,7 +2087,8 @@ describe("App management", () => {
     expect(
       Array.from(block.querySelectorAll("button")).some(
         (known) =>
-          known.textContent?.trim() === "Stop" || known.textContent?.trim() === "Stop worker?",
+          known.textContent?.trim() === "Stop" ||
+          known.textContent?.trim() === "Stop this Desktop?",
       ),
     ).toBe(false);
   });
@@ -2237,6 +2236,9 @@ describe("App management", () => {
 
     await waitFor(() => expect(button(view, "Stop").disabled).toBe(false));
     press(view, "Stop");
+    await waitFor(() => expect(button(view, "Stop Build Box?")).toBeTruthy());
+    expect(space.computerStops).toEqual([]);
+    press(view, "Stop Build Box?");
     await waitFor(() => expect(space.computerStops).toEqual(["d1"]));
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Asleep"));
 
@@ -2301,7 +2303,7 @@ describe("App management", () => {
 
     await waitFor(() => expect(anyPanelText(view, "Computers")).toContain("Awake"));
     expect(maybeButton(view, "Stop")).toBeNull();
-    expect(maybeButton(view, "Stop worker?")).toBeNull();
+    expect(maybeButton(view, "Stop this Desktop?")).toBeNull();
   });
 
   it("renames a Desktop in its row", async () => {
@@ -2479,9 +2481,9 @@ describe("App management", () => {
     flush(() => fireEvent.click(button(view, "Reset Workspace")));
     // The first press only arms it, and says what it clears.
     expect(space.resets).toHaveLength(0);
-    await waitFor(() => expect(button(view, "Press again to reset")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Reset Space Computer?")).toBeTruthy());
 
-    press(view, "Press again to reset");
+    press(view, "Reset Space Computer?");
     await waitFor(() => expect(space.resets).toEqual(["p5"]));
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Workspace cleared"),

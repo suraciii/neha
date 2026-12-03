@@ -68,6 +68,8 @@ Components use semantic tokens, not raw colors, and carry no theme-specific rule
 
 Body text and placeholders keep at least 4.5:1 contrast in both themes, and the boundary of a form field keeps at least 3:1 against its surface. Each text role keeps the floor on every surface it appears on. A boundary that indicates focus keeps at least 3:1 against the surface behind it.
 
+A QR code uses fixed black modules on a white ground and quiet zone in both themes. These optical colors do not follow theme tokens or invert in Dark.
+
 A Bot's picture is decorative and exact. Its eleven colours are the desktop app's measured palette, so the bright steps can sit below a 3:1 graphic floor on the light ground. The picture is always named beside itself; the name and state keep the text floors.
 
 A selected row's fill is a text surface, so the picture on that fill is not measured.
@@ -135,6 +137,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Settings dialog | Small semibold title, quiet section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
+| Inline confirmation | Consequence text with Cancel and Confirm on the action's row | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/pages/settings/ui/InlineConfirm.tsx) |
 | Preferences section | Language, Appearance, and Sending in one section; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
 | Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Chat header | One quiet line: Bot picture and name, state marks, Stop, the screen toggle as an icon control | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |

@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import type { Account, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "../InlineConfirm";
 import { roleLabel } from "./labels";
 import type { SectionProps } from "./SectionProps";
 import type { createMembersSectionState } from "./sectionState";
@@ -37,24 +38,18 @@ export default function MembersSection(
 
   async function transfer(user: User) {
     if (props.busy) return;
-    if (armedTransfer() !== user.id) {
-      setArmedTransfer(user.id);
-      return;
-    }
-    setArmedTransfer(null);
     props.onNote(null);
-    if (await props.onTransfer(user.id)) props.onNote("settings.people.transfer.done");
+    if (await props.onTransfer(user.id)) {
+      setArmedTransfer(null);
+      props.onNote("settings.people.transfer.done");
+    }
   }
 
   async function resetAuthenticator(user: User) {
     if (props.busy) return;
-    if (armedAuthenticatorReset() !== user.id) {
-      setArmedAuthenticatorReset(user.id);
-      return;
-    }
-    setArmedAuthenticatorReset(null);
     props.onNote(null);
     if (await props.onAuthenticatorReset(user.id)) {
+      setArmedAuthenticatorReset(null);
       props.onNote("settings.members.authenticator.reset.done");
     }
   }
@@ -101,34 +96,34 @@ export default function MembersSection(
                         ? t("settings.people.role.makeMember")
                         : t("settings.people.role.makeAdmin")}
                     </button>
-                    <button
-                      class={`btn ${armedTransfer() === user.id ? "btn--danger" : "btn--quiet"}`}
-                      type="button"
+                    <InlineConfirm
+                      armed={armedTransfer() === user.id}
+                      label={t("settings.people.transfer")}
+                      confirmLabel={t("settings.people.transfer.armed", {
+                        name: user.display_name,
+                      })}
+                      hint={t("settings.people.transfer.hint", { name: user.display_name })}
                       disabled={props.busy}
-                      onClick={() => void transfer(user)}
-                    >
-                      <Icon name="arrow-right" size="sm" />
-                      {armedTransfer() === user.id
-                        ? t("settings.people.transfer.armed", { name: user.display_name })
-                        : t("settings.people.transfer")}
-                    </button>
+                      onArm={() => setArmedTransfer(user.id)}
+                      onCancel={() => setArmedTransfer(null)}
+                      onConfirm={() => transfer(user)}
+                    />
                   </Show>
                   {/* A User removes their own with a code in Account; a
                       reset is for another User's. */}
                   <Show when={administers() && user.authenticator && user.id !== props.account.id}>
-                    <button
-                      class={`btn ${
-                        armedAuthenticatorReset() === user.id ? "btn--danger" : "btn--quiet"
-                      }`}
-                      type="button"
+                    <InlineConfirm
+                      armed={armedAuthenticatorReset() === user.id}
+                      label={t("settings.members.authenticator.reset")}
+                      confirmLabel={t("settings.members.authenticator.reset.armed")}
+                      hint={t("settings.members.authenticator.reset.hint", {
+                        name: user.display_name,
+                      })}
                       disabled={props.busy}
-                      onClick={() => void resetAuthenticator(user)}
-                    >
-                      <Icon name="key" size="sm" />
-                      {armedAuthenticatorReset() === user.id
-                        ? t("settings.members.authenticator.reset.armed")
-                        : t("settings.members.authenticator.reset")}
-                    </button>
+                      onArm={() => setArmedAuthenticatorReset(user.id)}
+                      onCancel={() => setArmedAuthenticatorReset(null)}
+                      onConfirm={() => resetAuthenticator(user)}
+                    />
                   </Show>
                 </div>
               )}

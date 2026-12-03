@@ -566,7 +566,7 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
 | Personal | [Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
-| Personal | [Account](#account) | Identity, password, Sessions, and terminal sign-in | The signed-in User |
+| Personal | [Account](#account) | Identity, Passkeys, password, Sessions, and terminal sign-in | The signed-in User |
 | Space | [General](#general) | First Bot and the Standing Work pause | The Space Owner or an Admin |
 | Space | [Models](#models) | Providers, the default Model, thinking levels, and the Catalog | An Admin |
 | Space | [Computers](#space-computers) | Desktop quotas and managed Computers | The Space Owner or an Admin |
@@ -580,6 +580,14 @@ On a wide viewport the list marks the selected section and shows that section on
 The dialog is modal. It states its role as `dialog`, marks itself `aria-modal`, and holds the keyboard while it is open: Tab and Shift and Tab stay on its own controls, and Escape closes it. It opens on its Close control, and the account menu that opened it takes the focus back when it closes.
 
 On a viewport 900 CSS pixels or narrower, the full-screen sheet opens a section in place of the list. The header names the selected section. Back returns focus to its row in the list.
+
+High-risk Settings actions follow one inline pattern:
+
+- The action stays on its row and offers Confirm and Cancel.
+- The first press only arms the action and shows its consequences; it sends no command.
+- Escape or changing sections disarms the action. Cancel and Escape return focus to the trigger.
+- A refused command keeps the consequences visible and returns the action to armed.
+- The inline confirmation adds no history step.
 
 ### Preferences
 
@@ -609,6 +617,8 @@ Sending a Message never stops a Run. The Sending subsection states that only Sto
 
 The Notifications section controls the signed-in User's whole-Space mute. The User can mute or unmute the Space there and turn notifications on or off for this device.
 
+A checked notification switch means On; an unchecked switch means Off.
+
 A browser that cannot receive notifications says so and offers no enable control. [The installed client](#the-installed-client) owns delivery, Active leases, and the per-scope mutes.
 
 ### Vault
@@ -633,7 +643,9 @@ The Account section accepts the code a terminal shows after `neha login --device
 
 The Account section shows who the signed-in User is, the role they hold now, and the clients signed in as them. Each Session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
 
-The User signs one Session out there, or signs out everywhere after a second press names what it ends. A client whose Session is removed stops at once and shows the sign-in screen, including a Session removed from another client.
+The User adds and removes Passkeys there. Removing a Passkey asks for inline confirmation and ends the Sessions it signed in. Those Sessions can include the current client, and the password still signs the account in.
+
+The User signs one Session out there, or signs out everywhere after an inline confirmation. Signing out everywhere ends every Session, including the current client, and returns the User to sign-in. A client whose Session is removed stops at once and shows the sign-in screen, including a Session removed from another client.
 
 The User changes their password there with the current password and a new one they type twice. The Space ends the account's other Sessions, and the panel says so while the current client stays signed in.
 
@@ -719,7 +731,9 @@ On a phone, opening a Desktop's Bot replaces the Settings entry, so the system B
 
 The owner resets a Hosted Computer from that list. The reset asks for confirmation and names what it deletes. [Computer](../computer/product.md#keeping-files) covers the reset.
 
-The owner revokes a Local Computer from that list. The revocation asks for confirmation, disconnects the machine, and leaves the Computer listed offline until it pairs again. [Computer](../computer/product.md#revoking-a-local-computer) covers revocation.
+The owner revokes a Local Computer from that list. The revocation asks for confirmation, deletes the machine's credential, and disconnects it. The record stays offline with its Bots assigned and waiting; pairing again creates a new Computer.
+
+[Computer](../computer/product.md#revoking-a-local-computer) covers revocation.
 
 The Computers list shows a Permissions block for a Local Computer that declares screen-control support. Before the Computer reports them, the block shows the unknown state; after a report it shows one row for each reported permission, naming the permission and its state. An empty report shows no rows.
 
