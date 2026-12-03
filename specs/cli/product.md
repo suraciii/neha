@@ -456,4 +456,4 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 ## Gaps
 
-- The command surface is not yet specified; it follows the topics as their product contracts settle.
+- The CLI does not yet create Accounts, invitations, or change Space quota; the root domain and the operator CLI own those.
