@@ -185,7 +185,10 @@ async fn space(command: SpaceCommand) -> Result<()> {
         .iter()
         .find(|space| space.address == target)
         .map(|space| space.id.clone());
-    let by_id = target.parse::<Id>().ok().map(|id| id.to_string());
+    let by_id = spaces
+        .iter()
+        .find(|space| space.id == target)
+        .map(|space| space.id.clone());
     let id = match (by_address, by_id) {
         (Some(address), Some(id)) if address != id => {
             bail!(

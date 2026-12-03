@@ -194,7 +194,10 @@ The commands are also available as `neha operator accounts`,
 - A frozen Space stays in Your Spaces marked paused and cannot be opened. It
   still counts against its Owner's Space quota.
 - Freezing an Account ends its Sessions but does not yet pause its Standing
-  Work or an already running Worker. Freezing a Space does stop its Workers.
+  Work or an already running Worker.
+- Freezing a Space guarantees it stops serving. Stopping its Workers is
+  best-effort; an unreachable Supervisor may leave a container until the next
+  cleanup.
 - A Space has one Account: its Owner. Inviting a Member, removing one, and
   leaving a Space arrive with the next Slice.
 - Space invitations on a multi-Space deployment are not here yet.

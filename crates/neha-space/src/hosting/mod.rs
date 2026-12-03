@@ -883,11 +883,13 @@ impl Hosting {
             if space.status == "disabled" {
                 self.opening.lock().await.remove(&id);
                 let runtime = self.open_space(&space).await?;
+                let mut spaces = self.spaces.lock().await;
                 if !self.store.set_space_status(id, "active").await? {
+                    drop(spaces);
                     drop(runtime);
                     return Err(HostingError::NotFound("no such Space"));
                 }
-                self.spaces.lock().await.insert(id, runtime);
+                spaces.insert(id, runtime);
                 space.status = "active".to_owned();
             }
         }
