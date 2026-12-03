@@ -23,7 +23,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Icon from "@/shared/ui/Icon";
 import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsSection } from "../model/settings";
-import type { AdminComputer, DesktopCapability } from "../model/store";
+import type { AdminComputer, DesktopCapability, SessionsStatus } from "../model/store";
 import ModelSection from "./ModelSection";
 import AccountSection from "./settings/AccountSection";
 import ComputersSection from "./settings/ComputersSection";
@@ -99,6 +99,7 @@ interface SettingsDialogProps {
   adminComputers: AdminComputer[];
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
+  sessionsStatus: SessionsStatus;
   // The signed-in User's Vault entries. A value is never part of one.
   vault: VaultEntry[];
   // The signed-in User's whole-Space notification mute.
@@ -189,6 +190,8 @@ interface SettingsDialogProps {
   onAuthenticatorReset: (user: string) => Promise<boolean>;
   // Ends one of the User's other sessions.
   onRevokeSession: (session: string) => Promise<boolean>;
+  // Reads the Account section's Sessions again after a failed read.
+  onRefreshSessions: () => Promise<void>;
   // Signs this client out, or every client of the User out.
   onSignOut: () => void;
   onSignOutEverywhere: () => Promise<boolean>;
@@ -494,6 +497,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 account={props.account}
                 users={props.users}
                 sessions={props.sessions}
+                sessionsStatus={props.sessionsStatus}
                 deviceCode={props.deviceCode}
                 onDeviceCode={props.onDeviceCode}
                 onApproveDevice={props.onApproveDevice}
@@ -503,6 +507,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onAuthenticatorConfirm={props.onAuthenticatorConfirm}
                 onAuthenticatorRemove={props.onAuthenticatorRemove}
                 onRevokeSession={props.onRevokeSession}
+                onRefreshSessions={props.onRefreshSessions}
                 onSignOut={props.onSignOut}
                 onSignOutEverywhere={props.onSignOutEverywhere}
                 onChangePassword={props.onChangePassword}

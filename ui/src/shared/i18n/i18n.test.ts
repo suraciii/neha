@@ -261,6 +261,43 @@ describe("i18n", () => {
     expect(t("settings.notifications.device.unsupported")).toBe("此浏览器无法接收通知。");
   });
 
+  it("names Account list recovery and the terminal authorization review", () => {
+    expect(t("settings.account.sessions.loading")).toBe("Loading sessions…");
+    expect(t("settings.account.sessions.empty")).toBe("No other sessions.");
+    expect(t("settings.account.sessions.error")).toBe("Sessions could not be read.");
+    expect(t("settings.account.sessions.retry")).toBe("Try again");
+    expect(t("settings.devices.confirm")).toBe("Approve sign-in?");
+    const review = t("settings.devices.confirm.hint", {
+      code: "ABCD-EFGH",
+      name: "Nova",
+      role: "Owner",
+    });
+    expect(review).toContain("ABCD-EFGH");
+    expect(review).toContain("Nova");
+    expect(review).toContain("Owner");
+    expect(t("settings.account.authenticator.copy")).toBe("Copy key");
+    expect(t("settings.account.authenticator.copied")).toBe("Key copied");
+    expect(t("settings.account.authenticator.copy.failed")).toContain("Select it");
+
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.account.sessions.loading")).toBe("正在加载会话…");
+    expect(t("settings.account.sessions.empty")).toBe("没有其他会话。");
+    expect(t("settings.account.sessions.error")).toBe("无法读取会话列表。");
+    expect(t("settings.account.sessions.retry")).toBe("重试");
+    expect(t("settings.devices.confirm")).toBe("同意登录？");
+    const chineseReview = t("settings.devices.confirm.hint", {
+      code: "ABCD-EFGH",
+      name: "Nova",
+      role: "所有者",
+    });
+    expect(chineseReview).toContain("ABCD-EFGH");
+    expect(chineseReview).toContain("Nova");
+    expect(chineseReview).toContain("所有者");
+    expect(t("settings.account.authenticator.copy")).toBe("复制密钥");
+    expect(t("settings.account.authenticator.copied")).toBe("密钥已复制");
+    expect(t("settings.account.authenticator.copy.failed")).toContain("手动");
+  });
+
   it("invites a User to join as a Member, never as the Admin", () => {
     expect(t("auth.join.hint")).not.toContain("Admin");
     flush(() => setLocale("zh-CN"));

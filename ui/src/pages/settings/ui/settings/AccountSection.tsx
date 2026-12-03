@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import type { Account, AuthenticatorStart, Session, User } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import type { SessionsStatus } from "../../model/store";
 import AccountAuthenticator from "../AccountAuthenticator";
 import AccountPasskeys from "../AccountPasskeys";
 import InlineConfirm from "../InlineConfirm";
@@ -37,6 +38,7 @@ export default function AccountSection(
     account: Account;
     users: User[];
     sessions: Session[];
+    sessionsStatus: SessionsStatus;
     busy: boolean;
     error: string | null;
     deviceCode: string;
@@ -46,6 +48,7 @@ export default function AccountSection(
     onAuthenticatorConfirm: (code: string) => Promise<boolean>;
     onAuthenticatorRemove: (code: string) => Promise<boolean>;
     onRevokeSession: (session: string) => Promise<boolean>;
+    onRefreshSessions: () => Promise<void>;
     onSignOut: () => void;
     onSignOutEverywhere: () => Promise<boolean>;
     onChangePassword: (current: string, next: string) => Promise<boolean>;
@@ -135,51 +138,76 @@ export default function AccountSection(
           onRemove={props.onAuthenticatorRemove}
         />
 
-        <div class="panel__form">
+        <div
+          class="panel__form"
+          aria-busy={
+            props.sessionsStatus === "idle" || props.sessionsStatus === "loading" ? "true" : "false"
+          }
+        >
           <h3 class="panel__subtitle">{t("settings.account.sessions")}</h3>
           <p class="panel__note">{t("settings.account.sessions.note")}</p>
-          <Show
-            when={props.sessions.length > 0}
-            fallback={<p class="rows__empty">{t("common.loading")}</p>}
-          >
-            <div class="rows">
-              <For each={props.sessions}>
-                {(session) => (
-                  <div class="row">
-                    <span class="row__text">
-                      <span class="row__name">{sessionLabel(session)}</span>
-                      <span class="row__meta">
-                        {t("settings.account.session.signedIn", {
-                          time: sessionStamp(session.created_at),
-                        })}
-                      </span>
-                      <span class="row__meta">
-                        {t("settings.account.session.lastSeen", {
-                          time: sessionStamp(session.last_seen),
-                        })}
-                      </span>
-                    </span>
-                    <Show
-                      when={session.current}
-                      fallback={
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          disabled={props.busy}
-                          onClick={() => void revokeSession(session.id)}
-                        >
-                          {t("settings.account.session.signOut")}
-                        </button>
-                      }
-                    >
-                      <span class="chip chip--default">
-                        {t("settings.account.session.current")}
-                      </span>
-                    </Show>
-                  </div>
-                )}
-              </For>
+          <Show when={props.sessionsStatus === "idle" || props.sessionsStatus === "loading"}>
+            <p class="rows__empty" role="status">
+              {t("settings.account.sessions.loading")}
+            </p>
+          </Show>
+          <Show when={props.sessionsStatus === "error"}>
+            <div class="panel__foot panel__foot--end">
+              <p class="panel__note">{t("settings.account.sessions.error")}</p>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={() => void props.onRefreshSessions()}
+              >
+                {t("settings.account.sessions.retry")}
+              </button>
             </div>
+          </Show>
+          <Show when={props.sessionsStatus === "ready"}>
+            <Show
+              when={props.sessions.length > 0}
+              fallback={<p class="rows__empty">{t("settings.account.sessions.empty")}</p>}
+            >
+              <div class="rows">
+                <For each={props.sessions}>
+                  {(session) => (
+                    <div class="row">
+                      <span class="row__text">
+                        <span class="row__name">{sessionLabel(session)}</span>
+                        <span class="row__meta">
+                          {t("settings.account.session.signedIn", {
+                            time: sessionStamp(session.created_at),
+                          })}
+                        </span>
+                        <span class="row__meta">
+                          {t("settings.account.session.lastSeen", {
+                            time: sessionStamp(session.last_seen),
+                          })}
+                        </span>
+                      </span>
+                      <Show
+                        when={session.current}
+                        fallback={
+                          <button
+                            class="btn btn--quiet"
+                            type="button"
+                            disabled={props.busy}
+                            onClick={() => void revokeSession(session.id)}
+                          >
+                            {t("settings.account.session.signOut")}
+                          </button>
+                        }
+                      >
+                        <span class="chip chip--default">
+                          {t("settings.account.session.current")}
+                        </span>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
           </Show>
 
           <div class="panel__foot panel__foot--end">
@@ -204,6 +232,8 @@ export default function AccountSection(
           </div>
 
           <TerminalLoginSection
+            state={props.state}
+            account={props.account}
             busy={props.busy}
             deviceCode={props.deviceCode}
             onDeviceCode={props.onDeviceCode}
@@ -221,18 +251,18 @@ export default function AccountSection(
         >
           <h3 class="panel__subtitle">{t("settings.account.password.title")}</h3>
           <p class="panel__note">{t("settings.account.password.hint")}</p>
+          <label class="field">
+            <span class="field__label">{t("settings.account.password.current")}</span>
+            <input
+              class="input"
+              name="current_password"
+              type="password"
+              autocomplete="current-password"
+              value={currentPassword()}
+              onInput={(event) => setCurrentPassword(event.currentTarget.value)}
+            />
+          </label>
           <div class="field-row">
-            <label class="field">
-              <span class="field__label">{t("settings.account.password.current")}</span>
-              <input
-                class="input"
-                name="current_password"
-                type="password"
-                autocomplete="current-password"
-                value={currentPassword()}
-                onInput={(event) => setCurrentPassword(event.currentTarget.value)}
-              />
-            </label>
             <label class="field">
               <span class="field__label">{t("settings.account.password.new")}</span>
               <input
@@ -244,18 +274,18 @@ export default function AccountSection(
                 onInput={(event) => setNewPassword(event.currentTarget.value)}
               />
             </label>
+            <label class="field">
+              <span class="field__label">{t("settings.account.password.again")}</span>
+              <input
+                class="input"
+                name="new_password_again"
+                type="password"
+                autocomplete="new-password"
+                value={againPassword()}
+                onInput={(event) => setAgainPassword(event.currentTarget.value)}
+              />
+            </label>
           </div>
-          <label class="field">
-            <span class="field__label">{t("settings.account.password.again")}</span>
-            <input
-              class="input"
-              name="new_password_again"
-              type="password"
-              autocomplete="new-password"
-              value={againPassword()}
-              onInput={(event) => setAgainPassword(event.currentTarget.value)}
-            />
-          </label>
           <Show when={passwordError()}>
             <p class="form__error" role="alert">
               {passwordError()}

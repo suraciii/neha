@@ -4,7 +4,7 @@
 // dialog's route, its phone history and the session's sign-out; the page owns
 // everything the dialog does.
 import type { Accessor, StoreSetter } from "solid-js";
-import { createEffect } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
 import type {
   Account,
   AuthenticatorStart,
@@ -195,14 +195,34 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  // A section change or a retry can start another read before the first answer
+  // lands. Only the newest answer may replace the list or its status.
+  let sessionsRequest = 0;
+  let sessionsFailure: unknown | null = null;
+  onCleanup(() => {
+    sessionsRequest += 1;
+  });
+
   async function refreshSessions(): Promise<void> {
+    const request = ++sessionsRequest;
+    patch({ sessionsStatus: "loading" });
     try {
       const sessions = await commands.command<Session[]>("session_list");
-      patch({ sessions });
+      if (request !== sessionsRequest) return;
+      patch({
+        sessions,
+        sessionsStatus: "ready",
+        // A successful retry clears the failure this read owns, not a newer
+        // refusal another Settings command wrote.
+        ...(state.manageError === sessionsFailure ? { manageError: null } : {}),
+      });
+      sessionsFailure = null;
     } catch (reason) {
+      if (request !== sessionsRequest) return;
       // A failed read keeps the list the page already shows. A refused session
       // leaves the workspace through the page's own check.
-      patch({ manageError: reason });
+      sessionsFailure = reason;
+      patch({ sessionsStatus: "error", manageError: reason });
     }
   }
 
@@ -955,6 +975,7 @@ export function createSettings(deps: SettingsDeps) {
     removeAuthenticator,
     resetAuthenticator,
     revokeSession,
+    refreshSessions,
     removeVaultEntry,
     updateVaultEntry,
     replaceVaultValue,

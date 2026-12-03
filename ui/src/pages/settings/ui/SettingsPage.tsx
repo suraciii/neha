@@ -89,6 +89,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         computersCapability={props.state.computersCapability}
         adminComputers={props.state.adminComputers}
         sessions={props.state.sessions}
+        sessionsStatus={props.state.sessionsStatus}
         vault={props.state.vault}
         spaceMuted={props.spaceMuted}
         onSpaceMuted={props.onSpaceMuted}
@@ -135,6 +136,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onAuthenticatorRemove={settings.removeAuthenticator}
         onAuthenticatorReset={settings.resetAuthenticator}
         onRevokeSession={settings.revokeSession}
+        onRefreshSessions={settings.refreshSessions}
         onSignOut={props.signOut}
         onSignOutEverywhere={props.signOutEverywhere}
         onChangePassword={settings.changePassword}

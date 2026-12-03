@@ -639,11 +639,21 @@ An entry's name never changes, and the section offers no way to rename one. With
 
 ### Account
 
-The Account section accepts the code a terminal shows after `neha login --device-code`. The User confirms that the terminal acts as their account, and the section says the sign-in succeeded. [Identity](../identity/product.md#devices) covers the code.
+The Account section accepts the code a terminal shows after `neha login --device-code`. Before approval, it shows the signed-in Account's display name, current role, and entered code for review. [Identity](../identity/product.md#devices) covers the code.
+
+Terminal approval uses the inline confirmation pattern above. The first press sends no command; Confirm approves that terminal as the Account. A refusal keeps the review visible and armed.
 
 The Account section shows who the signed-in User is, the role they hold now, and the clients signed in as them. Each Session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
 
-The User adds and removes Passkeys there. Removing a Passkey asks for inline confirmation and ends the Sessions it signed in. Those Sessions can include the current client, and the password still signs the account in.
+The Sessions list distinguishes loading, a successful response with an empty list, and a failed read. Loading and the ready-empty state each replace the rows with their own message. A failed read offers Retry and keeps the Account section open.
+
+The User adds and removes Passkeys there. Each row shows when the Passkey was added in the active locale.
+
+Removing a Passkey asks for inline confirmation and ends the Sessions it signed in. Those Sessions can include the current client, and the password still signs the account in.
+
+The User adds an Authenticator there. Setup shows its secret as selectable text with a Copy control and says it appears only once. Confirming or dismissing setup clears that secret.
+
+A failed copy leaves the secret available for manual selection.
 
 The User signs one Session out there, or signs out everywhere after an inline confirmation. Signing out everywhere ends every Session, including the current client, and returns the User to sign-in. A client whose Session is removed stops at once and shows the sign-in screen, including a Session removed from another client.
 

@@ -107,6 +107,7 @@ function defaults(): Props {
     },
     adminComputers: [],
     sessions,
+    sessionsStatus: "ready",
     vault,
     spaceMuted: false,
     onSpaceMuted: async () => true,
@@ -152,6 +153,7 @@ function defaults(): Props {
     onAuthenticatorRemove: async () => true,
     onAuthenticatorReset: async () => true,
     onRevokeSession: async () => true,
+    onRefreshSessions: async () => {},
     onSignOut: () => {},
     onSignOutEverywhere: async () => true,
     onChangePassword: async () => true,
@@ -264,6 +266,10 @@ describe("SettingsDialog section boundaries", () => {
 
   it("disarms destructive actions when the section changes", () => {
     const view = renderDialog("account");
+    type(field(view.container, "device_code"), "ABCD-2345");
+    fireEvent.click(button(view.container, "Approve sign-in"));
+    flush();
+    expect(button(view.container, "Approve sign-in?")).toBeTruthy();
     fireEvent.click(button(view.container, "Sign out everywhere"));
     flush();
     expect(button(view.container, "Sign out everywhere?")).toBeTruthy();
@@ -272,6 +278,56 @@ describe("SettingsDialog section boundaries", () => {
     view.open("account");
     expect(button(view.container, "Sign out everywhere")).toBeTruthy();
     expect(() => button(view.container, "Sign out everywhere?")).toThrow();
+    expect(button(view.container, "Approve sign-in")).toBeTruthy();
+    expect(() => button(view.container, "Approve sign-in?")).toThrow();
+  });
+
+  it("never approves a prefilled terminal code until the User confirms", async () => {
+    const onApproveDevice = vi.fn(async () => true);
+    const view = renderDialog("account", {
+      deviceCode: "ABCD-2345",
+      onApproveDevice,
+    });
+
+    expect(onApproveDevice).not.toHaveBeenCalled();
+    fireEvent.click(button(view.container, "Approve sign-in"));
+    flush();
+    expect(onApproveDevice).not.toHaveBeenCalled();
+    expect(view.container.querySelector(".inline-confirm__hint")?.textContent).toBe(
+      "Sign in the terminal using ABCD-2345 as Ada (Owner)?",
+    );
+
+    fireEvent.click(button(view.container, "Approve sign-in?"));
+    await waitFor(() => expect(onApproveDevice).toHaveBeenCalledWith("ABCD-2345"));
+  });
+
+  it("disarms terminal approval on Escape without sending", () => {
+    const onApproveDevice = vi.fn(async () => true);
+    const view = renderDialog("account", {
+      deviceCode: "ABCD-2345",
+      onApproveDevice,
+    });
+    fireEvent.click(button(view.container, "Approve sign-in"));
+    flush();
+    const cancel = button(view.container, "Cancel");
+    cancel.focus();
+    fireEvent.keyDown(cancel, { key: "Escape" });
+    flush();
+
+    expect(button(view.container, "Approve sign-in")).toBeTruthy();
+    expect(() => button(view.container, "Approve sign-in?")).toThrow();
+    expect(onApproveDevice).not.toHaveBeenCalled();
+  });
+
+  it("puts the current password on its own row and the new passwords together", () => {
+    const view = renderDialog("account");
+    const current = field(view.container, "current_password");
+    const next = field(view.container, "new_password");
+    const again = field(view.container, "new_password_again");
+
+    expect(current.closest(".field-row")).toBeNull();
+    expect(next.closest(".field-row")).toBe(again.closest(".field-row"));
+    expect(next.closest(".field-row")?.children).toHaveLength(2);
   });
 
   it("keeps section state across navigation but remounts rows as before", () => {
@@ -383,6 +439,9 @@ describe("SettingsDialog section boundaries", () => {
     type(field(view.container, "new_password"), "next");
     type(field(view.container, "new_password_again"), "next");
     type(field(view.container, "device_code"), "ABCD-2345");
+    fireEvent.click(button(view.container, "Approve sign-in"));
+    flush();
+    expect(button(view.container, "Approve sign-in?")).toBeTruthy();
 
     back(view.container);
     expect(view.container.querySelector(".settings__pane")).toBeNull();
@@ -392,5 +451,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "new_password").value).toBe("next");
     expect(field(view.container, "new_password_again").value).toBe("next");
     expect(field(view.container, "device_code").value).toBe("ABCD-2345");
+    expect(button(view.container, "Approve sign-in")).toBeTruthy();
+    expect(() => button(view.container, "Approve sign-in?")).toThrow();
   });
 });

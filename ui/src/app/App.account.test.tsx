@@ -5,7 +5,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { api, ProtocolError } from "@/shared/api";
-import { locale } from "@/shared/i18n";
+import { locale, setLocale } from "@/shared/i18n";
 import {
   PASSWORD,
   SESSION_LAST_SEEN,
@@ -13,7 +13,15 @@ import {
   serveFiles,
   space,
 } from "@/test/fakeSpace";
-import { button, element, openSettingsSection, panelText, renderApp, useView } from "@/test/view";
+import {
+  button,
+  drain,
+  element,
+  openSettingsSection,
+  panelText,
+  renderApp,
+  useView,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -49,6 +57,16 @@ function sessionRow(view: View, label: string): HTMLElement {
   );
   if (!row) throw new Error(`no ${label} session row in the view`);
   return row;
+}
+
+// The Sessions block, without the passkeys or terminal form beside it.
+function sessionsPanel(view: View): HTMLElement {
+  const heading = Array.from(view.container.querySelectorAll<HTMLElement>("h3")).find(
+    (known) => known.textContent === "Sessions",
+  );
+  const panel = heading?.closest<HTMLElement>(".panel__form");
+  if (!panel) throw new Error("no Sessions panel in the view");
+  return panel;
 }
 
 // Presses the button the test names inside one row.
@@ -108,6 +126,67 @@ describe("Settings Account", () => {
     expect(space.asked).toContain("session_list");
   });
 
+  it("shows Sessions loading until their read answers", async () => {
+    const release = space.holdCommand("session_list");
+    const view = await openAccount();
+
+    expect(sessionsPanel(view).textContent).toContain("Loading sessions…");
+    expect(sessionRows(view)).toHaveLength(0);
+
+    release();
+    await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
+    expect(sessionsPanel(view).textContent).not.toContain("Loading sessions…");
+  });
+
+  it("says when the account has no other sessions", async () => {
+    space.sessions = [];
+    const view = await openAccount();
+
+    await waitFor(() => expect(sessionsPanel(view).textContent).toContain("No other sessions."));
+    expect(sessionRows(view)).toHaveLength(0);
+  });
+
+  it("keeps a failed Sessions read recoverable with Retry", async () => {
+    space.refuse.session_list = new Error("sessions unavailable");
+    const view = await openAccount();
+
+    await waitFor(() =>
+      expect(sessionsPanel(view).textContent).toContain("Sessions could not be read."),
+    );
+    expect(button(view, "Try again")).toBeTruthy();
+    expect(element(view, ".banner--error")).toBeTruthy();
+
+    space.refuse.session_list = undefined;
+    press(view, "Try again");
+    await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
+    expect(sessionsPanel(view).textContent).not.toContain("Sessions could not be read.");
+    expect(view.container.querySelector(".banner--error")).toBeNull();
+  });
+
+  it("ignores a Sessions answer that arrived after a newer read", async () => {
+    const releaseFirst = space.holdCommand("session_list");
+    const view = await openAccount();
+    const original = space.sessions.map((known) => ({ ...known }));
+
+    fireEvent.click(element(view, '.settings__item[data-section="preferences"]'));
+    flush();
+    space.sessions = [];
+    const releaseSecond = space.holdCommand("session_list");
+    fireEvent.click(element(view, '.settings__item[data-section="account"]'));
+    flush();
+
+    releaseSecond();
+    await waitFor(() => expect(sessionsPanel(view).textContent).toContain("No other sessions."));
+
+    // The older command now answers with rows, but it no longer owns the list.
+    space.sessions = original;
+    releaseFirst();
+    await drain();
+    flush();
+    expect(sessionsPanel(view).textContent).toContain("No other sessions.");
+    expect(sessionRows(view)).toHaveLength(0);
+  });
+
   it("signs another session out and drops it from the list", async () => {
     const view = await openAccount();
 
@@ -139,6 +218,22 @@ describe("Settings Account", () => {
     await waitFor(() => expect(panelText(view, "Account")).toContain("No passkey yet."));
     expect(panelText(view, "Account")).toContain(
       "The passkey is removed, and the sessions it signed in have ended.",
+    );
+  });
+
+  it("formats a passkey's added time in the reader's language", async () => {
+    const createdAt = 1_700_000_000_000;
+    vi.spyOn(api, "passkeys").mockResolvedValue([{ id: "pk1", createdAt }]);
+    const view = await openAccount();
+
+    await waitFor(() =>
+      expect(panelText(view, "Account")).toContain(
+        `Added ${new Date(createdAt / 1000).toLocaleString("en-US")}`,
+      ),
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(panelText(view, "账户")).toContain(
+      `添加于 ${new Date(createdAt / 1000).toLocaleString("zh-CN")}`,
     );
   });
 
