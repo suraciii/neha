@@ -211,16 +211,18 @@ the subdomain redirects a browser without a Space session to the root, so the
 invitation has to be reachable there first. The root page keeps the secret in
 the fragment and hands the browser to the Space only after acceptance.
 
-The invited person opens the link, signs in to the deployment if needed, and
-chooses **Join Space**. The deployment then creates the Membership, consumes
-the invitation, creates the Space's delegated Member, and hands the browser
-to the Space. If the Space already has a Member with that display name, the
+The invited person opens the link. A new person may create an Account right
+there: when email delivery is configured, the page sends a code to the address,
+and the Account starts with no Space quota. An existing Account signs in
+instead. Either way the person then chooses **Join Space**. The deployment
+creates the Membership, consumes the invitation, creates the Space's delegated
+Member, and hands the browser to the Space. If the Space already has a Member with that display name, the
 person chooses another name for this Space; the deployment Account keeps its
 own name. A person who already belongs to the Space joins without using
 the invitation. The link does not grant a Space quota.
 
-This first step admits an existing Account. Creating an Account from the same
-link is not here yet.
+The link admits one Account, existing or new. A new Account starts with no
+Space quota; the deployment's Space limit still applies to every Member.
 
 ## Operator administration
 
@@ -251,9 +253,7 @@ The commands are also available as `neha operator accounts`,
 - Freezing a Space guarantees it stops serving. Stopping its Workers is
   best-effort; an unreachable Supervisor may leave a container until the next
   cleanup.
-- A Space invitation cannot yet create a new Account; the person must accept
-  an Account invitation first. Removing a Member and leaving a Space arrive
-  with the next Slice.
+- Removing a Member and leaving a Space arrive with the next Slice.
 - A hosted Space refuses ownership transfer and role changes: the deployment
   owns the Account directory and has no way to follow a transfer yet. A
   single-Space deployment keeps both.

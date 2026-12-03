@@ -53,8 +53,13 @@ function answer(body: unknown): Response {
   });
 }
 
-function failure(status: number, message: string, code = "refused"): Response {
-  return new Response(JSON.stringify({ code, message }), {
+function failure(
+  status: number,
+  message: string,
+  code = "refused",
+  account?: TestAccount,
+): Response {
+  return new Response(JSON.stringify({ code, message, ...(account ? { account } : {}) }), {
     status,
     headers: { "content-type": "application/json" },
   });
@@ -107,8 +112,13 @@ function mockHostApi(options: {
   spaceInviteAcceptStatus?: number;
   spaceInviteAcceptStatuses?: number[];
   spaceInviteAcceptUrl?: string;
+  spaceInviteVerifyStatus?: number;
+  spaceInviteRegisterStatus?: number;
+  spaceInviteRegisterCode?: string;
+  spaceInviteRegisterAccount?: TestAccount;
+  spaceInviteRegisterUrl?: string;
 }) {
-  const account = options.account ?? null;
+  let account = options.account ?? null;
   let accounts = options.accounts ?? [];
   let spaces = options.spaces ?? [];
   let emailVerificationFailures = options.emailVerificationFailures ?? 0;
@@ -201,6 +211,45 @@ function mockHostApi(options: {
         },
       );
     }
+    if (path === "/api/host/space-invitations/verify") {
+      if (options.spaceInviteVerifyStatus === 409) {
+        return failure(
+          409,
+          "an Account already uses that email; sign in to accept the invitation",
+          "account_exists",
+        );
+      }
+      if (options.spaceInviteVerifyStatus) {
+        return failure(
+          options.spaceInviteVerifyStatus,
+          "the invitation is not valid or has expired",
+        );
+      }
+      return answer({ verification_required: options.emailVerification ?? false });
+    }
+    if (path === "/api/host/space-invitations/register") {
+      const status = options.spaceInviteRegisterStatus;
+      if (status === 409) {
+        const code = options.spaceInviteRegisterCode ?? "name_taken";
+        const created = options.spaceInviteRegisterAccount ?? options.loginAccount ?? account;
+        if (code === "name_taken" && created) account = created;
+        return failure(
+          status,
+          code === "name_taken"
+            ? "choose another name for this Space"
+            : "an Account already uses that email; sign in to accept the invitation",
+          code,
+          code === "name_taken" && created ? created : undefined,
+        );
+      }
+      if (status) {
+        return failure(status, "the invitation is not valid or has expired");
+      }
+      return answer({
+        account: options.spaceInviteRegisterAccount ?? options.loginAccount ?? account,
+        url: options.spaceInviteRegisterUrl ?? "https://work.example.test/__auth?code=handoff-code",
+      });
+    }
     if (path === "/api/host/space-invitations/accept") {
       const status = options.spaceInviteAcceptStatus ?? spaceInviteAcceptStatuses.shift();
       if (status === 409) {
@@ -261,6 +310,19 @@ function formWithInput(container: HTMLElement, selector: string): HTMLFormElemen
     inputBySelector(container, selector).closest("form"),
     `the form containing ${selector} is missing`,
   );
+}
+
+async function openSpaceRegistration(container: HTMLElement): Promise<HTMLFormElement> {
+  await waitFor(() => expect(buttonByText(container, "Create an account")).toBeTruthy());
+  flush(() =>
+    fireEvent.click(
+      required(
+        buttonByText(container, "Create an account"),
+        "the Create an account action is missing",
+      ),
+    ),
+  );
+  return formWithInput(container, 'input[autocomplete="new-password"]');
 }
 
 function rowByText(container: HTMLElement, text: string): HTMLTableRowElement {
@@ -672,7 +734,7 @@ describe("HostApp Space invitations", () => {
 
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "Sign in with an existing Account. If you do not have one, ask the Operator for an Account invitation.",
+        "Sign in with an existing Account, or create an Account to join this Space.",
       ),
     );
     const form = formWithInput(view.container, 'input[autocomplete="current-password"]');
@@ -707,6 +769,256 @@ describe("HostApp Space invitations", () => {
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/space-invitations/accept",
       expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain(token);
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
+  });
+
+  it("creates an Account from a Space invitation without email verification", async () => {
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: null,
+      quota: 1,
+      emailVerification: false,
+      spaceInviteRegisterAccount: account,
+      spaceInviteRegisterUrl: handoffUrl,
+    });
+    const view = render(() => <HostApp />);
+
+    const form = await openSpaceRegistration(view.container);
+    expect(buttonByText(view.container, "Send code")).toBeUndefined();
+    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: "member@example.test" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
+        target: { value: "Member" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/register",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          token,
+          email: "member@example.test",
+          display_name: "Member",
+          password: "correct horse battery",
+        }),
+      }),
+    );
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/verify"),
+    ).toBe(false);
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain(token);
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
+  });
+
+  it("sends a Space invitation code and validates the password and code", async () => {
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: null,
+      quota: 1,
+      emailVerification: true,
+      spaceInviteRegisterAccount: account,
+      spaceInviteRegisterUrl: handoffUrl,
+    });
+    const view = render(() => <HostApp />);
+
+    const form = await openSpaceRegistration(view.container);
+    const registerCalls = () =>
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/register");
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: "member@example.test" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
+        target: { value: "Member" },
+      }),
+    );
+    const password = inputBySelector(form, 'input[autocomplete="new-password"]');
+    flush(() => fireEvent.input(password, { target: { value: "short" } }));
+    flush(() => fireEvent.submit(form));
+    expect(view.container.textContent).toContain("Use a password with at least 8 characters.");
+    expect(registerCalls()).toHaveLength(0);
+
+    flush(() => fireEvent.input(password, { target: { value: "correct horse battery" } }));
+    flush(() => fireEvent.submit(form));
+    expect(view.container.textContent).toContain(
+      "Request a verification code before creating your Account.",
+    );
+    expect(registerCalls()).toHaveLength(0);
+    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
+
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
+      ),
+    );
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/verify",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ token, email: "member@example.test" }),
+      }),
+    );
+    expect(view.container.textContent).toContain("Code sent to member@example.test");
+
+    const code = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
+    flush(() => fireEvent.input(code, { target: { value: "123" } }));
+    flush(() => fireEvent.submit(form));
+    expect(view.container.textContent).toContain(
+      "Enter the 6-digit verification code from your email.",
+    );
+    expect(registerCalls()).toHaveLength(0);
+
+    flush(() => fireEvent.input(code, { target: { value: "654321" } }));
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(registerCalls()).toHaveLength(1);
+    expect(registerCalls()[0]?.[1]?.body).toBe(
+      JSON.stringify({
+        token,
+        email: "member@example.test",
+        display_name: "Member",
+        password: "correct horse battery",
+        code: "654321",
+      }),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain(token);
+      expect(String(url)).not.toContain("member@example.test");
+      expect(String(url)).not.toContain("654321");
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
+  });
+
+  it("returns an existing Account to sign in with the email prefilled", async () => {
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: null,
+      quota: 1,
+      spaceInviteRegisterStatus: 409,
+      spaceInviteRegisterCode: "account_exists",
+    });
+    const view = render(() => <HostApp />);
+
+    const form = await openSpaceRegistration(view.container);
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: account.email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
+        target: { value: "Member" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.container, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    expect(view.container.textContent).toContain(
+      "This email already has an Account. Sign in to accept the invitation.",
+    );
+    expect(inputBySelector(view.container, 'input[autocomplete="email"]').value).toBe(
+      account.email,
+    );
+    expect(view.container.querySelector('input[autocomplete="new-password"]')).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+    expect(
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/register"),
+    ).toHaveLength(1);
+  });
+
+  it("uses the Account from a name conflict to retry acceptance with a local name", async () => {
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const assign = mockLocationAssign();
+    const created = { ...account, email: "member@example.test", display_name: "Member" };
+    const fetchSpy = mockHostApi({
+      account: null,
+      quota: 1,
+      spaceInviteRegisterStatus: 409,
+      spaceInviteRegisterCode: "name_taken",
+      spaceInviteRegisterAccount: created,
+      spaceInviteAcceptUrl: handoffUrl,
+    });
+    const view = render(() => <HostApp />);
+
+    const form = await openSpaceRegistration(view.container);
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: created.email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="name"]'), {
+        target: { value: created.display_name },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="new-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() =>
+      expect(inputBySelector(view.container, "#host-space-invite-name").value).toBe("Member"),
+    );
+    expect(view.container.textContent).toContain(`Signed in as ${created.email}`);
+    expect(buttonByText(view.container, "Sign out")).toBeTruthy();
+    expect(view.container.textContent).toContain(
+      "This Space already has a member with that name. Choose another name.",
+    );
+    expect(view.container.querySelector('input[autocomplete="new-password"]')).toBeNull();
+    const registerCalls = () =>
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/register");
+    expect(registerCalls()).toHaveLength(1);
+
+    const name = inputBySelector(view.container, "#host-space-invite-name");
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    flush(() => fireEvent.input(name, { target: { value: "  Second Member  " } }));
+    flush(() => fireEvent.submit(formWithInput(view.container, "#host-space-invite-name")));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(registerCalls()).toHaveLength(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/accept",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ token, display_name: "Second Member" }),
+      }),
     );
     for (const [url] of fetchSpy.mock.calls) {
       expect(String(url)).not.toContain(token);

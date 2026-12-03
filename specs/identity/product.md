@@ -40,6 +40,8 @@ A hosted Space refuses ownership transfer and role changes until the deployment 
 
 A Space Owner MAY make a Space invitation for one Account. It admits that Account as a Member, lasts seven days, and is used once; a person who already belongs joins without using it. It grants no Space quota.
 
+A new Account created from the link starts with no Space quota, and MUST verify its email when the deployment sends email.
+
 An Operator MAY freeze an Account that is not an Operator. A frozen Account ends every Session at once, refuses sign-in, and keeps its Memberships and data. Resuming it allows sign-in again.
 
 An Operator MAY freeze a Space. A frozen Space answers no request except the not-found page, keeps its data, address, and Owner's Space quota, and MAY be resumed. An Operator MUST NOT freeze itself or another Operator.

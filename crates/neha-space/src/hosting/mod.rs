@@ -126,6 +126,29 @@ pub struct SpaceInvitationInfo {
     pub role: &'static str,
 }
 
+/// The result of registering and joining through a Space invitation.
+#[derive(Clone, Debug)]
+pub enum SpaceInvitationRegistration {
+    /// The Account joined the Space and received a handoff URL.
+    Complete {
+        /// The newly created Account.
+        account: HostAccount,
+        /// The one-time Space handoff URL.
+        url: String,
+        /// The root Session token to set in the browser cookie.
+        session_token: String,
+    },
+    /// The Account and root Session committed, but the requested Space display
+    /// name was taken. The caller can sign in and retry acceptance with another
+    /// name.
+    NameTaken {
+        /// The newly created, already signed-in Account.
+        account: HostAccount,
+        /// The root Session token to set in the browser cookie.
+        session_token: String,
+    },
+}
+
 /// A running multi-Space deployment.
 pub struct RunningHosting {
     /// The address the listener bound.
@@ -554,7 +577,7 @@ impl Hosting {
         ))
     }
 
-    /// Creates one invitation to an existing Account to join an owned Space.
+    /// Creates one invitation to join an owned Space.
     pub async fn create_space_invitation(
         &self,
         account: &HostAccount,
@@ -678,24 +701,13 @@ impl Hosting {
                     HostingError::Unavailable("the Space could not be opened".to_owned())
                 }
             })?;
-            runtime
-                .server
-                .provision_delegated_member(
-                    &self.subject(invitation.space_id, account.id),
-                    local_name.unwrap_or(account.display_name.as_str()),
-                )
-                .await
-                .map_err(|error| {
-                    // Member creation's only conflict is the display-name
-                    // uniqueness violation; the Account may retry with another.
-                    if error.code() == ErrorCode::Conflict {
-                        HostingError::SpaceNameTaken
-                    } else {
-                        HostingError::Unavailable(format!(
-                            "the Space member could not be provisioned: {error}"
-                        ))
-                    }
-                })?;
+            self.provision_space_member(
+                &runtime,
+                invitation.space_id,
+                account.id,
+                local_name.unwrap_or(account.display_name.as_str()),
+            )
+            .await?;
             self.enter_space(account, session, invitation.space_id)
                 .await
         }
@@ -711,6 +723,166 @@ impl Hosting {
             );
         }
         result
+    }
+
+    /// Creates and signs in a new Account from a Space invitation, then
+    /// finishes the delegated handoff. The Account, Membership, invitation
+    /// consumption, email code, and root Session commit together. If opening or
+    /// provisioning fails afterwards, the person can sign in and open the Space
+    /// from Your Spaces to repair the local Membership. A display-name conflict
+    /// returns the committed Account and root Session so the caller can keep the
+    /// person signed in and retry acceptance with another name.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_space_invitation(
+        self: &Arc<Self>,
+        token: &str,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        code: Option<&str>,
+        local_name: Option<&str>,
+    ) -> Result<SpaceInvitationRegistration, HostingError> {
+        if !store::canonical_invitation_token(token) {
+            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
+        let invitation = self
+            .store
+            .space_invitation(token)
+            .await?
+            .ok_or(HostError::Invitation(
+                "the invitation is not valid or has expired",
+            ))?;
+        let email = store::normalize_email(email)?;
+        HostStore::validate_signup(&email, display_name)?;
+        if password.len() < crate::identity::MIN_PASSWORD_BYTES {
+            return Err(HostingError::Message(
+                "a password is at least 8 characters".to_owned(),
+            ));
+        }
+        let local_name = match local_name.map(str::trim) {
+            Some(name) if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_CHARS => {
+                return Err(HostingError::Message(
+                    "a display name is 1 to 64 characters".to_owned(),
+                ));
+            }
+            name => name,
+        };
+        let now = Timestamp::now().as_microseconds();
+        if invitation.expires_at <= now {
+            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
+        let space = self
+            .store
+            .space(invitation.space_id)
+            .await?
+            .filter(|space| space.status == "active")
+            .ok_or(HostError::Invitation("the Space is no longer available"))?;
+        if self.store.account_by_email(&email).await?.is_some() {
+            return Err(HostError::AccountExists.into());
+        }
+        if invitation.used_at.is_some() {
+            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
+        let require_code = self.verification_required();
+        let purpose = store::space_invitation_code_purpose(invitation.id);
+        if require_code
+            && !self
+                .store
+                .check_email_code(&purpose, &email, code.unwrap_or_default())
+                .await?
+        {
+            return Err(Self::invalid_email_code());
+        }
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let password = password.to_owned();
+        let hash = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::identity::hash_password(&password)
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
+        let session_token = store::random_token();
+        let session_hash = store::hash_token(&session_token);
+        let (account, session, space_id) = self
+            .store
+            .register_space_account(
+                token,
+                &email,
+                display_name,
+                &hash,
+                &session_hash,
+                code,
+                require_code,
+            )
+            .await?;
+        let result = async {
+            let runtime = self.space(&space.address).await.map_err(|status| {
+                if status == StatusCode::NOT_FOUND {
+                    HostingError::NotFound("no such Space")
+                } else {
+                    HostingError::Unavailable("the Space could not be opened".to_owned())
+                }
+            })?;
+            self.provision_space_member(
+                &runtime,
+                space_id,
+                account.id,
+                local_name.unwrap_or(account.display_name.as_str()),
+            )
+            .await?;
+            self.enter_space(&account, &session, space_id).await
+        }
+        .await;
+        if let Err(error) = &result {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space_invitation.register_incomplete",
+                space = %space_id,
+                account = %account.id,
+                error = %error,
+                "The Account and Membership were saved; signing in and opening the Space is safe"
+            );
+        }
+        match result {
+            Ok(url) => Ok(SpaceInvitationRegistration::Complete {
+                account,
+                url,
+                session_token,
+            }),
+            Err(HostingError::SpaceNameTaken) => Ok(SpaceInvitationRegistration::NameTaken {
+                account,
+                session_token,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Creates the local Member for one host Account, translating the only
+    /// expected conflict into an actionable name-taken refusal.
+    async fn provision_space_member(
+        &self,
+        runtime: &SpaceRuntime,
+        space_id: Id,
+        account_id: Id,
+        display_name: &str,
+    ) -> Result<(), HostingError> {
+        runtime
+            .server
+            .provision_delegated_member(&self.subject(space_id, account_id), display_name)
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                if error.code() == ErrorCode::Conflict {
+                    HostingError::SpaceNameTaken
+                } else {
+                    HostingError::Unavailable(format!(
+                        "the Space member could not be provisioned: {error}"
+                    ))
+                }
+            })
     }
 
     /// Returns the local path of a Space.
@@ -1020,6 +1192,53 @@ impl Hosting {
             ),
         )
         .await
+    }
+
+    /// Sends a one-time code that binds a Space invitation to a new email.
+    /// Returns whether the deployment requires the code before registration.
+    pub async fn request_space_invitation_code(
+        &self,
+        source: IpAddr,
+        token: &str,
+        email: &str,
+    ) -> Result<bool, HostingError> {
+        if !store::canonical_invitation_token(token) {
+            return Err(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ));
+        }
+        let invitation =
+            self.store
+                .live_space_invitation(token)
+                .await?
+                .ok_or(HostingError::NotFound(
+                    "the invitation is not valid or has expired",
+                ))?;
+        let email = store::normalize_email(email)?;
+        if self.store.account_by_email(&email).await?.is_some() {
+            return Err(HostError::AccountExists.into());
+        }
+        if !self.verification_required() {
+            return Ok(false);
+        }
+        self.reserve_code_request(source, &email).await?;
+        let code = self
+            .store
+            .create_email_code(
+                &store::space_invitation_code_purpose(invitation.id),
+                &email,
+                EMAIL_CODE_TTL,
+            )
+            .await?;
+        self.send_mail(
+            &email,
+            "Space invitation code",
+            &format!(
+                "Use this code to join this Neha Space with your email address:\n\n{code}\n\nThe code expires in 5 minutes."
+            ),
+        )
+        .await?;
+        Ok(true)
     }
 
     /// Sends a one-time code that verifies an existing Account's email.

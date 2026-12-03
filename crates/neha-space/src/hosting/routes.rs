@@ -14,7 +14,7 @@ use neha::id::Id;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{HostAccount, HostSession, Hosting, HostingError};
+use super::{HostAccount, HostSession, Hosting, HostingError, SpaceInvitationRegistration};
 
 pub(super) fn router(hosting: Arc<Hosting>) -> Router {
     Router::new()
@@ -51,6 +51,14 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route(
             "/api/host/space-invitations/lookup",
             post(lookup_space_invitation),
+        )
+        .route(
+            "/api/host/space-invitations/verify",
+            post(verify_space_invitation),
+        )
+        .route(
+            "/api/host/space-invitations/register",
+            post(register_space_invitation),
         )
         .route(
             "/api/host/space-invitations/accept",
@@ -147,6 +155,14 @@ impl HostApiError {
             message: message.into(),
         }
     }
+
+    fn name_taken() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "name_taken",
+            message: "choose another name for this Space".to_owned(),
+        }
+    }
 }
 
 impl From<HostingError> for HostApiError {
@@ -155,6 +171,12 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::EmailTaken) => {
                 Self::forbidden("that email is already registered")
             }
+            HostingError::Host(super::HostError::AccountExists) => Self {
+                status: StatusCode::CONFLICT,
+                code: "account_exists",
+                message: "an Account already uses that email; sign in to accept the invitation"
+                    .to_owned(),
+            },
             HostingError::Host(super::HostError::AddressTaken) => {
                 Self::forbidden("that Space address is taken")
             }
@@ -170,11 +192,7 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
             HostingError::Forbidden(message) => Self::forbidden(message),
             HostingError::NotFound(message) => Self::not_found(message),
-            HostingError::SpaceNameTaken => Self {
-                status: StatusCode::CONFLICT,
-                code: "name_taken",
-                message: "choose another name for this Space".to_owned(),
-            },
+            HostingError::SpaceNameTaken => Self::name_taken(),
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
             }
@@ -315,6 +333,24 @@ struct AcceptSpaceInvitationRequest {
     token: String,
     #[serde(default)]
     display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct VerifySpaceInvitationRequest {
+    token: String,
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct RegisterSpaceInvitationRequest {
+    token: String,
+    email: String,
+    display_name: String,
+    password: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    local_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -760,6 +796,73 @@ async fn lookup_space_invitation(
         .lookup_space_invitation(&request.token, viewer)
         .await?;
     Ok(Json(json!(invitation)))
+}
+
+async fn verify_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<VerifySpaceInvitationRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &headers);
+    let verification_required = hosting
+        .request_space_invitation_code(source, &request.token, &request.email)
+        .await?;
+    Ok(Json(
+        json!({"verification_required": verification_required}),
+    ))
+}
+
+async fn register_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    Json(request): Json<RegisterSpaceInvitationRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let registration = hosting
+        .register_space_invitation(
+            &request.token,
+            &request.email,
+            &request.display_name,
+            &request.password,
+            request.code.as_deref(),
+            request.local_name.as_deref(),
+        )
+        .await?;
+    match registration {
+        SpaceInvitationRegistration::Complete {
+            account,
+            url,
+            session_token,
+        } => {
+            let mut response =
+                Json(json!({"account": account_json(&account), "url": url})).into_response();
+            set_cookie(&mut response, hosting.session_cookie(&session_token));
+            Ok(response)
+        }
+        SpaceInvitationRegistration::NameTaken {
+            account,
+            session_token,
+        } => {
+            let HostApiError {
+                status,
+                code,
+                message,
+            } = HostApiError::name_taken();
+            let mut response = (
+                status,
+                Json(json!({
+                    "code": code,
+                    "message": message,
+                    "account": account_json(&account),
+                })),
+            )
+                .into_response();
+            set_cookie(&mut response, hosting.session_cookie(&session_token));
+            Ok(response)
+        }
+    }
 }
 
 async fn accept_space_invitation(
