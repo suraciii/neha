@@ -3408,6 +3408,12 @@ impl Projection for State {
                     .find(|member| member.member == data.member)
                     .cloned()
                     .ok_or("a removed member must belong to the Group")?;
+                let keeps_post = match data.member {
+                    GroupMemberRef::User { .. } => group
+                        .everyone
+                        .is_some_and(|role| role.includes(GroupRole::Post)),
+                    GroupMemberRef::Bot { .. } => false,
+                };
                 match data.member {
                     GroupMemberRef::User { id } => {
                         if id == group.owner || (remover != group.owner && remover != id) {
@@ -3429,15 +3435,17 @@ impl Projection for State {
                 if let Some(group) = self.groups.get_mut(&data.group) {
                     group.members.retain(|member| member.member != data.member);
                 }
-                for work in self.standing_work.values_mut().filter(|work| {
-                    work.conversation == data.group
-                        && match data.member {
-                            GroupMemberRef::User { id } => work.creator == id,
-                            GroupMemberRef::Bot { id } => work.bot == id,
-                        }
-                }) {
-                    work.paused = true;
-                    work.next_due = None;
+                if !keeps_post {
+                    for work in self.standing_work.values_mut().filter(|work| {
+                        work.conversation == data.group
+                            && match data.member {
+                                GroupMemberRef::User { id } => work.creator == id,
+                                GroupMemberRef::Bot { id } => work.bot == id,
+                            }
+                    }) {
+                        work.paused = true;
+                        work.next_due = None;
+                    }
                 }
             }
             EventData::GroupGrantSet(data) => {
@@ -3577,12 +3585,17 @@ impl Projection for State {
                         }) {
                             return Err("a revoked User holds no role".to_owned());
                         }
+                        let keeps_post = group
+                            .everyone
+                            .is_some_and(|role| role.includes(GroupRole::Post));
                         if let Some(group) = self.groups.get_mut(&data.group) {
                             group.members.retain(|member| {
                                 !matches!(member.member, GroupMemberRef::User { id: held } if held == id)
                             });
                         }
-                        self.pause_group_work(data.group, data.principal);
+                        if !keeps_post {
+                            self.pause_group_work(data.group, data.principal);
+                        }
                     }
                     crate::state::GroupPrincipal::Bot { id } => {
                         let removed = group
@@ -4369,6 +4382,75 @@ mod tests {
             Some(GroupBotSubscription::Mentions),
             "an old global all mode does not become a new_threads subscription"
         );
+    }
+
+    #[test]
+    fn revoking_a_user_grant_keeps_work_when_everyone_still_posts() {
+        let owner = Id::new();
+        let member = Id::new();
+        let mut state = State::default();
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, member, 2);
+        let bot = a_bot(&mut state, owner, 3);
+        let group = Id::new();
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+                5,
+            ))
+            .unwrap();
+        for (seq, principal) in [
+            (6, serde_json::json!({"kind": "user", "id": member})),
+            (7, serde_json::json!({"kind": "bot", "id": bot})),
+            (8, serde_json::json!({"kind": "everyone"})),
+        ] {
+            state
+                .apply(&event(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    serde_json::json!({"group": group, "principal": principal, "role": "post"}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        let work = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::StandingWorkAdded,
+                Author::Bot(bot),
+                member,
+                serde_json::json!({
+                    "work": work,
+                    "bot": bot,
+                    "conversation": group,
+                    "creator": member,
+                    "name": "daily",
+                    "trigger": {"kind": "schedule", "daily": {"time": "09:30"}},
+                    "prompt": "write the daily note",
+                    "time_zone": "UTC",
+                }),
+                9,
+            ))
+            .unwrap();
+        assert!(state.standing_work[&work].next_due.is_some());
+        state
+            .apply(&event(
+                EventKind::GroupGrantRevoked,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "principal": {"kind": "user", "id": member},
+                }),
+                10,
+            ))
+            .unwrap();
+        assert!(
+            !state.standing_work[&work].paused,
+            "Everyone Post keeps the creator's effective Post"
+        );
+        assert!(state.standing_work[&work].next_due.is_some());
     }
 
     fn file_added(file: Id, chat: Id) -> serde_json::Value {

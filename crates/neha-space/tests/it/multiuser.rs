@@ -2722,7 +2722,8 @@ async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() {
-    let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let (mut fixture, mut outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Text("ok".to_owned())]).await;
     let created = command(
         &mut fixture.owner,
         CommandCall::GroupCreate(neha::surface::GroupCreate {
@@ -2927,6 +2928,7 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
         .unwrap();
     assert_eq!(bot["subscription"], "new_threads");
 
+    subscribe(&mut outsider).await;
     command(&mut fixture.owner, CommandCall::GroupDelete { group }).await;
     let events = fixture
         .running
@@ -2941,6 +2943,8 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
         .find(|event| event.kind == EventKind::GroupDeleted)
         .unwrap();
     assert_eq!(deleted.data["was_public"], true);
+    let broadcast = wait_event(&mut outsider, EventKind::GroupDeleted).await;
+    assert_eq!(broadcast["was_public"], true);
     assert_eq!(
         try_command(&mut fixture.owner, CommandCall::GroupShow { group })
             .await
