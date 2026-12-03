@@ -28,6 +28,18 @@ pub(crate) async fn tool(
     action: Id,
     call: SpaceManagementCall,
 ) -> Result<Value, ApiError> {
+    serve(plane, log, action, call)
+        .await
+        .map_err(sanitise_management_error)
+}
+
+/// Serves the call, after which the boundary hides names a handler refused.
+async fn serve(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    action: Id,
+    call: SpaceManagementCall,
+) -> Result<Value, ApiError> {
     if is_space_management_read(tool_name(&call)) {
         return read(plane, log, call);
     }
@@ -202,6 +214,19 @@ pub(crate) fn tool_fingerprint(call: &SpaceManagementCall) -> String {
     let bytes = serde_json::to_vec(call).unwrap_or_default();
     let digest = Sha256::digest(bytes);
     format!("v1:{}", URL_SAFE_NO_PAD.encode(digest))
+}
+
+/// Returns a refusal that names no object the acting User cannot read.
+///
+/// A handler's access error names the Bot it refused (`<User> cannot use
+/// <Bot> yet`). The Model reads this result, so the name stays inside the
+/// Space's own UI and never reaches a management Run.
+fn sanitise_management_error(error: ApiError) -> ApiError {
+    if error.message().contains(" cannot use ") {
+        ApiError::forbidden("a Bot this call names is not available to the acting User")
+    } else {
+        error
+    }
 }
 
 fn tool_name(call: &SpaceManagementCall) -> &'static str {

@@ -459,6 +459,79 @@ async fn revoking_management_refuses_a_waiting_write() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_refused_member_name_never_reaches_the_run() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let invitation = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::InvitationCreate,
+    )
+    .await;
+    let secret = invitation["secret"].as_str().unwrap();
+    let session = join(
+        &fixture.running,
+        &format!("http://x#{secret}"),
+        "Eve",
+        "correct horse battery",
+    )
+    .await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let (eve_bot, eve_bot_name) = {
+        let state = fixture.running.test_fields().state.lock().unwrap();
+        let bot = state
+            .bots
+            .values()
+            .find(|bot| bot.owner == eve)
+            .expect("the member received an initial Bot");
+        (bot.id, bot.name.clone())
+    };
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_CREATE_GROUP,
+                json!({"name":"Not mine","bots":[eve_bot]}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a group", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert!(
+        !approval["summary"]
+            .as_str()
+            .unwrap()
+            .contains(&eve_bot_name),
+        "the card names no Bot the acting User cannot use"
+    );
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    let _ = wait_run(&mut fixture.socket, run).await;
+    let events = fixture.events().await;
+    let event = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::ActionFinished
+                && event.data["run"] == json!(run)
+                && event.data["tool"] == json!(SPACE_CREATE_GROUP)
+        })
+        .expect("the refused action is recorded");
+    let text = format!(
+        "{} {}",
+        event.data["output"].as_str().unwrap_or_default(),
+        event.data["error"].as_str().unwrap_or_default()
+    );
+    assert!(
+        !text.contains(&eve_bot_name),
+        "the refusal names no Bot: {text}"
+    );
+    assert!(
+        !text.contains("cannot use"),
+        "the refusal is generic: {text}"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn always_allow_covers_a_later_create_without_another_card() {
     let mut fixture = Fixture::new(vec![
         tool(SPACE_CREATE_BOT, json!({"name":"First"})),

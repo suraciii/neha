@@ -2662,16 +2662,36 @@ fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> Strin
         }
         SPACE_DELETE_BOT => format!("Delete Bot {group:?}"),
         SPACE_CREATE_GROUP => {
-            let users = call
-                .arguments
-                .get("users")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let bots = call
-                .arguments
-                .get("bots")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
+            let ids = |field: &str| {
+                call.arguments
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|id| id.parse::<Id>().ok())
+                    .collect::<Vec<_>>()
+            };
+            let mut members = Vec::new();
+            for user in ids("users") {
+                if let Some(user) = state.users.get(&user) {
+                    members.push(user.display_name.clone());
+                }
+            }
+            for bot in ids("bots") {
+                if let Some(bot) = state
+                    .bots
+                    .get(&bot)
+                    .filter(|bot| bot.access.allows(bot.owner, acting))
+                {
+                    members.push(bot.name.clone());
+                }
+            }
+            let members = if members.is_empty() {
+                "no members".to_owned()
+            } else {
+                members.join(", ")
+            };
             let visibility = if call.arguments.get("public").and_then(Value::as_bool) == Some(true)
             {
                 "public"
@@ -2679,7 +2699,7 @@ fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> Strin
                 "private"
             };
             format!(
-                "Create {visibility} Group {:?} with {users} User(s) and {bots} Bot(s)",
+                "Create {visibility} Group {:?} for {members}",
                 text_argument("name")
             )
         }
