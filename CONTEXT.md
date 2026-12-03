@@ -62,16 +62,28 @@ A human actor who owns Bots and Computers and grants authority. An OS account is
 _Avoid_: person, principal
 
 **Account**:
-A User's identity on a Space: a display name, a picture, and one or more ways to sign in.
+A User's sign-in identity. On a Local Space or a single-Space deployment it belongs to that Space; on a multi-Space deployment one Account signs in to every Space the User belongs to.
 _Avoid_: login, profile, credential
 
+**Membership**:
+One Account's place in one Space: the display name, picture, and role it holds there. A multi-Space deployment keeps one Membership per Space; a Local Space and a single-Space deployment keep one for their only Space.
+_Avoid_: Space Account, seat, participant
+
 **Session**:
-A signed-in client's hold on a Space: one per sign-in, named by the client, ended by sign-out, by the User removing it from the session list, by removing the passkey it signed in with, by a password change made from another Session, or when its lifetime runs out. Every client and the CLI acts through one; a Bot's shell holds a Run token instead.
+A signed-in client's hold on a Space: one per sign-in, named by the client, ended by sign-out, by the User removing it from the session list, by removing the passkey it signed in with, by a password change made from another Session, or when its lifetime runs out. Every client and the CLI acts through one; a Bot's shell holds a Run token instead. On a multi-Space deployment a Session belongs to the Account and admits every Space the Account belongs to; ending it ends that client's access everywhere.
 _Avoid_: login (as the term), connection (as the term)
 
 **Space**:
-What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. A Space runs as a Local Space or a Hosted Space.
+What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. A Space runs as a Local Space or a Hosted Space. On a multi-Space deployment each Space has its own Record, files, keys, and Bots, and its own address.
 _Avoid_: instance, workspace, server, community, tenant, organization
+
+**Space address**:
+The immutable subdomain prefix of a Space on a multi-Space deployment, as in `<address>.<domain>`. A Space may change its name; its address stays.
+_Avoid_: slug, handle, subdomain
+
+**Your Spaces**:
+The deployment page that lists the Spaces one Account belongs to and opens the chosen one. A Local Space and a single-Space deployment show no such page.
+_Avoid_: Hub, Portal, Dashboard, Space list
 
 **Local Space**:
 A Space that runs on a User's own computer, started from the desktop app or with `neha serve`. The User who starts it is its first User, and another client reaches it only through an origin that computer exposes.
@@ -114,8 +126,12 @@ A User who belongs to a Space without administering it: uses the Space, reads it
 _Avoid_: regular user, participant, non-admin
 
 **Operator**:
-The party that runs a Space's deployment: supplies its machine and its origin, names its configuration, and can read its Record. A Local Space's Operator is its first User; a Hosted Space's Operator supplies its server, may hold no Account on the Space, and may be Neha.
+The party that runs a deployment: supplies its machine and its origin, names its configuration, and can read its Record. A Local Space's Operator is its first User; a Hosted Space's Operator supplies its server, may hold no Account on the Space, and may be Neha. On a multi-Space deployment the Operator signs Accounts in, sets Space quota, and manages Space lifecycle; that authority never makes it a Member of another Space.
 _Avoid_: sysadmin, system administrator, deployment owner
+
+**Space quota**:
+How many Spaces one Account may own at once on a multi-Space deployment. Zero means the Account may only join Spaces it is invited to. Receiving a transferred Space does not consume a new Space.
+_Avoid_: max Spaces, plan limit
 
 **Grant**:
 A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. A Rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.

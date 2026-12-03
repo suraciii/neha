@@ -47,6 +47,10 @@ pub use crate::space::Running;
 use crate::state::State as SpaceState;
 use crate::store::{Store, StoreError};
 use crate::ticket::{PairLimiter, TicketError};
+pub(crate) use auth::AuthMode;
+pub(crate) use auth::{
+    BoxFuture, DELEGATED_ISSUER, DelegatedAuth, DelegatedIdentity, DelegatedSignIn,
+};
 use card_sandbox::mcp_card_sandbox;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
@@ -110,9 +114,11 @@ pub(crate) use viewer::{
 };
 use viewer::{screen, screen_generation};
 
+mod auth;
 mod card_sandbox;
 mod client;
 mod computer_socket;
+mod delegated;
 mod files;
 mod guard;
 mod pairing;
@@ -130,6 +136,8 @@ const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// A Space ready to answer clients.
 pub struct SpaceServer {
     pub(crate) home: Home,
+    /// Who signs this Space's Users in.
+    pub(crate) auth_mode: AuthMode,
     /// The exclusive lock on this home. Run pumps share it so a dropped server
     /// cannot release the home while a pump still writes to the record.
     _home_lock: Arc<HomeLock>,
@@ -352,6 +360,7 @@ impl SpaceServer {
             signin_start: &self.signin_start,
             oauth: &self.oauth,
             browser_origin: self.browser_origin(),
+            auth_mode: &self.auth_mode,
         }
     }
 
@@ -364,7 +373,11 @@ impl SpaceServer {
     }
 
     fn browser_scheme(&self) -> &'static str {
-        if self.public_url.is_some() {
+        if self
+            .public_url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("https://"))
+        {
             "https"
         } else {
             "http"
@@ -373,7 +386,7 @@ impl SpaceServer {
 
     fn clear_session_headers(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        let secure = if self.public_url.is_some() {
+        let secure = if self.browser_scheme() == "https" {
             "; Secure"
         } else {
             ""
@@ -390,7 +403,7 @@ impl SpaceServer {
 
     fn session_headers(&self, token: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        let secure = if self.public_url.is_some() {
+        let secure = if self.browser_scheme() == "https" {
             "; Secure"
         } else {
             ""

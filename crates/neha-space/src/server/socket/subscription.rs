@@ -28,7 +28,7 @@ pub(super) async fn send_heartbeat(
     session: Id,
     out: &mpsc::Sender<ServerFrame>,
 ) -> Result<(), ()> {
-    match server.identity.session_is_live(account, session).await {
+    match server.session_is_live(account, session).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = send(
@@ -42,7 +42,9 @@ pub(super) async fn send_heartbeat(
             .await;
             return Err(());
         }
-        Err(_) => {}
+        // A Space that cannot ask the deployment fails closed: the next
+        // heartbeat or reconnect can admit the Session again.
+        Err(_) => return Err(()),
     }
     let cursor = server
         .store
@@ -73,7 +75,6 @@ pub(super) fn spawn_forwarder(
         // own so a lost end cannot leave events streaming to it.
         let mut revocations = server.revocations.subscribe();
         if !server
-            .identity
             .session_is_live(account, session)
             .await
             .unwrap_or(false)
@@ -119,7 +120,6 @@ pub(super) fn spawn_forwarder(
                     let removed = match revoked {
                         Ok(id) => id == session,
                         Err(broadcast::error::RecvError::Lagged(_)) => !server
-                            .identity
                             .session_is_live(account, session)
                             .await
                             .unwrap_or(false),

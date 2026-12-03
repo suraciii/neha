@@ -27,6 +27,7 @@ use crate::home::Home;
 use crate::schema;
 
 mod account;
+mod delegated;
 mod device_login;
 mod invitation;
 mod invitations;
@@ -41,6 +42,7 @@ pub use account::{
     Account, AuthenticatorChange, AuthenticatorStarted, Login, MAX_DISPLAY_NAME_CHARS,
     MAX_PASSKEYS, MIN_PASSWORD_BYTES,
 };
+pub(crate) use account::{hash_password, password_matches};
 pub use device_login::{DeviceLoginStart, DeviceLoginState};
 pub use invitations::{
     INVITATION_TTL_SECS, Invitation, InvitationCreated, InvitationRevoked,

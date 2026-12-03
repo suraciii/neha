@@ -40,6 +40,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 subtle = "2"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
 toml.workspace = true
 tracing.workspace = true
 opentelemetry.workspace = true

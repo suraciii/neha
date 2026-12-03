@@ -1,0 +1,132 @@
+//! The authentication authority a Space runs under.
+//!
+//! A Space either signs its Users in itself or delegates every sign-in to the
+//! multi-Space hosting layer. The two modes are chosen when the Space opens,
+//! so a delegated Space has no local sign-in route to forget to disable.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use neha::id::Id;
+
+/// A future returned by a delegated-auth call.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What the hosting layer knows about a signed-in Account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DelegatedIdentity {
+    /// The opaque subject this Space uses for the Account.
+    pub subject: String,
+    /// The Account's display name, the first name its Membership takes.
+    pub display_name: String,
+    /// The hosting layer's session identifier.
+    pub host_session_id: Id,
+}
+
+/// A handoff exchanged for the host session token it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DelegatedSignIn {
+    /// The host session token the browser keeps in this Space's cookie.
+    pub token: String,
+    /// The Account behind the token.
+    pub identity: DelegatedIdentity,
+}
+
+/// The narrow seam a delegated Space uses to reach the hosting layer.
+///
+/// Every method is scoped to one Space by the caller; the hosting layer
+/// decides whether an Account belongs here.
+pub trait DelegatedAuth: Send + Sync {
+    /// Returns the Account a host session token names for this Space.
+    fn resolve_token<'a>(
+        &'a self,
+        space_id: &'a str,
+        token: &'a str,
+    ) -> BoxFuture<'a, Result<Option<DelegatedIdentity>, String>>;
+
+    /// Consumes a one-time handoff code and returns the session token it
+    /// carries. A code works once and only for the Space it was made for.
+    fn exchange_handoff<'a>(
+        &'a self,
+        space_id: &'a str,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<Option<DelegatedSignIn>, String>>;
+
+    /// Returns whether the host session still admits its Account.
+    fn session_active<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<bool, String>>;
+
+    /// Records that an admitted request used the host session.
+    fn touch_session<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<(), String>>;
+
+    /// Returns the root origin a handoff must come from.
+    fn root_origin<'a>(
+        &'a self,
+        space_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>>;
+
+    /// Ends one host session, and with it every Space it reached.
+    fn revoke_session<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<(), String>>;
+
+    /// Ends every session of one Account subject from one live caller.
+    fn revoke_all<'a>(
+        &'a self,
+        subject: &'a str,
+        caller: Id,
+    ) -> BoxFuture<'a, Result<Option<Vec<Id>>, String>>;
+}
+
+/// The authentication authority one Space runs under.
+#[derive(Clone)]
+pub enum AuthMode {
+    /// The Space holds its own accounts and signs them in.
+    Local,
+    /// Every sign-in comes from the multi-Space hosting layer.
+    Delegated {
+        /// The immutable identifier of this Space.
+        space_id: String,
+        /// The hosting layer this Space asks.
+        auth: Arc<dyn DelegatedAuth>,
+    },
+}
+
+impl AuthMode {
+    /// Returns whether this Space delegates its sign-ins.
+    #[must_use]
+    pub fn is_delegated(&self) -> bool {
+        matches!(self, Self::Delegated { .. })
+    }
+
+    /// Returns the Space identifier and hosting seam, when delegated.
+    #[must_use]
+    pub fn delegated(&self) -> Option<(&str, &Arc<dyn DelegatedAuth>)> {
+        match self {
+            Self::Local => None,
+            Self::Delegated { space_id, auth } => Some((space_id, auth)),
+        }
+    }
+
+    /// Returns the Space identifier, when delegated.
+    #[must_use]
+    pub fn space_id(&self) -> Option<&str> {
+        match self {
+            Self::Local => None,
+            Self::Delegated { space_id, .. } => Some(space_id),
+        }
+    }
+}
+
+/// The issuer name a delegated Space writes beside a pairwise subject.
+pub const DELEGATED_ISSUER: &str = "neha-host";
+
+impl std::fmt::Debug for AuthMode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local => formatter.write_str("AuthMode::Local"),
+            Self::Delegated { space_id, .. } => formatter
+                .debug_struct("AuthMode::Delegated")
+                .field("space_id", space_id)
+                .finish(),
+        }
+    }
+}

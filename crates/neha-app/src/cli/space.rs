@@ -5,6 +5,7 @@ use std::time::Instant;
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
 use neha_space::Home;
+use tokio::net::TcpListener;
 
 use super::pairing_hint;
 use crate::{diag, signals};
@@ -22,10 +23,19 @@ pub(super) struct Serve {
     /// a full https origin.
     #[arg(long)]
     domain: Option<String>,
+    /// Host many Spaces from this deployment: the root domain signs in and
+    /// each Space answers on its own subdomain.
+    #[arg(long)]
+    multi_space: bool,
 }
 
 pub(super) async fn run(command: Serve) -> Result<()> {
-    let Serve { port, ui, domain } = command;
+    let Serve {
+        port,
+        ui,
+        domain,
+        multi_space,
+    } = command;
     // Register before the home opens or the listener binds: a service manager
     // that reads readiness and stops at once must still reach this handler.
     let mut stop = signals::Stop::install().context("cannot listen for a stop signal")?;
@@ -58,7 +68,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         report_before_home("config", "public_url", "the public domain is not a host");
         bail!("--domain takes a host[:port], not a URL or path");
     }
-    let public_url = match domain {
+    let public_url = match &domain {
         Some(domain) => Some(format!("https://{domain}")),
         None => match std::env::var("NEHA_PUBLIC_URL") {
             Ok(value) => Some(value),
@@ -66,6 +76,59 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
         },
     };
+    let multi_space =
+        multi_space || std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1");
+    if multi_space {
+        let Some(domain) = domain.clone() else {
+            bail!("a multi-Space deployment needs --domain or NEHA_DOMAIN");
+        };
+        let root = Home::resolve_from_env()
+            .context("NEHA_HOME is not set; set it to the deployment's data directory")?
+            .root()
+            .to_path_buf();
+        let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
+        let listener = TcpListener::bind((bind.as_str(), port))
+            .await
+            .context("the multi-Space listener cannot bind")?;
+        let addr = listener.local_addr()?;
+        let origin = match std::env::var("NEHA_PUBLIC_URL") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => public_url
+                .clone()
+                .unwrap_or_else(|| format!("https://{domain}")),
+            Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
+        };
+        let host = domain.split(':').next().unwrap_or(&domain).to_owned();
+        let running = neha_space::hosting::Hosting::start(
+            neha_space::hosting::Config {
+                root,
+                domain: host,
+                origin,
+                ui,
+            },
+            listener,
+        )
+        .await
+        .context("the multi-Space deployment cannot start")?;
+        println!("Neha is listening on http://{addr}");
+        println!(
+            "Root domain: https://{} (spaces at https://<address>.{})",
+            running.domain(),
+            running.domain()
+        );
+        let reason = stop
+            .wait()
+            .await
+            .context("cannot listen for a stop signal")?;
+        tracing::info!(
+            target: "neha::space",
+            event = "space.stop",
+            reason = %reason,
+            "the multi-Space deployment is stopping"
+        );
+        running.shutdown().await;
+        return Ok(());
+    }
     // Validate the origin, proxy list, and listener before opening the home:
     // a start that may not serve must not rename a database or clear temporary
     // files. The bound listener is the one this start uses.

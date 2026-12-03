@@ -147,6 +147,7 @@ impl TestSpace {
             signin_start: &self.signin_start,
             oauth: &self.oauth,
             browser_origin: self.browser_origin.clone(),
+            auth_mode: &LOCAL_AUTH,
         }
     }
 
@@ -285,6 +286,8 @@ impl TestSpace {
         server
     }
 }
+
+static LOCAL_AUTH: crate::server::AuthMode = crate::server::AuthMode::Local;
 
 pub(super) fn account(is_admin: bool) -> Account {
     let role = if is_admin {

@@ -16,6 +16,16 @@ An account has a display name, a picture, and one or more ways to sign in. An em
 
 The first User of a Space becomes its Space Owner. A Local Space creates the first account through the invitation page; a Hosted Space creates it with the invitation link that it prints when it starts.
 
+## Multi-Space deployments
+
+A multi-Space deployment signs a User in with one Account and keeps one Membership per Space. The deployment page creates the Account; a Space on that deployment creates none.
+
+A hosted Space on that deployment offers no password, passkey, Authenticator, device-code, or invitation sign-in. The deployment page signs the Account in, and the Space accepts a short-lived handoff.
+
+An Account's display name supplies the first display name of each Membership. A Membership's role belongs to its Space, and changing it changes no other Space.
+
+Ending the Account's Session ends every Space credential derived from it. A Space refuses a command from a Session the deployment no longer admits.
+
 ## Roles
 
 A Space has one Space Owner, any number of Admins, and every other User is a Member.
@@ -101,3 +111,4 @@ The Space gives each of a Bot's Runs its own credential, which lets the Run act 
 - Changing a forgotten password, or resetting another User's account.
 - Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - Deleting a Space.
+- A multi-Space deployment does not yet admit a second Member to a Space, change an Account's email or password, or recover an Account.

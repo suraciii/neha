@@ -1,0 +1,464 @@
+//! The deployment's root domain and one Space, through the real listener.
+
+use reqwest::StatusCode;
+use serde_json::json;
+use tempfile::TempDir;
+
+use super::{Config, Hosting, RunningHosting};
+
+const DOMAIN: &str = "neha.test";
+const ORIGIN: &str = "https://neha.test";
+
+struct Fixture {
+    _directory: TempDir,
+    _running: RunningHosting,
+    base: String,
+    client: reqwest::Client,
+}
+
+impl Fixture {
+    async fn start() -> Self {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let running = Hosting::start(
+            Config {
+                root: directory.path().to_path_buf(),
+                domain: DOMAIN.to_owned(),
+                origin: ORIGIN.to_owned(),
+                ui: None,
+            },
+            listener,
+        )
+        .await
+        .expect("the deployment starts");
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a client");
+
+        Self {
+            _directory: directory,
+            _running: running,
+            base,
+            client,
+        }
+    }
+
+    async fn get(&self, path: &str, host: &str, cookie: Option<&str>) -> reqwest::Response {
+        let mut request = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, host);
+        if path.starts_with("/__auth") {
+            request = request.header(reqwest::header::REFERER, ORIGIN);
+        }
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        request.send().await.expect("a response")
+    }
+
+    async fn post(
+        &self,
+        path: &str,
+        host: &str,
+        cookie: Option<&str>,
+        body: serde_json::Value,
+    ) -> reqwest::Response {
+        let mut request = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, host)
+            .json(&body);
+        if host == DOMAIN {
+            request = request.header(reqwest::header::ORIGIN, ORIGIN);
+        }
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        request.send().await.expect("a response")
+    }
+
+    fn token(&self) -> String {
+        std::fs::read_to_string(self._directory.path().join("host/operator-token"))
+            .expect("the operator token file")
+            .trim()
+            .to_owned()
+    }
+}
+
+impl Fixture {
+    async fn set_up(&self) -> String {
+        let setup = self
+            .post(
+                "/api/host/setup",
+                DOMAIN,
+                None,
+                json!({
+                    "token": self.token(),
+                    "email": "owner@example.com",
+                    "display_name": "Owner",
+                    "password": "correct horse battery",
+                }),
+            )
+            .await;
+        assert_eq!(setup.status(), StatusCode::OK);
+        session_cookie(&setup, "__Host-neha_host")
+    }
+
+    async fn open_space(&self, root_cookie: &str, name: &str) -> (String, String) {
+        let created = self
+            .post(
+                "/api/host/spaces",
+                DOMAIN,
+                Some(root_cookie),
+                json!({"name": name}),
+            )
+            .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let created = created.json::<serde_json::Value>().await.expect("a Space");
+        let id = created["space"]["id"].as_str().expect("an id").to_owned();
+        let address = created["space"]["address"]
+            .as_str()
+            .expect("an address")
+            .to_owned();
+        let entered = self
+            .post(
+                &format!("/api/host/spaces/{id}/enter"),
+                DOMAIN,
+                Some(root_cookie),
+                json!({}),
+            )
+            .await;
+        assert_eq!(entered.status(), StatusCode::OK);
+        let entered = entered
+            .json::<serde_json::Value>()
+            .await
+            .expect("a handoff");
+        let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+        let code = handoff
+            .query_pairs()
+            .find(|(name, _)| name == "code")
+            .map(|(_, value)| value.into_owned())
+            .expect("a code");
+        let host = format!("{address}.{DOMAIN}");
+        let auth = self.get(&format!("/__auth?code={code}"), &host, None).await;
+        assert!(auth.status().is_redirection());
+        let cookie_name = auth
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find_map(|cookie| {
+                let (name, _) = cookie.split_once('=')?;
+                name.starts_with("__Host-neha_space_")
+                    .then_some(name.to_owned())
+            })
+            .expect("a Space cookie");
+        let cookie = session_cookie(&auth, &cookie_name);
+        (host, cookie)
+    }
+}
+
+fn session_cookie(response: &reqwest::Response, name: &str) -> String {
+    response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|cookie| {
+            let (cookie_name, value) = cookie.split_once('=')?;
+            (cookie_name == name).then(|| {
+                let value = value.split(';').next().unwrap_or("");
+                format!("{cookie_name}={value}")
+            })
+        })
+        .expect("a session cookie")
+}
+
+#[tokio::test]
+async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
+    let fixture = Fixture::start().await;
+
+    let config = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<serde_json::Value>()
+        .await
+        .expect("config");
+    assert_eq!(config["initialized"], json!(false));
+
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": fixture.token(),
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), StatusCode::OK);
+    let root_cookie = session_cookie(&setup, "__Host-neha_host");
+
+    let cross_site = fixture
+        .client
+        .post(format!("{}/api/host/spaces", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, "https://evil.test")
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .json(&json!({"name": "Cross"}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Work"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = created.json::<serde_json::Value>().await.expect("a Space");
+    let address = created["space"]["address"].as_str().expect("an address");
+    assert_eq!(created["space"]["name"], json!("Work"));
+
+    let entered = fixture
+        .post(
+            &format!(
+                "/api/host/spaces/{}/enter",
+                created["space"]["id"].as_str().unwrap()
+            ),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    let entered = entered
+        .json::<serde_json::Value>()
+        .await
+        .expect("a handoff");
+    let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+    let code = handoff
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .expect("a code");
+    let space_host = format!("{address}.{DOMAIN}");
+
+    let direct = fixture
+        .client
+        .get(format!("{}/__auth?code={code}", fixture.base))
+        .header(reqwest::header::HOST, &space_host)
+        .send()
+        .await
+        .expect("a response");
+    assert!(direct.status().is_redirection());
+    assert!(
+        direct
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .all(|value| !value.to_str().unwrap_or("").contains("neha_space_")),
+        "a handoff without the deployment page must set no Space cookie"
+    );
+
+    let auth = fixture
+        .get(&format!("/__auth?code={code}"), &space_host, None)
+        .await;
+    assert!(auth.status().is_redirection(), "{}", auth.status());
+    let cookie_name = auth
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|cookie| {
+            let (name, _) = cookie.split_once('=')?;
+            name.starts_with("__Host-neha_space_")
+                .then_some(name.to_owned())
+        })
+        .expect("a Space cookie");
+    let space_cookie = session_cookie(&auth, &cookie_name);
+
+    let me = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = me.json::<serde_json::Value>().await.expect("an account");
+    assert_eq!(me["display_name"], json!("Owner"));
+
+    let page = fixture.get("/", &space_host, None).await;
+    assert!(page.status().is_redirection());
+    assert_eq!(
+        page.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(ORIGIN)
+    );
+
+    let replay = fixture
+        .get(&format!("/__auth?code={code}"), &space_host, None)
+        .await;
+    assert!(replay.status().is_redirection());
+    assert!(
+        replay
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .all(|value| !value.to_str().unwrap_or("").contains("neha_space_")),
+        "a consumed handoff must set no Space cookie"
+    );
+
+    // The Space does not offer a local sign-in.
+    let local_login = fixture
+        .post(
+            "/api/login",
+            &space_host,
+            None,
+            json!({"display_name": "Owner", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(local_login.status(), StatusCode::NOT_FOUND);
+
+    // A second Space never accepts the first Space's credential.
+    let second = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Home", "address": "home"}),
+        )
+        .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let second_me = fixture
+        .get("/api/me", &format!("home.{DOMAIN}"), Some(&space_cookie))
+        .await;
+    assert_eq!(second_me.status(), StatusCode::UNAUTHORIZED);
+    let token = space_cookie
+        .split_once('=')
+        .map(|(_, value)| value)
+        .expect("a token");
+    let bearer = fixture
+        .client
+        .get(format!("{}/api/me", fixture.base))
+        .header(reqwest::header::HOST, format!("home.{DOMAIN}"))
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(bearer.status(), StatusCode::UNAUTHORIZED);
+
+    // Ending the root session ends the derivative Space session too.
+    let logout = fixture
+        .post("/api/host/logout", DOMAIN, Some(&root_cookie), json!({}))
+        .await;
+    assert_eq!(logout.status(), StatusCode::OK);
+    let after = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await;
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn signing_out_of_one_space_ends_the_others_too() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (first, first_cookie) = fixture.open_space(&root_cookie, "Work").await;
+    let (second, second_cookie) = fixture.open_space(&root_cookie, "Home").await;
+
+    let logout = fixture
+        .client
+        .post(format!("{}/api/logout", fixture.base))
+        .header(reqwest::header::HOST, &first)
+        .header(reqwest::header::ORIGIN, format!("https://{first}"))
+        .header(reqwest::header::COOKIE, &first_cookie)
+        .json(&json!({"all": true}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(logout.status(), StatusCode::OK);
+    assert!(
+        logout
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .any(|value| value.to_str().unwrap_or("").contains("Max-Age=0")),
+        "signing out clears the Space cookie"
+    );
+
+    let other = fixture.get("/api/me", &second, Some(&second_cookie)).await;
+    assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+    let root = fixture
+        .get("/api/host/config", DOMAIN, Some(&root_cookie))
+        .await;
+    let root = root.json::<serde_json::Value>().await.expect("config");
+    assert_eq!(root["account"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_space_session_and_clears_its_cookie() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (host, cookie) = fixture.open_space(&root_cookie, "Work").await;
+
+    let logout = fixture
+        .client
+        .post(format!("{}/api/logout", fixture.base))
+        .header(reqwest::header::HOST, &host)
+        .header(reqwest::header::ORIGIN, format!("https://{host}"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&json!({"all": false}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(logout.status(), StatusCode::OK);
+    let me = fixture.get("/api/me", &host, Some(&cookie)).await;
+    assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_http_origin_is_only_for_a_loopback_development_listener() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let refused = Hosting::start(
+        Config {
+            root: directory.path().to_path_buf(),
+            domain: "neha.test".to_owned(),
+            origin: "http://neha.test".to_owned(),
+            ui: None,
+        },
+        listener,
+    )
+    .await;
+    assert!(refused.is_err(), "a public http origin must be refused");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let running = Hosting::start(
+        Config {
+            root: directory.path().to_path_buf(),
+            domain: "localhost".to_owned(),
+            origin: format!("http://localhost:{port}"),
+            ui: None,
+        },
+        listener,
+    )
+    .await
+    .expect("a loopback http deployment");
+    assert_eq!(running.domain(), "localhost");
+    running.shutdown().await;
+}

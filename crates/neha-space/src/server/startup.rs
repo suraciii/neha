@@ -201,10 +201,38 @@ impl SpaceServer {
             worker_config,
             Arc::new(crate::expiry::SystemClock),
             Box::new(crate::presence::SystemClock),
+            super::AuthMode::Local,
         )
         .await
     }
 
+    /// Opens a Space whose sign-ins belong to the multi-Space hosting layer.
+    ///
+    /// The Space runs the same runtime as a local one; only the authentication
+    /// authority and the Space identifier differ.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn open_delegated(
+        home: Home,
+        ui: Option<PathBuf>,
+        public_url: Option<String>,
+        worker_config: Option<crate::workers::WorkerConfig>,
+        space_id: String,
+        auth: Arc<dyn super::DelegatedAuth>,
+    ) -> Result<Self, ServerError> {
+        Self::open_with_ui_workers_with_clock(
+            home,
+            ui,
+            neha_computer::local::DEFAULT_TIMEOUT,
+            public_url,
+            worker_config,
+            Arc::new(crate::expiry::SystemClock),
+            Box::new(crate::presence::SystemClock),
+            super::AuthMode::Delegated { space_id, auth },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn open_with_ui_workers_with_clock(
         mut home: Home,
         ui: Option<PathBuf>,
@@ -213,6 +241,7 @@ impl SpaceServer {
         worker_config: Option<crate::workers::WorkerConfig>,
         clock: Arc<dyn crate::expiry::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
+        auth_mode: super::AuthMode,
     ) -> Result<Self, ServerError> {
         // One Space per home. Take the lock before anything under the home is
         // touched: a second server that replayed a stale projection would undo
@@ -220,7 +249,18 @@ impl SpaceServer {
         // Space's scratch or rename its database while it is refused.
         let home_lock = HomeLock::acquire(&home)?;
         home.prepare_after_lock()?;
-        let session_cookie = session_cookie_name(home.root());
+        let delegated = auth_mode.is_delegated();
+        let session_cookie = match auth_mode.space_id() {
+            Some(space)
+                if public_url
+                    .as_deref()
+                    .is_some_and(|url| url.starts_with("https://")) =>
+            {
+                format!("__Host-neha_space_{space}")
+            }
+            Some(space) => format!("neha_space_{space}"),
+            None => session_cookie_name(home.root()),
+        };
         let browser_host = public_url
             .as_deref()
             .and_then(|value| reqwest::Url::parse(value).ok())
@@ -251,7 +291,7 @@ impl SpaceServer {
         reconcile_identity(&identity, &state).await?;
         flush_invitation_notices(&store, &identity).await?;
         migrate_legacy_hosted_workspaces(&home, &mut state)?;
-        let invite = if identity.has_accounts().await? {
+        let invite = if delegated || identity.has_accounts().await? {
             None
         } else {
             Some(Invite::generate())
@@ -275,6 +315,7 @@ impl SpaceServer {
 
         Ok(Self {
             home,
+            auth_mode,
             _home_lock: Arc::new(home_lock),
             store: Arc::new(store),
             identity,
@@ -446,21 +487,10 @@ impl SpaceServer {
 
     /// Returns the router a listener serves.
     pub fn router(self: &Arc<Self>) -> Router {
-        let router = Router::new()
+        let mut router = Router::new()
             .route("/healthz", get(health))
             .route("/readyz", get(ready))
             .route("/metrics", any(metrics))
-            .route("/api/join", post(join))
-            .route("/api/login", post(login))
-            .route("/api/passkey", get(passkey_list))
-            .route("/api/passkey/{id}", delete(passkey_remove))
-            .route("/api/passkey/register/start", post(passkey_register_start))
-            .route(
-                "/api/passkey/register/finish",
-                post(passkey_register_finish),
-            )
-            .route("/api/passkey/login/start", post(passkey_login_start))
-            .route("/api/passkey/login/finish", post(passkey_login_finish))
             .route("/api/me", get(me))
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
@@ -477,8 +507,6 @@ impl SpaceServer {
             .route("/api/computer/pair", post(computer_pair))
             .route("/api/computers/pair", post(computer_pair_start))
             .route("/api/computers/pair/{device}", post(computer_pair_poll))
-            .route("/api/devices/login", post(device_login_start))
-            .route("/api/devices/login/{device}", post(device_login_poll))
             .route(
                 "/api/chats/{chat}/files",
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
@@ -509,7 +537,27 @@ impl SpaceServer {
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))
             .route("/api/{*rest}", any(api_not_found));
-        let router = if self.ui.is_some() {
+        if self.delegated() {
+            router = router.route("/__auth", get(super::delegated::host_auth));
+        } else {
+            router = router
+                .route("/api/join", post(join))
+                .route("/api/login", post(login))
+                .route("/api/passkey", get(passkey_list))
+                .route("/api/passkey/{id}", delete(passkey_remove))
+                .route("/api/passkey/register/start", post(passkey_register_start))
+                .route(
+                    "/api/passkey/register/finish",
+                    post(passkey_register_finish),
+                )
+                .route("/api/passkey/login/start", post(passkey_login_start))
+                .route("/api/passkey/login/finish", post(passkey_login_finish))
+                .route("/api/devices/login", post(device_login_start))
+                .route("/api/devices/login/{device}", post(device_login_poll));
+        }
+        let router = if self.auth_mode.is_delegated() {
+            router.fallback(get(super::delegated::space_page))
+        } else if self.ui.is_some() {
             router.fallback(get(client_file))
         } else {
             router.route("/invite", get(invite_page))
@@ -821,6 +869,7 @@ pub(super) async fn start_prepared_with_clock(
         worker_config,
         clock,
         presence_clock,
+        super::AuthMode::Local,
     )
     .await?;
     server.trusted_proxies = trusted_proxies;
