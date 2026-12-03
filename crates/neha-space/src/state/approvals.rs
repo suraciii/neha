@@ -55,6 +55,7 @@ pub(super) fn apply_requested(
     // knowing where the action lands. A record written before runs named a
     // directory has none to project.
     let cwd = run.cwd.clone();
+    super::board::apply_run_waiting(state, data.run, true);
     state.approvals.push(ApprovalView {
         approval: data.approval,
         run: data.run,
@@ -135,6 +136,7 @@ pub(super) fn apply_expired(
         .ok_or("an expired approval must belong to a started run")?;
     run.approval = None;
     run.status = RunStatus::Running;
+    super::board::apply_run_waiting(state, data.run, false);
     // The action never ran. Its resumed step reads this exact tool result and
     // records the call as skipped, so no replay can execute it later.
     let skip = neha::record::SkippedCall {
@@ -165,7 +167,13 @@ pub(super) fn apply_decided(
         return Err("a decided approval must name its run".to_owned());
     }
     let chat = state.approvals[position].chat;
-    let answered = if state.groups.contains_key(&chat) {
+    let answered = if state.approvals[position].reason == ApprovalReason::SpaceManagement {
+        state.may_answer_space_management(
+            state.approvals[position].bot,
+            state.approvals[position].acting,
+            data.user,
+        )
+    } else if state.groups.contains_key(&chat) {
         state
             .group_role(chat, data.user)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
@@ -177,6 +185,17 @@ pub(super) fn apply_decided(
         || !matches!(event.author, Author::User(author) if author == data.user)
     {
         return Err("an approval is answered by its acting User".to_owned());
+    }
+
+    if state.approvals[position].reason == ApprovalReason::SpaceManagement
+        && data.lasting
+        && neha_loop::tools::space_management_lasting_scope(
+            &state.approvals[position].tool,
+            &state.approvals[position].arguments,
+        )
+        .is_none()
+    {
+        return Err("a one-shot Space management approval cannot last".to_owned());
     }
     let (allow, reason, bot, acting, computer, scope, chat) = {
         let approval = &mut state.approvals[position];
@@ -225,6 +244,9 @@ pub(super) fn apply_decided(
         }
     }
     state.follow_run(data.run);
+    if allow {
+        super::board::apply_run_waiting(state, data.run, false);
+    }
     Ok(())
 }
 

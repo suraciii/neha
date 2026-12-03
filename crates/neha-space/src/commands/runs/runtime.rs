@@ -6,7 +6,7 @@
 //! and stands aside while a User holds the Bot's screen. The MCP answers it
 //! records live in [`super::mcp`].
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
 use neha::record::EventKind;
@@ -15,6 +15,7 @@ use neha_loop::{LoopError, SpaceCall, Yield};
 use serde_json::json;
 
 use crate::blobs::Blobs;
+use crate::commands::plane::CommandPlane;
 use crate::home::Home;
 use crate::runs::{ActionScrubber, McpCatalog, RunActionRuntime, RunLog, RunRuntime};
 use crate::secrets::Secrets;
@@ -68,6 +69,8 @@ pub(crate) struct RedactingRuntime<'a> {
     /// The screens the Space relays, so a run stands aside while a User holds
     /// its screen.
     pub(crate) screens: &'a crate::screens::Screens,
+    /// The command authority shared with the server.
+    pub(crate) plane: Option<Arc<CommandPlane>>,
     /// Why a served call wants the run to wait, once.
     pub(crate) standing_aside: Mutex<Option<Yield>>,
 }
@@ -573,6 +576,78 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Err(error) => Ok(ActionResult::failed(error.to_string())),
                     }
                 }
+                SpaceCall::Task(call) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed("the Group run is gone".to_owned()));
+                    };
+                    match call {
+                        neha_loop::tools::TaskCall::List => {
+                            match crate::commands::board::list_from_bot(
+                                self.state, log.chat, log.acting,
+                            ) {
+                                Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                                    serde_json::to_string(&value)
+                                        .unwrap_or_else(|_| "[]".to_owned()),
+                                ))),
+                                Err(error) => Ok(ActionResult::failed(error.to_string())),
+                            }
+                        }
+                        neha_loop::tools::TaskCall::Create { text, tags, needs } => {
+                            match crate::commands::board::create_from_bot(
+                                log.store,
+                                log.state,
+                                self.groups,
+                                log.runs,
+                                log.bot,
+                                log.run,
+                                log.acting,
+                                log.chat,
+                                text,
+                                tags,
+                                needs,
+                            )
+                            .await
+                            {
+                                Ok((value, queued)) => {
+                                    if let Some(deps) = self.deps {
+                                        for bot in queued {
+                                            deps.runs.enqueue_deps(deps, bot);
+                                        }
+                                    }
+                                    Ok(ActionResult::succeeded(ToolOutput::full(
+                                        serde_json::to_string(&value)
+                                            .unwrap_or_else(|_| "{}".to_owned()),
+                                    )))
+                                }
+                                Err(error) => Ok(ActionResult::failed(error.to_string())),
+                            }
+                        }
+                        neha_loop::tools::TaskCall::Release { task }
+                        | neha_loop::tools::TaskCall::Fail { task, reason: _ } => {
+                            let (target, reason) = match &call {
+                                neha_loop::tools::TaskCall::Release { .. } => {
+                                    (neha::record::TaskState::Ready, None)
+                                }
+                                neha_loop::tools::TaskCall::Fail { reason, .. } => {
+                                    (neha::record::TaskState::Failed, reason.clone())
+                                }
+                                _ => unreachable!(),
+                            };
+                            match crate::commands::board::settle_from_bot(
+                                log.store, log.state, log.runs, log.bot, log.acting, log.run, task,
+                                target, reason,
+                            )
+                            .await
+                            {
+                                Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                                    serde_json::to_string(&value)
+                                        .unwrap_or_else(|_| "{}".to_owned()),
+                                ))),
+                                Err(error) => Ok(ActionResult::failed(error.to_string())),
+                            }
+                        }
+                    }
+                }
                 SpaceCall::StandingWork(call) => {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed(
@@ -580,6 +655,24 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         ));
                     };
                     match crate::commands::standing::tool(log, action, call).await {
+                        Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                            serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
+                        ))),
+                        Err(error) => Ok(ActionResult::failed(error.to_string())),
+                    }
+                }
+                SpaceCall::SpaceManagement(call) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Space management run is gone".to_owned(),
+                        ));
+                    };
+                    let Some(plane) = &self.plane else {
+                        return Ok(ActionResult::failed(
+                            "the Space management command plane is gone".to_owned(),
+                        ));
+                    };
+                    match crate::commands::space_management::tool(plane, log, action, call).await {
                         Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
                         ))),

@@ -29,6 +29,7 @@ const bot: Bot = {
   id: "b1",
   owner: "u1",
   access: { kind: "owner_only" },
+  manage_bots: false,
   name: "Nova",
   computer: "c1",
   chat: "chat1",

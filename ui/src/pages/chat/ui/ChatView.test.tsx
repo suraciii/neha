@@ -31,6 +31,7 @@ const bot: Bot = {
   chat: "h1",
   created: "2026-01-01T00:00:00.000Z",
   access: { kind: "owner_only" },
+  manage_bots: false,
   full_access: false,
   grants: [],
   thinking: null,

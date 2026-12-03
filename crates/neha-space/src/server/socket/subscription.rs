@@ -8,8 +8,8 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::EventKind;
 use neha::surface::{
-    BOT_PICTURE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES, ServerFrame,
-    THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES,
+    ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
@@ -274,6 +274,11 @@ pub(crate) fn project_event(
     {
         data.remove("response_mode");
     }
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_MANAGEMENT_CAPABILITY)
+    {
+        data.remove("manage_bots");
+    }
     if capabilities.contains(THINKING_CAPABILITY) {
         return event;
     }
@@ -352,12 +357,22 @@ pub(crate) fn event_for_account(
         && let Some(conversation) = conversation_of_event(&event, view)
         && view.known_groups.contains(&conversation)
     {
-        event.data = approval_audience_data(
-            event.kind,
-            &event.data,
-            conversation,
-            view.posting_groups.contains(&conversation),
-        );
+        let management =
+            event.data.get("reason").and_then(Value::as_str) == Some("space_management");
+        let can_answer = if management {
+            let id = |field: &str| {
+                event
+                    .data
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .and_then(|id| id.parse::<Id>().ok())
+            };
+            id("acting") == Some(account)
+                || id("bot").is_some_and(|bot| view.owned_bots.contains(&bot))
+        } else {
+            view.posting_groups.contains(&conversation)
+        };
+        event.data = approval_audience_data(event.kind, &event.data, conversation, can_answer);
     }
     Some(event)
 }
@@ -576,6 +591,8 @@ pub(crate) struct Visibility {
     pub(crate) administers: bool,
     /// The Bots the account may use.
     pub(crate) usable_bots: HashSet<Id>,
+    /// The Bots the account owns.
+    pub(crate) owned_bots: HashSet<Id>,
     /// The Chats the account owns and may still open.
     pub(crate) readable_chats: HashSet<Id>,
     /// The Groups the account currently belongs to.
@@ -592,6 +609,8 @@ pub(crate) struct Visibility {
     pub(crate) run_conversations: HashMap<Id, Id>,
     /// The Pages the account may read.
     pub(crate) readable_pages: HashSet<Id>,
+    /// The Group that holds each Task.
+    pub(crate) task_groups: HashMap<Id, Id>,
     /// Whether `readable_chats` and `readable_runs` are the projection's answer
     /// rather than a test hook's role-only filter.
     pub(crate) readable_chats_known: bool,
@@ -609,6 +628,12 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .bots
                 .values()
                 .filter(|bot| bot.access.allows(bot.owner, account))
+                .map(|bot| bot.id)
+                .collect(),
+            owned_bots: state
+                .bots
+                .values()
+                .filter(|bot| bot.owner == account)
                 .map(|bot| bot.id)
                 .collect(),
             readable_chats: state
@@ -660,11 +685,17 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .filter(|page| state.reads_page(page.view.id, account).is_some())
                 .map(|page| page.view.id)
                 .collect(),
+            task_groups: state
+                .tasks
+                .values()
+                .map(|task| (task.task, task.group))
+                .collect(),
             readable_chats_known: true,
         },
         Err(_) => Visibility {
             administers: false,
             usable_bots: HashSet::new(),
+            owned_bots: HashSet::new(),
             readable_chats: HashSet::new(),
             readable_groups: HashSet::new(),
             posting_groups: HashSet::new(),
@@ -673,6 +704,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             approval_conversations: HashMap::new(),
             run_conversations: HashMap::new(),
             readable_pages: HashSet::new(),
+            task_groups: HashMap::new(),
             readable_chats_known: false,
         },
     }
@@ -724,6 +756,33 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
         return false;
     }
     if event.kind == EventKind::BotDeleted {
+        return true;
+    }
+    if matches!(
+        event.kind,
+        EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged
+    ) {
+        let task = event
+            .data
+            .get("task")
+            .and_then(Value::as_str)
+            .and_then(|task| task.parse::<Id>().ok());
+        return task
+            .and_then(|task| view.task_groups.get(&task))
+            .is_some_and(|group| view.readable_groups.contains(group));
+    }
+    if event.kind == EventKind::GroupBoardSet {
+        let group = event
+            .data
+            .get("group")
+            .and_then(Value::as_str)
+            .and_then(|group| group.parse::<Id>().ok());
+        return group.is_some_and(|group| view.readable_groups.contains(&group));
+    }
+    if matches!(
+        event.kind,
+        EventKind::BoardCreated | EventKind::BoardUpdated | EventKind::BoardDeleted
+    ) {
         return true;
     }
     if matches!(

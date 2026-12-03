@@ -4,7 +4,7 @@
 //! events, then apply the same events to keep the projection current.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 use ts_rs::TS;
 
@@ -41,6 +41,8 @@ use crate::store::Projection;
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
 
 mod approvals;
+mod board;
+pub(crate) use board::forms_cycle;
 mod bots;
 mod chats;
 mod computers;
@@ -234,6 +236,9 @@ pub struct BotView {
     /// A reader that predates the field reads a Bot as its owner's alone.
     #[serde(default)]
     pub access: BotAccess,
+    /// Whether its owner lets it manage the owner's Bots and Groups.
+    #[serde(default)]
+    pub manage_bots: bool,
     /// Its name.
     pub name: String,
     /// Its Computer.
@@ -648,6 +653,10 @@ pub struct GroupView {
     /// Bots that were deleted after writing in this Group.
     #[serde(default)]
     pub deleted_bots: Vec<BotTombstone>,
+    /// The Board this Group's Tasks use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub board_id: Option<Id>,
 }
 
 impl GroupView {
@@ -657,6 +666,84 @@ impl GroupView {
         self.everyone
             .is_some_and(|role| role.includes(GroupRole::Read))
     }
+}
+
+impl State {
+    /// Settles Tasks whose last Run ended before the Space restarted.
+    pub fn reconcile_board_tasks(&mut self) {
+        let tasks = self
+            .tasks
+            .values()
+            .filter_map(|task| task.active_run.map(|run| (task.task, run)))
+            .collect::<Vec<_>>();
+        for (task, run) in tasks {
+            let Some(run) = self.runs.get(&run) else {
+                if let Some(task) = self.tasks.get_mut(&task) {
+                    task.state = neha::record::TaskState::Ready;
+                    task.active_run = None;
+                    task.claimed_by = None;
+                }
+                continue;
+            };
+            if !matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            ) {
+                let status = run.status;
+                board::apply_run_finished(self, run.id, status);
+            }
+        }
+    }
+}
+
+/// One Task's projected state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct TaskView {
+    /// The Task.
+    pub task: Id,
+    /// The Group.
+    pub group: Id,
+    /// The Message that heads its Thread.
+    pub root_message: Id,
+    /// The Thread it belongs to.
+    pub thread: Id,
+    /// The User it belongs to.
+    pub owner: Id,
+    /// A named Bot, when it names one.
+    pub assignee: Option<Id>,
+    /// The labels a Board matches.
+    pub tags: Vec<String>,
+    /// Tasks that must complete first.
+    pub needs: Vec<Id>,
+    /// Its lifecycle state.
+    pub state: neha::record::TaskState,
+    /// The Run working it.
+    pub active_run: Option<Id>,
+    /// The Bot working it.
+    pub claimed_by: Option<Id>,
+    /// When it was created.
+    pub created: Timestamp,
+    /// The record position that last changed it.
+    pub changed_seq: Seq,
+}
+
+/// One Board's projected state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct BoardView {
+    /// The Board.
+    pub board: Id,
+    /// Its owner.
+    pub owner: Id,
+    /// Its name.
+    pub name: String,
+    /// The Bots that may claim its Tasks.
+    pub claimants: Vec<Id>,
+    /// The labels its Tasks match.
+    pub tags: Vec<String>,
+    /// When it was created.
+    pub created: Timestamp,
 }
 
 /// The latest reply a Thread shows in its list row.
@@ -1601,6 +1688,10 @@ pub struct State {
     pub group_order: Vec<Id>,
     /// The Threads of each Group, by root Message.
     pub group_threads: HashMap<Id, HashMap<Id, ThreadView>>,
+    /// The Tasks, by identifier.
+    pub tasks: BTreeMap<Id, TaskView>,
+    /// The Boards, by identifier.
+    pub boards: BTreeMap<Id, BoardView>,
     /// Recorded notification mutes, by User and scope.
     pub notification_mutes: HashMap<(Id, NotificationScope), bool>,
     /// How each User's Messages behave while a Run is in flight, when the
@@ -2003,6 +2094,26 @@ impl State {
         self.bots.get(&bot).filter(|bot| bot.owner == owner)
     }
 
+    /// Returns whether a Bot may manage the owner's Space for this acting User.
+    ///
+    /// This is the single authority for offering, approving, and executing the
+    /// Space management tools. Sharing a Bot never shares this capability.
+    #[must_use]
+    pub fn manages_space(&self, bot: Id, acting: Id) -> bool {
+        self.bots
+            .get(&bot)
+            .is_some_and(|view| view.manage_bots && view.owner == acting)
+    }
+
+    /// Returns whether a User may answer a management Approval.
+    ///
+    /// In a Group the acting User or the Bot's owner may answer. Other Group
+    /// writers cannot authorize the owner's Bots and Groups.
+    #[must_use]
+    pub fn may_answer_space_management(&self, bot: Id, acting: Id, user: Id) -> bool {
+        user == acting || self.bots.get(&bot).is_some_and(|view| view.owner == user)
+    }
+
     /// Returns a Bot the User may use, whether it owns it or was allowed it.
     #[must_use]
     pub fn can_use_bot(&self, bot: Id, account: Id) -> Option<&BotView> {
@@ -2281,7 +2392,9 @@ impl State {
                 decided: view.decided,
                 expires_at: view.expires_at,
                 expired: view.expired,
-                can_answer: (if self.groups.contains_key(&conversation) {
+                can_answer: (if view.reason == ApprovalReason::SpaceManagement {
+                    self.may_answer_space_management(view.bot, view.acting, account)
+                } else if self.groups.contains_key(&conversation) {
                     self.group_role(conversation, account)
                         .is_some_and(|role| role.includes(GroupRole::Post))
                 } else {
@@ -3366,6 +3479,7 @@ impl Projection for State {
                         status: ChatStatus::Idle,
                         active_runs: Vec::new(),
                         deleted_bots: Vec::new(),
+                        board_id: None,
                     },
                 );
                 self.group_threads.insert(data.group, HashMap::new());
@@ -3727,6 +3841,13 @@ impl Projection for State {
                 }
             }
             EventData::GroupStateChanged(_) => {}
+            EventData::GroupBoardSet(data) => board::apply_group_board_set(self, event, data)?,
+            EventData::TaskCreated(data) => board::apply_created(self, event, data)?,
+            EventData::TaskUpdated(data) => board::apply_updated(self, event, data)?,
+            EventData::TaskStateChanged(data) => board::apply_state_changed(self, event, data)?,
+            EventData::BoardCreated(data) => board::apply_board_created(self, event, data)?,
+            EventData::BoardUpdated(data) => board::apply_board_updated(self, event, data)?,
+            EventData::BoardDeleted(data) => board::apply_board_deleted(self, event, data)?,
             EventData::NotificationMuted(data) => {
                 let Author::User(author) = event.author else {
                     return Err("a notification mute is written by a User".to_owned());

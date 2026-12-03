@@ -30,6 +30,11 @@ impl ApiError {
         }
     }
 
+    /// Returns the text a client reads.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     /// Names the failing component for the one correlated 5xx error line.
     pub(crate) fn with_cause(mut self, cause: &'static str) -> Self {
         self.cause = cause;

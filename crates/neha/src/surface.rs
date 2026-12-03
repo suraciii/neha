@@ -19,7 +19,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 15;
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -51,6 +51,9 @@ pub const THINKING_CAPABILITY: &str = "thinking";
 /// The recorded event keeps it either way.
 pub const BOT_PICTURE_CAPABILITY: &str = "bot_picture";
 pub const BOT_RESPONSE_CAPABILITY: &str = "bot_response";
+/// The capability a caller names to read a Bot's Space management flag in
+/// Bot event payloads.
+pub const BOT_MANAGEMENT_CAPABILITY: &str = "bot_management";
 /// The capability a caller names to receive the Vault event kinds.
 pub const VAULT_CAPABILITY: &str = "vault";
 
@@ -427,6 +430,110 @@ pub enum CommandCall {
     GroupDelete {
         /// The Group.
         group: Id,
+    },
+    /// Creates a Task in a Group, with a new root Message.
+    TaskCreate {
+        /// The Group.
+        group: Id,
+        /// The Task's first Message.
+        text: String,
+        /// A named Bot, when the Task names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignee: Option<Id>,
+        /// The labels a Board matches.
+        #[serde(default)]
+        tags: Vec<String>,
+        /// Tasks that must complete first.
+        #[serde(default)]
+        needs: Vec<Id>,
+    },
+    /// Turns an existing root Message into a Task.
+    TaskPromote {
+        /// The root Message.
+        message: Id,
+    },
+    /// Changes a Task's assignee, labels, or dependencies.
+    TaskUpdate {
+        /// The Task.
+        task: Id,
+        /// A named Bot, when the change names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignee: Option<Id>,
+        /// The new labels, when the change replaces them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tags: Option<Vec<String>>,
+        /// The new dependencies, when the change replaces them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needs: Option<Vec<Id>>,
+    },
+    /// Lists Tasks in a Group or Board.
+    TaskList {
+        /// The Group, when the list is its Board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<Id>,
+        /// The Board, when a Board owns the list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<Id>,
+    },
+    /// Shows one Task.
+    TaskShow {
+        /// The Task.
+        task: Id,
+    },
+    /// Cancels one Task.
+    TaskCancel {
+        /// The Task.
+        task: Id,
+    },
+    /// Reopens one completed, failed, or canceled Task.
+    TaskReopen {
+        /// The Task.
+        task: Id,
+    },
+    /// Creates a Board.
+    BoardCreate {
+        /// Its name.
+        name: String,
+        /// The Bots that may claim its Tasks.
+        #[serde(default)]
+        claimants: Vec<Id>,
+        /// The labels its Tasks match.
+        #[serde(default)]
+        tags: Vec<String>,
+    },
+    /// Changes a Board.
+    BoardUpdate {
+        /// The Board.
+        board: Id,
+        /// Its new name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Its new claimants.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claimants: Option<Vec<Id>>,
+        /// Its new labels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tags: Option<Vec<String>>,
+    },
+    /// Deletes a Board.
+    BoardDelete {
+        /// The Board.
+        board: Id,
+    },
+    /// Lists the caller's Boards.
+    BoardList,
+    /// Shows one Board.
+    BoardShow {
+        /// The Board.
+        board: Id,
+    },
+    /// Chooses the Board a Group's Tasks use.
+    GroupBoardSet {
+        /// The Group.
+        group: Id,
+        /// The Board, or none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<Id>,
     },
     /// Opens the caller's Chat with a Bot, creating it on first open.
     ChatOpen {
@@ -1533,6 +1640,12 @@ pub struct BotUpdate {
     /// The Group response mode; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mode: Option<BotResponseMode>,
+    /// Whether the Bot may manage its owner's Bots and Groups.
+    ///
+    /// Only the owner changes this capability. A Bot's Space management tools
+    /// never carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_bots: Option<bool>,
 }
 
 /// How a Bot answers unaddressed Group Messages.
@@ -2179,6 +2292,7 @@ mod tests {
             model: Some(model),
             thinking: Some(ThinkingLevel::Low),
             response_mode: None,
+            manage_bots: None,
         });
         let text = serde_json::to_string(&update).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
@@ -2201,6 +2315,7 @@ mod tests {
                 model: None,
                 thinking: None,
                 response_mode: None,
+                manage_bots: None,
             })
         );
     }
@@ -2221,6 +2336,7 @@ mod tests {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         });
         let text = serde_json::to_string(&reset).unwrap();
         assert!(text.contains("\"reset_model\":true"), "{text}");
@@ -2257,6 +2373,7 @@ mod tests {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         });
         let text = serde_json::to_string(&named).unwrap();
         assert!(text.contains("\"name\":\"Scout\""), "{text}");
@@ -2283,6 +2400,7 @@ mod tests {
                 model: None,
                 thinking: None,
                 response_mode: None,
+                manage_bots: None,
             })
         );
     }

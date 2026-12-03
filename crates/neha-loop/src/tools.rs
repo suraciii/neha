@@ -24,6 +24,17 @@ use serde_json::json;
 
 use crate::model::ToolSpec;
 
+mod space_management;
+
+pub use space_management::{
+    SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOT,
+    SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS,
+    SPACE_MANAGEMENT_NAMES, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
+    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOT, SpaceManagementCall,
+    is_space_management, is_space_management_read, space_management_lasting_scope,
+    space_management_specs,
+};
+
 /// The largest path a file tool accepts.
 const MAX_PATH_BYTES: usize = 4 * 1024;
 
@@ -48,6 +59,14 @@ pub const LIST_FILES: &str = "list_files";
 pub const SKILL: &str = "skill";
 /// The tool that hands work to another Bot in the same Thread.
 pub const THREAD_REPLY: &str = "thread_reply";
+/// The Board tool that creates a Task.
+pub const TASK_CREATE: &str = "task_create";
+/// The Board tool that lists Tasks.
+pub const TASK_LIST: &str = "task_list";
+/// The Board tool that returns its Task to ready.
+pub const TASK_RELEASE: &str = "task_release";
+/// The Board tool that marks its Task failed.
+pub const TASK_FAIL: &str = "task_fail";
 /// The action that runs a skill's script on the Computer.
 pub const RUN_SKILL_SCRIPT: &str = "run_skill_script";
 /// The memory tool that writes an entry.
@@ -133,7 +152,7 @@ pub const SCREEN_NAMES: [&str; 14] = [
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 35] = [
+pub const NAMES: [&str; 52] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -141,6 +160,10 @@ pub const NAMES: [&str; 35] = [
     SKILL,
     RUN_SKILL_SCRIPT,
     THREAD_REPLY,
+    TASK_CREATE,
+    TASK_LIST,
+    TASK_RELEASE,
+    TASK_FAIL,
     REMEMBER,
     FORGET,
     LIST_MEMORIES,
@@ -155,6 +178,19 @@ pub const NAMES: [&str; 35] = [
     STANDING_WORK_PAUSE,
     STANDING_WORK_REMOVE,
     STANDING_WORK_RUN,
+    SPACE_LIST_BOTS,
+    SPACE_LIST_COMPUTERS,
+    SPACE_LIST_GROUPS,
+    SPACE_LIST_CAPABILITIES,
+    SPACE_CREATE_BOT,
+    SPACE_UPDATE_BOT,
+    SPACE_DELETE_BOT,
+    SPACE_CREATE_GROUP,
+    SPACE_ADD_GROUP_MEMBER,
+    SPACE_REMOVE_GROUP_MEMBER,
+    SPACE_SET_GROUP_GRANT,
+    SPACE_REVOKE_GROUP_GRANT,
+    SPACE_SUBSCRIBE_GROUP_BOT,
     SCREENSHOT,
     LEFT_CLICK,
     DOUBLE_CLICK,
@@ -170,6 +206,11 @@ pub const NAMES: [&str; 35] = [
     CURSOR_POSITION,
     WAIT,
 ];
+
+/// Whether a built-in name is a Board Task operation.
+pub fn is_task(name: &str) -> bool {
+    matches!(name, TASK_CREATE | TASK_LIST | TASK_RELEASE | TASK_FAIL)
+}
 
 /// The memory tools, which run as record operations.
 pub const MEMORY_NAMES: [&str; 3] = [REMEMBER, FORGET, LIST_MEMORIES];
@@ -347,6 +388,54 @@ pub fn specs() -> Vec<ToolSpec> {
                     "text": {"type": "string", "description": "The instruction the target Bot receives."}
                 },
                 "required": ["to", "text"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TASK_CREATE.to_owned(),
+            description: "Create a Task in the current Group. Its Thread is the work log."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "needs": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["text"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TASK_LIST.to_owned(),
+            description: "List the Tasks in the current Group that the User may read.".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TASK_RELEASE.to_owned(),
+            description: "Return the Task this Run owns to ready so another Bot may claim it."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"task": {"type": "string"}},
+                "required": ["task"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TASK_FAIL.to_owned(),
+            description: "Mark the Task this Run owns failed, with an optional reason.".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "reason": {"type": "string"}
+                },
+                "required": ["task"],
                 "additionalProperties": false
             }),
         },
@@ -978,6 +1067,8 @@ pub enum SpaceCall {
         /// The instruction it receives.
         text: String,
     },
+    /// A Board operation.
+    Task(TaskCall),
     /// Runs a skill's script on the Computer under the Bot's approvals.
     Script {
         skill: String,
@@ -1000,6 +1091,36 @@ pub enum SpaceCall {
     },
     /// Operates on Standing Work in the record.
     StandingWork(StandingWorkCall),
+    /// Manages the acting User's Bots and Groups.
+    SpaceManagement(SpaceManagementCall),
+}
+
+/// One Board tool operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskCall {
+    /// Creates a Task in the current Group.
+    Create {
+        /// The Task's first Message.
+        text: String,
+        /// Its labels.
+        tags: Vec<String>,
+        /// Tasks that must complete first.
+        needs: Vec<Id>,
+    },
+    /// Lists the current Group's Tasks.
+    List,
+    /// Returns this Run's Task to ready.
+    Release {
+        /// The Task.
+        task: Id,
+    },
+    /// Marks this Run's Task failed.
+    Fail {
+        /// The Task.
+        task: Id,
+        /// Why it failed.
+        reason: Option<String>,
+    },
 }
 
 /// What one Standing Work tool call asks for.
@@ -1067,6 +1188,26 @@ struct ThreadReplyArguments {
     text: String,
 }
 
+/// Parses the arguments of a `task_create` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskCreateArguments {
+    text: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    needs: Vec<Id>,
+}
+
+/// Parses the arguments of a `task_release` or `task_fail` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskArguments {
+    task: Id,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
 /// Parses the arguments of a `standing_work_create` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1101,6 +1242,8 @@ const MAX_SCRIPT_CALL_BYTES: usize = 300 * 1024;
 /// Turns one raw tool call into what it asks for.
 pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
     match name {
+        _ if is_space_management(name) => space_management::parse(name, arguments)
+            .map(|call| Call::Space(SpaceCall::SpaceManagement(call))),
         SKILL => {
             let arguments: SkillArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
@@ -1165,6 +1308,37 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 to,
                 text: arguments.text,
             }))
+        }
+        TASK_CREATE => {
+            let arguments: TaskCreateArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            if arguments.text.trim().is_empty() {
+                return Err("task_create needs text".to_owned());
+            }
+            Ok(Call::Space(SpaceCall::Task(TaskCall::Create {
+                text: arguments.text,
+                tags: arguments.tags,
+                needs: arguments.needs,
+            })))
+        }
+        TASK_LIST => {
+            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::List)))
+        }
+        TASK_RELEASE => {
+            let arguments: TaskArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::Release {
+                task: arguments.task,
+            })))
+        }
+        TASK_FAIL => {
+            let arguments: TaskArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::Fail {
+                task: arguments.task,
+                reason: arguments.reason,
+            })))
         }
         STANDING_WORK_CREATE => {
             let arguments: StandingWorkCreateArguments =
@@ -1643,14 +1817,17 @@ mod tests {
         ASK_USER, Call, FORGET_CREDENTIAL, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT,
         MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
         REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL, SpaceCall,
-        THREAD_REPLY, TYPE, VAULT_NAMES, VaultCall, action, is_builtin, is_computer, is_memory,
-        is_plan, is_question, is_screen, is_standing_work, is_takeover, is_vault, list_output,
-        parse, plan_output, request_output, screen_specs, specs, takeover_spec, vault,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
+        VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question, is_screen,
+        is_space_management, is_standing_work, is_takeover, is_vault, list_output, parse,
+        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
+        vault,
     };
 
     #[test]
     fn every_builtin_name_is_a_declared_tool() {
         let mut declared: Vec<String> = specs().into_iter().map(|spec| spec.name).collect();
+        declared.extend(space_management_specs().into_iter().map(|spec| spec.name));
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
 
@@ -1675,7 +1852,17 @@ mod tests {
                 is_vault(name),
                 is_question(name),
                 is_standing_work(name),
-                matches!(name, SKILL | RUN_SKILL_SCRIPT | crate::tools::THREAD_REPLY),
+                is_space_management(name),
+                matches!(
+                    name,
+                    SKILL
+                        | RUN_SKILL_SCRIPT
+                        | THREAD_REPLY
+                        | TASK_CREATE
+                        | TASK_LIST
+                        | TASK_RELEASE
+                        | TASK_FAIL
+                ),
             ];
             assert_eq!(
                 kinds.into_iter().filter(|kind| *kind).count(),
@@ -1796,9 +1983,13 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
-        assert_eq!(specs().len(), 21);
+        assert_eq!(specs().len(), 25);
         assert_eq!(screen_specs().len(), 14);
-        for spec in specs().iter().chain(screen_specs().iter()) {
+        for spec in specs()
+            .iter()
+            .chain(screen_specs().iter())
+            .chain(space_management_specs().iter())
+        {
             assert_eq!(
                 spec.parameters["additionalProperties"], false,
                 "{}",

@@ -58,6 +58,10 @@ The initial Bot is one command per User: its create, its Chat, and its pointer a
 
 The slot changes no Grant and starts no Run. It is the User's pointer, not a Bot property, so no other User reads it.
 
+`neha.bot.created` carries `manage_bots`, defaulting to `false` when an old Record omits it. `neha.bot.updated` carries an optional `manage_bots`; an absent value leaves the capability unchanged. The initial Bot's create sets it to `true`, an ordinary owner create sets it to `false`, and a management-tool create sets it to `false`.
+
+The projection's `manages_space(bot, acting)` predicate is the sole authority for the capability: the Bot exists, its flag is on, and its owner is the Acting User. Tool offer, Approval, and execution all read that predicate. Execution rechecks it after the Model asks, so a flag or owner change while the Run waits cannot widen authority.
+
 A picture an action makes is a Blob in the record, named by the action that made it. The loop sends that picture to the Model as an image beside the action's result.
 
 ## Steps and actions
@@ -207,6 +211,24 @@ The Space allows by default. It waits when the action is the first one on a Loca
 It also waits before a screen action of a Bot on a Hosted Computer unless this run's consent or a lasting screen rule covers it. The consent covers every later screen action of that run, and a lasting answer writes an Allow rule for every screen tool.
 
 The Space also waits before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there writes a rule for that tool or that script alone.
+
+Space management writes use `ApprovalReason::SpaceManagement`. Read calls bypass the Approval gate after the same authority check. A write records its ordinary Action and Approval before any command handler runs.
+
+The management tools are conditional built-ins: `tools::specs()` keeps its ordinary default set, and an authorized Run extends that set once with the management schemas and the matching prompt guide. A Model call to an unoffered management tool is refused before dispatch.
+
+Each management Action has a deterministic command id and a parameter fingerprint derived from the Action id and the call. The handler's own replay returns the recorded result instead of executing the write again.
+
+A restart that lost `ActionFinished` records the committed result as the Action's answer. Handler events are broadcast in Record order, and the Action result is the handler's recorded result.
+
+The tools construct a `CommandContext` through the shared `CommandPlane` and call the same Bot and Group handlers as the command surface. They do not duplicate ownership checks, event validation, or lock ordering.
+
+A management Approval has no lasting scope for deletion or a Model or thinking change. The command handler and projection both refuse `lasting=true` for those cards. Other writes MAY derive a tool-only Allow rule; `rule_add` refuses management tool names so a manual rule cannot stand in for a one-shot answer.
+
+In a Group, only the Acting User or the Bot's owner MAY answer a management Approval. The projection enforces the same audience. Other Group writers retain the ordinary Approval rules for non-management actions.
+
+The management read models select metadata explicitly. They omit Chat and Message bodies, private `note` and `user` Memory, Vault values, and MCP launch secrets. Old Records without `manage_bots` replay with the capability off.
+
+Bot event payloads carry `manage_bots` only for a reader that names `bot_management`. The Record and the current `BotView` keep the flag either way.
 
 A `write_file` that would write outside the Bot's write range also waits for the owner. [Computer](../computer/design.md#isolation) states that range, and the run's own working directory is part of it.
 

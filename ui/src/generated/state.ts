@@ -309,6 +309,10 @@ owner: string,
  */
 access: BotAccess, 
 /**
+ * Whether its owner lets it manage the owner's Bots and Groups.
+ */
+manage_bots: boolean, 
+/**
  * Its name.
  */
 name: string, 
@@ -598,7 +602,11 @@ active_runs: Array<GroupRunSummary>,
 /**
  * Bots that were deleted after writing in this Group.
  */
-deleted_bots: Array<BotTombstone>, };
+deleted_bots: Array<BotTombstone>, 
+/**
+ * The Board this Group's Tasks use.
+ */
+board_id?: string, };
 
 /**
  * An invitation that still admits one User.

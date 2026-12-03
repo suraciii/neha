@@ -152,6 +152,27 @@ pub enum EventKind {
     /// A Group's aggregate state changed without exposing a Run.
     #[serde(rename = "neha.group.state_changed")]
     GroupStateChanged,
+    /// A Group chose the Board its Tasks use.
+    #[serde(rename = "neha.group.board_set")]
+    GroupBoardSet,
+    /// A Task was created.
+    #[serde(rename = "neha.task.created")]
+    TaskCreated,
+    /// A Task's labels, assignee, or dependencies changed.
+    #[serde(rename = "neha.task.updated")]
+    TaskUpdated,
+    /// A Task entered another lifecycle state.
+    #[serde(rename = "neha.task.state_changed")]
+    TaskStateChanged,
+    /// A Board was created.
+    #[serde(rename = "neha.board.created")]
+    BoardCreated,
+    /// A Board's name, claimants, or labels changed.
+    #[serde(rename = "neha.board.updated")]
+    BoardUpdated,
+    /// A Board was deleted.
+    #[serde(rename = "neha.board.deleted")]
+    BoardDeleted,
     /// A Message was added to a Chat or Group.
     #[serde(rename = "neha.message.added")]
     MessageAdded,
@@ -380,6 +401,13 @@ impl EventKind {
             Self::GroupGrantRevoked => "neha.group.grant_revoked",
             Self::GroupBotSubscriptionSet => "neha.group.bot_subscription_set",
             Self::GroupStateChanged => "neha.group.state_changed",
+            Self::GroupBoardSet => "neha.group.board_set",
+            Self::TaskCreated => "neha.task.created",
+            Self::TaskUpdated => "neha.task.updated",
+            Self::TaskStateChanged => "neha.task.state_changed",
+            Self::BoardCreated => "neha.board.created",
+            Self::BoardUpdated => "neha.board.updated",
+            Self::BoardDeleted => "neha.board.deleted",
             Self::MessageAdded => "neha.message.added",
             Self::FileAdded => "neha.file.added",
             Self::PageCreated => "neha.page.created",
@@ -565,7 +593,14 @@ impl EventKind {
             | Self::GroupDeleted
             | Self::GroupGrantSet
             | Self::GroupGrantRevoked
-            | Self::GroupBotSubscriptionSet => EventClass::Authority,
+            | Self::GroupBotSubscriptionSet
+            | Self::GroupBoardSet
+            | Self::BoardCreated
+            | Self::BoardUpdated
+            | Self::BoardDeleted
+            | Self::TaskCreated
+            | Self::TaskUpdated
+            | Self::TaskStateChanged => EventClass::Authority,
             Self::GroupStateChanged => EventClass::Presentation,
             Self::NotificationMuted => EventClass::Presentation,
             // How a Message behaves decides no right to read or act: a reader
@@ -613,6 +648,13 @@ impl FromStr for EventKind {
             "neha.group.grant_revoked" => Ok(Self::GroupGrantRevoked),
             "neha.group.bot_subscription_set" => Ok(Self::GroupBotSubscriptionSet),
             "neha.group.state_changed" => Ok(Self::GroupStateChanged),
+            "neha.group.board_set" => Ok(Self::GroupBoardSet),
+            "neha.task.created" => Ok(Self::TaskCreated),
+            "neha.task.updated" => Ok(Self::TaskUpdated),
+            "neha.task.state_changed" => Ok(Self::TaskStateChanged),
+            "neha.board.created" => Ok(Self::BoardCreated),
+            "neha.board.updated" => Ok(Self::BoardUpdated),
+            "neha.board.deleted" => Ok(Self::BoardDeleted),
             "neha.message.added" => Ok(Self::MessageAdded),
             "neha.file.added" => Ok(Self::FileAdded),
             "neha.page.created" => Ok(Self::PageCreated),
@@ -1478,6 +1520,7 @@ mod tests {
         };
         assert!(!update.reset_model);
         assert!(!update.reset_thinking);
+        assert_eq!(update.manage_bots, None);
 
         let reset = serde_json::json!({"bot": bot, "reset_model": true, "reset_thinking": true});
         let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&reset).unwrap() else {
@@ -1486,6 +1529,21 @@ mod tests {
         assert!(update.reset_model);
         assert!(update.reset_thinking);
         assert_eq!(serde_json::from_value::<BotUpdated>(reset).unwrap(), update);
+    }
+
+    #[test]
+    fn an_old_bot_create_has_space_management_off() {
+        let value = serde_json::json!({
+            "bot": Id::new(),
+            "owner": Id::new(),
+            "name": "My Bot",
+            "computer": Id::new(),
+            "chat": Id::new(),
+        });
+        let EventData::BotCreated(created) = EventKind::BotCreated.decode(&value).unwrap() else {
+            panic!("bot_created decodes to its data");
+        };
+        assert!(!created.manage_bots);
     }
 
     #[test]
@@ -1760,6 +1818,7 @@ mod tests {
             result: Some(serde_json::Value::Null),
             csp: Some("default-src 'none'".to_owned()),
             question: None,
+            task: None,
         };
         assert!(fit.validate().is_ok());
 
@@ -3499,6 +3558,20 @@ pub enum EventData {
     GroupBotSubscriptionSet(GroupBotSubscriptionSet),
     /// A Group's aggregate state changed.
     GroupStateChanged(GroupStateChanged),
+    /// A Group chose its Board.
+    GroupBoardSet(GroupBoardSet),
+    /// A Task was created.
+    TaskCreated(TaskCreated),
+    /// A Task's attributes changed.
+    TaskUpdated(TaskUpdated),
+    /// A Task changed state.
+    TaskStateChanged(TaskStateChanged),
+    /// A Board was created.
+    BoardCreated(BoardCreated),
+    /// A Board's attributes changed.
+    BoardUpdated(BoardUpdated),
+    /// A Board was deleted.
+    BoardDeleted(BoardDeleted),
     /// A Message was added.
     MessageAdded(MessageAdded),
     /// A File was added.
@@ -3690,6 +3763,13 @@ impl EventKind {
             }
             Self::GroupBotSubscriptionSet => EventData::GroupBotSubscriptionSet(decode(data)?),
             Self::GroupStateChanged => EventData::GroupStateChanged(decode(data)?),
+            Self::GroupBoardSet => EventData::GroupBoardSet(decode(data)?),
+            Self::TaskCreated => EventData::TaskCreated(decode(data)?),
+            Self::TaskUpdated => EventData::TaskUpdated(decode(data)?),
+            Self::TaskStateChanged => EventData::TaskStateChanged(decode(data)?),
+            Self::BoardCreated => EventData::BoardCreated(decode(data)?),
+            Self::BoardUpdated => EventData::BoardUpdated(decode(data)?),
+            Self::BoardDeleted => EventData::BoardDeleted(decode(data)?),
             Self::MessageAdded => {
                 let data: MessageAdded = decode(data)?;
                 data.validate()?;
@@ -3925,6 +4005,10 @@ impl EventKind {
             | Self::GroupGrantSet
             | Self::GroupGrantRevoked
             | Self::GroupBotSubscriptionSet
+            | Self::GroupBoardSet
+            | Self::BoardCreated
+            | Self::BoardUpdated
+            | Self::BoardDeleted
             | Self::SkillAdded
             | Self::SkillRemoved
             | Self::BotSkillEnabled
@@ -3945,6 +4029,14 @@ impl EventKind {
                 }
             }
             Self::GroupStateChanged => {}
+            Self::TaskCreated | Self::TaskUpdated | Self::TaskStateChanged => {
+                if !matches!(
+                    (author, acting),
+                    (Author::User(_), None) | (Author::Bot(_), Some(_))
+                ) {
+                    return Err(EventDataError::Author);
+                }
+            }
             Self::NotificationMuted => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
@@ -4361,6 +4453,11 @@ pub struct BotCreated {
     /// How it answers unaddressed Group Messages.
     #[serde(default)]
     pub response_mode: crate::surface::BotResponseMode,
+    /// Whether its owner lets it manage the owner's Bots and Groups.
+    ///
+    /// A record written before the capability reads as off.
+    #[serde(default)]
+    pub manage_bots: bool,
 }
 
 /// The data of `neha.bot.moved`.
@@ -4416,6 +4513,12 @@ pub struct BotUpdated {
     /// The Group response mode; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mode: Option<crate::surface::BotResponseMode>,
+    /// Whether its owner lets it manage the owner's Bots and Groups.
+    ///
+    /// Absent leaves the capability unchanged, so an old update never turns it
+    /// on or off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_bots: Option<bool>,
 }
 
 /// The data of `neha.bot.renamed`.
@@ -5401,6 +5504,160 @@ pub struct GroupDeleted {
     pub was_public: bool,
 }
 
+/// One Task's lifecycle state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    /// Its dependencies are not complete.
+    Waiting,
+    /// It may be claimed and run.
+    Ready,
+    /// A Bot is working on it.
+    Claimed,
+    /// Its Run waits for a Question or Approval.
+    Blocked,
+    /// Its Run finished successfully.
+    Completed,
+    /// Its Run failed.
+    Failed,
+    /// A User canceled it.
+    Canceled,
+}
+
+/// The data of `neha.task.created`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct TaskCreated {
+    /// The Task.
+    pub task: Id,
+    /// The Group the Task belongs to.
+    pub group: Id,
+    /// The Message that heads the Task's Thread.
+    pub root_message: Id,
+    /// The User the Task belongs to.
+    pub owner: Id,
+    /// A named Bot, when the Task names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub assignee: Option<Id>,
+    /// The labels a Board matches.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Tasks that must complete first.
+    #[serde(default)]
+    pub needs: Vec<Id>,
+    /// The state the Task starts in.
+    pub state: TaskState,
+}
+
+/// The data of `neha.task.updated`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct TaskUpdated {
+    /// The Task.
+    pub task: Id,
+    /// The new named Bot, when the change names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub assignee: Option<Id>,
+    /// The new labels, when the change replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tags: Option<Vec<String>>,
+    /// The new dependency list, when the change replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub needs: Option<Vec<Id>>,
+}
+
+/// The data of `neha.task.state_changed`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct TaskStateChanged {
+    /// The Task.
+    pub task: Id,
+    /// Its new state.
+    pub state: TaskState,
+    /// The Run bound to the Task, when a state names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run: Option<Id>,
+    /// The Bot that claimed it, when a state names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot: Option<Id>,
+    /// The User or Bot that changed it.
+    pub by: Id,
+    /// Why it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+/// The data of `neha.board.created`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardCreated {
+    /// The Board.
+    pub board: Id,
+    /// The User who owns it.
+    pub owner: Id,
+    /// Its name.
+    pub name: String,
+    /// The Bots that may claim its Tasks.
+    pub claimants: Vec<Id>,
+    /// The labels its Tasks match.
+    pub tags: Vec<String>,
+}
+
+/// The data of `neha.board.updated`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardUpdated {
+    /// The Board.
+    pub board: Id,
+    /// Its new name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    /// Its new claimants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub claimants: Option<Vec<Id>>,
+    /// Its new labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tags: Option<Vec<String>>,
+}
+
+/// The data of `neha.board.deleted`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardDeleted {
+    /// The Board.
+    pub board: Id,
+}
+
+/// The data of `neha.group.board_set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupBoardSet {
+    /// The Group.
+    pub group: Id,
+    /// The Board it uses, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub board: Option<Id>,
+}
+
 /// The data of the wire-only `neha.group.state_changed` projection.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -5495,6 +5752,9 @@ pub const APP_CARD_KIND: &str = "app";
 /// The kind of Card that asks the acting User a Question.
 pub const QUESTION_CARD_KIND: &str = "question";
 
+/// The kind of Card that shows a Task.
+pub const TASK_CARD_KIND: &str = "task";
+
 /// The largest JSON a Card carries for its input or its result.
 pub const MAX_CARD_VALUE_BYTES: usize = 64 * 1024;
 
@@ -5530,6 +5790,9 @@ pub struct CardData {
     /// The Question a `question` Card asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Id>,
+    /// The Task a `task` Card shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<Id>,
 }
 
 impl CardData {
@@ -5586,6 +5849,21 @@ impl CardData {
             let input: QuestionInput = serde_json::from_value(input.clone())
                 .map_err(|error| EventDataError::Data(error.to_string()))?;
             input.validate()?;
+        } else if self.kind == TASK_CARD_KIND {
+            if self.file.is_some()
+                || self.result.is_some()
+                || self.csp.is_some()
+                || self.question.is_some()
+            {
+                return Err(EventDataError::Data(
+                    "a task Card carries only its Task reference".to_owned(),
+                ));
+            }
+            if self.task.is_none() {
+                return Err(EventDataError::Data(
+                    "a task Card must name its Task".to_owned(),
+                ));
+            }
         } else if self.question.is_some() {
             return Err(EventDataError::Data(
                 "only a question Card names a Question".to_owned(),
@@ -5733,6 +6011,8 @@ pub enum RunOrigin {
     User,
     /// Standing Work scheduled or manually requested it.
     StandingWork,
+    /// A Board scheduled it for a Task.
+    BoardTask,
 }
 
 /// How a User Message behaves while the Bot's Run is in flight.

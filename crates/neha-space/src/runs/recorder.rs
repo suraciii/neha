@@ -107,6 +107,33 @@ pub(crate) struct RunLog<'a> {
 }
 
 impl RunLog<'_> {
+    /// The Task event that follows a Run into or out of a person's wait.
+    fn task_wait_draft(&self, target: neha::record::TaskState) -> Option<EventDraft> {
+        let state = self.state.lock().ok()?;
+        let task = state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(self.run))?;
+        let bound = matches!(
+            target,
+            neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
+        );
+        Some(
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(self.bot),
+                json!({
+                    "task": task.task,
+                    "state": target,
+                    "run": bound.then_some(self.run),
+                    "bot": bound.then_some(self.bot),
+                    "by": task.owner,
+                }),
+            )
+            .acting(self.acting),
+        )
+    }
+
     /// Returns the budget that stops this Run before its next Provider attempt
     /// or Action dispatch.
     pub(crate) fn budget_exceeded(&self) -> Option<BudgetExceeded> {
@@ -1016,12 +1043,14 @@ async fn approve_mcp(
         "expires_at": recorder.log.expires_at()?,
     });
     add_approval_skips(&mut data, skipped, handoff);
-    recorder
+    let mut drafts = vec![recorder.log.bot_draft(EventKind::ApprovalRequested, data)];
+    if let Some(task) = recorder
         .log
-        .append(vec![
-            recorder.log.bot_draft(EventKind::ApprovalRequested, data),
-        ])
-        .await?;
+        .task_wait_draft(neha::record::TaskState::Blocked)
+    {
+        drafts.insert(0, task);
+    }
+    recorder.log.append(drafts).await?;
 
     Ok(neha_loop::Authorization::Wait(neha_loop::Dispatched {
         script: None,
@@ -1046,7 +1075,9 @@ pub(crate) fn exceeded_budget(
             limits.run_max_actions.min(limits.standing_work_max_actions),
             limits.run_wall_clock.min(limits.standing_work_wall_clock),
         ),
-        neha::record::RunOrigin::User => (limits.run_max_actions, limits.run_wall_clock),
+        neha::record::RunOrigin::User | neha::record::RunOrigin::BoardTask => {
+            (limits.run_max_actions, limits.run_wall_clock)
+        }
     };
     if actions >= action_limit as usize {
         return Some(BudgetExceeded::Actions {
@@ -1210,6 +1241,11 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
+        if neha_loop::tools::is_space_management(&call.tool) {
+            return self
+                .approve_space_management(step, call, action, skipped, handoff)
+                .await;
+        }
         // Loading a skill reads what the Space holds; it touches no Computer
         // and asks nobody.
         if call.tool == neha_loop::tools::SKILL {
@@ -1220,6 +1256,11 @@ impl Recorder for RunRecorder<'_> {
         // A Handoff is a record operation authorized by its own entry point;
         // it touches no Computer and asks nobody.
         if call.tool == neha_loop::tools::THREAD_REPLY {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        if neha_loop::tools::is_task(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1426,6 +1467,7 @@ impl Recorder for RunRecorder<'_> {
             ApprovalReason::FirstScreenUse => Some(ApprovalScope::Screen {}),
             ApprovalReason::FirstScriptRun => lasting_scope_at(call, self.log.cwd.as_deref()),
             ApprovalReason::FirstMcpCall => None,
+            ApprovalReason::SpaceManagement => None,
         };
         let (skill_id, script_name, script_sha256) =
             identity.as_ref().map_or((None, None, None), |script| {
@@ -1464,9 +1506,11 @@ impl Recorder for RunRecorder<'_> {
             "expires_at": self.log.expires_at()?,
         });
         add_approval_skips(&mut data, skipped, handoff);
-        self.log
-            .append(vec![self.log.bot_draft(EventKind::ApprovalRequested, data)])
-            .await?;
+        let mut drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
+        if let Some(task) = self.log.task_wait_draft(neha::record::TaskState::Blocked) {
+            drafts.insert(0, task);
+        }
+        self.log.append(drafts).await?;
 
         Ok(neha_loop::Authorization::Wait(neha_loop::Dispatched {
             script: identity,
@@ -1904,22 +1948,25 @@ impl Recorder for RunRecorder<'_> {
             result: None,
             csp: None,
             question: Some(question),
+            task: None,
         };
-        self.log
-            .append(vec![
-                MessageDraft::bot_card(
-                    self.log.bot,
-                    self.log.acting,
-                    self.log.chat,
-                    message,
-                    input.text,
-                    Some(self.log.run),
-                    card,
-                )
-                .into_draft(),
-                self.log.bot_draft(EventKind::QuestionRequested, data),
-            ])
-            .await?;
+        let mut drafts = vec![
+            MessageDraft::bot_card(
+                self.log.bot,
+                self.log.acting,
+                self.log.chat,
+                message,
+                input.text,
+                Some(self.log.run),
+                card,
+            )
+            .into_draft(),
+            self.log.bot_draft(EventKind::QuestionRequested, data),
+        ];
+        if let Some(task) = self.log.task_wait_draft(neha::record::TaskState::Blocked) {
+            drafts.insert(0, task);
+        }
+        self.log.append(drafts).await?;
 
         Ok(QuestionAnswer::Wait)
     }
@@ -2029,6 +2076,124 @@ impl Recorder for RunRecorder<'_> {
 }
 
 impl RunRecorder<'_> {
+    async fn approve_space_management(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
+    ) -> Result<neha_loop::Authorization, LoopError> {
+        let plan = {
+            let state = self
+                .log
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?
+                .clone();
+            let bot = state
+                .bots
+                .get(&run.bot)
+                .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?
+                .clone();
+            if !state.manages_space(run.bot, run.acting) {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "this Run cannot manage the acting User's Space".to_owned(),
+                ));
+            }
+            if call.tool == neha_loop::tools::SPACE_DELETE_BOT
+                && call
+                    .arguments
+                    .get("bot")
+                    .and_then(Value::as_str)
+                    .and_then(|bot| bot.parse::<Id>().ok())
+                    == Some(run.bot)
+            {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "a Bot cannot delete the Bot running this call".to_owned(),
+                ));
+            }
+            if neha_loop::tools::is_space_management_read(&call.tool) {
+                return Ok(neha_loop::Authorization::Allow(
+                    neha_loop::Dispatched::default(),
+                ));
+            }
+            let lasting_scope =
+                neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments);
+            // A one-shot card cannot be covered by a rule. Other management
+            // writes may use the ordinary tool-wide Allow and Ask rules.
+            let matching: Vec<RuleView> = if lasting_scope.is_some() {
+                state
+                    .rules_of(bot.id)
+                    .into_iter()
+                    .filter(|rule| rule.user == self.log.acting && rule.tool == call.tool)
+                    .filter(|rule| rule_matches_at(rule, call, self.log.cwd.as_deref(), None))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let decision = decisive_rule(&matching);
+            if decision == Some(Decision::Allow) {
+                return Ok(neha_loop::Authorization::Allow(
+                    neha_loop::Dispatched::default(),
+                ));
+            }
+            let rule = matching
+                .iter()
+                .find(|rule| rule.effect == RuleEffect::Ask)
+                .map(|rule| rule.rule);
+            (
+                run,
+                bot,
+                lasting_scope,
+                rule,
+                space_management_summary(&state, self.log.acting, call),
+            )
+        };
+        let (run, bot, lasting_scope, rule, summary) = plan;
+        let index = self.call_index(step, call)?;
+        let approval = Id::new();
+        let mut data = json!({
+            "approval": approval,
+            "run": self.log.run,
+            "bot": bot.id,
+            "computer": run.computer.unwrap_or(bot.computer),
+            "chat": run.chat,
+            "acting": self.log.acting,
+            "action": action,
+            "index": index,
+            "step": step,
+            "call": call.call,
+            "tool": call.tool,
+            "arguments": call.arguments,
+            "summary": summary,
+            "reason": ApprovalReason::SpaceManagement,
+            "ambiguous": false,
+            "skill": null,
+            "script": null,
+            "script_sha256": null,
+            "rule": rule,
+            "lasting_scope": lasting_scope,
+            "grant_folder": null,
+            "cwd": self.log.cwd,
+            "cautions": Vec::<Caution>::new(),
+            "decision": self.log.decision(),
+            "expires_at": self.log.expires_at()?,
+        });
+        add_approval_skips(&mut data, skipped, handoff);
+        self.log
+            .append(vec![self.log.bot_draft(EventKind::ApprovalRequested, data)])
+            .await?;
+        Ok(neha_loop::Authorization::Wait(
+            neha_loop::Dispatched::default(),
+        ))
+    }
+
     /// Returns the answer the record keeps for one memory call, when it has
     /// one. A replay returns it instead of running the call again.
     pub(super) fn recorded_answer(
@@ -2434,6 +2599,124 @@ pub(super) fn approval_summary(call: &LoopCall, cwd: Option<&str>) -> String {
     }
 
     clip_summary(&text)
+}
+
+/// The user-facing summary of one Space management Approval.
+fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> String {
+    use neha_loop::tools::{
+        SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOT,
+        SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_SET_GROUP_GRANT,
+        SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOT,
+    };
+    let text_argument = |field: &str| {
+        call.arguments
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (named, other) = crate::commands::space_management::summary_names(
+        state,
+        acting,
+        &call.tool,
+        &call.arguments,
+    );
+    let named = named.unwrap_or_else(|| text_argument("bot"));
+    let other = other.unwrap_or_else(|| text_argument("member"));
+    let group = if named.is_empty() {
+        text_argument("group")
+    } else {
+        named
+    };
+    let text = match call.tool.as_str() {
+        SPACE_CREATE_BOT => {
+            let computer = match call.arguments.get("computer").and_then(Value::as_str) {
+                Some("local") => " on the Local Computer",
+                Some("hosted") => " on a new Hosted Computer",
+                Some(other) if !other.is_empty() => {
+                    return clip_summary(&sanitize_text(&format!(
+                        "Create Bot {:?} on Computer {other}",
+                        text_argument("name")
+                    )));
+                }
+                _ => " on the Space Computer",
+            };
+            format!("Create Bot {:?}{computer}", text_argument("name"))
+        }
+        SPACE_UPDATE_BOT => {
+            let mut changes = Vec::new();
+            if let Some(name) = call.arguments.get("name").and_then(Value::as_str) {
+                changes.push(format!("name {name:?}"));
+            }
+            if let Some(model) = call.arguments.get("model").and_then(Value::as_str) {
+                changes.push(format!("model {model}"));
+            }
+            if let Some(thinking) = call.arguments.get("thinking").and_then(Value::as_str) {
+                changes.push(format!("thinking {thinking}"));
+            }
+            if changes.is_empty() {
+                format!("Update Bot {group:?}")
+            } else {
+                format!("Update Bot {group:?}: {}", changes.join(", "))
+            }
+        }
+        SPACE_DELETE_BOT => format!("Delete Bot {group:?}"),
+        SPACE_CREATE_GROUP => {
+            let ids = |field: &str| {
+                call.arguments
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|id| id.parse::<Id>().ok())
+                    .collect::<Vec<_>>()
+            };
+            let mut members = Vec::new();
+            for user in ids("users") {
+                if let Some(user) = state.users.get(&user) {
+                    members.push(user.display_name.clone());
+                }
+            }
+            for bot in ids("bots") {
+                if let Some(bot) = state
+                    .bots
+                    .get(&bot)
+                    .filter(|bot| bot.access.allows(bot.owner, acting))
+                {
+                    members.push(bot.name.clone());
+                }
+            }
+            let members = if members.is_empty() {
+                "no members".to_owned()
+            } else {
+                members.join(", ")
+            };
+            let visibility = if call.arguments.get("public").and_then(Value::as_bool) == Some(true)
+            {
+                "public"
+            } else {
+                "private"
+            };
+            format!(
+                "Create {visibility} Group {:?} for {members}",
+                text_argument("name")
+            )
+        }
+        SPACE_ADD_GROUP_MEMBER => format!("Add {other:?} to Group {group:?}"),
+        SPACE_REMOVE_GROUP_MEMBER => format!("Remove {other:?} from Group {group:?}"),
+        SPACE_SET_GROUP_GRANT => format!(
+            "Set {other:?} to {} in Group {group:?}",
+            text_argument("role")
+        ),
+        SPACE_REVOKE_GROUP_GRANT => format!("Revoke {other:?} in Group {group:?}"),
+        SPACE_SUBSCRIBE_GROUP_BOT => format!(
+            "Set {other:?} to {} in Group {group:?}",
+            text_argument("subscription")
+        ),
+        _ => format!("Manage Space with {}", call.tool),
+    };
+    clip_summary(&sanitize_text(&text))
 }
 
 /// Keeps the head and tail of a very long summary and says what it left out.

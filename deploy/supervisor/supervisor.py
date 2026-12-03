@@ -186,13 +186,15 @@ def container_config(
         hostname, separator, port = public_host.partition(":")
         if separator and (not port.isdigit() or not 0 < int(port) < 65536):
             raise ValueError("public host port is not valid")
+        hostname = hostname.lower()
         if not hostname:
             raise ValueError("public host is required")
+        public_base = PUBLIC_HOST.split(":", 1)[0].lower()
         if space_id is not None:
-            suffix = f".{PUBLIC_HOST}"
-            if PUBLIC_HOST and not hostname.endswith(suffix):
+            suffix = f".{public_base}"
+            if public_base and not hostname.endswith(suffix):
                 raise ValueError("public host leaves the deployment domain")
-            address = hostname[: -len(suffix)] if PUBLIC_HOST else hostname
+            address = hostname[: -len(suffix)] if public_base else hostname
             if not re.match(r"^[a-z0-9](?:[a-z0-9-]{1,46}[a-z0-9])?$", address):
                 raise ValueError("public host is not a Space address")
         worker_host = public_host

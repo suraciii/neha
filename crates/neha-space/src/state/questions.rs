@@ -54,6 +54,7 @@ pub(super) fn apply_requested(
         .ok_or("a Question must belong to an existing run")?;
     run.status = RunStatus::Waiting;
     run.question = Some(data.question);
+    super::board::apply_run_waiting(state, data.run, true);
     state.questions.insert(
         data.question,
         QuestionView {
@@ -150,6 +151,7 @@ pub(super) fn apply_decided(
         .ok_or("a decided Question must belong to a run")?;
     run.question = None;
     run.status = RunStatus::Running;
+    super::board::apply_run_waiting(state, data.run, false);
     state.follow_run(data.run);
     Ok(())
 }
@@ -189,6 +191,7 @@ pub(super) fn apply_expired(
         .ok_or("an expired Question must belong to a run")?;
     run.question = None;
     run.status = RunStatus::Running;
+    super::board::apply_run_waiting(state, data.run, false);
     state.follow_run(data.run);
     Ok(())
 }

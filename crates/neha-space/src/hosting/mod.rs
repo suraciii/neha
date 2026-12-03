@@ -480,7 +480,10 @@ impl Hosting {
             .provision_delegated_owner(&self.subject(space.id, owner.id), &owner.display_name)
             .await?;
         server.catalog.clone().spawn_background();
+        // Take the cursor before recovery: a Run this recovery fails must be
+        // seen by the push follower too.
         let cursor = server.store.last_seq().await?;
+        server.recover_interrupted_runs().await?;
         let mut tasks = Vec::new();
         tasks.push(crate::push::spawn(Arc::clone(&server), cursor));
         tasks.push(
