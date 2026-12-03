@@ -2651,9 +2651,9 @@ impl State {
                 .scope_id
                 .and_then(|scope| self.chats.get(&scope))
                 .is_some_and(|chat| chat.owner == viewer),
-            // A Group is not part of this build's state: only the entry's
-            // author reads it.
-            MemoryScope::Group => false,
+            MemoryScope::Group => entry
+                .scope_id
+                .is_some_and(|group| self.user_in_group(group, viewer)),
         }
     }
 

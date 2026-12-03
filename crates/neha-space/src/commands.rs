@@ -3009,7 +3009,20 @@ mod prompt_tests {
                 owner,
                 name: "Team".to_owned(),
                 created: Timestamp::UNIX_EPOCH,
-                members: Vec::new(),
+                members: vec![
+                    crate::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::User { id: member },
+                        added_by: None,
+                        role: neha::record::GroupRole::Read,
+                        subscription: None,
+                    },
+                    crate::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::Bot { id: bot },
+                        added_by: None,
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
+                    },
+                ],
                 everyone: None,
                 status: ChatStatus::Idle,
                 active_runs: Vec::new(),
@@ -3079,6 +3092,21 @@ mod prompt_tests {
                 9,
             ),
         ];
+        let listed: serde_json::Value = serde_json::from_str(&crate::memory::list_memories_output(
+            &state, bot, member, group, owner,
+        ))
+        .unwrap();
+        let texts = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["text"].as_str())
+            .collect::<Vec<_>>();
+        assert!(texts.contains(&"be careful"));
+        assert!(texts.contains(&"shared note"));
+        assert!(!texts.contains(&"private"));
+        assert!(!texts.contains(&"extra owner rule"));
+        assert!(!texts.contains(&"owner note"));
         let prompt = crate::runs::memory_prompt_for(&Mutex::new(state), bot, group, member);
         assert_eq!(prompt.job.as_deref(), Some("be careful"));
         assert!(prompt.notes.iter().any(|note| note == "shared note"));

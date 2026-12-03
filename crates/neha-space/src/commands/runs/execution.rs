@@ -460,7 +460,7 @@ pub(crate) async fn finish_run(
     let history = build_history(state, &pending)?;
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
-    let mut offered = offered_tools(
+    let offered = offered_tools(
         state,
         home,
         secrets,
@@ -468,16 +468,9 @@ pub(crate) async fn finish_run(
         pending.acting,
         instructions_only,
         screens_offered(state, &pending.model, pending.computer, links),
+        Some(pending.chat.id()),
     )
     .await;
-    if !state
-        .lock()
-        .is_ok_and(|state| state.groups.contains_key(&pending.chat.id()))
-    {
-        offered
-            .tools
-            .retain(|tool| tool.name != neha_loop::tools::THREAD_REPLY);
-    }
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
         store,
@@ -735,6 +728,7 @@ pub(super) async fn finish_run_with(
 }
 
 /// Builds the tools one run offers through the command surface's MCP capabilities.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn offered_tools(
     state: &Mutex<State>,
     home: &Home,
@@ -743,8 +737,9 @@ pub(crate) async fn offered_tools(
     acting: Id,
     instructions_only: bool,
     screens: bool,
+    chat: Option<Id>,
 ) -> OfferedTools {
-    discover_tools(
+    let mut offered = discover_tools(
         state,
         home,
         secrets,
@@ -754,7 +749,17 @@ pub(crate) async fn offered_tools(
         screens,
         &CommandMcp,
     )
-    .await
+    .await;
+    if let Some(chat) = chat
+        && !state
+            .lock()
+            .is_ok_and(|state| state.groups.contains_key(&chat))
+    {
+        offered
+            .tools
+            .retain(|tool| tool.name != neha_loop::tools::THREAD_REPLY);
+    }
+    offered
 }
 
 struct CommandMcp;

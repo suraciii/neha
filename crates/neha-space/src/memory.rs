@@ -40,8 +40,13 @@ pub(crate) fn memory_limits_json() -> Value {
 /// A caller who does not read an entry's text gets its metadata and the mark
 /// that the text is withheld, so the owner can audit a User's entry without
 /// reading it.
-pub(crate) fn memory_entry_json(state: &State, entry: &MemoryView, viewer: Id) -> Value {
-    let readable = state.reads_memory(entry, viewer);
+pub(crate) fn memory_entry_json(
+    state: &State,
+    entry: &MemoryView,
+    viewer: Id,
+    reveal: bool,
+) -> Value {
+    let readable = reveal || state.reads_memory(entry, viewer);
     let mut value = json!({
         "memory": entry.memory,
         "kind": entry.kind,
@@ -90,9 +95,9 @@ pub(crate) fn memory_remaining_json(state: &State, bot: Id) -> Value {
 
 /// Returns whether a memory entry applies to one request.
 ///
-/// An owner entry applies in every Chat of the owner; a user entry applies in
-/// the Chat where it was written, for the User the Bot acted for; a group
-/// entry has no group to apply in this build.
+/// An owner entry applies in every Chat of the owner; a private User entry
+/// applies only in its Chat; a Group entry applies in its Group. A Group
+/// prompt injects only the owner's job rule and the Group's own memory.
 pub(crate) fn memory_applies(
     entry: &MemoryView,
     acting: Id,
@@ -442,13 +447,25 @@ pub(crate) fn list_memories_output(
     chat: Id,
     owner: Id,
 ) -> String {
-    let entries: Vec<Value> = state
-        .active_memories_of(bot)
+    let group = state.groups.contains_key(&chat);
+    let all = state.active_memories_of(bot);
+    let job = group.then(|| {
+        all.iter()
+            .copied()
+            .find(|entry| entry.scope == MemoryScope::Owner && entry.kind == MemoryKind::Rule)
+    });
+    let job_id = job.flatten().map(|entry| entry.memory);
+    let entries: Vec<Value> = all
         .into_iter()
         .filter(|entry| {
-            memory_applies(entry, acting, chat, owner, state.groups.contains_key(&chat))
+            if group {
+                (entry.scope == MemoryScope::Group && entry.scope_id == Some(chat))
+                    || Some(entry.memory) == job_id
+            } else {
+                memory_applies(entry, acting, chat, owner, false)
+            }
         })
-        .map(|entry| memory_entry_json(state, entry, acting))
+        .map(|entry| memory_entry_json(state, entry, acting, Some(entry.memory) == job_id))
         .collect();
 
     json!({

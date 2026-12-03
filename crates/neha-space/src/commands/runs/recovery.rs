@@ -130,6 +130,7 @@ pub(crate) async fn resume_run(
             run.acting,
             instructions_only,
             screens_for_run,
+            Some(run.chat),
         )
         .await;
         // The run's Model is resolved once, before its tools are chosen: the
@@ -207,6 +208,7 @@ pub(crate) async fn resume_run(
         run.acting,
         instructions_only,
         screens_for_run,
+        Some(run.chat),
     )
     .await;
     let reads_images = pending

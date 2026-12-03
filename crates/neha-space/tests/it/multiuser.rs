@@ -2499,16 +2499,32 @@ impl GroupFixture {
 
 /// Two Users, a shared fake Computer, and Bots with real Provider runs.
 async fn group_fixture(names: &[&str], script: Vec<GroupReply>) -> (GroupFixture, Socket) {
-    group_fixture_with_presence(names, script, None).await
+    group_fixture_with_presence(names, script, None, None).await
+}
+
+async fn group_fixture_with_limit(
+    names: &[&str],
+    script: Vec<GroupReply>,
+    limit: u32,
+) -> (GroupFixture, Socket) {
+    group_fixture_with_presence(names, script, None, Some(limit)).await
 }
 
 async fn group_fixture_with_presence(
     names: &[&str],
     script: Vec<GroupReply>,
     presence_clock: Option<neha_space::test_support::presence::ManualClock>,
+    max_thread_handoffs: Option<u32>,
 ) -> (GroupFixture, Socket) {
     let (dir, running, invite) = if let Some(clock) = presence_clock {
         let dir = tempfile::tempdir().unwrap();
+        if let Some(limit) = max_thread_handoffs {
+            std::fs::write(
+                dir.path().join("config.toml"),
+                format!("[limits]\nmax_thread_handoffs = {limit}\n"),
+            )
+            .unwrap();
+        }
         let running = neha_space::test_support::server::start_with_presence_clock(
             test_home(dir.path()),
             0,
@@ -2520,7 +2536,19 @@ async fn group_fixture_with_presence(
         let invite = running.invite.clone().unwrap();
         (dir, running, invite)
     } else {
-        running().await
+        if let Some(limit) = max_thread_handoffs {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("config.toml"),
+                format!("[limits]\nmax_thread_handoffs = {limit}\n"),
+            )
+            .unwrap();
+            let running = crate::start(test_home(dir.path()), 0).await.unwrap();
+            let invite = running.invite.clone().expect("a fresh Space invites");
+            (dir, running, invite)
+        } else {
+            running().await
+        }
     };
     let (mut owner, owner_id, owner_token) = owner_socket(&running, &invite).await;
     let secret = make_invite(&mut owner).await;
@@ -3121,6 +3149,83 @@ async fn a_group_bot_hands_work_to_another_bot_with_thread_reply() {
     let list = list.as_array().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["thread"]["reply_count"], 3);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
+    let (mut fixture, _outsider) = group_fixture_with_limit(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Hold("scout holds".to_owned()),
+            GroupReply::Hold("helper holds".to_owned()),
+        ],
+        2,
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let helper = fixture.bots[1];
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let scout_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, scout_run, "running").await;
+    let scout_token = run_token(&fixture, scout).expect("the Scout run has a token");
+
+    let first = bot_handoff(&fixture, &scout_token, helper, "one").await;
+    assert_eq!(first.status(), reqwest::StatusCode::OK, "{first:?}");
+    let helper_token = {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(token) = run_token(&fixture, helper) {
+                break token;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Helper never started"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+    let second = bot_handoff(&fixture, &helper_token, scout, "two").await;
+    assert_eq!(second.status(), reqwest::StatusCode::OK, "{second:?}");
+
+    // A human Message in another Thread does not reset this Thread's budget.
+    group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "other thread"),
+    )
+    .await;
+    let before = {
+        let state = fixture.running.test_fields().state.lock().unwrap();
+        (state.messages.len(), state.runs.len())
+    };
+    let refused = bot_handoff(&fixture, &scout_token, helper, "three").await;
+    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    {
+        let state = fixture.running.test_fields().state.lock().unwrap();
+        assert_eq!((state.messages.len(), state.runs.len()), before);
+    }
+
+    // A human Message in this Thread resets the budget.
+    group_send(
+        &mut fixture.owner,
+        MessageSend {
+            chat: fixture.group,
+            text: "keep going".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: Some(root),
+            in_flight_mode: None,
+        },
+    )
+    .await;
+    let third = bot_handoff(&fixture, &scout_token, helper, "four").await;
+    assert_eq!(third.status(), reqwest::StatusCode::OK, "{third:?}");
     fixture.close().await;
 }
 
@@ -3912,6 +4017,25 @@ async fn group_upload(
         .send()
         .await
         .unwrap()
+}
+
+async fn bot_handoff(fixture: &GroupFixture, token: &str, to: Id, text: &str) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{}/api/bot/messages", fixture.running.url()))
+        .bearer_auth(token)
+        .json(&json!({"chat": fixture.group, "to": to, "text": text}))
+        .send()
+        .await
+        .unwrap()
+}
+
+fn run_token(fixture: &GroupFixture, bot: Id) -> Option<String> {
+    let state = fixture.running.test_fields().state.lock().unwrap();
+    state
+        .bot_tokens
+        .iter()
+        .find(|(_, token)| token.bot == bot && token.chat == fixture.group)
+        .map(|(token, _)| token.clone())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5574,6 +5698,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
             GroupReply::Tool(json!({"command": "echo ok"})),
         ],
         Some(clock.clone()),
+        None,
     )
     .await;
     let device = push_device().await;
