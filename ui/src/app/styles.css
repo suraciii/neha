@@ -6222,6 +6222,7 @@ html.spaces-page body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 16px;
   padding: 20px clamp(20px, 5vw, 48px);
   border-bottom: 1px solid var(--line-soft);
@@ -6230,6 +6231,7 @@ html.spaces-page body {
 .host__bar-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -6290,10 +6292,34 @@ html.spaces-page body {
 .host__error {
   margin: 0;
   padding: 12px 14px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--danger-line);
   border-radius: 10px;
-  background: var(--accent-wash);
-  color: var(--ink);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: var(--text-md);
+}
+
+.host__notice {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--success);
+  font-size: var(--text-md);
+}
+
+.host .btn {
+  min-height: 40px;
+}
+
+.host__card a.btn {
+  text-decoration: none;
+}
+
+.host__join-account {
+  margin: 0;
+  color: var(--ink-2);
   font-size: var(--text-md);
 }
 
@@ -6360,7 +6386,117 @@ html.spaces-page body {
   width: min(220px, 40vw);
 }
 
+.host__operator {
+  gap: var(--sp-3);
+}
+
+.host__operator h2,
+.host__invitations-head h3 {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.host__invite-form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-3);
+}
+
+.host__quota {
+  width: 200px;
+}
+
+.host__generated {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--accent-wash);
+}
+
+.host__invite-url {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.host__generated-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.host__invitations-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+}
+
+.host__invitations {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.host__invitation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.host__invitation-main {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.host__invitation-id {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.host__invitation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.host__status {
+  font-weight: 500;
+}
+
+.host__status--pending {
+  color: var(--ink);
+}
+
+.host__status--used {
+  color: var(--success);
+}
+
+.host__status--expired {
+  color: var(--ink-4);
+}
+
 @media (max-width: 640px) {
+  .host__bar-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .host .input {
+    font-size: 16px;
+  }
+
   .host__space {
     align-items: stretch;
     flex-direction: column;
@@ -6376,5 +6512,27 @@ html.spaces-page body {
 
   .host__rename .input {
     width: 100%;
+  }
+
+  .host__invite-form {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .host__quota {
+    width: 100%;
+  }
+
+  .host__generated-actions .btn {
+    width: 100%;
+  }
+
+  .host__invitation {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .host__invitation .btn {
+    align-self: flex-end;
   }
 }

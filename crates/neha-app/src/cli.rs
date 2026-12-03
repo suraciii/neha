@@ -18,6 +18,7 @@ mod bot;
 mod chats;
 mod computer;
 mod mcp;
+mod operator;
 mod output;
 mod pages;
 mod plugin;
@@ -105,6 +106,11 @@ enum Top {
     Invitation {
         #[command(subcommand)]
         command: account::InvitationCommand,
+    },
+    /// Manage deployment Account invitations, or accept one.
+    Operator {
+        #[command(subcommand)]
+        command: operator::OperatorCommand,
     },
     /// Manage an Authenticator: the app that shows the code a sign-in asks
     /// for after the password.
@@ -259,6 +265,7 @@ pub async fn run() -> Result<()> {
         Top::Device { command } => account::device_command(command).await,
         Top::User { command } => account::user(command).await,
         Top::Invitation { command } => account::invitation(command).await,
+        Top::Operator { command } => operator::run(command).await,
         Top::Authenticator { command } => account::authenticator(command).await,
         Top::Session { command } => account::session(command).await,
         Top::Logout { all } => account::logout(all).await,

@@ -10,7 +10,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::{Config, Hosting, RunningHosting};
+use super::{Config, HostAccount, Hosting, RunningHosting};
 
 const DOMAIN: &str = "neha.test";
 const ORIGIN: &str = "https://neha.test";
@@ -92,6 +92,59 @@ impl Fixture {
             request = request.header(reqwest::header::COOKIE, cookie);
         }
         request.send().await.expect("a response")
+    }
+
+    async fn delete(&self, path: &str, host: &str, cookie: Option<&str>) -> reqwest::Response {
+        let mut request = self
+            .client
+            .delete(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, host);
+        if host == DOMAIN {
+            request = request.header(reqwest::header::ORIGIN, ORIGIN);
+        }
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        request.send().await.expect("a response")
+    }
+
+    async fn create_invitation(&self, cookie: &str, quota: u32) -> Value {
+        let created = self
+            .post(
+                "/api/host/invitations",
+                DOMAIN,
+                Some(cookie),
+                json!({"quota": quota}),
+            )
+            .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        created.json::<Value>().await.expect("an invitation")
+    }
+
+    async fn list_invitations(&self, cookie: &str) -> Value {
+        let listed = self
+            .get("/api/host/invitations", DOMAIN, Some(cookie))
+            .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        listed.json::<Value>().await.expect("invitations")
+    }
+
+    async fn account_cookie(&self, email: &str, quota: u32) -> (HostAccount, String) {
+        let account = self
+            ._running
+            .hosting
+            .store
+            .create_account(email, "Member", "unused-password-hash", false, quota)
+            .await
+            .expect("an account");
+        let token = self
+            ._running
+            .hosting
+            .issue_host_session(account.id, "browser", "")
+            .await
+            .expect("a session");
+        let cookie = self._running.hosting.session_cookie(&token);
+        (account, cookie)
     }
 
     fn token(&self) -> String {
@@ -189,6 +242,298 @@ fn session_cookie(response: &reqwest::Response, name: &str) -> String {
             })
         })
         .expect("a session cookie")
+}
+
+fn invitation_token(created: &Value) -> String {
+    let url = reqwest::Url::parse(created["url"].as_str().expect("an invitation URL"))
+        .expect("an invitation URL");
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.host_str(), Some(DOMAIN));
+    assert_eq!(url.path(), "/join");
+    let token = url.fragment().expect("a token fragment").to_owned();
+    assert_eq!(token.len(), 43, "32 random bytes encode without padding");
+    assert!(
+        token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+        "the token is URL-safe and has no padding"
+    );
+    token
+}
+
+#[tokio::test]
+async fn operators_create_list_and_revoke_account_invitations() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let me = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Operator");
+
+    let created = fixture.create_invitation(&root_cookie, 5).await;
+    let invitation = &created["invitation"];
+    assert_eq!(invitation["quota"], json!(5));
+    assert_eq!(invitation["created_by"], me["id"]);
+    assert_eq!(invitation["used_at"], Value::Null);
+    assert_eq!(invitation["used_by"], Value::Null);
+    assert_eq!(invitation["expires"], json!(false));
+    assert!(invitation.get("token").is_none());
+    let _token = invitation_token(&created);
+
+    let listed = fixture.list_invitations(&root_cookie).await;
+    let invitations = listed["invitations"].as_array().expect("invitations");
+    assert_eq!(invitations.len(), 1);
+    assert_eq!(invitations[0]["id"], invitation["id"]);
+    assert_eq!(invitations[0]["quota"], json!(5));
+    assert!(invitations[0].get("token").is_none());
+
+    let id = invitation["id"].as_str().expect("an invitation id");
+    let revoked = fixture
+        .delete(
+            &format!("/api/host/invitations/{id}"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+    let missing = fixture
+        .delete(
+            &format!("/api/host/invitations/{id}"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(
+        fixture.list_invitations(&root_cookie).await["invitations"]
+            .as_array()
+            .expect("invitations")
+            .is_empty()
+    );
+
+    for quota in [0, 101] {
+        let refused = fixture
+            .post(
+                "/api/host/invitations",
+                DOMAIN,
+                Some(&root_cookie),
+                json!({"quota": quota}),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
+async fn redeeming_an_account_invitation_creates_one_account_and_session() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 4).await;
+    let token = invitation_token(&created);
+    let invitation_id = created["invitation"]["id"].as_str().expect("an id");
+
+    let redeemed = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "new@example.com",
+                "display_name": "New Member",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+    let member_cookie = session_cookie(&redeemed, "__Host-neha_host");
+    let account = redeemed.json::<Value>().await.expect("an account");
+    assert_eq!(account["email"], json!("new@example.com"));
+    assert_eq!(account["space_quota"], json!(4));
+    assert_eq!(account["is_operator"], json!(false));
+
+    let me = fixture
+        .get("/api/host/me", DOMAIN, Some(&member_cookie))
+        .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = me.json::<Value>().await.expect("the new Account");
+    assert_eq!(me["id"], account["id"]);
+
+    let listed = fixture.list_invitations(&root_cookie).await;
+    let invitation = listed["invitations"]
+        .as_array()
+        .expect("invitations")
+        .iter()
+        .find(|invitation| invitation["id"] == invitation_id)
+        .expect("the invitation");
+    assert!(invitation["used_at"].is_number());
+    assert_eq!(invitation["used_by"], account["id"]);
+    let used_revoke = fixture
+        .delete(
+            &format!("/api/host/invitations/{invitation_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(used_revoke.status(), StatusCode::NOT_FOUND);
+
+    let replay = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "another@example.com",
+                "display_name": "Another Member",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+
+    let second = fixture.create_invitation(&root_cookie, 2).await;
+    let duplicate = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": invitation_token(&second),
+                "email": "new@example.com",
+                "display_name": "Duplicate",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(duplicate.status(), StatusCode::FORBIDDEN);
+    let second_id = second["invitation"]["id"].as_str().expect("an id");
+    let listed = fixture.list_invitations(&root_cookie).await;
+    assert_eq!(listed["invitations"][0]["id"], second_id);
+    let second = listed["invitations"]
+        .as_array()
+        .expect("invitations")
+        .iter()
+        .find(|invitation| invitation["id"] == second_id)
+        .expect("the second invitation");
+    assert_eq!(second["used_at"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_existing_account_accepts_an_invitation_without_lowering_its_quota() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (account, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
+
+    let created = fixture.create_invitation(&root_cookie, 4).await;
+    let token = invitation_token(&created);
+    let accepted = fixture
+        .post(
+            "/api/host/invitations/accept",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"token": token}),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the Account");
+    assert_eq!(accepted["id"], json!(account.id.to_string()));
+    assert_eq!(accepted["space_quota"], json!(4));
+
+    let listed = fixture.list_invitations(&root_cookie).await;
+    assert_eq!(listed["invitations"][0]["used_by"], accepted["id"]);
+    assert!(listed["invitations"][0]["used_at"].is_number());
+
+    let replay = fixture
+        .post(
+            "/api/host/invitations/accept",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"token": token}),
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+
+    let lower = fixture.create_invitation(&root_cookie, 2).await;
+    let unchanged = fixture
+        .post(
+            "/api/host/invitations/accept",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"token": invitation_token(&lower)}),
+        )
+        .await;
+    assert_eq!(unchanged.status(), StatusCode::OK);
+    let unchanged = unchanged.json::<Value>().await.expect("the Account");
+    assert_eq!(unchanged["space_quota"], json!(4));
+    let lower_id = lower["invitation"]["id"].as_str().expect("an id");
+    let listed = fixture.list_invitations(&root_cookie).await;
+    let lower = listed["invitations"]
+        .as_array()
+        .expect("invitations")
+        .iter()
+        .find(|invitation| invitation["id"] == lower_id)
+        .expect("the lower invitation");
+    assert_eq!(lower["used_at"], Value::Null);
+    assert_eq!(lower["used_by"], Value::Null);
+}
+
+#[tokio::test]
+async fn invitation_management_is_operator_only_and_revoked_invitations_fail() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
+
+    let listed = fixture
+        .get("/api/host/invitations", DOMAIN, Some(&member_cookie))
+        .await;
+    assert_eq!(listed.status(), StatusCode::FORBIDDEN);
+    let created = fixture
+        .post(
+            "/api/host/invitations",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"quota": 3}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::FORBIDDEN);
+
+    let created = fixture.create_invitation(&root_cookie, 3).await;
+    let token = invitation_token(&created);
+    let id = created["invitation"]["id"].as_str().expect("an id");
+    let forbidden = fixture
+        .delete(
+            &format!("/api/host/invitations/{id}"),
+            DOMAIN,
+            Some(&member_cookie),
+        )
+        .await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let revoked = fixture
+        .delete(
+            &format!("/api/host/invitations/{id}"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+
+    let redeemed = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "revoked@example.com",
+                "display_name": "Revoked",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(redeemed.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

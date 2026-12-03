@@ -1,5 +1,6 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
-import { t } from "@/shared/i18n";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { locale, t } from "@/shared/i18n";
+import { dateTimeLabel } from "@/shared/lib/format";
 import Brand from "@/shared/ui/Brand";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 
@@ -25,7 +26,56 @@ interface Config {
   account: Account | null;
 }
 
+interface Invitation {
+  id: string;
+  quota: number;
+  created_at: number;
+  expires_at: number;
+  used_at: number | null;
+  used_by: string | null;
+  expires?: boolean;
+}
+
+interface CreatedInvitation {
+  url: string;
+  invitation: Invitation;
+}
+
+type InvitationStatus = "pending" | "used" | "expired";
+
+const invitationStatusKeys = {
+  pending: "host.operator.status.pending",
+  used: "host.operator.status.used",
+  expired: "host.operator.status.expired",
+} as const;
+
 class HostError extends Error {}
+
+function invitationStatus(invitation: Invitation): InvitationStatus {
+  if (invitation.used_at !== null) return "used";
+  if (invitation.expires === true || invitation.expires_at <= Date.now() * 1_000) return "expired";
+  return "pending";
+}
+
+function invitationTime(microseconds: number): string {
+  const date = new Date(Math.floor(microseconds / 1_000));
+  return Number.isNaN(date.getTime()) ? "" : dateTimeLabel(date.toISOString(), locale());
+}
+
+function isJoinLocation(): boolean {
+  return window.location.pathname.replace(/\/+$/, "") === "/join";
+}
+
+function inviteTokenFromLocation(): string {
+  if (!isJoinLocation()) return "";
+  const token = window.location.hash.slice(1);
+  if (!token) return "";
+  try {
+    return decodeURIComponent(token);
+  } catch {
+    return token;
+  }
+}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -57,11 +107,21 @@ export default function HostApp() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [spaces, setSpaces] = createSignal<Space[]>([]);
+  const [notice, setNotice] = createSignal<string | null>(null);
+  const [invitations, setInvitations] = createSignal<Invitation[]>([]);
+  const [invitationQuota, setInvitationQuota] = createSignal("1");
+  const [generated, setGenerated] = createSignal<CreatedInvitation | null>(null);
+  const [copied, setCopied] = createSignal(false);
+  const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
 
   const [token, setToken] = createSignal("");
   const [email, setEmail] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
+  const [joining, setJoining] = createSignal(isJoinLocation());
+  const [inviteToken, setInviteToken] = createSignal(inviteTokenFromLocation());
+
+  let inviteUrlInput: HTMLInputElement | undefined;
 
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddress] = createSignal("");
@@ -74,7 +134,16 @@ export default function HostApp() {
     try {
       const value = await call<Config>("GET", "/api/host/config");
       setConfig(value);
-      if (value.account) await loadSpaces();
+      if (value.account) {
+        await Promise.all([
+          loadSpaces(),
+          value.account.is_operator ? loadInvitations() : Promise.resolve(),
+        ]);
+      } else {
+        setSpaces([]);
+        setInvitations([]);
+        setGenerated(null);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t("host.error.generic"));
     } finally {
@@ -87,12 +156,30 @@ export default function HostApp() {
     setSpaces(value.spaces);
   }
 
-  onSettled(() => void load());
+  async function loadInvitations() {
+    const value = await call<{ invitations: Invitation[] }>("GET", "/api/host/invitations");
+    setInvitations(value.invitations);
+  }
+
+  onSettled(() => {
+    const syncInvite = () => {
+      setJoining(isJoinLocation());
+      setInviteToken(inviteTokenFromLocation());
+    };
+    window.addEventListener("hashchange", syncInvite);
+    window.addEventListener("popstate", syncInvite);
+    onCleanup(() => {
+      window.removeEventListener("hashchange", syncInvite);
+      window.removeEventListener("popstate", syncInvite);
+    });
+    void load();
+  });
 
   async function withBusy(action: () => Promise<void>) {
     if (busy()) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await action();
     } catch (reason) {
@@ -113,7 +200,7 @@ export default function HostApp() {
       });
       setConfig({ ...(config() as Config), initialized: true, account });
       setPassword("");
-      await loadSpaces();
+      await Promise.all([loadSpaces(), loadInvitations()]);
     });
   }
 
@@ -126,7 +213,10 @@ export default function HostApp() {
       });
       setConfig({ ...(config() as Config), account });
       setPassword("");
-      await loadSpaces();
+      await Promise.all([
+        loadSpaces(),
+        account.is_operator ? loadInvitations() : Promise.resolve(),
+      ]);
     });
   }
 
@@ -135,6 +225,117 @@ export default function HostApp() {
       await call("POST", "/api/host/logout", {});
       setConfig({ ...(config() as Config), account: null });
       setSpaces([]);
+      setInvitations([]);
+      setGenerated(null);
+      setCopied(false);
+      setArmedRevoke(null);
+    });
+  }
+
+  function generateInvitation(event: SubmitEvent) {
+    event.preventDefault();
+    void withBusy(async () => {
+      const quota = Number(invitationQuota());
+      if (!Number.isInteger(quota) || quota < 1 || quota > 100) {
+        setError(t("host.operator.quota_invalid"));
+        return;
+      }
+      setGenerated(null);
+      setCopied(false);
+      setArmedRevoke(null);
+      const answer = await call<CreatedInvitation>("POST", "/api/host/invitations", { quota });
+      setGenerated(answer);
+      setInvitations((current) => [
+        answer.invitation,
+        ...current.filter((invitation) => invitation.id !== answer.invitation.id),
+      ]);
+      setNotice(t("host.operator.generated"));
+    });
+  }
+
+  const generatedLink = () => {
+    const answer = generated();
+    if (!answer) return null;
+    const known = invitations().find((invitation) => invitation.id === answer.invitation.id);
+    if (!known || invitationStatus(known) !== "pending") return null;
+    return answer.url;
+  };
+
+  async function copyInvitation() {
+    const link = generatedLink();
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setNotice(t("host.operator.copied"));
+    } catch {
+      inviteUrlInput?.focus();
+      inviteUrlInput?.select();
+      setNotice(t("host.operator.copy_failed"));
+    }
+  }
+
+  function revokeInvitation(invitation: Invitation) {
+    if (busy()) return;
+    if (armedRevoke() !== invitation.id) {
+      setArmedRevoke(invitation.id);
+      return;
+    }
+    void withBusy(async () => {
+      setArmedRevoke(null);
+      await call("DELETE", `/api/host/invitations/${encodeURIComponent(invitation.id)}`);
+      setInvitations((current) => current.filter((known) => known.id !== invitation.id));
+      if (generated()?.invitation.id === invitation.id) {
+        setGenerated(null);
+        setCopied(false);
+      }
+      setNotice(t("host.operator.revoked"));
+    });
+  }
+
+  function finishInvite(account: Account) {
+    setConfig((current) => ({
+      initialized: true,
+      domain: current?.domain ?? "",
+      origin: current?.origin ?? "",
+      account,
+    }));
+    setPassword("");
+    setInviteToken("");
+    setJoining(false);
+    window.history.replaceState(null, "", "/");
+  }
+
+  function acceptInvitation(event: SubmitEvent) {
+    event.preventDefault();
+    const value = inviteToken();
+    if (!value) return;
+    void withBusy(async () => {
+      const account = await call<Account>("POST", "/api/host/invitations/accept", { token: value });
+      finishInvite(account);
+      setNotice(t("host.join.accepted"));
+      await Promise.all([
+        loadSpaces(),
+        account.is_operator ? loadInvitations() : Promise.resolve(),
+      ]);
+    });
+  }
+
+  function redeemInvitation(event: SubmitEvent) {
+    event.preventDefault();
+    const value = inviteToken();
+    if (!value) return;
+    void withBusy(async () => {
+      const account = await call<Account>("POST", "/api/host/invitations/redeem", {
+        token: value,
+        email: email().trim(),
+        display_name: displayName().trim(),
+        password: password(),
+      });
+      finishInvite(account);
+      setNotice(t("host.join.redeemed"));
+      await loadSpaces();
+      if (account.is_operator) await loadInvitations();
     });
   }
 
@@ -198,7 +399,87 @@ export default function HostApp() {
             </p>
           </Show>
 
-          <Show when={config() && !config()?.initialized}>
+          <Show when={notice()}>
+            <p class="host__notice" role="status">
+              {notice()}
+            </p>
+          </Show>
+
+          <Show when={joining()}>
+            <Show
+              when={inviteToken()}
+              fallback={
+                <section class="host__card">
+                  <h1>{t("host.join.title")}</h1>
+                  <p class="host__muted">{t("host.join.missing")}</p>
+                  <a class="btn btn--quiet" href="/">
+                    {t("host.join.back")}
+                  </a>
+                </section>
+              }
+            >
+              <section class="host__card host__join">
+                <h1>{account() ? t("host.join.title") : t("host.join.redeem_title")}</h1>
+                <p class="host__muted">
+                  {account() ? t("host.join.hint") : t("host.join.redeem_hint")}
+                </p>
+                <Show
+                  when={account()}
+                  fallback={
+                    <form onSubmit={redeemInvitation} aria-busy={busy() ? "true" : "false"}>
+                      <label class="field">
+                        <span class="field__label">{t("host.email")}</span>
+                        <input
+                          class="input"
+                          type="email"
+                          value={email()}
+                          onInput={(event) => setEmail(event.currentTarget.value)}
+                          autocomplete="email"
+                          required
+                        />
+                      </label>
+                      <label class="field">
+                        <span class="field__label">{t("host.display_name")}</span>
+                        <input
+                          class="input"
+                          value={displayName()}
+                          onInput={(event) => setDisplayName(event.currentTarget.value)}
+                          autocomplete="name"
+                          required
+                        />
+                      </label>
+                      <label class="field">
+                        <span class="field__label">{t("host.password")}</span>
+                        <input
+                          class="input"
+                          type="password"
+                          value={password()}
+                          onInput={(event) => setPassword(event.currentTarget.value)}
+                          autocomplete="new-password"
+                          minlength={8}
+                          required
+                        />
+                      </label>
+                      <button class="btn btn--primary" type="submit" disabled={busy()}>
+                        {busy() ? t("host.join.creating") : t("host.join.create")}
+                      </button>
+                    </form>
+                  }
+                >
+                  <form onSubmit={acceptInvitation} aria-busy={busy() ? "true" : "false"}>
+                    <p class="host__join-account">
+                      {t("host.join.current", { email: account()?.email ?? "" })}
+                    </p>
+                    <button class="btn btn--primary" type="submit" disabled={busy()}>
+                      {busy() ? t("host.join.accepting") : t("host.join.accept")}
+                    </button>
+                  </form>
+                </Show>
+              </section>
+            </Show>
+          </Show>
+
+          <Show when={!joining() && config() && !config()?.initialized}>
             <section class="host__card">
               <h1>{t("host.setup.title")}</h1>
               <p class="host__muted">{t("host.setup.hint")}</p>
@@ -253,7 +534,7 @@ export default function HostApp() {
             </section>
           </Show>
 
-          <Show when={config()?.initialized && !account()}>
+          <Show when={!joining() && config()?.initialized && !account()}>
             <section class="host__card">
               <h1>{t("host.login.title")}</h1>
               <p class="host__muted">{t("host.login.hint")}</p>
@@ -287,7 +568,7 @@ export default function HostApp() {
             </section>
           </Show>
 
-          <Show when={account()}>
+          <Show when={!joining() && account()}>
             <section class="host__section">
               <div class="host__section-head">
                 <h1>{t("host.spaces.title")}</h1>
@@ -393,6 +674,118 @@ export default function HostApp() {
                 </button>
               </form>
             </section>
+
+            <Show when={account()?.is_operator}>
+              <section class="host__section host__operator" aria-labelledby="host-operator-title">
+                <div class="host__section-head">
+                  <h2 id="host-operator-title">{t("host.operator.title")}</h2>
+                </div>
+                <p class="host__muted">{t("host.operator.hint")}</p>
+                <form
+                  class="host__invite-form"
+                  onSubmit={generateInvitation}
+                  aria-busy={busy() ? "true" : "false"}
+                >
+                  <label class="field host__quota">
+                    <span class="field__label">{t("host.operator.quota")}</span>
+                    <input
+                      class="input"
+                      type="number"
+                      min="1"
+                      max="100"
+                      step="1"
+                      inputmode="numeric"
+                      value={invitationQuota()}
+                      onInput={(event) => setInvitationQuota(event.currentTarget.value)}
+                      required
+                    />
+                    <span class="field__hint">{t("host.operator.quota_hint")}</span>
+                  </label>
+                  <button class="btn btn--primary" type="submit" disabled={busy()}>
+                    {busy() ? t("host.operator.generating") : t("host.operator.generate")}
+                  </button>
+                </form>
+
+                <Show when={generatedLink()}>
+                  {(link) => (
+                    <div class="host__generated">
+                      <label class="field">
+                        <span class="field__label">{t("host.operator.link")}</span>
+                        <input
+                          ref={(element) => {
+                            inviteUrlInput = element;
+                          }}
+                          class="input host__invite-url mono"
+                          readonly
+                          value={link()}
+                          onFocus={(event) => event.currentTarget.select()}
+                        />
+                      </label>
+                      <p class="host__muted">{t("host.operator.once")}</p>
+                      <div class="host__generated-actions">
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          onClick={() => void copyInvitation()}
+                          disabled={busy()}
+                        >
+                          {copied() ? t("host.operator.copied") : t("host.operator.copy")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+
+                <div class="host__invitations-head">
+                  <h3>{t("host.operator.list")}</h3>
+                </div>
+                <Show
+                  when={invitations().length > 0}
+                  fallback={<p class="host__muted">{t("host.operator.empty")}</p>}
+                >
+                  <ul class="host__invitations">
+                    <For each={invitations()}>
+                      {(invitation) => {
+                        const status = invitationStatus(invitation);
+                        return (
+                          <li class="host__invitation">
+                            <div class="host__invitation-main">
+                              <code class="host__invitation-id">{invitation.id}</code>
+                              <div class="host__invitation-meta">
+                                <span class={`host__status host__status--${status}`}>
+                                  {t(invitationStatusKeys[status])}
+                                </span>
+                                <span>
+                                  {t("host.operator.quota_value", { count: invitation.quota })}
+                                </span>
+                                <span>
+                                  {t("host.operator.expires", {
+                                    time: invitationTime(invitation.expires_at),
+                                  })}
+                                </span>
+                              </div>
+                            </div>
+                            <Show when={status === "pending"}>
+                              <button
+                                class={`btn ${armedRevoke() === invitation.id ? "btn--danger" : "btn--quiet"}`}
+                                type="button"
+                                onClick={() => revokeInvitation(invitation)}
+                                disabled={busy()}
+                                aria-label={t("host.operator.revoke_aria", { id: invitation.id })}
+                              >
+                                {armedRevoke() === invitation.id
+                                  ? t("host.operator.revoke_armed")
+                                  : t("host.operator.revoke")}
+                              </button>
+                            </Show>
+                          </li>
+                        );
+                      }}
+                    </For>
+                  </ul>
+                </Show>
+              </section>
+            </Show>
           </Show>
         </Show>
       </main>

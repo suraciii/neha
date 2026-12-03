@@ -36,7 +36,7 @@ use crate::home::Home;
 use crate::proxy::TrustedProxies;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
 
-pub use store::{HostAccount, HostError, HostSession, HostSpace, HostStore};
+pub use store::{HostAccount, HostError, HostInvitation, HostSession, HostSpace, HostStore};
 
 use address::validate;
 
@@ -66,6 +66,8 @@ pub fn is_multi_space() -> bool {
 const HANDOFF_TTL: Duration = Duration::from_secs(120);
 /// How long the first Operator's initialization token lives.
 const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long one Account invitation lives.
+const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The file the first Operator's token waits in.
 const OPERATOR_TOKEN_FILE: &str = "operator-token";
 
@@ -694,6 +696,91 @@ impl Hosting {
         Ok((account, token))
     }
 
+    /// Creates one Account invitation and its root-domain join URL.
+    pub async fn create_invitation(
+        &self,
+        operator: &HostAccount,
+        quota: u32,
+    ) -> Result<(String, HostInvitation), HostingError> {
+        Self::require_invitation_operator(operator)?;
+        let (token, invitation) = self
+            .store
+            .create_account_invitation(operator.id, quota, INVITATION_TTL)
+            .await?;
+        Ok((format!("{}/join#{}", self.config.origin, token), invitation))
+    }
+
+    /// Returns every Account invitation for an Operator.
+    pub async fn list_invitations(
+        &self,
+        operator: &HostAccount,
+    ) -> Result<Vec<HostInvitation>, HostingError> {
+        Self::require_invitation_operator(operator)?;
+        Ok(self.store.list_account_invitations().await?)
+    }
+
+    /// Revokes one unused Account invitation for an Operator.
+    pub async fn revoke_invitation(
+        &self,
+        operator: &HostAccount,
+        id: Id,
+    ) -> Result<bool, HostingError> {
+        Self::require_invitation_operator(operator)?;
+        Ok(self.store.revoke_account_invitation(id).await?)
+    }
+
+    /// Creates and signs in one Account from a public invitation.
+    pub async fn redeem_invitation(
+        &self,
+        token: &str,
+        email: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<(HostAccount, String), HostingError> {
+        HostStore::validate_signup(email, display_name)?;
+        if password.len() < crate::identity::MIN_PASSWORD_BYTES {
+            return Err(HostingError::Message(
+                "a password is at least 8 characters".to_owned(),
+            ));
+        }
+        let _permit = self
+            .password_work
+            .acquire()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let hash = crate::identity::hash_password(password)?;
+        let account = self
+            .store
+            .redeem_account_invitation(token, email, display_name, &hash)
+            .await?;
+        let token = self
+            .issue_host_session(account.id, "invitation", "Invitation")
+            .await?;
+        Ok((account, token))
+    }
+
+    /// Applies one public invitation to an already signed-in Account.
+    pub async fn accept_invitation(
+        &self,
+        account: &HostAccount,
+        token: &str,
+    ) -> Result<HostAccount, HostingError> {
+        Ok(self
+            .store
+            .accept_account_invitation(token, account.id)
+            .await?)
+    }
+
+    fn require_invitation_operator(operator: &HostAccount) -> Result<(), HostingError> {
+        if operator.is_operator {
+            Ok(())
+        } else {
+            Err(HostingError::Forbidden(
+                "only an Operator can manage invitations",
+            ))
+        }
+    }
+
     /// Checks one email and password, signing the client in.
     pub async fn login(
         &self,
@@ -1041,6 +1128,9 @@ pub enum HostingError {
     /// The configuration or request is unusable.
     #[error("{0}")]
     Message(String),
+    /// The signed-in Account may not perform this operation.
+    #[error("{0}")]
+    Forbidden(&'static str),
     /// Too many sign-in attempts.
     #[error("too many sign-in attempts")]
     RateLimited,

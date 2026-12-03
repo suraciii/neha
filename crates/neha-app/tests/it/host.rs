@@ -6,9 +6,12 @@ use std::process::Command;
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
-use axum::routing::{get, patch, post};
+use axum::http::{
+    HeaderMap, StatusCode,
+    header::{COOKIE, ORIGIN},
+};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use neha::id::Id;
 use serde_json::{Value, json};
@@ -28,12 +31,29 @@ struct Space {
 struct Host {
     spaces: Arc<Mutex<Vec<Space>>>,
     space_base: String,
+    origin: String,
+    invitations: Arc<Mutex<Vec<Invitation>>>,
 }
 
 #[derive(Clone)]
 struct Spaced {
     spaces: Arc<Mutex<Vec<Space>>>,
 }
+
+#[derive(Clone)]
+struct Invitation {
+    id: String,
+    token: String,
+    quota: u32,
+    created_at: i64,
+    expires_at: i64,
+    used_at: Option<i64>,
+    used_by: Option<String>,
+}
+
+const CREATED_AT: i64 = 1_764_112_704_000_000;
+const EXPIRES_AT: i64 = 4_102_444_800_000_000;
+const ACCEPTED_AT: i64 = CREATED_AT + 1_000_000;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deployment_login_lists_and_selects_spaces() {
@@ -68,6 +88,8 @@ async fn a_deployment_login_lists_and_selects_spaces() {
             host_router(Host {
                 spaces: Arc::clone(&spaces),
                 space_base,
+                origin: format!("http://{host_address}"),
+                invitations: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .into_future(),
@@ -203,22 +225,34 @@ fn host_router(host: Host) -> Router {
         .route("/api/host/spaces", get(host_spaces).post(host_create))
         .route("/api/host/spaces/{id}", patch(host_rename))
         .route("/api/host/spaces/{id}/enter", post(host_enter))
+        .route(
+            "/api/host/invitations",
+            get(host_invitations).post(host_invite),
+        )
+        .route("/api/host/invitations/accept", post(host_accept))
+        .route("/api/host/invitations/{id}", delete(host_revoke))
         .route("/api/host/logout", post(host_logout))
         .with_state(host)
 }
 
-async fn host_login() -> impl IntoResponse {
+async fn host_login(Json(body): Json<Value>) -> impl IntoResponse {
+    let member = body["email"].as_str() == Some("member@example.com");
+    let cookie = if member {
+        "neha_host=member-token"
+    } else {
+        "neha_host=host-token"
+    };
     (
         StatusCode::OK,
         [(
             "set-cookie",
-            "neha_host=host-token; Path=/; HttpOnly; SameSite=Lax",
+            format!("{cookie}; Path=/; HttpOnly; SameSite=Lax"),
         )],
         Json(json!({
-            "id": Id::new().to_string(),
-            "email": "owner@example.com",
-            "display_name": "Owner",
-            "is_operator": true,
+            "id": if member { "member-account".to_owned() } else { Id::new().to_string() },
+            "email": if member { "member@example.com" } else { "owner@example.com" },
+            "display_name": if member { "Member" } else { "Owner" },
+            "is_operator": !member,
             "space_quota": 3,
         })),
     )
@@ -280,6 +314,139 @@ async fn host_enter(State(host): State<Host>, AxumPath(id): AxumPath<String>) ->
     }))
 }
 
+async fn host_invitations(State(host): State<Host>, headers: HeaderMap) -> Response {
+    if !host_authenticated(&headers) {
+        return host_refused();
+    }
+    let invitations = host.invitations.lock().await;
+    Json(json!({
+        "invitations": invitations
+            .iter()
+            .map(|invitation| json!({
+                "id": invitation.id,
+                "quota": invitation.quota,
+                "created_by": "operator-account",
+                "created_at": invitation.created_at,
+                "expires_at": invitation.expires_at,
+                "used_at": invitation.used_at,
+                "used_by": invitation.used_by,
+                "expires": false,
+            }))
+            .collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+async fn host_invite(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !host_write_allowed(&host, &headers) {
+        return host_refused();
+    }
+    let quota = body["quota"]
+        .as_u64()
+        .and_then(|quota| u32::try_from(quota).ok())
+        .unwrap_or(3);
+    let mut invitations = host.invitations.lock().await;
+    let token = Id::new().to_string();
+    let invitation = Invitation {
+        id: Id::new().to_string(),
+        token: token.clone(),
+        quota,
+        created_at: CREATED_AT,
+        expires_at: EXPIRES_AT,
+        used_at: None,
+        used_by: None,
+    };
+    let id = invitation.id.clone();
+    invitations.push(invitation);
+    Json(json!({
+        "url": format!("{}/join#{}", host.origin, token),
+        "invitation": {
+            "id": id,
+            "quota": quota,
+            "created_by": "operator-account",
+            "created_at": CREATED_AT,
+            "expires_at": EXPIRES_AT,
+            "used_at": null,
+            "used_by": null,
+        },
+    }))
+    .into_response()
+}
+
+async fn host_revoke(
+    State(host): State<Host>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !host_write_allowed(&host, &headers) {
+        return host_refused();
+    }
+    let mut invitations = host.invitations.lock().await;
+    if let Some(index) = invitations
+        .iter()
+        .position(|invitation| invitation.id == id)
+    {
+        invitations.remove(index);
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        host_refused()
+    }
+}
+
+async fn host_accept(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !host_write_allowed(&host, &headers) {
+        return host_refused();
+    }
+    let token = body["token"].as_str().unwrap_or_default();
+    let is_operator =
+        headers.get(COOKIE).and_then(|value| value.to_str().ok()) == Some("neha_host=host-token");
+    let mut invitations = host.invitations.lock().await;
+    let Some(invitation) = invitations
+        .iter_mut()
+        .find(|invitation| invitation.token == token && invitation.used_at.is_none())
+    else {
+        return host_refused();
+    };
+    invitation.used_at = Some(ACCEPTED_AT);
+    invitation.used_by = Some("existing-account".to_owned());
+    Json(json!({
+        "id": "existing-account",
+        "email": "member@example.com",
+        "display_name": "Member",
+        "is_operator": is_operator,
+        "space_quota": invitation.quota,
+    }))
+    .into_response()
+}
+
+fn host_authenticated(headers: &HeaderMap) -> bool {
+    matches!(
+        headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+        Some("neha_host=host-token" | "neha_host=member-token")
+    )
+}
+
+fn host_write_allowed(host: &Host, headers: &HeaderMap) -> bool {
+    host_authenticated(headers)
+        && headers.get(ORIGIN).and_then(|value| value.to_str().ok()) == Some(host.origin.as_str())
+}
+
+fn host_refused() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"code": "forbidden", "message": "the request is not allowed"})),
+    )
+        .into_response()
+}
+
 async fn host_logout() -> StatusCode {
     StatusCode::OK
 }
@@ -339,6 +506,8 @@ async fn a_failed_handoff_does_not_print_its_code() {
             listener,
             host_router(Host {
                 spaces,
+                origin: format!("http://{address}"),
+                invitations: Arc::new(Mutex::new(Vec::new())),
                 // Nothing listens here, so the handoff request fails before
                 // the code can be consumed.
                 space_base: "http://127.0.0.1:9".to_owned(),
@@ -372,6 +541,217 @@ async fn a_failed_handoff_does_not_print_its_code() {
         !stderr.contains("__auth"),
         "the handoff URL leaked: {stderr}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operators_create_list_revoke_and_accept_account_invitations() {
+    let expired = Invitation {
+        id: Id::new().to_string(),
+        token: "expired-token".to_owned(),
+        quota: 2,
+        created_at: 1,
+        expires_at: 2,
+        used_at: None,
+        used_by: None,
+    };
+    let invitations = Arc::new(Mutex::new(vec![expired.clone()]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    let server = format!("http://{address}");
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces: Arc::new(Mutex::new(Vec::new())),
+                space_base: "http://127.0.0.1:9".to_owned(),
+                origin: server.clone(),
+                invitations: Arc::clone(&invitations),
+            }),
+        )
+        .into_future(),
+    );
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let login = cli(
+        &credential,
+        &["login", "--server", &server, "--email", "owner@example.com"],
+        None,
+    );
+    assert!(login.status.success(), "{login:?}");
+
+    let invited = cli(&credential, &["operator", "invite", "--quota", "6"], None);
+    assert!(invited.status.success(), "{invited:?}");
+    let stdout = String::from_utf8_lossy(&invited.stdout);
+    assert!(stdout.contains("Quota: 6"), "{stdout}");
+    let created = latest_invitation(&invitations).await;
+    assert!(
+        stdout.contains(&format!("/join#{}", created.token)),
+        "{stdout}"
+    );
+
+    let listed = cli(&credential, &["operator", "invitations"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let created_row = stdout
+        .lines()
+        .find(|line| line.starts_with(&created.id))
+        .expect("the created invitation is listed by its full id");
+    let fields: Vec<_> = created_row.split_whitespace().collect();
+    assert_eq!(fields[0], created.id);
+    assert_eq!(fields[1], "6");
+    assert_eq!(fields[2], "pending");
+    assert!(
+        stdout.lines().any(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            fields.first() == Some(&expired.id.as_str()) && fields.get(2) == Some(&"expired")
+        }),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            &neha::time::Timestamp::from_microseconds(CREATED_AT)
+                .unwrap()
+                .to_string()
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            &neha::time::Timestamp::from_microseconds(EXPIRES_AT)
+                .unwrap()
+                .to_string()
+        ),
+        "{stdout}"
+    );
+
+    let revoked = cli(&credential, &["operator", "revoke", &created.id], None);
+    assert!(revoked.status.success(), "{revoked:?}");
+    let listed = cli(&credential, &["operator", "invitations"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    assert!(!String::from_utf8_lossy(&listed.stdout).contains(&created.id));
+
+    let invited = cli(&credential, &["operator", "invite"], None);
+    assert!(invited.status.success(), "{invited:?}");
+    let stdout = String::from_utf8_lossy(&invited.stdout);
+    assert!(stdout.contains("Quota: 3"), "{stdout}");
+    let accepted_invitation = latest_invitation(&invitations).await;
+    let link = format!("{}/join#{}", server, accepted_invitation.token);
+    let accepted = cli(&credential, &["operator", "accept", &link], None);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(
+        String::from_utf8_lossy(&accepted.stdout).contains("New Space quota: 3"),
+        "{accepted:?}"
+    );
+
+    let invited = cli(&credential, &["operator", "invite", "--quota", "7"], None);
+    assert!(invited.status.success(), "{invited:?}");
+    let token_invitation = latest_invitation(&invitations).await;
+    let accepted = cli(
+        &credential,
+        &["operator", "accept", &token_invitation.token],
+        None,
+    );
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(
+        String::from_utf8_lossy(&accepted.stdout).contains("New Space quota: 7"),
+        "{accepted:?}"
+    );
+
+    let listed = cli(&credential, &["operator", "invitations"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    for invitation in [accepted_invitation, token_invitation] {
+        assert!(
+            stdout.lines().any(|line| {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                fields.first() == Some(&invitation.id.as_str()) && fields.get(2) == Some(&"used")
+            }),
+            "{stdout}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operator_management_is_operator_only_but_a_member_can_accept() {
+    let invitations = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    let server = format!("http://{address}");
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces: Arc::new(Mutex::new(Vec::new())),
+                space_base: "http://127.0.0.1:9".to_owned(),
+                origin: server.clone(),
+                invitations: Arc::clone(&invitations),
+            }),
+        )
+        .into_future(),
+    );
+
+    let owner_directory = tempfile::tempdir().expect("an owner directory");
+    let owner = owner_directory.path().join("credential.json");
+    let login = cli(
+        &owner,
+        &["login", "--server", &server, "--email", "owner@example.com"],
+        None,
+    );
+    assert!(login.status.success(), "{login:?}");
+    let invited = cli(&owner, &["operator", "invite", "--quota", "8"], None);
+    assert!(invited.status.success(), "{invited:?}");
+    let invitation = latest_invitation(&invitations).await;
+
+    let member_directory = tempfile::tempdir().expect("a member directory");
+    let member = member_directory.path().join("credential.json");
+    let login = cli(
+        &member,
+        &[
+            "login",
+            "--server",
+            &server,
+            "--email",
+            "member@example.com",
+        ],
+        None,
+    );
+    assert!(login.status.success(), "{login:?}");
+
+    for arguments in [
+        vec!["operator", "invite"],
+        vec!["operator", "invitations"],
+        vec!["operator", "revoke", invitation.id.as_str()],
+    ] {
+        let refused = cli(&member, &arguments, None);
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("only an Operator"),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(invitations.lock().await.len(), 1);
+
+    let link = format!("{}/join#{}", server, invitation.token);
+    let accepted = cli(&member, &["operator", "accept", &link], None);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(
+        String::from_utf8_lossy(&accepted.stdout).contains("New Space quota: 8"),
+        "{accepted:?}"
+    );
+}
+
+async fn latest_invitation(invitations: &Arc<Mutex<Vec<Invitation>>>) -> Invitation {
+    invitations
+        .lock()
+        .await
+        .last()
+        .expect("an invitation")
+        .clone()
 }
 
 #[test]

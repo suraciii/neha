@@ -9,7 +9,7 @@ use axum::http::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{any, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use neha::id::Id;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +25,13 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/login", post(login))
         .route("/api/host/logout", post(logout))
         .route("/api/host/me", get(me))
+        .route(
+            "/api/host/invitations",
+            get(list_invitations).post(create_invitation),
+        )
+        .route("/api/host/invitations/accept", post(accept_invitation))
+        .route("/api/host/invitations/redeem", post(redeem_invitation))
+        .route("/api/host/invitations/{id}", delete(revoke_invitation))
         .route("/api/host/spaces", get(spaces).post(create_space))
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
@@ -126,6 +133,8 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::AlreadyInitialized) => {
                 Self::conflict("this deployment already has an account")
             }
+            HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
+            HostingError::Forbidden(message) => Self::forbidden(message),
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
             }
@@ -207,6 +216,24 @@ struct CreateSpaceRequest {
 #[derive(Deserialize)]
 struct RenameSpaceRequest {
     name: String,
+}
+
+#[derive(Deserialize)]
+struct CreateInvitationRequest {
+    quota: u32,
+}
+
+#[derive(Deserialize)]
+struct RedeemInvitationRequest {
+    token: String,
+    email: String,
+    display_name: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct AcceptInvitationRequest {
+    token: String,
 }
 
 fn account_json(account: &HostAccount) -> Value {
@@ -316,6 +343,76 @@ async fn logout(
 
 async fn me(authed: HostAuthed) -> Json<Value> {
     Json(account_json(&authed.account))
+}
+
+async fn list_invitations(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let invitations = hosting.list_invitations(&authed.account).await?;
+    Ok(Json(json!({"invitations": invitations})))
+}
+
+async fn create_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<CreateInvitationRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let (url, invitation) = hosting
+        .create_invitation(&authed.account, request.quota)
+        .await?;
+    Ok(Json(json!({"url": url, "invitation": invitation})))
+}
+
+async fn revoke_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such invitation"))?;
+    if hosting.revoke_invitation(&authed.account, id).await? {
+        Ok(StatusCode::NO_CONTENT.into_response())
+    } else {
+        Err(HostApiError::not_found("no such invitation"))
+    }
+}
+
+async fn redeem_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    Json(request): Json<RedeemInvitationRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let (account, token) = hosting
+        .redeem_invitation(
+            &request.token,
+            &request.email,
+            &request.display_name,
+            &request.password,
+        )
+        .await?;
+    let mut response = Json(account_json(&account)).into_response();
+    set_cookie(&mut response, hosting.session_cookie(&token));
+    Ok(response)
+}
+
+async fn accept_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<AcceptInvitationRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let account = hosting
+        .accept_invitation(&authed.account, &request.token)
+        .await?;
+    Ok(Json(account_json(&account)))
 }
 
 async fn spaces(

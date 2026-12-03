@@ -37,6 +37,21 @@ pub struct HostAccount {
     pub space_quota: u32,
 }
 
+/// One Account invitation, without its one-time bearer token.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HostInvitation {
+    /// The immutable identifier.
+    pub id: String,
+    /// How many Spaces accepting it grants.
+    pub quota: u32,
+    /// When it was created, in microseconds since the Unix epoch.
+    pub created_at: i64,
+    /// When it stops being valid, in microseconds since the Unix epoch.
+    pub expires_at: i64,
+    /// When an Account consumed it.
+    pub used_at: Option<i64>,
+}
+
 /// One Space in the deployment directory.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HostSpace {
@@ -152,6 +167,90 @@ pub async fn spaces(credential: &HostCredential) -> Result<Vec<HostSpace>> {
         .cloned()
         .map(|space| serde_json::from_value(space).context("a Space does not fit"))
         .collect()
+}
+
+/// Creates an Account invitation and returns its one-time link.
+pub async fn invite(credential: &HostCredential, quota: u32) -> Result<(String, HostInvitation)> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/invitations", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"quota": quota}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    let url = body["url"]
+        .as_str()
+        .context("the deployment did not answer with an invitation link")?
+        .to_owned();
+    let invitation = serde_json::from_value(body["invitation"].clone())
+        .context("the invitation does not fit")?;
+    Ok((url, invitation))
+}
+
+/// Lists the deployment's Account invitations for an Operator.
+pub async fn invitations(credential: &HostCredential) -> Result<Vec<HostInvitation>> {
+    let response = client()
+        .get(format!("{}/api/host/invitations", credential.url))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    let invitations = body["invitations"]
+        .as_array()
+        .context("no invitations in the answer")?;
+    invitations
+        .iter()
+        .cloned()
+        .map(|invitation| serde_json::from_value(invitation).context("an invitation does not fit"))
+        .collect()
+}
+
+/// Revokes one unused Account invitation.
+pub async fn revoke(credential: &HostCredential, id: &str) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .delete(format!("{}/api/host/invitations/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Applies an Account invitation to the signed-in deployment Account.
+pub async fn accept(credential: &HostCredential, token: &str) -> Result<HostAccount> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/invitations/accept", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({"token": token}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
 }
 
 /// Creates one Space.

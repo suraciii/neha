@@ -22,7 +22,7 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// What can go wrong in the deployment database.
 #[derive(Debug, Error)]
@@ -51,6 +51,9 @@ pub enum HostError {
     /// The setup token is not valid, used, or expired.
     #[error("the setup token is not valid or has expired")]
     Token,
+    /// An Account invitation is not valid for this request.
+    #[error("{0}")]
+    Invitation(&'static str),
     /// A value did not fit.
     #[error("{0}")]
     Invalid(String),
@@ -83,6 +86,48 @@ impl HostAccount {
             is_operator: row.try_get::<i64, _>("is_operator")? != 0,
             space_quota: u32::try_from(row.try_get::<i64, _>("space_quota")?).unwrap_or(0),
             created_at: row.try_get("created_at")?,
+        })
+    }
+}
+
+/// One Account invitation, without its bearer token.
+#[derive(Clone, Debug, Serialize)]
+pub struct HostInvitation {
+    /// The invitation identifier.
+    pub id: Id,
+    /// The Space quota it grants.
+    pub quota: u32,
+    /// The Operator who made it.
+    pub created_by: Id,
+    /// When it was made.
+    pub created_at: i64,
+    /// When it stops being valid.
+    pub expires_at: i64,
+    /// When an Account consumed it.
+    pub used_at: Option<i64>,
+    /// The Account that consumed it.
+    pub used_by: Option<Id>,
+    /// Whether its lifetime has ended.
+    pub expires: bool,
+}
+
+impl HostInvitation {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+        let id: String = row.try_get("id")?;
+        let created_by: String = row.try_get("created_by")?;
+        let used_by: Option<String> = row.try_get("used_by")?;
+        Ok(Self {
+            id: id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            quota: u32::try_from(row.try_get::<i64, _>("quota")?)
+                .map_err(|_| sqlx::Error::RowNotFound)?,
+            created_by: created_by.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            created_at: row.try_get("created_at")?,
+            expires_at: row.try_get("expires_at")?,
+            used_at: row.try_get("used_at")?,
+            used_by: used_by
+                .map(|id| id.parse().map_err(|_| sqlx::Error::RowNotFound))
+                .transpose()?,
+            expires: row.try_get::<i64, _>("expires")? != 0,
         })
     }
 }
@@ -366,6 +411,242 @@ impl HostStore {
             .map(HostAccount::from_row)
             .transpose()
             .map_err(Into::into)
+    }
+
+    /// Creates one Account invitation and returns its bearer token once.
+    pub async fn create_account_invitation(
+        &self,
+        created_by: Id,
+        quota: u32,
+        ttl: Duration,
+    ) -> Result<(String, HostInvitation), HostError> {
+        if !(1..=100).contains(&quota) {
+            return Err(HostError::Invitation(
+                "an invitation quota is between 1 and 100",
+            ));
+        }
+        let token = random_token();
+        let token_hash = hash_token(&token);
+        let id = Id::new();
+        let created_at = Timestamp::now().as_microseconds();
+        let expires_at = created_at
+            .checked_add(i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX))
+            .ok_or_else(|| HostError::Invitation("the invitation lifetime is too long"))?;
+        sqlx::query(
+            "INSERT INTO account_invitations \
+             (id, token_hash, quota, created_by, created_at, expires_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(token_hash.as_slice())
+        .bind(i64::from(quota))
+        .bind(created_by.to_string())
+        .bind(created_at)
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await?;
+
+        Ok((
+            token,
+            HostInvitation {
+                id,
+                quota,
+                created_by,
+                created_at,
+                expires_at,
+                used_at: None,
+                used_by: None,
+                expires: expires_at <= created_at,
+            },
+        ))
+    }
+
+    /// Returns every Account invitation, newest first, without bearer tokens.
+    pub async fn list_account_invitations(&self) -> Result<Vec<HostInvitation>, HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let rows = sqlx::query(
+            "SELECT id, quota, created_by, created_at, expires_at, used_at, used_by, \
+                    expires_at <= ? AS expires \
+             FROM account_invitations ORDER BY created_at DESC, rowid DESC",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(HostInvitation::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Revokes one unused Account invitation.
+    pub async fn revoke_account_invitation(&self, id: Id) -> Result<bool, HostError> {
+        let revoked =
+            sqlx::query("DELETE FROM account_invitations WHERE id = ? AND used_at IS NULL")
+                .bind(id.to_string())
+                .execute(&self.pool)
+                .await?;
+        Ok(revoked.rows_affected() > 0)
+    }
+
+    /// Creates an Account from one invitation and consumes it atomically.
+    pub async fn redeem_account_invitation(
+        &self,
+        token: &str,
+        email: &str,
+        display_name: &str,
+        password_hash: &str,
+    ) -> Result<HostAccount, HostError> {
+        HostStore::validate_signup(email, display_name)?;
+        let email = normalize_email(email)?;
+        let display_name = display_name.trim();
+        let token_hash = hash_token(token);
+        let id = Id::new();
+        let now = Timestamp::now().as_microseconds();
+        let mut connection = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *connection)
+            .await?;
+        let result = async {
+            let quota: i64 = sqlx::query_scalar(LIVE_INVITATION_QUOTA_SQL)
+                .bind(token_hash.as_slice())
+                .bind(now)
+                .fetch_optional(&mut *connection)
+                .await?
+                .ok_or(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ))?;
+            let quota = u32::try_from(quota)
+                .map_err(|_| HostError::Invitation("the invitation quota is invalid"))?;
+            let inserted = sqlx::query(
+                "INSERT INTO accounts \
+                 (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+                 VALUES (?, ?, ?, ?, 0, ?, ?)",
+            )
+            .bind(id.to_string())
+            .bind(&email)
+            .bind(display_name)
+            .bind(password_hash)
+            .bind(i64::from(quota))
+            .bind(now)
+            .execute(&mut *connection)
+            .await;
+            match inserted {
+                Ok(_) => {}
+                Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                    return Err(HostError::EmailTaken);
+                }
+                Err(error) => return Err(error.into()),
+            }
+            let consumed = sqlx::query(
+                "UPDATE account_invitations SET used_at = ?, used_by = ? \
+                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            )
+            .bind(now)
+            .bind(id.to_string())
+            .bind(token_hash.as_slice())
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+            if consumed.rows_affected() == 0 {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+
+            Ok(HostAccount {
+                id,
+                email,
+                display_name: display_name.to_owned(),
+                is_operator: false,
+                space_quota: quota,
+                created_at: now,
+            })
+        }
+        .await;
+        match result {
+            Ok(account) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(account)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Applies one invitation to an existing Account, consuming it only when
+    /// the invitation raises the Account's quota.
+    pub async fn accept_account_invitation(
+        &self,
+        token: &str,
+        account_id: Id,
+    ) -> Result<HostAccount, HostError> {
+        let token_hash = hash_token(token);
+        let now = Timestamp::now().as_microseconds();
+        let mut connection = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *connection)
+            .await?;
+        let result = async {
+            let quota: i64 = sqlx::query_scalar(LIVE_INVITATION_QUOTA_SQL)
+                .bind(token_hash.as_slice())
+                .bind(now)
+                .fetch_optional(&mut *connection)
+                .await?
+                .ok_or(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ))?;
+            let quota = u32::try_from(quota)
+                .map_err(|_| HostError::Invitation("the invitation quota is invalid"))?;
+            let row = sqlx::query("SELECT * FROM accounts WHERE id = ?")
+                .bind(account_id.to_string())
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| match error {
+                    sqlx::Error::RowNotFound => {
+                        HostError::Invitation("the Account is no longer available")
+                    }
+                    other => other.into(),
+                })?;
+            let mut account = HostAccount::from_row(&row)?;
+            if account.space_quota >= quota {
+                return Ok(account);
+            }
+            sqlx::query("UPDATE accounts SET space_quota = ? WHERE id = ?")
+                .bind(i64::from(quota))
+                .bind(account_id.to_string())
+                .execute(&mut *connection)
+                .await?;
+            let consumed = sqlx::query(
+                "UPDATE account_invitations SET used_at = ?, used_by = ? \
+                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            )
+            .bind(now)
+            .bind(account_id.to_string())
+            .bind(token_hash.as_slice())
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+            if consumed.rows_affected() == 0 {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+            account.space_quota = quota;
+            Ok(account)
+        }
+        .await;
+        match result {
+            Ok(account) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(account)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
     }
 
     /// Stores one host session and returns it.
@@ -997,7 +1278,7 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
     Ok(())
 }
 
-const SCHEMA: [&str; 7] = [
+const SCHEMA: [&str; 8] = [
     "CREATE TABLE IF NOT EXISTS accounts (\
         id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -1023,8 +1304,15 @@ const SCHEMA: [&str; 7] = [
         consumed_at INTEGER)",
     "CREATE TABLE IF NOT EXISTS operator_tokens (\
         token_hash BLOB PRIMARY KEY, expires_at INTEGER NOT NULL, used_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS account_invitations (\
+        id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, quota INTEGER NOT NULL, \
+        created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, \
+        used_at INTEGER, used_by TEXT)",
     "CREATE INDEX IF NOT EXISTS spaces_owner ON spaces(owner_account_id, status)",
 ];
+
+const LIVE_INVITATION_QUOTA_SQL: &str = "SELECT quota FROM account_invitations \
+                                      WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?";
 
 /// Returns the cutoffs a live host session is newer than.
 fn liveness_cutoffs(now: i64) -> (i64, i64) {
@@ -1066,6 +1354,68 @@ pub(crate) fn hash_token(token: &str) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::{HostError, HostStore};
+
+    #[tokio::test]
+    async fn a_v1_database_gains_account_invitations() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(host.join("host.db"))
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("a v1 database");
+        sqlx::query(
+            "CREATE TABLE accounts (\
+                 id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+                 display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+                 is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+                 created_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v1 schema");
+        let id = neha::id::Id::new();
+        sqlx::query(
+            "INSERT INTO accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+             VALUES (?, 'owner@example.com', 'Owner', 'hash', 1, 3, 1)",
+        )
+        .bind(id.to_string())
+        .execute(&pool)
+        .await
+        .expect("an existing Account");
+        sqlx::query("PRAGMA user_version = 1")
+            .execute(&pool)
+            .await
+            .expect("the v1 version");
+        pool.close().await;
+
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the migrated store");
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the schema version");
+        assert_eq!(version, 2);
+        let account = store
+            .account(id)
+            .await
+            .expect("the Account")
+            .expect("the Account");
+        assert_eq!(account.email, "owner@example.com");
+        assert!(account.is_operator);
+        assert_eq!(account.space_quota, 3);
+        let (_token, invitation) = store
+            .create_account_invitation(id, 5, std::time::Duration::from_secs(60))
+            .await
+            .expect("an invitation in the migrated database");
+        assert_eq!(invitation.quota, 5);
+    }
 
     #[tokio::test]
     async fn a_reservation_holds_the_last_slot() {
