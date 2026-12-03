@@ -1265,7 +1265,11 @@ page: string,
 /**
  * The access the Page had when it was deleted.
  */
-access: PageAccess, };
+access: PageAccess, 
+/**
+ * The Group whose members could read a Group Page.
+ */
+source_chat?: string, };
 
 /**
  * The data of `neha.page.renamed`.

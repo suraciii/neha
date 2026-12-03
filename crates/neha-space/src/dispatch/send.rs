@@ -146,6 +146,19 @@ pub(crate) async fn message_send(
         let bot = message_bot(context.state, arguments.chat, account.id, arguments.file)?;
         vec![bot.id]
     };
+    let intended_thread = if is_group {
+        context.state.lock().ok().and_then(|state| {
+            arguments.reply_to.and_then(|reply| {
+                state
+                    .messages
+                    .iter()
+                    .find(|message| message.id == reply && message.chat == arguments.chat)
+                    .and_then(|message| message.thread_id)
+            })
+        })
+    } else {
+        None
+    };
     let mut question_candidates;
     let mut lock_bots;
     let mut plan;
@@ -156,7 +169,7 @@ pub(crate) async fn message_send(
                 .state
                 .lock()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            pending_question_candidates(&state, arguments.chat, account.id)
+            pending_question_candidates(&state, arguments.chat, account.id, intended_thread)
         };
         let answer_bots: HashSet<Id> = question_candidates
             .iter()
@@ -197,7 +210,7 @@ pub(crate) async fn message_send(
                 .state
                 .lock()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            pending_question_candidates(&state, arguments.chat, account.id)
+            pending_question_candidates(&state, arguments.chat, account.id, intended_thread)
         };
         let changed = question_candidates
             .iter()
@@ -326,6 +339,14 @@ pub(crate) async fn message_send(
                             // A quiet Watcher check posts nothing; a Message
                             // in the Chat neither joins nor interrupts it.
                             && !run.quiet
+                            && (!is_group
+                                || intended_thread.is_some_and(|thread| {
+                                    state
+                                        .messages
+                                        .iter()
+                                        .find(|message| message.id == run.message)
+                                        .is_some_and(|message| message.thread_id == Some(thread))
+                                }))
                     })
                 })
             })
@@ -533,7 +554,12 @@ fn pending_question_candidates(
     state: &State,
     chat: Id,
     account: Id,
+    thread: Option<Id>,
 ) -> Vec<(QuestionView, RunView)> {
+    let group = state.groups.contains_key(&chat);
+    if group && thread.is_none() {
+        return Vec::new();
+    }
     let mut candidates: Vec<(QuestionView, RunView)> = state
         .questions_in(chat)
         .into_iter()
@@ -549,6 +575,15 @@ fn pending_question_candidates(
         })
         .filter_map(|question| {
             let run = state.runs.get(&question.run)?;
+            if group
+                && !state
+                    .messages
+                    .iter()
+                    .find(|message| message.id == run.message)
+                    .is_some_and(|message| message.thread_id == thread)
+            {
+                return None;
+            }
             (run.status == RunStatus::Waiting && run.question == Some(question.question))
                 .then(|| (question.clone(), run.clone()))
         })

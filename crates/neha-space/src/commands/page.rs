@@ -218,15 +218,20 @@ pub(super) async fn page_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let access = {
+    let (access, source_chat) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        owned_page(&state, page, account.id)?.access
+        let view = owned_page(&state, page, account.id)?;
+        (view.access, Some(view.chat))
     };
     let result = json!({"page": page, "user": account.id});
-    let data = PageDeleted { page, access };
+    let data = PageDeleted {
+        page,
+        access,
+        source_chat,
+    };
     let draft = EventDraft::new(
         EventKind::PageDeleted,
         Author::User(account.id),

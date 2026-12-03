@@ -1674,7 +1674,7 @@ pub struct State {
     /// Each Chat's or Group Thread's current compaction boundary. A later
     /// compaction replaces the entry; the events it replaced stay in the
     /// record.
-    pub compactions: HashMap<(Id, Option<Id>), CompactionView>,
+    pub compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
     /// The answers memory tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of running the call again.
     pub memory_answers: HashMap<(Id, u32, String), String>,
@@ -3060,9 +3060,7 @@ impl State {
             .filter(|message| message.chat == chat && message.seq > after)
             .map(|message| {
                 let boundary = if self.groups.contains_key(&chat) {
-                    message
-                        .thread_id
-                        .and_then(|thread| self.thread_compaction(chat, thread))
+                    None
                 } else {
                     self.compaction(chat)
                 };
@@ -3161,13 +3159,17 @@ impl State {
     /// Returns a Chat's current compaction boundary, when it has one.
     #[must_use]
     pub fn compaction(&self, chat: Id) -> Option<&CompactionView> {
-        self.compactions.get(&(chat, None))
+        self.compactions
+            .iter()
+            .find_map(|((entry_chat, thread, _), view)| {
+                (*entry_chat == chat && thread.is_none()).then_some(view)
+            })
     }
 
-    /// Returns a Group Thread's current compaction boundary.
+    /// Returns a Group Thread's current compaction boundary for one Bot.
     #[must_use]
-    pub fn thread_compaction(&self, chat: Id, thread: Id) -> Option<&CompactionView> {
-        self.compactions.get(&(chat, Some(thread)))
+    pub fn thread_compaction(&self, chat: Id, thread: Id, bot: Id) -> Option<&CompactionView> {
+        self.compactions.get(&(chat, Some(thread), bot))
     }
 
     /// Returns a Chat's Files after a cursor.
@@ -5982,8 +5984,47 @@ mod tests {
             .unwrap();
         assert!(state.compaction(group).is_none());
         assert_eq!(
-            state.thread_compaction(group, root).unwrap().up_to_seq,
+            state.thread_compaction(group, root, bot).unwrap().up_to_seq,
             Seq::from_i64(7).unwrap()
+        );
+        let other = a_bot(&mut state, owner, 9);
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "principal": {"kind": "bot", "id": other},
+                    "role": "post",
+                }),
+                10,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ChatCompacted,
+                Author::Bot(other),
+                owner,
+                serde_json::json!({
+                    "chat": group,
+                    "thread": root,
+                    "bot": other,
+                    "up_to_seq": Seq::from_i64(7).unwrap(),
+                    "summary": "the other Bot's first exchange",
+                }),
+                11,
+            ))
+            .unwrap();
+        assert_eq!(
+            state
+                .thread_compaction(group, root, other)
+                .unwrap()
+                .up_to_seq,
+            Seq::from_i64(7).unwrap()
+        );
+        assert_eq!(
+            state.thread_compaction(group, root, bot).unwrap().summary,
+            "the first exchange"
         );
     }
 

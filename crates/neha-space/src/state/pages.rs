@@ -187,6 +187,9 @@ pub(super) fn apply_deleted(
     if page.view.access != data.access {
         return Err("a Page deletion must carry its current access".to_owned());
     }
+    if data.source_chat.is_some_and(|chat| chat != page.view.chat) {
+        return Err("a Page deletion names its own Conversation".to_owned());
+    }
     state.pages.remove(&data.page);
     Ok(())
 }

@@ -68,6 +68,8 @@ A Handoff is a Bot-authored Message with a `handoff` projection: root Message, h
 
 The Bot Message endpoint takes the Group lock, then the source and target Bot gates in id order, rechecks Group Grants, and appends the Message and target Run together.
 
+The built-in `thread_reply` tool records the same Handoff and queues the target Run; the endpoint remains compatible.
+
 An unaddressed new Thread targets Bots subscribed to `new_threads`, unless it names a User. Within a Thread, the route uses an explicit Bot address, then a Reply to a Bot, then a single participating Bot when no User is addressed, then no target.
 
 The target queue never stops another User's or the same User's Run.

@@ -376,7 +376,7 @@ pub(super) fn apply_compacted(
         if message.thread_id != Some(thread) {
             return Err("a Group compaction ends inside its Thread".to_owned());
         }
-        (data.chat, Some(thread))
+        (data.chat, Some(thread), data.bot)
     } else {
         if data.thread.is_some() {
             return Err("a Chat compaction names no Thread".to_owned());
@@ -398,7 +398,7 @@ pub(super) fn apply_compacted(
         {
             return Err("a compaction ends at one of the Chat's Messages".to_owned());
         }
-        (data.chat, None)
+        (data.chat, None, data.bot)
     };
     if let Some(current) = state.compactions.get(&key)
         && data.up_to_seq <= current.up_to_seq

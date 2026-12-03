@@ -2265,12 +2265,14 @@ enum GroupReply {
     Text(String),
     Hold(String),
     Tool(Value),
+    Call(String, Value),
 }
 
 struct GroupProvider {
     task: tokio::task::JoinHandle<()>,
     gates: Vec<tokio::sync::watch::Sender<bool>>,
     requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    script: std::sync::Arc<std::sync::Mutex<Vec<GroupReply>>>,
 }
 
 impl GroupProvider {
@@ -2280,6 +2282,10 @@ impl GroupProvider {
 
     fn requests(&self) -> usize {
         self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn set_reply(&self, index: usize, reply: GroupReply) {
+        self.script.lock().unwrap()[index] = reply;
     }
 }
 
@@ -2296,10 +2302,10 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
     use axum::routing::post;
 
     let requests = Arc::new(AtomicUsize::new(0));
-    let script = Arc::new(script);
+    let script = Arc::new(std::sync::Mutex::new(script));
     let mut gates = Vec::new();
     let mut waits = Vec::new();
-    for reply in script.iter() {
+    for reply in script.lock().unwrap().iter() {
         if matches!(reply, GroupReply::Hold(_)) {
             let (sender, receiver) = tokio::sync::watch::channel(false);
             gates.push(sender);
@@ -2311,6 +2317,7 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
     let waits = Arc::new(waits);
     let request_count = Arc::clone(&requests);
     let provider_requests = Arc::clone(&requests);
+    let provider_script = Arc::clone(&script);
     let app = Router::new().route(
         "/v1/chat/completions",
         post(move |axum::Json(_): axum::Json<Value>| {
@@ -2319,7 +2326,10 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
             let waits = Arc::clone(&waits);
             async move {
                 let index = requests.fetch_add(1, Ordering::SeqCst);
-                let chosen = index.min(script.len().saturating_sub(1));
+                let chosen = {
+                    let script = script.lock().unwrap();
+                    index.min(script.len().saturating_sub(1))
+                };
                 if let Some(waiter) = waits[chosen].as_ref() {
                     let mut waiter = waiter.clone();
                     while !*waiter.borrow_and_update() {
@@ -2328,7 +2338,8 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
                         }
                     }
                 }
-                let delta = match &script[chosen] {
+                let reply = script.lock().unwrap()[chosen].clone();
+                let delta = match &reply {
                     GroupReply::Text(text) => json!({"content": text}),
                     GroupReply::Hold(text) => json!({"content": text}),
                     GroupReply::Tool(arguments) => json!({"tool_calls": [{
@@ -2336,6 +2347,12 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
                         "id": format!("call-{index}"),
                         "type": "function",
                         "function": {"name": "shell", "arguments": arguments.to_string()},
+                    }]}),
+                    GroupReply::Call(name, arguments) => json!({"tool_calls": [{
+                        "index": 0,
+                        "id": format!("call-{index}"),
+                        "type": "function",
+                        "function": {"name": name, "arguments": arguments.to_string()},
                     }]}),
                 };
                 let chunk = json!({"choices": [{"delta": delta}]});
@@ -2359,6 +2376,7 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
             task,
             gates,
             requests: provider_requests,
+            script: provider_script,
         },
     )
 }
@@ -3056,6 +3074,57 @@ async fn a_bot_reply_stays_in_the_thread_it_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_group_bot_hands_work_to_another_bot_with_thread_reply() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Text("unused".to_owned()),
+            GroupReply::Text("scout done".to_owned()),
+            GroupReply::Text("helper done".to_owned()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let helper = fixture.bots[1];
+    fixture.provider.set_reply(
+        0,
+        GroupReply::Call(
+            "thread_reply".to_owned(),
+            json!({"to": helper, "text": "please help"}),
+        ),
+    );
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+
+    let helper_run = {
+        let state = fixture.running.test_fields().state.lock().unwrap();
+        let run = state
+            .runs
+            .values()
+            .find(|run| run.chat == fixture.group && run.bot == helper)
+            .expect("thread_reply queued the Helper");
+        (run.id, run.status)
+    };
+    if helper_run.1 == neha::record::RunStatus::Queued {
+        group_run(&mut fixture.owner, helper_run.0, "succeeded").await;
+    }
+    let list = command(
+        &mut fixture.member,
+        CommandCall::GroupThreadsList {
+            group: fixture.group,
+        },
+    )
+    .await;
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["thread"]["reply_count"], 3);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thread_reply_follows_its_only_bot_and_falls_silent_with_two() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout", "Helper"],
@@ -3604,6 +3673,7 @@ async fn a_revoked_members_access_ends_the_run_that_holds_their_steer() {
     addressed.mentions.push(fixture.bots[0]);
     let sent = group_send(&mut fixture.member, addressed.clone()).await;
     let run: Id = serde_json::from_value(sent["run"].clone()).unwrap();
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
     group_run(&mut fixture.member, run, "running").await;
     // Running alone records the start; the held request proves the answer is
     // in flight when the steer and the removal land.
@@ -3616,7 +3686,9 @@ async fn a_revoked_members_access_ends_the_run_that_holds_their_steer() {
     .expect("the member's Run asks the Provider");
 
     // The member's Message joins their own working Run.
-    let steered = group_send(&mut fixture.member, addressed.clone()).await;
+    let mut steer = addressed.clone();
+    steer.reply_to = Some(root);
+    let steered = group_send(&mut fixture.member, steer).await;
     assert_eq!(steered["status"], "steered", "{steered}");
     assert_eq!(steered["run"], json!(run));
 

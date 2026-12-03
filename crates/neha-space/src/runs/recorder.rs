@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
@@ -204,6 +204,46 @@ impl RunLog<'_> {
     /// Appends the events of the run and streams them to subscribers.
     pub(crate) async fn append(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
         self.record_with_vault(drafts, Vec::new()).await
+    }
+
+    /// Records a Handoff from this Run to another Bot in the same Thread.
+    pub(crate) async fn thread_reply(
+        &self,
+        groups: &crate::commands::GroupLocks,
+        to: Id,
+        text: String,
+    ) -> Result<Value, LoopError> {
+        let token = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let token = crate::state::BotToken {
+                bot: self.bot,
+                chat: self.chat,
+                run: self.run,
+                acting: self.acting,
+                expires: Instant::now() + Duration::from_secs(60),
+            };
+            state.issue_bot_token(token.clone());
+            token
+        };
+        crate::commands::bot_handoff_message(
+            self.store,
+            self.state,
+            groups,
+            self.runs,
+            &token,
+            self.chat,
+            to,
+            text,
+            None,
+            Id::new(),
+            self.standing.limits.max_thread_handoffs,
+        )
+        .await
+        .map(|outcome| outcome.result)
+        .map_err(|error| LoopError::Record(error.to_string()))
     }
 
     /// Appends events and Vault value changes in the same transaction.
@@ -1177,6 +1217,13 @@ impl Recorder for RunRecorder<'_> {
                 neha_loop::Dispatched::default(),
             ));
         }
+        // A Handoff is a record operation authorized by its own entry point;
+        // it touches no Computer and asks nobody.
+        if call.tool == neha_loop::tools::THREAD_REPLY {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
         // Standing Work is a record operation authorized at its entry point.
         if neha_loop::tools::is_standing_work(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
@@ -1904,7 +1951,7 @@ impl Recorder for RunRecorder<'_> {
                 .find(|message| message.id == run.message)
                 .and_then(|message| message.thread_id);
             let prior = (if state.groups.contains_key(&run.chat) {
-                thread.and_then(|thread| state.thread_compaction(run.chat, thread))
+                thread.and_then(|thread| state.thread_compaction(run.chat, thread, run.bot))
             } else {
                 state.compaction(run.chat)
             })

@@ -3056,17 +3056,35 @@ mod prompt_tests {
             ),
             memory(
                 Id::new(),
+                MemoryScope::Owner,
+                None,
+                MemoryKind::Rule,
+                "extra owner rule",
+                7,
+            ),
+            memory(
+                Id::new(),
+                MemoryScope::Owner,
+                None,
+                MemoryKind::Note,
+                "owner note",
+                8,
+            ),
+            memory(
+                Id::new(),
                 MemoryScope::Group,
                 Some(group),
                 MemoryKind::Note,
                 "shared note",
-                7,
+                9,
             ),
         ];
         let prompt = crate::runs::memory_prompt_for(&Mutex::new(state), bot, group, member);
         assert_eq!(prompt.job.as_deref(), Some("be careful"));
         assert!(prompt.notes.iter().any(|note| note == "shared note"));
         assert!(!prompt.rules.iter().any(|rule| rule == "private"));
+        assert!(!prompt.rules.iter().any(|rule| rule == "extra owner rule"));
+        assert!(!prompt.notes.iter().any(|note| note == "owner note"));
     }
 }
 

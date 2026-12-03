@@ -222,6 +222,10 @@ pub struct PageDeleted {
     pub page: Id,
     /// The access the Page had when it was deleted.
     pub access: PageAccess,
+    /// The Group whose members could read a Group Page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_chat: Option<Id>,
 }
 
 impl PageDeleted {

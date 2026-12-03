@@ -7606,6 +7606,8 @@ async fn discovery_sends_the_configured_headers_without_a_credential() {
 
     // A call without a credential answers from the contract and sends no
     // request at all.
+    static GROUPS: std::sync::OnceLock<super::GroupLocks> = std::sync::OnceLock::new();
+    let groups = GROUPS.get_or_init(super::GroupLocks::default);
     let runtime = super::RedactingRuntime {
         inner: super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
@@ -7622,6 +7624,8 @@ async fn discovery_sends_the_configured_headers_without_a_credential() {
         instructions_only: false,
         acting: owner,
         secrets: Some(&space.secrets),
+        groups,
+        deps: None,
         log: None,
         mcp: super::McpCatalog::default(),
         screens: &space.screens,
@@ -7782,6 +7786,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
     )
     .await;
     assert!(!offered.mcp.specs().is_empty());
+    let groups = &super::GroupLocks::default();
     let runtime = super::RedactingRuntime {
         inner: super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
@@ -7798,6 +7803,8 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         instructions_only: false,
         acting: owner,
         secrets: Some(&space.secrets),
+        groups,
+        deps: None,
         log: None,
         mcp: offered.mcp,
         screens: &space.screens,
@@ -14443,6 +14450,8 @@ fn vault_runtime<'a>(
             skills: String::new(),
         },
     };
+    static GROUPS: std::sync::OnceLock<super::GroupLocks> = std::sync::OnceLock::new();
+    let groups = GROUPS.get_or_init(super::GroupLocks::default);
     super::RedactingRuntime {
         inner: super::RunRuntime::Managed(neha_computer::LocalRuntime::new(workspace).unwrap()),
         secret: None,
@@ -14457,6 +14466,8 @@ fn vault_runtime<'a>(
         instructions_only: false,
         acting: owner,
         secrets: Some(&space.secrets),
+        groups,
+        deps: None,
         log: Some(log),
         mcp: super::McpCatalog::default(),
         screens: &space.screens,

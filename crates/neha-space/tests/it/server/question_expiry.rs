@@ -261,7 +261,13 @@ async fn send_group(socket: &mut Socket, group: Id, text: &str, mentions: Vec<Id
     .await
 }
 
-async fn send_group_wire(socket: &mut Socket, group: Id, text: &str, mentions: Vec<Id>) -> Value {
+async fn send_group_wire(
+    socket: &mut Socket,
+    group: Id,
+    text: &str,
+    mentions: Vec<Id>,
+    reply_to: Option<Id>,
+) -> Value {
     command_wire(
         socket,
         Id::new(),
@@ -273,7 +279,7 @@ async fn send_group_wire(socket: &mut Socket, group: Id, text: &str, mentions: V
             cwd_writable: None,
             mentions,
             all_bots: false,
-            reply_to: None,
+            reply_to,
             in_flight_mode: None,
         }),
     )
@@ -1299,6 +1305,7 @@ async fn an_unaddressed_group_message_answers_the_only_pending_question() {
     )
     .await;
     let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
     let requested = next_event(&mut fixture.events, EventKind::QuestionRequested, Some(run)).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
     let answered = command_wire(
@@ -1312,7 +1319,7 @@ async fn an_unaddressed_group_message_answers_the_only_pending_question() {
             cwd_writable: None,
             mentions: Vec::new(),
             all_bots: false,
-            reply_to: None,
+            reply_to: Some(root),
             in_flight_mode: None,
         }),
     )
@@ -1353,10 +1360,12 @@ async fn a_group_writer_message_answers_the_question_and_addresses_another_bot()
     )
     .await;
     let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
     let requested = next_event(&mut fixture.events, EventKind::QuestionRequested, Some(run)).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
 
-    let answered = send_group_wire(&mut member, group, "Bob starts B", vec![second]).await;
+    let answered =
+        send_group_wire(&mut member, group, "Bob starts B", vec![second], Some(root)).await;
     assert!(
         answered["targets"]
             .as_array()
@@ -1414,6 +1423,7 @@ async fn an_unaddressed_group_writer_message_answers_the_question() {
     let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
     let requested = next_event(&mut fixture.events, EventKind::QuestionRequested, Some(run)).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
     command(
         &mut fixture.local.socket,
         Id::new(),
@@ -1425,7 +1435,8 @@ async fn an_unaddressed_group_writer_message_answers_the_question() {
     )
     .await;
     let (mut member, _) = group_member(&mut fixture, group, "Bob").await;
-    let answered = send_group_wire(&mut member, group, "Bob starts B", Vec::new()).await;
+    let answered =
+        send_group_wire(&mut member, group, "Bob starts B", Vec::new(), Some(root)).await;
     assert!(
         answered["targets"]
             .as_array()
@@ -1435,20 +1446,16 @@ async fn an_unaddressed_group_writer_message_answers_the_question() {
                 target["kind"] == "answered" && target["question"] == json!(question)
             })
     );
-    wait_for_requests(&fixture.recorded, 2).await;
-    let b_run: Id = serde_json::from_value(
-        answered["targets"]
+    assert!(
+        !answered["targets"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|target| target["kind"] == "queued")
-            .unwrap()["run"]
-            .clone(),
-    )
-    .unwrap();
+            .any(|target| target["kind"] == "queued"),
+        "a Thread reply does not start a new_threads subscription"
+    );
     fixture.gates[0].open();
     wait_status(&mut fixture.local.socket, run, "succeeded").await;
-    wait_status(&mut member, b_run, "succeeded").await;
     {
         let state = fixture.running.test_fields().state.lock().unwrap();
         assert_eq!(

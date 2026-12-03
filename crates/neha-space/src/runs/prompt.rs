@@ -141,12 +141,18 @@ pub(crate) fn memory_prompt_for(
     let rules: Vec<&crate::state::MemoryView> = entries
         .iter()
         .copied()
-        .filter(|entry| entry.kind == MemoryKind::Rule && Some(*entry) != job)
+        .filter(|entry| {
+            entry.kind == MemoryKind::Rule
+                && Some(*entry) != job
+                && (!group || entry.scope == MemoryScope::Group)
+        })
         .collect();
     let notes: Vec<&crate::state::MemoryView> = entries
         .iter()
         .copied()
-        .filter(|entry| entry.kind == MemoryKind::Note)
+        .filter(|entry| {
+            entry.kind == MemoryKind::Note && (!group || entry.scope == MemoryScope::Group)
+        })
         .collect();
 
     MemoryPrompt {
@@ -165,7 +171,7 @@ const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML re
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
 const TOKEN_SECRET_PROMPT: &str = " These commands already have NEHA_BOT_TOKEN, NEHA_SPACE_URL, and NEHA_CHAT; never print the token or put it in a file.";
-const HANDOFF_PROMPT: &str = " To hand work to another Bot in this Group, use the shell to POST $NEHA_SPACE_URL/api/bot/messages with Authorization: Bearer $NEHA_BOT_TOKEN and, when NEHA_BOT_HOST is set, the Host header set to $NEHA_BOT_HOST. Send JSON {\"chat\":\"$NEHA_CHAT\",\"to\":\"<bot-id>\",\"text\":\"...\"}. The command id is optional; retrying the same body is idempotent. The response confirms the queued Run. Then end your turn without writing another Message. A Bot may hand work back to a Bot already on the chain, but after eight automatic handoffs since the last human Message in the Thread the chain must stop and write to the User.";
+const HANDOFF_PROMPT: &str = " To hand work to another Bot in this Group, call thread_reply with {\"to\":\"<bot-id>\",\"text\":\"...\"}. It records the Handoff and queues the target Run in this Thread. The shell endpoint $NEHA_SPACE_URL/api/bot/messages remains compatible. Then end your turn without writing another Message. A Bot may hand work back to a Bot already on the chain, but after the Group's configured automatic handoffs since the last human Message in the Thread the chain must stop and write to the User, and no path exceeds 32 hops.";
 
 /// The plan section of one request's prompt.
 ///
@@ -385,7 +391,7 @@ pub(crate) fn history_parts(
 ) {
     let group = state.groups.contains_key(&chat);
     let summary = (if group {
-        thread.and_then(|thread| state.thread_compaction(chat, thread))
+        thread.and_then(|thread| state.thread_compaction(chat, thread, bot))
     } else {
         state.compaction(chat)
     })

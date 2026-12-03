@@ -46,6 +46,8 @@ pub const WRITE_FILE: &str = "write_file";
 pub const LIST_FILES: &str = "list_files";
 /// The tool that loads a skill's body.
 pub const SKILL: &str = "skill";
+/// The tool that hands work to another Bot in the same Thread.
+pub const THREAD_REPLY: &str = "thread_reply";
 /// The action that runs a skill's script on the Computer.
 pub const RUN_SKILL_SCRIPT: &str = "run_skill_script";
 /// The memory tool that writes an entry.
@@ -131,13 +133,14 @@ pub const SCREEN_NAMES: [&str; 14] = [
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 34] = [
+pub const NAMES: [&str; 35] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
     LIST_FILES,
     SKILL,
     RUN_SKILL_SCRIPT,
+    THREAD_REPLY,
     REMEMBER,
     FORGET,
     LIST_MEMORIES,
@@ -329,6 +332,21 @@ pub fn specs() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["skill", "script"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: THREAD_REPLY.to_owned(),
+            description: "Hand the current Thread to another Bot in the same Group. The \
+                          target acts for the same User and its Run joins this Thread."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "The target Bot's id."},
+                    "text": {"type": "string", "description": "The instruction the target Bot receives."}
+                },
+                "required": ["to", "text"],
                 "additionalProperties": false
             }),
         },
@@ -953,6 +971,13 @@ pub fn plan_output(entries: &[PlanEntry]) -> String {
 pub enum SpaceCall {
     /// Loads the body of a skill the Bot has.
     Skill { name: String },
+    /// Hands the current Thread to another Bot.
+    ThreadReply {
+        /// The target Bot.
+        to: Id,
+        /// The instruction it receives.
+        text: String,
+    },
     /// Runs a skill's script on the Computer under the Bot's approvals.
     Script {
         skill: String,
@@ -1032,6 +1057,14 @@ struct ScriptArguments {
 #[serde(deny_unknown_fields)]
 struct TakeoverArguments {
     reason: String,
+}
+
+/// Parses the arguments of a `thread_reply` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadReplyArguments {
+    to: String,
+    text: String,
 }
 
 /// Parses the arguments of a `standing_work_create` call.
@@ -1117,6 +1150,21 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             };
             input.validate().map_err(|error| error.to_string())?;
             Ok(Call::Question(input))
+        }
+        THREAD_REPLY => {
+            let arguments: ThreadReplyArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let to = arguments
+                .to
+                .parse()
+                .map_err(|_| "thread_reply needs a Bot id".to_owned())?;
+            if arguments.text.trim().is_empty() {
+                return Err("thread_reply needs text".to_owned());
+            }
+            Ok(Call::Space(SpaceCall::ThreadReply {
+                to,
+                text: arguments.text,
+            }))
         }
         STANDING_WORK_CREATE => {
             let arguments: StandingWorkCreateArguments =
@@ -1595,9 +1643,9 @@ mod tests {
         ASK_USER, Call, FORGET_CREDENTIAL, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT,
         MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
         REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL, SpaceCall,
-        TYPE, VAULT_NAMES, VaultCall, action, is_builtin, is_computer, is_memory, is_plan,
-        is_question, is_screen, is_standing_work, is_takeover, is_vault, list_output, parse,
-        plan_output, request_output, screen_specs, specs, takeover_spec, vault,
+        THREAD_REPLY, TYPE, VAULT_NAMES, VaultCall, action, is_builtin, is_computer, is_memory,
+        is_plan, is_question, is_screen, is_standing_work, is_takeover, is_vault, list_output,
+        parse, plan_output, request_output, screen_specs, specs, takeover_spec, vault,
     };
 
     #[test]
@@ -1627,7 +1675,7 @@ mod tests {
                 is_vault(name),
                 is_question(name),
                 is_standing_work(name),
-                matches!(name, SKILL | RUN_SKILL_SCRIPT),
+                matches!(name, SKILL | RUN_SKILL_SCRIPT | crate::tools::THREAD_REPLY),
             ];
             assert_eq!(
                 kinds.into_iter().filter(|kind| *kind).count(),
@@ -1748,7 +1796,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
-        assert_eq!(specs().len(), 20);
+        assert_eq!(specs().len(), 21);
         assert_eq!(screen_specs().len(), 14);
         for spec in specs().iter().chain(screen_specs().iter()) {
             assert_eq!(
@@ -2020,6 +2068,30 @@ mod tests {
             })
         );
         assert!(parse("remember", r#"{"kind":"fact","scope":"owner","text":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn a_thread_reply_carries_its_target_and_text() {
+        let bot = Id::new();
+        assert_eq!(
+            parse(
+                THREAD_REPLY,
+                &serde_json::json!({"to": bot.to_string(), "text": "take over"}).to_string()
+            )
+            .unwrap(),
+            Call::Space(SpaceCall::ThreadReply {
+                to: bot,
+                text: "take over".to_owned(),
+            })
+        );
+        assert!(parse(THREAD_REPLY, r#"{"to":"not-an-id","text":"x"}"#).is_err());
+        assert!(
+            parse(
+                THREAD_REPLY,
+                &serde_json::json!({"to": bot, "text": " "}).to_string()
+            )
+            .is_err()
+        );
     }
 
     #[test]

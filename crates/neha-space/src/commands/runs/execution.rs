@@ -58,6 +58,8 @@ pub(crate) async fn finish_quiet_run(
     links: &ComputerLinks,
     screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
+    groups: &crate::commands::GroupLocks,
+    deps: &crate::runs::RunDeps,
     pending: PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
@@ -161,6 +163,8 @@ pub(crate) async fn finish_quiet_run(
         instructions_only,
         acting: pending.acting,
         secrets: Some(secrets),
+        groups,
+        deps: Some(deps),
         log: Some(log.clone()),
         mcp: McpCatalog::default(),
         screens,
@@ -446,6 +450,8 @@ pub(crate) async fn finish_run(
     links: &ComputerLinks,
     screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
+    groups: &crate::commands::GroupLocks,
+    deps: &crate::runs::RunDeps,
     pending: PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
@@ -454,7 +460,7 @@ pub(crate) async fn finish_run(
     let history = build_history(state, &pending)?;
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
-    let offered = offered_tools(
+    let mut offered = offered_tools(
         state,
         home,
         secrets,
@@ -464,6 +470,14 @@ pub(crate) async fn finish_run(
         screens_offered(state, &pending.model, pending.computer, links),
     )
     .await;
+    if !state
+        .lock()
+        .is_ok_and(|state| state.groups.contains_key(&pending.chat.id()))
+    {
+        offered
+            .tools
+            .retain(|tool| tool.name != neha_loop::tools::THREAD_REPLY);
+    }
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
         store,
@@ -512,6 +526,8 @@ pub(crate) async fn finish_run(
         links,
         screens,
         approvals,
+        groups,
+        deps,
         pending,
         history,
         None,
@@ -541,6 +557,8 @@ pub(super) async fn finish_run_with(
     links: &ComputerLinks,
     screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
+    groups: &crate::commands::GroupLocks,
+    deps: &crate::runs::RunDeps,
     pending: PendingRun,
     history: Vec<neha_loop::Message>,
     continuation: Option<neha_loop::Continuation>,
@@ -687,6 +705,8 @@ pub(super) async fn finish_run_with(
         instructions_only,
         acting: pending.acting,
         secrets: Some(secrets),
+        groups,
+        deps: Some(deps),
         log: Some(log.clone()),
         mcp: offered.mcp.clone(),
         screens,

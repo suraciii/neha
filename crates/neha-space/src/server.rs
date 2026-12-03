@@ -171,7 +171,7 @@ pub struct SpaceServer {
     /// state must not both land.
     pub(crate) approvals: Arc<tokio::sync::Mutex<()>>,
     /// Serializes Group membership and sends.
-    pub(crate) groups: crate::commands::GroupLocks,
+    pub(crate) groups: Arc<crate::commands::GroupLocks>,
     /// Serializes Computer creation and Bot assignment, so an exclusive
     /// Computer cannot take two Bots and a create cannot race a move.
     pub(crate) computer_assignments: tokio::sync::Mutex<()>,
