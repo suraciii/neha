@@ -24,7 +24,14 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
-import { ApiError, api, Commands, type InFlightMode, type TaskView } from "@/shared/api";
+import {
+  ApiError,
+  api,
+  Commands,
+  type Computer,
+  type InFlightMode,
+  type TaskView,
+} from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 
 export default function App() {
@@ -57,6 +64,26 @@ export default function App() {
   const errorText = () => (shellState.error ? messageFor(shellState.error) : null);
 
   const commands = new Commands();
+
+  // Every Computer read shares one generation. The newest answer is the only
+  // one applied to the Chat store; an older caller learns that it was replaced
+  // so Settings can read again instead of publishing stale data or an error.
+  let computersGeneration = 0;
+  async function readComputers(): Promise<Computer[] | null> {
+    const generation = ++computersGeneration;
+    updateSettings({ computersStatus: "loading" });
+    try {
+      const computers = await commands.command<Computer[]>("computer_list");
+      if (generation !== computersGeneration) return null;
+      updateChat({ computers });
+      updateSettings({ computersStatus: "ready" });
+      return computers;
+    } catch (reason) {
+      if (generation !== computersGeneration) return null;
+      updateSettings({ computersStatus: "error" });
+      throw reason;
+    }
+  }
 
   // One arbiter for every read and write of the signed-in User's sending
   // preference. A command's answer is applied only when no newer change (a
@@ -157,6 +184,7 @@ export default function App() {
   // settings-management patch it writes through.
   chatRuntime = createChatRuntime({
     commands,
+    readComputers,
     chatState,
     setChatState,
     updateChat,
@@ -353,6 +381,7 @@ export default function App() {
   });
 
   onCleanup(() => {
+    computersGeneration += 1;
     chatRuntime.dispose();
     void commands.close();
   });
@@ -708,7 +737,7 @@ export default function App() {
                 shell={{ providers: shellState.providers, models: shellState.models }}
                 setComputers={(list) => updateChat({ computers: list })}
                 setProvidersModels={(providers, models) => updateShell({ providers, models })}
-                refreshComputers={refreshComputers}
+                readComputers={readComputers}
                 refreshVault={refreshVault}
                 peopleEvents={peopleEvents}
                 providerEvents={providerEvents}
@@ -719,6 +748,7 @@ export default function App() {
                 onSection={(next) => chooseSettingsSection(next)}
                 onClose={closeSettings}
                 onOpenDesktop={(bot) => void openDesktop(bot)}
+                onSessionExpired={leaveSession}
                 signOut={signOut}
                 signOutEverywhere={signOutEverywhere}
                 spaceMuted={notificationMuted({ kind: "space" })}

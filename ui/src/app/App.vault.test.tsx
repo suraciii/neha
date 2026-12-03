@@ -44,6 +44,7 @@ const usedAt = "2026-11-01T09:33:00.000Z";
 async function openVault(): Promise<View> {
   const view = renderApp();
   await openSettingsSection(view, "Vault");
+  await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
   await waitFor(() => expect(panelText(view, "Vault")).toBeTruthy());
   return view;
 }

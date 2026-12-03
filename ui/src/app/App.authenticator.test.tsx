@@ -22,6 +22,13 @@ describe("Authenticator settings", () => {
 
   const secret = "JBSWY3DPEHPK3PXP";
 
+  async function openSettings(section = "Account") {
+    const view = renderApp();
+    await openSettingsSection(view, section);
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    return view;
+  }
+
   afterEach(() => {
     Reflect.deleteProperty(navigator, "clipboard");
   });
@@ -32,8 +39,7 @@ describe("Authenticator settings", () => {
       configurable: true,
       value: { writeText },
     });
-    const view = renderApp();
-    await openSettingsSection(view, "Account");
+    const view = await openSettings();
     await waitFor(() => expect(button(view, "Add an Authenticator")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Add an Authenticator")));
     await waitFor(() =>
@@ -59,6 +65,7 @@ describe("Authenticator settings", () => {
     expect(panelText(view, "Account")).not.toContain("JBSWY3DPEHPK3PXP");
     expect(maybeButton(view, "Key copied")).toBeNull();
     expect(view.container.querySelector('input[name="authenticator_confirm_code"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Remove")));
     expect(space.frames.filter((frame) => frame.name === "authenticator_start")).toEqual([
       { name: "authenticator_start", args: undefined },
     ]);
@@ -74,8 +81,7 @@ describe("Authenticator settings", () => {
       configurable: true,
       value: { writeText },
     });
-    const view = renderApp();
-    await openSettingsSection(view, "Account");
+    const view = await openSettings();
     await waitFor(() => expect(button(view, "Add an Authenticator")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Add an Authenticator")));
     await waitFor(() => expect(panelText(view, "Account")).toContain(secret));
@@ -92,14 +98,34 @@ describe("Authenticator settings", () => {
     flush(() => fireEvent.click(button(view, "Cancel")));
     expect(panelText(view, "Account")).not.toContain(secret);
     expect(panelText(view, "Account")).not.toContain("The key could not be copied");
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Add an Authenticator")));
+  });
+
+  it("keeps a refused confirmation focused in its form and clears it on Escape", async () => {
+    const view = await openSettings();
+    await waitFor(() => expect(button(view, "Add an Authenticator")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Add an Authenticator")));
+    const input = await waitFor(() => element(view, 'input[name="authenticator_confirm_code"]'));
+    flush(() => fireEvent.input(input, { target: { value: "000000" } }));
+    flush(() => fireEvent.click(button(view, "Confirm")));
+
+    await waitFor(() =>
+      expect(element(view, ".dialog__error").textContent).toContain("The code is not correct."),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(panelText(view, "Account")).toContain(secret);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Add an Authenticator")));
+    expect(panelText(view, "Account")).not.toContain(secret);
+    expect(element(view, ".settings")).toBeTruthy();
   });
 
   it("removes an Authenticator only after a code", async () => {
     space.users = space.users.map((user) =>
       user.id === space.account.id ? { ...user, authenticator: true } : user,
     );
-    const view = renderApp();
-    await openSettingsSection(view, "Account");
+    const view = await openSettings();
     await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Remove")));
     flush(() =>
@@ -111,6 +137,7 @@ describe("Authenticator settings", () => {
     await waitFor(() => expect(panelText(view, "Account")).toContain("Authenticator is off"));
     expect(panelText(view, "Account")).toContain("Authenticator — Off");
     expect(view.container.querySelector('input[name="authenticator_remove_code"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Add an Authenticator")));
     expect(space.frames.filter((frame) => frame.name === "authenticator_remove")).toEqual([
       { name: "authenticator_remove", args: { code: "123456" } },
     ]);
@@ -121,8 +148,7 @@ describe("Authenticator settings", () => {
     space.users = space.users.map((user) =>
       user.id === "u2" ? { ...user, authenticator: true } : user,
     );
-    const view = renderApp();
-    await openSettingsSection(view, "Members");
+    const view = await openSettings("Members");
     await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator on"));
     const row = Array.from(view.container.querySelectorAll<HTMLElement>(".row")).find((known) =>
       known.querySelector(".row__name")?.textContent?.includes("Grace"),
@@ -160,8 +186,7 @@ describe("Authenticator settings", () => {
           ? { ...user, role: "member" }
           : user,
     );
-    const view = renderApp();
-    await openSettingsSection(view, "Members");
+    const view = await openSettings("Members");
     await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator on"));
     expect(maybeButton(view, "Reset Authenticator")).toBeNull();
   });

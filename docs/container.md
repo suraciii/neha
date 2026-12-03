@@ -63,7 +63,7 @@ Edit `.env`:
 | `NEHA_ENV` | The `deployment_environment` value on each line; `production` by default |
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
 
-The Desktop quotas are not passed through `.env`: an Admin sets them in Settings → Space → Computers, or you add `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` to the `space` service's `environment` in `compose.yml`.
+The Desktop quotas are not passed through `.env`: an Admin sets them in Settings → Space → Space Computers, or you add `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` to the `space` service's `environment` in `compose.yml`.
 
 Change `deploy/Caddyfile` if the public host is not the `NEHA_DOMAIN` value; the file uses `{$NEHA_DOMAIN:localhost}`.
 
@@ -121,9 +121,9 @@ The worker's shell starts in the Bot's own directory under `/workspace`, and the
 
 A worker-backed Hosted Computer has a screen and a browser of its own; [screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A worker has no Vault credential yet.
 
-On this deployment a Hosted Computer is a Desktop. The browser client's Settings → Personal → Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
+On this deployment a Hosted Computer is a Desktop. The browser client's Settings → Personal → Personal Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
 
-The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Space → Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down; force stop changes no record.
+The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Space → Space Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down; force stop changes no record.
 
 ## Worker egress
 

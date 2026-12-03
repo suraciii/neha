@@ -71,9 +71,13 @@ function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps
     models,
     vendors,
     catalog: null,
+    catalogLoadStatus: "ready",
+    providersStatus: "ready",
     admin: true,
     busy: false,
     onCatalog: async () => true,
+    onRefreshCatalog: async () => {},
+    onRefreshProviders: async () => {},
     onNote: () => {},
     onConnect: async () => true,
     onProvider: async () => true,
@@ -283,5 +287,55 @@ describe("the default Model picker", () => {
 
     view.setBusy(false);
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+});
+
+describe("ModelSection read states", () => {
+  it("does not present an unread Provider list as ready-empty", () => {
+    const loading = renderSection({ providers: [], providersStatus: "loading" });
+    expect(loading.getByText("Loading…")).toBeTruthy();
+    expect(loading.queryByText("No Provider yet")).toBeNull();
+    cleanup();
+
+    const ready = renderSection({ providers: [], providersStatus: "ready" });
+    expect(ready.getByText("No Provider yet")).toBeTruthy();
+    expect(ready.queryByText("Loading…")).toBeNull();
+  });
+
+  it("keeps known Providers on a failed read and retries that read", async () => {
+    const onRefreshProviders = vi.fn(async () => {});
+    const view = renderSection({ providersStatus: "error", onRefreshProviders });
+
+    expect(view.getByText("OpenAI")).toBeTruthy();
+    expect(view.getByText("This could not be read.")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(onRefreshProviders).toHaveBeenCalledOnce());
+  });
+
+  it("offers a catalog read retry without refreshing the remote catalog", async () => {
+    const onRefreshCatalog = vi.fn(async () => {});
+    const onCatalog = vi.fn(async () => true);
+    const view = renderSection({
+      catalog: null,
+      catalogLoadStatus: "error",
+      onRefreshCatalog,
+      onCatalog,
+    });
+    fireEvent.click(view.getByRole("button", { name: "Model catalog" }));
+    flush();
+
+    expect(view.queryByText("Loading…")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(onRefreshCatalog).toHaveBeenCalledOnce());
+    expect(onCatalog).not.toHaveBeenCalled();
+  });
+
+  it("uses the neutral working label for a Provider refresh", () => {
+    const view = renderSection({ busy: true });
+    fireEvent.click(view.getAllByRole("button", { name: "Edit" })[0] as HTMLButtonElement);
+    flush();
+
+    expect(view.getByRole("button", { name: "Working…" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Refreshing…" })).toBeNull();
   });
 });

@@ -81,8 +81,10 @@ export interface SettingsDeps {
   account: Accessor<Account | null>;
   setAccount: (account: Account) => void;
   setComputers: (computers: Computer[]) => void;
+  // The shell's shared reader owns the Chat write and returns null when a newer
+  // read replaced this one. Tests and standalone callers may omit it.
+  readComputers?: () => Promise<Computer[] | null>;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
-  refreshComputers: () => Promise<void>;
   refreshVault: () => Promise<void>;
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
@@ -105,7 +107,6 @@ export function createSettings(deps: SettingsDeps) {
     setAccount,
     setComputers,
     setProvidersModels,
-    refreshComputers,
     refreshVault,
   } = deps;
 
@@ -114,47 +115,116 @@ export function createSettings(deps: SettingsDeps) {
     setState((draft) => Object.assign(draft, values));
   }
 
-  async function loadSettings() {
-    patch({ managing: true, manageError: null });
+  // Each Settings read owns a request number. A retry or a record event can
+  // start another read before the first answer lands; only the newest answer
+  // may replace that read's data or status.
+  let settingsRequest = 0;
+  let computersRequest = 0;
+  let catalogReadRequest = 0;
+  let catalogRefreshRequest = 0;
+  let peopleRequest = 0;
+  let providersRequest = 0;
+  let policiesRequest = 0;
+  let policiesFailure: unknown | null = null;
+  onCleanup(() => {
+    settingsRequest += 1;
+    computersRequest += 1;
+    catalogReadRequest += 1;
+    catalogRefreshRequest += 1;
+    peopleRequest += 1;
+    providersRequest += 1;
+    policiesRequest += 1;
+  });
+
+  async function refreshComputers(): Promise<void> {
+    const request = ++computersRequest;
+    const read = deps.readComputers;
+    const events = deps.computerEvents();
+    patch({ computersStatus: "loading" });
     try {
-      const [vendors, catalog, computers, users, space, capabilities] = await Promise.all([
+      const computers = read ? await read() : await commands.command<Computer[]>("computer_list");
+      if (request !== computersRequest) return;
+      if (computers === null) {
+        void refreshComputers();
+        return;
+      }
+      if (!read && events !== deps.computerEvents()) {
+        void refreshComputers();
+        return;
+      }
+      if (!read) setComputers(computers);
+      patch({ computersStatus: "ready" });
+    } catch {
+      if (request !== computersRequest) return;
+      if (!read && events !== deps.computerEvents()) {
+        void refreshComputers();
+        return;
+      }
+      // The shell keeps the last successful list; the section offers Retry.
+      patch({ computersStatus: "error" });
+    }
+  }
+
+  async function refreshCatalogRead(): Promise<boolean> {
+    const request = ++catalogReadRequest;
+    patch({ catalogLoadStatus: "loading" });
+    try {
+      const [vendors, catalog] = await Promise.all([
         commands.command<CatalogVendor[]>("catalog_list"),
         commands.command<CatalogStatus>("catalog_status"),
-        commands.command<Computer[]>("computer_list"),
-        commands.command<User[]>("user_list"),
+      ]);
+      if (request !== catalogReadRequest) return false;
+      patch({ vendors, catalog, catalogLoadStatus: "ready" });
+      return true;
+    } catch {
+      if (request !== catalogReadRequest) return false;
+      // A failed reread keeps the last known catalog and its freshness.
+      patch({ catalogLoadStatus: "error" });
+      return false;
+    }
+  }
+
+  async function refreshSpacePolicies(): Promise<boolean> {
+    const request = ++policiesRequest;
+    try {
+      const [space, capabilities] = await Promise.all([
         commands.command<SpaceSettings>("space_settings"),
         commands.command<DesktopCapability>("computer_capabilities"),
       ]);
-      // The directory decides whether this account still administers the
-      // Space; an invitation read belongs to the Space Owner and the Admins.
-      adoptUsers(users);
+      if (request !== policiesRequest) return false;
       patch({
-        vendors,
-        catalog,
         welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
         spaceSettingsLoaded: true,
         computersCapability: capabilities,
-        managing: false,
+        ...(state.manageError === policiesFailure ? { manageError: null } : {}),
       });
-      setComputers(computers);
-      // The Vault read is the section's own: the rest of the surface never
-      // waits for it, and the Vault fills in when the answer lands.
-      void refreshVault();
-      if (account()?.is_admin) {
-        try {
-          const invitations = await commands.command<Invitation[]>("invitation_list");
-          patch({ invitations });
-        } catch {
-          // A role that changed between the two reads leaves no invitation to
-          // show; the directory answer above still stands.
-        }
-      } else {
-        patch({ invitations: [] });
-      }
+      policiesFailure = null;
+      return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      if (request !== policiesRequest) return false;
+      policiesFailure = reason;
+      patch({ manageError: reason });
+      return false;
     }
+  }
+
+  async function loadSettings() {
+    const request = ++settingsRequest;
+    patch({ managing: true, manageError: null });
+    // These reads fail independently: one refused list must not turn another
+    // section's successful answer back into an empty or permanent loading row.
+    await Promise.all([
+      refreshCatalogRead(),
+      refreshComputers(),
+      refreshPeople(false),
+      refreshProviders(),
+    ]);
+    await refreshSpacePolicies();
+    if (request === settingsRequest) patch({ managing: false });
+    // The Vault read is the section's own: the rest of the surface never
+    // waits for it, and the Vault fills in when the answer lands.
+    void refreshVault();
   }
 
   function adoptUsers(users: User[]): void {
@@ -169,33 +239,46 @@ export function createSettings(deps: SettingsDeps) {
       });
       if (!isAdmin) patch({ adminComputers: [] });
     }
-    patch({ users });
+    patch({ users, usersStatus: "ready" });
   }
 
-  async function refreshPeople(): Promise<void> {
+  async function readUsers(request: number): Promise<boolean> {
     try {
-      const [users, space, capabilities] = await Promise.all([
-        commands.command<User[]>("user_list"),
-        commands.command<SpaceSettings>("space_settings"),
-        commands.command<DesktopCapability>("computer_capabilities"),
-      ]);
+      const users = await commands.command<User[]>("user_list");
+      if (request !== peopleRequest) return false;
       adoptUsers(users);
-      patch({
-        welcomeBot: space.welcome_bot,
-        standingWorkPaused: space.standing_work_paused,
-        spaceSettingsLoaded: true,
-        computersCapability: capabilities,
-      });
-      // The account's own role may have just changed, so the invitation read
-      // follows the role the Users list gave.
-      if (account()?.is_admin) {
-        const invitations = await commands.command<Invitation[]>("invitation_list");
-        patch({ invitations });
-      } else {
-        patch({ invitations: [] });
-      }
+      return true;
     } catch {
-      // A failed read keeps the list the page already shows.
+      if (request === peopleRequest) patch({ usersStatus: "error" });
+      return false;
+    }
+  }
+
+  // Members owns a Retry for its list alone. It must not turn that retry into
+  // a policy or invitation read, nor publish those companion failures globally.
+  async function refreshUsers(): Promise<void> {
+    const request = ++peopleRequest;
+    patch({ usersStatus: "loading" });
+    await readUsers(request);
+  }
+
+  async function refreshPeople(readPolicies = true): Promise<void> {
+    const request = ++peopleRequest;
+    patch({ usersStatus: "loading" });
+    if (!(await readUsers(request))) return;
+    if (readPolicies) await refreshSpacePolicies();
+    // The account's own role may have just changed, so the invitation read
+    // follows the role the Users list gave.
+    if (account()?.is_admin) {
+      try {
+        const invitations = await commands.command<Invitation[]>("invitation_list");
+        if (request === peopleRequest) patch({ invitations });
+      } catch {
+        // Invitations have no separate read status; the Users answer above
+        // still stands when this Admin-only companion read is refused.
+      }
+    } else if (request === peopleRequest) {
+      patch({ invitations: [] });
     }
   }
 
@@ -230,15 +313,21 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function refreshProviders() {
+  async function refreshProviders(): Promise<void> {
+    const request = ++providersRequest;
+    patch({ providersStatus: "loading" });
     try {
       const [providers, models] = await Promise.all([
         commands.command<Provider[]>("provider_list"),
         commands.command<Model[]>("model_list"),
       ]);
+      if (request !== providersRequest) return;
       setProvidersModels(providers, models);
+      patch({ providersStatus: "ready" });
     } catch {
+      if (request !== providersRequest) return;
       // A failed read keeps the lists the page already shows.
+      patch({ providersStatus: "error" });
     }
   }
 
@@ -366,17 +455,17 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function refreshCatalog(): Promise<boolean> {
+    const current = ++catalogRefreshRequest;
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<CatalogRefreshResult>("catalog_refresh");
-      const vendors = await commands.command<CatalogVendor[]>("catalog_list");
-      patch({
-        catalog: answer.status,
-        vendors,
-        managing: false,
-      });
-      return true;
+      await commands.command<CatalogRefreshResult>("catalog_refresh");
+      if (current !== catalogRefreshRequest) return false;
+      const read = await refreshCatalogRead();
+      if (current !== catalogRefreshRequest) return false;
+      patch({ managing: false });
+      return read;
     } catch (reason) {
+      if (current !== catalogRefreshRequest) return false;
       patch({ manageError: reason, managing: false });
       return false;
     }
@@ -638,17 +727,18 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshAdminComputers(): Promise<void> {
     const request = ++adminComputersRequest;
     if (!canReadAdminComputers()) {
-      if (!account()?.is_admin) patch({ adminComputers: [] });
+      if (!account()?.is_admin) patch({ adminComputers: [], adminComputersStatus: "idle" });
       return;
     }
+    patch({ adminComputersStatus: "loading" });
     try {
       const answer = await commands.command<{ computers: AdminComputer[] }>(
         "computer_admin_inventory",
       );
       if (request !== adminComputersRequest || !canReadAdminComputers()) return;
-      patch({ adminComputers: answer.computers });
+      patch({ adminComputers: answer.computers, adminComputersStatus: "ready" });
     } catch {
-      // The next opening reads it again.
+      if (request === adminComputersRequest) patch({ adminComputersStatus: "error" });
     }
   }
 
@@ -957,6 +1047,11 @@ export function createSettings(deps: SettingsDeps) {
 
   return {
     loadSettings,
+    refreshComputers,
+    refreshCatalogRead,
+    refreshUsers,
+    refreshPeople,
+    refreshProviders,
     createComputer,
     renameComputer,
     setDesktopQuotas,

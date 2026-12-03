@@ -136,8 +136,10 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
-| Settings dialog | Small semibold title, quiet section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
+| Settings dialog | Small semibold title, quiet flat section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Inline confirmation | Consequence text with Cancel and Confirm on the action's row | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/pages/settings/ui/InlineConfirm.tsx) |
+| CommandSnippet | Selectable command, Copy control, copy result | Ready, copied, copy failed; 40px minimum target | [CommandSnippet.tsx](../../ui/src/pages/settings/ui/CommandSnippet.tsx) |
+| Settings row action | Visible action label inside a hairline row | Ready, working, disabled; 40px minimum target | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx), [ComputersSection.tsx](../../ui/src/pages/settings/ui/settings/ComputersSection.tsx) |
 | Account section | Identity line, Passkeys, Authenticator, Sessions, terminal sign-in, and password forms | Ready, loading, empty, failed; full-screen sheet | [AccountSection.tsx](../../ui/src/pages/settings/ui/settings/AccountSection.tsx) |
 | Passkeys | Quiet heading, Add control, hairline rows with addition time and inline removal | Loading, empty, failed, working | [AccountPasskeys.tsx](../../ui/src/pages/settings/ui/AccountPasskeys.tsx) |
 | Terminal sign-in | Device-code field, Account/role/code review, inline confirmation | Ready, armed, working, refused | [TerminalLoginSection.tsx](../../ui/src/pages/settings/ui/settings/TerminalLoginSection.tsx) |
@@ -193,8 +195,22 @@ The Account section keeps one quiet identity line with the signed-in Account's d
 | Sessions | Loading and ready-empty replace the rows with one quiet line. A failed read keeps the section in place and pairs its error with Retry. |
 | Terminal sign-in | The code field precedes an inline confirmation with room for the Account, current role, and code. |
 | Authenticator setup | The QR code and selectable secret share one enrollment block. Copy stays beside the secret, with the one-time note. |
-| Passkeys | Each row keeps the generic Passkey label and its addition time. |
+| Passkeys | Loading and ready-empty replace the rows. A failed read pairs its error with Retry. Each row keeps the generic Passkey label and its addition time. |
 | Password | Current password takes a full row. New password and confirmation share the next row when width permits. At 560 CSS pixels and narrower, all three fields stack; the submit action stays end-aligned. |
+
+#### Inline Settings editors
+
+| Editor | Focus on open | Focus after close |
+| --- | --- | --- |
+| Computer Rename | Name input | Rename trigger |
+| Desktop quotas | Per User input | Change quotas trigger |
+| Authenticator setup or removal | Six-digit code input | Authenticator action control |
+
+Close means a successful Save or Confirm, Cancel, or Escape. A refused write keeps the editor, its draft, and focus.
+
+#### CommandSnippet
+
+The command uses Geist Mono and stays selectable. Copy sits beside it with a 40px minimum target. Copy feedback is announced as a status, and a failed copy leaves the command selectable for manual copy.
 
 #### The Space chip
 
@@ -240,7 +256,7 @@ The reference's panel, dialog, and card values the client applies:
 | Details section title | 16px semibold |
 | Details row | 12px vertical padding; hairline rules; 14px medium label and 14px value, with an optional 13px `--ink-4` note |
 | Dialog | White sheet, 14px corner, the soft shadow alone; a 56px head with a 16px semibold title |
-| Settings list | Personal groups Preferences, Notifications, Vault, Computers, and Account above Space, which groups General, Models, Computers, Members, and Invitations. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
+| Settings list | Personal groups Preferences, Notifications, Vault, Personal Computers, and Account above Space, which groups General, Models, Space Computers, Members, and Invitations. Each group is one flat list with no nested subgroup. The wide sheet places its list in a 224px column and marks the selected row with `--accent-soft` |
 | Settings section title | 16px semibold |
 | Search row | A hairline rule between rows; 10px 8px padding; 14px medium title, 13px secondary snippet, 13px `--ink-4` meta |
 | New Bot sheet | Raised white sheet, 10px corner, the soft shadow alone; the create page's large front d20 preview, Roll again, name field, eleven die colours, Computer, Cancel, and ink primary action |
@@ -270,7 +286,7 @@ The reference's phone composition values the client applies at 900px and narrowe
 | Phone screen | The Bot's screen as an inline card on the stream's 14px gutter with a 16px corner and a 44px head; its view is capped at 42vh or 360px, its type keeps the 13px floor, and Close and Retry keep 40px targets |
 | Phone roster | White ground without the sidebar fill or a column rule; 44px search pill; 56px rows with 8px 12px padding, a 12px corner, and 12px between picture and text |
 | Phone sign-in | Centred mark and one-line tagline on the white ground, with the Bot pictures as hidden decoration on two anchored bands above the mark and below the form, clear of the ink action; one ink pill action at 50px; 48px pill fields |
-| Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header |
+| Phone sheet | Rounded 20px top corners over the scrim, a floating 44px title pill, and a 44px close circle; the Bot details pane takes the same sheet and floating header. The Settings title names the full section, including Personal Computers or Space Computers |
 | Safe areas | Every phone surface carries the top and bottom insets; the roster clears the notch and the home indicator, and the composer sits above them |
 
 ### Patterns
@@ -284,9 +300,9 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Narrow Chat: one surface at a time, floating Back and name circles over the ground, and the composer at the foot.
 - In Search, the query field and Close share the top row. Filters wrap beneath them and stay in place while matches scroll.
 - Management: the Bot details header and tabs stay in place while the selected section scrolls. The Settings dialog holds the keyboard until it closes.
-- Settings: Personal rows precede Space rows, and Preferences is first. The narrow sheet opens on the list.
+- Settings: Personal rows precede Space rows, and Preferences is first. Each group is a flat list; the narrow sheet opens on the list, and its header keeps the full Personal or Space Computers title.
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, and a private Card is text-only.
-- Mobile: 40px primary controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
+- Mobile: 40px primary and row-action controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.
 - Phone sign-in: the decoration is hidden from readers, and reduced motion leaves it still.
@@ -297,6 +313,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - The theme is the User's choice for the browser; Light and Dark do not depend on the device's preference.
 - Focus shows a visible indicator with at least 3:1 contrast.
 - A control answers a press with a pressed state.
+- A row action's accessible name includes its visible action and the row item's name.
 - Primary touch controls meet the 40px target; navigation and attachment circles use 44px, and the compact language switch uses its 36px target.
 - A controlled screen takes the keyboard focus, so keys reach the desktop without first clicking it.
 - Reduced motion is honored.
@@ -327,7 +344,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Elevation | Border or shadow, not both; no default card shadow. | `--line`, `--line-strong`, `--control-line` in [styles.css](../../ui/src/app/styles.css) |
 | Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colours. The create page rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [styles.css](../../ui/src/app/styles.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [styles.css](../../ui/src/app/styles.css) |
-| Touch | 40px primary controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
+| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone; 36px compact language switch. | [styles.css](../../ui/src/app/styles.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [styles.css](../../ui/src/app/styles.css) |
 
 These rules are the contract. The exact values live in [styles.css](../../ui/src/app/styles.css). A change to a value that keeps these rules does not change this page.

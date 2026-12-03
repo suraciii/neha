@@ -9,6 +9,7 @@ import Icon from "@/shared/ui/Icon";
 export default function InlineConfirm(props: {
   armed: boolean;
   label: string;
+  ariaLabel?: string;
   confirmLabel: string;
   hint: string;
   disabled?: boolean;
@@ -74,8 +75,13 @@ export default function InlineConfirm(props: {
   }
 
   function focusFallback() {
-    const target = props.fallback ?? ownerDialog?.querySelector<HTMLElement>(".dialog__close");
-    target?.focus();
+    const dialog = ownerDialog?.isConnected ? ownerDialog : null;
+    const targets = [props.fallback, dialog?.querySelector<HTMLElement>(".dialog__close")];
+    for (const target of targets) {
+      if (!target?.isConnected) continue;
+      target.focus();
+      return;
+    }
   }
 
   async function confirm() {
@@ -116,6 +122,7 @@ export default function InlineConfirm(props: {
           ref={trigger}
           class="btn btn--quiet"
           type="button"
+          aria-label={props.ariaLabel}
           disabled={props.disabled}
           onClick={props.onArm}
         >

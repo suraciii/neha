@@ -41,6 +41,8 @@ function defaults(overrides: Partial<Props> = {}): Props {
     state: createSpaceComputersSectionState(),
     capability: { ...capability },
     adminComputers: [],
+    status: "ready",
+    onRefresh: async () => {},
     busy: false,
     onSetDesktopQuotas: async () => true,
     onStopAdminComputer: async () => true,
@@ -58,6 +60,14 @@ function renderSection(overrides: Partial<Props> = {}) {
 function press(element: Element) {
   fireEvent.click(element);
   flush();
+}
+
+function deferred<T>() {
+  let resolve: ((value: T) => void) | undefined;
+  const promise = new Promise<T>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve: (value: T) => resolve?.(value) };
 }
 
 function quotaInputs(view: ReturnType<typeof renderSection>) {
@@ -96,7 +106,105 @@ describe("SpaceComputersSection quotas", () => {
     expect(onNote).toHaveBeenNthCalledWith(1, null);
     expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.quotas.done");
     await waitFor(() => expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change quotas" })),
+    );
   });
+
+  it("focuses the first quota field and returns focus on Cancel and Escape", async () => {
+    const view = renderSection();
+    const trigger = view.getByRole("button", { name: "Change quotas" });
+
+    press(trigger);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("spinbutton", { name: "Per User" })),
+    );
+    press(view.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change quotas" })),
+    );
+
+    press(view.getByRole("button", { name: "Change quotas" }));
+    fireEvent.keyDown(view.getByRole("spinbutton", { name: "Per Space" }), { key: "Escape" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Change quotas" })),
+    );
+  });
+
+  it.each(["Cancel", "Save"])(
+    "keeps Escape inside the quota editor after Tab reaches %s",
+    (name) => {
+      const onSetDesktopQuotas = vi.fn(async () => true);
+      const view = renderSection({ onSetDesktopQuotas });
+      press(view.getByRole("button", { name: "Change quotas" }));
+      const control = view.getByRole("button", { name });
+      control.focus();
+      const parent = vi.fn();
+      document.addEventListener("keydown", parent);
+
+      expect(fireEvent.keyDown(control, { key: "Escape" })).toBe(false);
+      document.removeEventListener("keydown", parent);
+      flush();
+      expect(parent).not.toHaveBeenCalled();
+      expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull();
+      expect(view.getByRole("button", { name: "Change quotas" })).toBeTruthy();
+      expect(onSetDesktopQuotas).not.toHaveBeenCalled();
+    },
+  );
+
+  it("blocks Escape without cancelling while a quota save is pending", async () => {
+    const pending = deferred<boolean>();
+    const onSetDesktopQuotas = vi.fn(() => pending.promise);
+    const view = renderSection({ onSetDesktopQuotas });
+    press(view.getByRole("button", { name: "Change quotas" }));
+    const { perUser } = quotaInputs(view);
+    press(view.getByRole("button", { name: "Save" }));
+    const parent = vi.fn();
+    document.addEventListener("keydown", parent);
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+
+    expect(fireEvent.keyDown(outside, { key: "Escape" })).toBe(false);
+    document.removeEventListener("keydown", parent);
+    expect(parent).not.toHaveBeenCalled();
+    expect(perUser.isConnected).toBe(true);
+    pending.resolve(false);
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false),
+    );
+    outside.remove();
+  });
+
+  it.each([true, false])(
+    "keeps newer quota drafts and outside focus after a slow save (%s)",
+    async (saved) => {
+      const pending = deferred<boolean>();
+      const onSetDesktopQuotas = vi.fn(() => pending.promise);
+      const view = renderSection({ onSetDesktopQuotas });
+      press(view.getByRole("button", { name: "Change quotas" }));
+      const { perUser, perSpace } = quotaInputs(view);
+      flush(() => fireEvent.input(perUser, { target: { value: "2" } }));
+      press(view.getByRole("button", { name: "Save" }));
+      flush(() => fireEvent.input(perUser, { target: { value: "3" } }));
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      await waitFor(() => expect(document.activeElement).toBe(perUser));
+      outside.focus();
+      expect(document.activeElement).toBe(outside);
+
+      pending.resolve(saved);
+      await waitFor(() =>
+        expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false),
+      );
+      expect(onSetDesktopQuotas).toHaveBeenCalledWith(2, 5);
+      expect(perUser.value).toBe("3");
+      expect(perSpace.value).toBe("5");
+      expect(perUser.isConnected).toBe(true);
+      expect(document.activeElement).toBe(outside);
+      outside.remove();
+    },
+  );
 
   it.each([
     { perUser: "", perSpace: "5", invalid: "perUser" },
@@ -206,7 +314,10 @@ describe("SpaceComputersSection quotas", () => {
     expect(perUser.value).toBe("2");
     expect(onNote).toHaveBeenCalledWith(null);
     expect(onNote).not.toHaveBeenCalledWith("settings.computers.quotas.done");
-    expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(perUser));
   });
 
   it("does not save while another write is busy", () => {
@@ -214,7 +325,7 @@ describe("SpaceComputersSection quotas", () => {
     const view = renderSection({ busy: true, onSetDesktopQuotas });
     press(view.getByRole("button", { name: "Change quotas" }));
 
-    expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    expect(view.getByRole("button", { name: "Working…" }).hasAttribute("disabled")).toBe(true);
     fireEvent.keyDown(quotaInputs(view).perUser, { key: "Enter" });
     flush();
     expect(onSetDesktopQuotas).not.toHaveBeenCalled();
@@ -228,7 +339,7 @@ describe("SpaceComputersSection quotas", () => {
 
     expect(view.queryByText("Desktop quotas")).toBeNull();
     expect(view.queryByText("Managed Computers")).toBeNull();
-    expect(view.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
     expect(
       view.getByText(
         "This Space does not run managed Desktops. Bots run on the Space Computer or a paired Computer.",
@@ -292,7 +403,10 @@ describe("SpaceComputersSection managed inventory", () => {
     ] as const) {
       const row = rows[index];
       if (!row) throw new Error(`no managed Computer row ${index}`);
-      expect(within(row).queryByRole("button", { name: "Stop" }) !== null).toBe(expected);
+      const name = ["Online", "Starting", "Asleep", "Offline"][index];
+      expect(within(row).queryByRole("button", { name: `Stop ${name ?? ""}` }) !== null).toBe(
+        expected,
+      );
     }
   });
 
@@ -304,7 +418,7 @@ describe("SpaceComputersSection managed inventory", () => {
       onStopAdminComputer,
       onNote,
     });
-    const trigger = view.getByRole("button", { name: "Stop" });
+    const trigger = view.getByRole("button", { name: "Stop Work" });
 
     press(trigger);
     expect(onStopAdminComputer).not.toHaveBeenCalled();
@@ -317,7 +431,7 @@ describe("SpaceComputersSection managed inventory", () => {
     ).toBeTruthy();
 
     press(cancel);
-    const restoredTrigger = view.getByRole("button", { name: "Stop" });
+    const restoredTrigger = view.getByRole("button", { name: "Stop Work" });
     await waitFor(() => expect(document.activeElement).toBe(restoredTrigger));
     expect(onStopAdminComputer).not.toHaveBeenCalled();
 
@@ -327,7 +441,7 @@ describe("SpaceComputersSection managed inventory", () => {
     expect(onNote).toHaveBeenNthCalledWith(1, null);
     expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.admin.stop.done");
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: "Stop" })),
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Stop Work" })),
     );
   });
 
@@ -337,8 +451,35 @@ describe("SpaceComputersSection managed inventory", () => {
       adminComputers: [makeAdminComputer()],
     });
 
-    expect(view.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
     expect(view.queryByRole("button", { name: "Stop this Desktop?" })).toBeNull();
     expect(view.getByText("This Space keeps Desktops awake; Stop is off.")).toBeTruthy();
   });
+
+  it("keeps managed Computers beside a read error and retries the inventory", async () => {
+    const onRefresh = vi.fn(async () => {});
+    const view = renderSection({
+      adminComputers: [makeAdminComputer()],
+      status: "error",
+      onRefresh,
+    });
+
+    expect(view.getByText("This could not be read.")).toBeTruthy();
+    expect(view.getByText("Work")).toBeTruthy();
+    press(view.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    { status: "ready", empty: true },
+    { status: "loading", empty: false },
+    { status: "error", empty: false },
+  ] as const)(
+    "shows the empty inventory only after a ready read ($status)",
+    ({ status, empty }) => {
+      const view = renderSection({ status });
+
+      expect(view.queryByText("No managed Computers yet.") !== null).toBe(empty);
+    },
+  );
 });

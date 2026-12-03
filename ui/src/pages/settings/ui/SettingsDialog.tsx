@@ -23,7 +23,12 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Icon from "@/shared/ui/Icon";
 import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsSection } from "../model/settings";
-import type { AdminComputer, DesktopCapability, SessionsStatus } from "../model/store";
+import type {
+  AdminComputer,
+  DesktopCapability,
+  SessionsStatus,
+  SettingsReadStatus,
+} from "../model/store";
 import ModelSection from "./ModelSection";
 import AccountSection from "./settings/AccountSection";
 import ComputersSection from "./settings/ComputersSection";
@@ -99,6 +104,18 @@ interface SettingsDialogProps {
   computersCapability: DesktopCapability;
   // Every Hosted Computer, for the Space Owner or an Admin.
   adminComputers: AdminComputer[];
+  computersStatus: SettingsReadStatus;
+  adminComputersStatus: SettingsReadStatus;
+  // Each section owns its read state, so a failed list can offer Retry without
+  // replacing the rows the Space already supplied.
+  catalogLoadStatus: SettingsReadStatus;
+  usersStatus: SettingsReadStatus;
+  providersStatus: SettingsReadStatus;
+  onRefreshComputers: () => Promise<void>;
+  onRefreshAdminComputers: () => Promise<void>;
+  onRefreshCatalog: () => Promise<void>;
+  onRefreshPeople: () => Promise<void>;
+  onRefreshProviders: () => Promise<void>;
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
   sessionsStatus: SessionsStatus;
@@ -196,6 +213,7 @@ interface SettingsDialogProps {
   onRefreshSessions: () => Promise<void>;
   // Signs this client out, or every client of the User out.
   onSignOut: () => void;
+  onSessionExpired: () => void;
   onSignOutEverywhere: () => Promise<boolean>;
   // Changes the User's password, which ends the User's other sessions.
   onChangePassword: (current: string, next: string) => Promise<boolean>;
@@ -315,6 +333,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         class="dialog settings"
         role="dialog"
         aria-modal="true"
+        aria-busy={props.busy ? "true" : "false"}
         aria-labelledby="settings-title"
         ref={panel}
       >
@@ -403,6 +422,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   state={sections.models}
                   providers={props.providers}
                   models={props.models}
+                  catalogLoadStatus={props.catalogLoadStatus}
+                  providersStatus={props.providersStatus}
                   vendors={props.vendors}
                   catalog={props.catalog}
                   admin={props.account.is_admin}
@@ -410,6 +431,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onConnect={props.onConnect}
                   onProvider={props.onProvider}
                   onRefresh={props.onRefresh}
+                  onRefreshCatalog={props.onRefreshCatalog}
+                  onRefreshProviders={props.onRefreshProviders}
                   onReplaceKey={props.onReplaceKey}
                   onRemove={props.onRemove}
                   onDefault={props.onDefault}
@@ -439,6 +462,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 computers={props.computers}
                 bots={props.bots}
                 computersCapability={props.computersCapability}
+                status={props.computersStatus}
+                onRefresh={props.onRefreshComputers}
                 busy={props.busy}
                 onCreate={props.onCreate}
                 onRename={props.onRename}
@@ -458,6 +483,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   state={sections.spaceComputers}
                   capability={props.computersCapability}
                   adminComputers={props.adminComputers}
+                  status={props.adminComputersStatus}
+                  onRefresh={props.onRefreshAdminComputers}
                   busy={props.busy}
                   onSetDesktopQuotas={props.onSetDesktopQuotas}
                   onStopAdminComputer={props.onStopAdminComputer}
@@ -491,11 +518,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 shown={shown() === "members"}
                 account={props.account}
                 users={props.users}
+                status={props.usersStatus}
                 canManage={administers()}
                 busy={props.busy}
                 onSetRole={props.onSetRole}
                 onTransfer={props.onTransfer}
                 onAuthenticatorReset={props.onAuthenticatorReset}
+                onRefresh={props.onRefreshPeople}
                 onNote={showNote}
               />
 
@@ -529,6 +558,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onRevokeSession={props.onRevokeSession}
                 onRefreshSessions={props.onRefreshSessions}
                 onSignOut={props.onSignOut}
+                onSessionExpired={props.onSessionExpired}
                 onSignOutEverywhere={props.onSignOutEverywhere}
                 onChangePassword={props.onChangePassword}
                 onNote={showNote}

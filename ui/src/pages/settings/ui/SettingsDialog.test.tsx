@@ -119,6 +119,11 @@ function defaults(): Props {
       always_on: false,
     },
     adminComputers: [],
+    computersStatus: "ready",
+    adminComputersStatus: "ready",
+    catalogLoadStatus: "ready",
+    usersStatus: "ready",
+    providersStatus: "ready",
     sessions,
     sessionsStatus: "ready",
     vault,
@@ -139,6 +144,11 @@ function defaults(): Props {
     onRename: async () => true,
     onSetDesktopQuotas: async () => true,
     onStopAdminComputer: async () => true,
+    onRefreshComputers: async () => {},
+    onRefreshAdminComputers: async () => {},
+    onRefreshCatalog: async () => {},
+    onRefreshPeople: async () => {},
+    onRefreshProviders: async () => {},
     onOpenDesktop: () => {},
     onWake: async () => true,
     onStop: async () => true,
@@ -168,6 +178,7 @@ function defaults(): Props {
     onRevokeSession: async () => true,
     onRefreshSessions: async () => {},
     onSignOut: () => {},
+    onSessionExpired: () => {},
     onSignOutEverywhere: async () => true,
     onChangePassword: async () => true,
     onVaultRemove: async () => true,
@@ -242,6 +253,27 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
+  it("names Personal and Space Computers in the list and a phone's title", () => {
+    const view = renderDialog("computers", { mobile: true });
+
+    expect(view.container.querySelector(".dialog__title")?.textContent).toBe("Personal Computers");
+    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
+      "Personal Computers",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(view.container.querySelector(".dialog__title")?.textContent).toBe("个人计算机");
+
+    back(view.container);
+    expect(view.getByRole("button", { name: "个人计算机" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "空间计算机" })).toBeTruthy();
+    flush(() => setLocale("en-US"));
+    view.open("space-computers");
+    expect(view.container.querySelector(".dialog__title")?.textContent).toBe("Space Computers");
+    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
+      "Space Computers",
+    );
+  });
+
   it("explains Provider costs and limits beside the Model settings", () => {
     const view = renderDialog("models");
     const note = view.container.querySelector(".settings-models__usage");

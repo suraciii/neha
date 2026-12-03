@@ -48,6 +48,7 @@ function threeBots() {
 async function openVault(): Promise<View> {
   const view = renderApp();
   await openSettingsSection(view, "Vault");
+  await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
   await waitFor(() => expect(panelText(view, "Vault")).toBeTruthy());
   // The section lives in the dialog the roster's account menu opens.
   expect(element(view, ".settings").getAttribute("role")).toBe("dialog");

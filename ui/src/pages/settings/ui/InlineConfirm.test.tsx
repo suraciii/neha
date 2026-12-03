@@ -6,13 +6,16 @@ import InlineConfirm from "./InlineConfirm";
 
 afterEach(cleanup);
 
-function harness(options: { initiallyArmed?: boolean; confirm?: () => Promise<void> } = {}) {
+function harness(
+  options: { initiallyArmed?: boolean; confirm?: () => Promise<void>; ariaLabel?: string } = {},
+) {
   const [armed, setArmed] = createSignal(options.initiallyArmed ?? false);
   const onConfirm = vi.fn(options.confirm ?? (async () => {}));
   const view = render(() => (
     <InlineConfirm
       armed={armed()}
       label="Remove"
+      ariaLabel={options.ariaLabel}
       confirmLabel="Confirm remove"
       hint="This cannot be undone."
       onArm={() => setArmed(true)}
@@ -24,6 +27,14 @@ function harness(options: { initiallyArmed?: boolean; confirm?: () => Promise<vo
 }
 
 describe("InlineConfirm", () => {
+  it("keeps the visible action in a row-specific accessible name", () => {
+    const view = harness({ ariaLabel: "Remove Work" });
+    const trigger = view.getByRole("button", { name: "Remove Work" });
+
+    expect(trigger.textContent?.trim()).toBe("Remove");
+    expect(trigger.getAttribute("aria-label")).toContain(trigger.textContent?.trim() ?? "");
+  });
+
   it("arms without writing and focuses Cancel instead of Confirm", async () => {
     const view = harness();
     fireEvent.click(view.getByRole("button", { name: "Remove" }));
@@ -140,6 +151,42 @@ describe("InlineConfirm", () => {
     fireEvent.click(view.getByRole("button", { name: "Remove" }));
     flush();
     fireEvent.click(view.getByRole("button", { name: "Confirm remove" }));
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Close" })),
+    );
+  });
+
+  it("skips a disconnected fallback and returns focus to the dialog Close", async () => {
+    const [armed, setArmed] = createSignal(false);
+    const [shown, setShown] = createSignal(true);
+    const fallback = document.createElement("button");
+    const view = render(() => (
+      <div class="dialog">
+        <button class="dialog__close" type="button">
+          Close
+        </button>
+        <Show when={shown()}>
+          <InlineConfirm
+            armed={armed()}
+            label="Remove"
+            confirmLabel="Confirm remove"
+            hint="This cannot be undone."
+            fallback={fallback}
+            onArm={() => setArmed(true)}
+            onCancel={() => {
+              setArmed(false);
+              setShown(false);
+              fallback.remove();
+            }}
+            onConfirm={async () => {}}
+          />
+        </Show>
+      </div>
+    ));
+    fireEvent.click(view.getByRole("button", { name: "Remove" }));
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "Cancel" }));
 
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Close" })),

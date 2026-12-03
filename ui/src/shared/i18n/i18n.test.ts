@@ -2,6 +2,13 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import { catalogs, locale, setLocale, t, toggleLocale } from "./i18n";
 
+function placeholders(value: string): string[] {
+  return [...value.matchAll(/\{(\w+)\}/g)]
+    .map((match) => match[1])
+    .filter((name): name is string => name !== undefined)
+    .sort();
+}
+
 afterEach(() => {
   flush(() => setLocale("en-US"));
   localStorage.clear();
@@ -138,6 +145,69 @@ describe("i18n", () => {
     }
   });
 
+  it("keeps commands and backtick placeholders out of the locale catalogs", () => {
+    for (const catalog of Object.values(catalogs)) {
+      for (const value of Object.values(catalog)) {
+        expect(value).not.toContain("`");
+        expect(value).not.toMatch(
+          /\bneha\s+(?:login|computer|device|bot|chat|file|serve|authenticator)\b/i,
+        );
+        expect(value).not.toMatch(/<(?:origin|this Space)/i);
+      }
+    }
+  });
+
+  it("keeps catalog keys and interpolation placeholders in parity", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    expect(Object.keys(chinese).sort()).toEqual(Object.keys(english).sort());
+    for (const key of Object.keys(english)) {
+      expect(placeholders(chinese[key] ?? ""), key).toEqual(placeholders(english[key] ?? ""));
+    }
+  });
+
+  it("names CommandSnippet copy results without embedding the command", () => {
+    expect(t("settings.command.copy")).toBe("Copy command");
+    expect(t("settings.command.copied")).toBe("Command copied");
+    expect(t("settings.command.copyFailed")).toBe(
+      "The command could not be copied. Select it and copy it yourself.",
+    );
+    expect(t("settings.devices.commandHint")).toBe(
+      "Run this command in a terminal that is not signed in.",
+    );
+    expect(t("settings.computers.pair.commandHint")).toBe(
+      "Run this command on the Computer you want to add.",
+    );
+    expect(t("settings.devices.hint")).not.toMatch(/neha|`/i);
+    expect(t("settings.computers.add.hint")).not.toMatch(/neha|`/i);
+    expect(t("settings.devices.warning")).toContain("just started");
+    expect(t("settings.devices.warning")).toContain("Sessions list");
+
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.command.copy")).toBe("复制命令");
+    expect(t("settings.command.copied")).toBe("命令已复制");
+    expect(t("settings.command.copyFailed")).toBe("无法复制命令，请手动选择并复制。");
+    expect(t("settings.devices.commandHint")).toBe("在未登录的终端运行此命令。");
+    expect(t("settings.computers.pair.commandHint")).toBe("在要添加的计算机上运行此命令。");
+    expect(t("settings.devices.hint")).not.toMatch(/neha|`/i);
+    expect(t("settings.computers.add.hint")).not.toMatch(/neha|`/i);
+    expect(t("settings.devices.warning")).toContain("才启动");
+    expect(t("settings.devices.warning")).toContain("会话");
+  });
+
+  it("names shared read recovery and row actions in both locales", () => {
+    expect(t("settings.read.error")).toBe("This could not be read.");
+    expect(t("common.retry")).toBe("Try again");
+    expect(t("settings.people.empty")).toBe("No members yet.");
+    expect(t("settings.rowAction", { action: "Rename", name: "Work" })).toBe("Rename Work");
+
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.read.error")).toBe("无法读取此内容。");
+    expect(t("common.retry")).toBe("重试");
+    expect(t("settings.people.empty")).toBe("暂无成员。");
+    expect(t("settings.rowAction", { action: "重命名", name: "Work" })).toBe("Work：重命名");
+  });
+
   it("names what search covers in both locales", () => {
     expect(t("search.placeholder")).toBe("Search Messages, Files, Bots, and Groups");
     expect(t("search.kind.message")).toBe("Messages");
@@ -217,8 +287,8 @@ describe("i18n", () => {
     expect(t("settings.group.space")).toBe("Space");
     expect(t("settings.section.preferences")).toBe("Preferences");
     expect(t("settings.section.general")).toBe("General");
-    expect(t("settings.section.computers")).toBe("Computers");
-    expect(t("settings.section.space-computers")).toBe("Computers");
+    expect(t("settings.section.computers")).toBe("Personal Computers");
+    expect(t("settings.section.space-computers")).toBe("Space Computers");
     expect(catalogs["en-US"]).not.toHaveProperty("settings.group.team");
     expect(catalogs["en-US"]).not.toHaveProperty("settings.section.appearance");
     expect(catalogs["en-US"]).not.toHaveProperty("settings.section.sending");
@@ -229,8 +299,8 @@ describe("i18n", () => {
     expect(t("settings.group.personal")).toBe("个人");
     expect(t("settings.group.space")).toBe("Space");
     expect(t("settings.section.general")).toBe("常规");
-    expect(t("settings.section.computers")).toBe("计算机");
-    expect(t("settings.section.space-computers")).toBe("计算机");
+    expect(t("settings.section.computers")).toBe("个人计算机");
+    expect(t("settings.section.space-computers")).toBe("空间计算机");
   });
 
   it("names whether the User or the Space reached the Desktop limit", () => {

@@ -50,6 +50,7 @@ export default function AccountSection(
     onRevokeSession: (session: string) => Promise<boolean>;
     onRefreshSessions: () => Promise<void>;
     onSignOut: () => void;
+    onSessionExpired: () => void;
     onSignOutEverywhere: () => Promise<boolean>;
     onChangePassword: (current: string, next: string) => Promise<boolean>;
   },
@@ -126,7 +127,7 @@ export default function AccountSection(
           {props.account.display_name} · {roleLabel(props.account.role)}
         </p>
 
-        <AccountPasskeys state={props.state} />
+        <AccountPasskeys state={props.state} onSessionExpired={props.onSessionExpired} />
 
         <AccountAuthenticator
           userId={props.account.id}
@@ -298,9 +299,7 @@ export default function AccountSection(
           </Show>
           <div class="panel__foot panel__foot--end">
             <button class="btn btn--primary" type="submit" disabled={props.busy}>
-              {props.busy
-                ? t("settings.account.password.working")
-                : t("settings.account.password.action")}
+              {props.busy ? t("common.working") : t("settings.account.password.action")}
               <Icon name="arrow-right" size="sm" />
             </button>
           </div>

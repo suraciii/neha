@@ -21,8 +21,8 @@ export interface SettingsPageProps {
   chat: { computers: Computer[]; bots: Bot[] };
   shell: { providers: Provider[]; models: Model[] };
   setComputers: (computers: Computer[]) => void;
+  readComputers: () => Promise<Computer[] | null>;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
-  refreshComputers: () => Promise<void>;
   refreshVault: () => Promise<void>;
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
@@ -36,6 +36,7 @@ export interface SettingsPageProps {
   onClose: () => void;
   // Opens one Bot's Chat and Screen from its Desktop row.
   onOpenDesktop: (bot: string) => void;
+  onSessionExpired: () => void;
   signOut: () => void;
   signOutEverywhere: () => Promise<boolean>;
   spaceMuted: boolean;
@@ -58,8 +59,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     account,
     setAccount: props.setAccount,
     setComputers: props.setComputers,
+    readComputers: props.readComputers,
     setProvidersModels: props.setProvidersModels,
-    refreshComputers: props.refreshComputers,
     refreshVault: props.refreshVault,
     peopleEvents: props.peopleEvents,
     providerEvents: props.providerEvents,
@@ -88,6 +89,11 @@ export default function SettingsPage(props: SettingsPageProps) {
         spaceSettingsLoaded={props.state.spaceSettingsLoaded}
         computersCapability={props.state.computersCapability}
         adminComputers={props.state.adminComputers}
+        computersStatus={props.state.computersStatus}
+        adminComputersStatus={props.state.adminComputersStatus}
+        catalogLoadStatus={props.state.catalogLoadStatus}
+        usersStatus={props.state.usersStatus}
+        providersStatus={props.state.providersStatus}
         sessions={props.state.sessions}
         sessionsStatus={props.state.sessionsStatus}
         vault={props.state.vault}
@@ -105,6 +111,13 @@ export default function SettingsPage(props: SettingsPageProps) {
         onClose={props.onClose}
         devicePush={devicePush}
         onCreate={settings.createComputer}
+        onRefreshComputers={settings.refreshComputers}
+        onRefreshAdminComputers={settings.refreshAdminComputers}
+        onRefreshCatalog={async () => {
+          await settings.refreshCatalogRead();
+        }}
+        onRefreshPeople={settings.refreshUsers}
+        onRefreshProviders={settings.refreshProviders}
         onRename={settings.renameComputer}
         onSetDesktopQuotas={settings.setDesktopQuotas}
         onStopAdminComputer={settings.stopAdminComputer}
@@ -138,6 +151,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         onRevokeSession={settings.revokeSession}
         onRefreshSessions={settings.refreshSessions}
         onSignOut={props.signOut}
+        onSessionExpired={props.onSessionExpired}
         onSignOutEverywhere={props.signOutEverywhere}
         onChangePassword={settings.changePassword}
         onVaultRemove={settings.removeVaultEntry}

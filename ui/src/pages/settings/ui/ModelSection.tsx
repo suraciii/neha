@@ -16,6 +16,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
+import type { SettingsReadStatus } from "../model/store";
 import InlineConfirm from "./InlineConfirm";
 import CatalogSection from "./settings/CatalogSection";
 import type { createModelSectionState } from "./settings/sectionState";
@@ -64,9 +65,13 @@ export interface ModelSectionProps {
   models: Model[];
   vendors: CatalogVendor[];
   catalog: CatalogStatus | null;
+  catalogLoadStatus: SettingsReadStatus;
+  providersStatus: SettingsReadStatus;
   admin: boolean;
   busy: boolean;
   onCatalog: () => Promise<boolean>;
+  onRefreshCatalog: () => Promise<void>;
+  onRefreshProviders: () => Promise<void>;
   onNote: (note: MessageKey | null) => void;
   onConnect: (input: {
     vendor: string;
@@ -379,15 +384,25 @@ export default function ModelSection(props: ModelSectionProps) {
         </p>
       </Show>
 
-      <Show
-        when={props.providers.length > 0}
-        fallback={
-          <div class="side-empty">
-            <p class="side-empty__title">{t("settings.providers.empty.title")}</p>
-            <p class="side-empty__text">{t("settings.providers.empty.text")}</p>
-          </div>
-        }
-      >
+      <Show when={props.providersStatus === "error"}>
+        <div class="panel__foot panel__foot--end">
+          <p class="panel__note">{t("settings.read.error")}</p>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={props.busy || props.providersStatus === "loading"}
+            onClick={() => void props.onRefreshProviders()}
+          >
+            {t("common.retry")}
+          </button>
+        </div>
+      </Show>
+      <Show when={props.providersStatus === "idle" || props.providersStatus === "loading"}>
+        <p class="rows__empty" role="status">
+          {t("common.loading")}
+        </p>
+      </Show>
+      <Show when={props.providers.length > 0}>
         <div class="rows">
           <For each={props.providers}>
             {(provider) => (
@@ -502,9 +517,7 @@ export default function ModelSection(props: ModelSectionProps) {
                           disabled={props.busy}
                           onClick={() => void refresh(provider.id)}
                         >
-                          {props.busy
-                            ? t("settings.providers.refreshing")
-                            : t("settings.providers.refresh")}
+                          {props.busy ? t("common.working") : t("settings.providers.refresh")}
                         </button>
                       </Show>
                     </div>
@@ -531,6 +544,13 @@ export default function ModelSection(props: ModelSectionProps) {
               </Show>
             )}
           </For>
+        </div>
+      </Show>
+
+      <Show when={props.providersStatus === "ready" && props.providers.length === 0}>
+        <div class="side-empty">
+          <p class="side-empty__title">{t("settings.providers.empty.title")}</p>
+          <p class="side-empty__text">{t("settings.providers.empty.text")}</p>
         </div>
       </Show>
 
@@ -589,9 +609,11 @@ export default function ModelSection(props: ModelSectionProps) {
 
       <CatalogSection
         catalog={props.catalog}
+        status={props.catalogLoadStatus}
         admin={props.admin}
         busy={props.busy}
         onCatalog={props.onCatalog}
+        onRefresh={props.onRefreshCatalog}
         onNote={(note) => {
           setNote(null);
           props.onNote(note);

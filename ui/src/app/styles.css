@@ -2267,9 +2267,7 @@ button.page-card:active {
 }
 
 /* A row that opens an editor under itself wraps, and the editor takes the whole
-   width. A Model opens its thinking levels this way; a Vault entry opens its
-   metadata or its value. */
-.row--model,
+   width. A Vault entry opens its metadata or its value this way. */
 .row--vault {
   flex-wrap: wrap;
   align-items: flex-start;
@@ -2345,18 +2343,19 @@ button.page-card:active {
   font-size: var(--text-sm);
 }
 
-/* The one-time invitation answer: the link, the way to copy it, and the QR code
-   a phone scans. The code keeps its own light ground and quiet zone so it reads
-   from the screen. */
+/* Enrollment and the one-time invitation answer are hairline groups on the
+   Settings surface, never cards inside the dialog. The QR code keeps its own
+   fixed light ground and quiet zone so it reads from the screen. */
 .invite {
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-4);
   align-items: flex-start;
-  padding: 14px;
-  border: 1px solid var(--accent-line);
-  border-radius: var(--r-md);
-  background: var(--accent-wash);
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
 }
 
 .invite__details {
@@ -4249,6 +4248,55 @@ textarea.library__script__content {
   border-top: 1px solid var(--line);
 }
 
+/* A command stays selectable and wraps inside its own quiet field. Copy stays
+   beside it on a wide pane and may wrap below on a phone without losing its
+   40px target. */
+.command-snippet {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.command-snippet__description {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.command-snippet__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.command-snippet__code {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--sunken);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.command-snippet__copy {
+  flex: none;
+  min-height: 40px;
+}
+
+.command-snippet__status {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
 .inline-confirm {
   display: flex;
   flex-basis: 100%;
@@ -4433,7 +4481,7 @@ textarea.library__script__content {
   align-items: center;
   gap: 4px;
   flex: none;
-  min-height: 32px;
+  min-height: 40px;
   padding: 0 6px;
   border-radius: var(--r-sm);
   color: var(--ink-3);
@@ -4453,21 +4501,6 @@ textarea.library__script__content {
 }
 
 .row-action .icon {
-  color: var(--ink-4);
-}
-
-/* Removing a Provider asks twice, and only the second press wears the warning
-   colour: an action that is merely available stays quiet. */
-.row-action--danger {
-  color: var(--danger);
-}
-
-.row-action--danger:hover:not(:disabled) {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.row-action--danger:disabled {
   color: var(--ink-4);
 }
 
@@ -4852,6 +4885,9 @@ textarea.library__script__content {
   .btn {
     min-height: 40px;
   }
+  .row-action {
+    min-height: 40px;
+  }
   .provider-mode {
     min-height: 40px;
   }
@@ -5030,7 +5066,15 @@ textarea.library__script__content {
     padding-inline: var(--sp-3);
   }
   .settings-section__title {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
   }
   .settings .model-default {
     min-height: 40px;

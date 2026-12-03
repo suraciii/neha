@@ -27,6 +27,11 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   const [copied, setCopied] = createSignal(false);
   const [copyFailed, setCopyFailed] = createSignal(false);
   let copyRequest = 0;
+  let addTrigger: HTMLButtonElement | undefined;
+  let removeTrigger: HTMLButtonElement | undefined;
+  let confirmInput: HTMLInputElement | undefined;
+  let removeInput: HTMLInputElement | undefined;
+  let dialog: HTMLElement | null = null;
 
   const known = () => props.users.some((user) => user.id === props.userId);
   const enabled = () =>
@@ -42,7 +47,40 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   }
 
   function focusCode(input: HTMLInputElement) {
-    queueMicrotask(() => input.focus());
+    queueMicrotask(() => {
+      if (input.isConnected) input.focus();
+    });
+  }
+
+  function focusDialogClose() {
+    const target = dialog?.isConnected ? dialog.querySelector<HTMLElement>(".dialog__close") : null;
+    if (target?.isConnected) target.focus();
+  }
+
+  function focusAddTrigger() {
+    queueMicrotask(() => {
+      if (addTrigger?.isConnected && !addTrigger.disabled) addTrigger.focus();
+      else focusDialogClose();
+    });
+  }
+
+  function focusRemoveTrigger() {
+    queueMicrotask(() => {
+      if (removeTrigger?.isConnected && !removeTrigger.disabled) removeTrigger.focus();
+      else focusDialogClose();
+    });
+  }
+
+  function focusConfirmInput() {
+    queueMicrotask(() => {
+      if (confirmInput?.isConnected) confirmInput.focus();
+    });
+  }
+
+  function focusRemoveInput() {
+    queueMicrotask(() => {
+      if (removeInput?.isConnected) removeInput.focus();
+    });
   }
 
   async function copySecret() {
@@ -64,9 +102,13 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
 
   async function start() {
     if (props.busy || !known()) return;
+    dialog = addTrigger?.closest<HTMLElement>(".dialog") ?? dialog;
     setStatus(null);
     const answer = await props.onStart();
-    if (answer === null) return;
+    if (answer === null) {
+      focusAddTrigger();
+      return;
+    }
     clearDraft();
     setEnrollment(answer);
   }
@@ -74,6 +116,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   function cancelEnrollment() {
     setEnrollment(null);
     clearDraft();
+    focusAddTrigger();
   }
 
   async function confirm() {
@@ -81,20 +124,35 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
     setError(null);
     if (!(await props.onConfirm(code()))) {
       setError(props.error ?? t("error.generic"));
+      focusConfirmInput();
       return;
     }
     setEnrollment(null);
     clearDraft();
     setStatus(t("settings.account.authenticator.enabled"));
+    // A successful enrollment replaces Add with Remove. That row action is the
+    // nearest surviving trigger; a removed Account pane falls back to Close.
+    queueMicrotask(() => {
+      if (removeTrigger?.isConnected && !removeTrigger.disabled) removeTrigger.focus();
+      else focusAddTrigger();
+    });
   }
 
   function beginRemove() {
+    dialog = removeTrigger?.closest<HTMLElement>(".dialog") ?? dialog;
     clearDraft();
     setStatus(null);
     setRemoving(true);
+    focusRemoveInput();
   }
 
   function cancelRemove() {
+    setRemoving(false);
+    clearDraft();
+    focusRemoveTrigger();
+  }
+
+  function closeRemove() {
     setRemoving(false);
     clearDraft();
   }
@@ -104,10 +162,12 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
     setError(null);
     if (!(await props.onRemove(code()))) {
       setError(props.error ?? t("error.generic"));
+      focusRemoveInput();
       return;
     }
-    cancelRemove();
+    closeRemove();
     setStatus(t("settings.account.authenticator.removed"));
+    focusAddTrigger();
   }
 
   return (
@@ -132,6 +192,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                 when={enabled()}
                 fallback={
                   <button
+                    ref={addTrigger}
                     class="btn btn--primary"
                     type="button"
                     disabled={props.busy || !known()}
@@ -143,6 +204,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                 }
               >
                 <button
+                  ref={removeTrigger}
                   class="btn btn--quiet"
                   type="button"
                   disabled={props.busy}
@@ -156,6 +218,12 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
           <Show when={removing()}>
             <form
               class="panel__form"
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (!props.busy) cancelRemove();
+              }}
               onSubmit={(event) => {
                 event.preventDefault();
                 void remove();
@@ -172,7 +240,10 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                   maxlength={6}
                   required
                   value={code()}
-                  ref={focusCode}
+                  ref={(element) => {
+                    removeInput = element;
+                    focusCode(element);
+                  }}
                   onInput={(event) => {
                     setCode(event.currentTarget.value);
                     setError(null);
@@ -219,6 +290,12 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
         <section class="invite" aria-label={t("settings.account.authenticator.title")}>
           <form
             class="invite__details"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (!props.busy) cancelEnrollment();
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               void confirm();
@@ -259,7 +336,10 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                   pattern="[0-9]{6}"
                   maxlength={6}
                   required
-                  ref={focusCode}
+                  ref={(element) => {
+                    confirmInput = element;
+                    focusCode(element);
+                  }}
                   value={code()}
                   onInput={(event) => {
                     setCode(event.currentTarget.value);

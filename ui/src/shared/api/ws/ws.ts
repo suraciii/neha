@@ -528,7 +528,8 @@ export class Commands {
         if (frame.type === "confirmed" || frame.type === "error") {
           // The Space no longer accepts this session: the page signs in again,
           // and no reconnect races that sign-in.
-          if (frame.type === "error" && frame.code === "unauthorized") this.refuseSession();
+          if (frame.type === "error" && frame.code === "unauthorized" && !frame.id)
+            this.refuseSession();
           if (frame.type === "error" && !frame.id) {
             this.following?.handlers.onError?.(
               new ProtocolError(frame.code ?? "error", frame.message ?? "The subscription failed."),

@@ -1,8 +1,9 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { ApiError } from "@/shared/api";
 import { ApiError as ApiFailure, api } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
+import type { SettingsReadStatus } from "../model/store";
 import InlineConfirm from "./InlineConfirm";
 import type { createAccountSectionState } from "./settings/sectionState";
 
@@ -11,28 +12,48 @@ import type { createAccountSectionState } from "./settings/sectionState";
 // why instead of asking the browser for a ceremony it cannot run.
 export default function AccountPasskeys(props: {
   state: ReturnType<typeof createAccountSectionState>;
+  onSessionExpired: () => void;
 }) {
   const { armedPasskeyRemove, setArmedPasskeyRemove } = props.state;
   const [keys, setKeys] = createSignal<Awaited<ReturnType<typeof api.passkeys>> | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  // A list that could not be read is a note beside the empty list, not an
-  // alert: nothing the User did failed.
-  const [loadFailed, setLoadFailed] = createSignal(false);
+  const [loadStatus, setLoadStatus] = createSignal<SettingsReadStatus>("idle");
   const [status, setStatus] = createSignal<string | null>(null);
+  let loadRequest = 0;
+  onCleanup(() => {
+    loadRequest += 1;
+  });
 
   const supported = () => passkeySupported();
 
+  function sessionExpired(reason: unknown): boolean {
+    if (!(reason instanceof ApiFailure) || reason.status !== 401) return false;
+    props.onSessionExpired();
+    return true;
+  }
+
   async function load() {
+    const request = ++loadRequest;
+    setLoadStatus("loading");
     try {
-      setKeys(await api.passkeys());
-      setLoadFailed(false);
+      const answer = await api.passkeys();
+      if (request !== loadRequest) return;
+      setKeys(answer);
+      setLoadStatus("ready");
     } catch (reason) {
+      if (request !== loadRequest) return;
+      if (sessionExpired(reason)) return;
       // A Space that offers no passkey answers not_found, and the list is
       // simply empty; a list that cannot be read says so.
       const missing = reason instanceof ApiFailure && reason.code === "not_found";
-      setKeys([]);
-      setLoadFailed(!missing);
+      if (missing) {
+        setKeys([]);
+        setLoadStatus("ready");
+      } else {
+        // Keep the last successful list; Retry runs this same read again.
+        setLoadStatus("error");
+      }
     }
   }
 
@@ -53,6 +74,7 @@ export default function AccountPasskeys(props: {
       setStatus(t("settings.account.passkeys.added"));
       await load();
     } catch (reason) {
+      if (sessionExpired(reason)) return;
       setError(message(reason));
     } finally {
       setBusy(false);
@@ -70,6 +92,7 @@ export default function AccountPasskeys(props: {
       setStatus(t("settings.account.passkeys.removed"));
       await load();
     } catch (reason) {
+      if (sessionExpired(reason)) return;
       setError(message(reason));
     } finally {
       setBusy(false);
@@ -77,10 +100,17 @@ export default function AccountPasskeys(props: {
   }
 
   return (
-    <section class="panel">
-      <div class="panel__head">
-        <h3 class="panel__title">{t("settings.account.passkeys")}</h3>
-        <button class="btn" type="button" disabled={busy() || !supported()} onClick={add}>
+    <div class="panel__form settings-account__block">
+      <div class="row">
+        <div class="row__text">
+          <h3 class="panel__subtitle">{t("settings.account.passkeys")}</h3>
+        </div>
+        <button
+          class="btn btn--quiet"
+          type="button"
+          disabled={busy() || !supported()}
+          onClick={add}
+        >
           {t("settings.account.passkeys.add")}
         </button>
       </div>
@@ -88,9 +118,25 @@ export default function AccountPasskeys(props: {
       <Show when={!supported()}>
         <p class="panel__note">{t("settings.account.passkeys.unsupported")}</p>
       </Show>
-      <Show when={status()}>{(text) => <p class="field__hint">{text()}</p>}</Show>
-      <Show when={loadFailed()}>
-        <p class="panel__note">{t("settings.account.passkeys.unreadable")}</p>
+      <Show when={status()}>
+        {(text) => (
+          <p class="field__hint" role="status">
+            {text()}
+          </p>
+        )}
+      </Show>
+      <Show when={loadStatus() === "error"}>
+        <div class="panel__foot panel__foot--end">
+          <p class="panel__note">{t("settings.account.passkeys.unreadable")}</p>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={busy() || loadStatus() === "loading"}
+            onClick={() => void load()}
+          >
+            {t("common.retry")}
+          </button>
+        </div>
       </Show>
       <Show when={error()}>
         {(text) => (
@@ -99,11 +145,20 @@ export default function AccountPasskeys(props: {
           </p>
         )}
       </Show>
-      <Show when={keys()} fallback={<p class="rows__empty">{t("common.loading")}</p>}>
+      <Show when={loadStatus() === "idle" || loadStatus() === "loading"}>
+        <p class="rows__empty" role="status">
+          {t("common.loading")}
+        </p>
+      </Show>
+      <Show when={keys()}>
         {(list) => (
           <Show
             when={list().length > 0}
-            fallback={<p class="rows__empty">{t("settings.account.passkeys.empty")}</p>}
+            fallback={
+              <Show when={loadStatus() === "ready"}>
+                <p class="rows__empty">{t("settings.account.passkeys.empty")}</p>
+              </Show>
+            }
           >
             <div class="rows">
               <For each={list()}>
@@ -134,7 +189,7 @@ export default function AccountPasskeys(props: {
           </Show>
         )}
       </Show>
-    </section>
+    </div>
   );
 }
 
