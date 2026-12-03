@@ -107,6 +107,33 @@ pub(crate) struct RunLog<'a> {
 }
 
 impl RunLog<'_> {
+    /// The Task event that follows a Run into or out of a person's wait.
+    fn task_wait_draft(&self, target: neha::record::TaskState) -> Option<EventDraft> {
+        let state = self.state.lock().ok()?;
+        let task = state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(self.run))?;
+        let bound = matches!(
+            target,
+            neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
+        );
+        Some(
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(self.bot),
+                json!({
+                    "task": task.task,
+                    "state": target,
+                    "run": bound.then_some(self.run),
+                    "bot": bound.then_some(self.bot),
+                    "by": task.owner,
+                }),
+            )
+            .acting(self.acting),
+        )
+    }
+
     /// Returns the budget that stops this Run before its next Provider attempt
     /// or Action dispatch.
     pub(crate) fn budget_exceeded(&self) -> Option<BudgetExceeded> {
@@ -1016,12 +1043,14 @@ async fn approve_mcp(
         "expires_at": recorder.log.expires_at()?,
     });
     add_approval_skips(&mut data, skipped, handoff);
-    recorder
+    let mut drafts = vec![recorder.log.bot_draft(EventKind::ApprovalRequested, data)];
+    if let Some(task) = recorder
         .log
-        .append(vec![
-            recorder.log.bot_draft(EventKind::ApprovalRequested, data),
-        ])
-        .await?;
+        .task_wait_draft(neha::record::TaskState::Blocked)
+    {
+        drafts.insert(0, task);
+    }
+    recorder.log.append(drafts).await?;
 
     Ok(neha_loop::Authorization::Wait(neha_loop::Dispatched {
         script: None,
@@ -1046,7 +1075,9 @@ pub(crate) fn exceeded_budget(
             limits.run_max_actions.min(limits.standing_work_max_actions),
             limits.run_wall_clock.min(limits.standing_work_wall_clock),
         ),
-        neha::record::RunOrigin::User => (limits.run_max_actions, limits.run_wall_clock),
+        neha::record::RunOrigin::User | neha::record::RunOrigin::BoardTask => {
+            (limits.run_max_actions, limits.run_wall_clock)
+        }
     };
     if actions >= action_limit as usize {
         return Some(BudgetExceeded::Actions {
@@ -1220,6 +1251,11 @@ impl Recorder for RunRecorder<'_> {
         // A Handoff is a record operation authorized by its own entry point;
         // it touches no Computer and asks nobody.
         if call.tool == neha_loop::tools::THREAD_REPLY {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        if neha_loop::tools::is_task(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1464,9 +1500,11 @@ impl Recorder for RunRecorder<'_> {
             "expires_at": self.log.expires_at()?,
         });
         add_approval_skips(&mut data, skipped, handoff);
-        self.log
-            .append(vec![self.log.bot_draft(EventKind::ApprovalRequested, data)])
-            .await?;
+        let mut drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
+        if let Some(task) = self.log.task_wait_draft(neha::record::TaskState::Blocked) {
+            drafts.insert(0, task);
+        }
+        self.log.append(drafts).await?;
 
         Ok(neha_loop::Authorization::Wait(neha_loop::Dispatched {
             script: identity,
@@ -1904,22 +1942,25 @@ impl Recorder for RunRecorder<'_> {
             result: None,
             csp: None,
             question: Some(question),
+            task: None,
         };
-        self.log
-            .append(vec![
-                MessageDraft::bot_card(
-                    self.log.bot,
-                    self.log.acting,
-                    self.log.chat,
-                    message,
-                    input.text,
-                    Some(self.log.run),
-                    card,
-                )
-                .into_draft(),
-                self.log.bot_draft(EventKind::QuestionRequested, data),
-            ])
-            .await?;
+        let mut drafts = vec![
+            MessageDraft::bot_card(
+                self.log.bot,
+                self.log.acting,
+                self.log.chat,
+                message,
+                input.text,
+                Some(self.log.run),
+                card,
+            )
+            .into_draft(),
+            self.log.bot_draft(EventKind::QuestionRequested, data),
+        ];
+        if let Some(task) = self.log.task_wait_draft(neha::record::TaskState::Blocked) {
+            drafts.insert(0, task);
+        }
+        self.log.append(drafts).await?;
 
         Ok(QuestionAnswer::Wait)
     }

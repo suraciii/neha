@@ -93,6 +93,7 @@ const UNIT_COMMAND_NAMES = [
   "session_revoke_all",
   "notification_list",
   "preference_list",
+  "board_list",
 ] as const satisfies readonly UnitVariantName[];
 
 const ARGUMENT_COMMAND_NAMES = [
@@ -129,6 +130,18 @@ const ARGUMENT_COMMAND_NAMES = [
   "group_member_remove",
   "group_leave",
   "group_delete",
+  "task_create",
+  "task_promote",
+  "task_update",
+  "task_list",
+  "task_show",
+  "task_cancel",
+  "task_reopen",
+  "board_create",
+  "board_update",
+  "board_delete",
+  "board_show",
+  "group_board_set",
   "file_list",
   "page_show",
   "page_library",

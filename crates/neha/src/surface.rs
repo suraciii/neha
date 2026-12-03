@@ -19,7 +19,7 @@ use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 15;
+pub const PROTOCOL_VERSION: u16 = 16;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -427,6 +427,110 @@ pub enum CommandCall {
     GroupDelete {
         /// The Group.
         group: Id,
+    },
+    /// Creates a Task in a Group, with a new root Message.
+    TaskCreate {
+        /// The Group.
+        group: Id,
+        /// The Task's first Message.
+        text: String,
+        /// A named Bot, when the Task names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignee: Option<Id>,
+        /// The labels a Board matches.
+        #[serde(default)]
+        tags: Vec<String>,
+        /// Tasks that must complete first.
+        #[serde(default)]
+        needs: Vec<Id>,
+    },
+    /// Turns an existing root Message into a Task.
+    TaskPromote {
+        /// The root Message.
+        message: Id,
+    },
+    /// Changes a Task's assignee, labels, or dependencies.
+    TaskUpdate {
+        /// The Task.
+        task: Id,
+        /// A named Bot, when the change names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignee: Option<Id>,
+        /// The new labels, when the change replaces them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tags: Option<Vec<String>>,
+        /// The new dependencies, when the change replaces them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needs: Option<Vec<Id>>,
+    },
+    /// Lists Tasks in a Group or Board.
+    TaskList {
+        /// The Group, when the list is its Board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<Id>,
+        /// The Board, when a Board owns the list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<Id>,
+    },
+    /// Shows one Task.
+    TaskShow {
+        /// The Task.
+        task: Id,
+    },
+    /// Cancels one Task.
+    TaskCancel {
+        /// The Task.
+        task: Id,
+    },
+    /// Reopens one completed, failed, or canceled Task.
+    TaskReopen {
+        /// The Task.
+        task: Id,
+    },
+    /// Creates a Board.
+    BoardCreate {
+        /// Its name.
+        name: String,
+        /// The Bots that may claim its Tasks.
+        #[serde(default)]
+        claimants: Vec<Id>,
+        /// The labels its Tasks match.
+        #[serde(default)]
+        tags: Vec<String>,
+    },
+    /// Changes a Board.
+    BoardUpdate {
+        /// The Board.
+        board: Id,
+        /// Its new name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Its new claimants.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claimants: Option<Vec<Id>>,
+        /// Its new labels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tags: Option<Vec<String>>,
+    },
+    /// Deletes a Board.
+    BoardDelete {
+        /// The Board.
+        board: Id,
+    },
+    /// Lists the caller's Boards.
+    BoardList,
+    /// Shows one Board.
+    BoardShow {
+        /// The Board.
+        board: Id,
+    },
+    /// Chooses the Board a Group's Tasks use.
+    GroupBoardSet {
+        /// The Group.
+        group: Id,
+        /// The Board, or none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<Id>,
     },
     /// Opens the caller's Chat with a Bot, creating it on first open.
     ChatOpen {

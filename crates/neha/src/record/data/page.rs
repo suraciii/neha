@@ -287,6 +287,7 @@ mod tests {
                 result: None,
                 csp: None,
                 question: None,
+                task: None,
             }
             .validate()
             .is_err(),
@@ -300,6 +301,7 @@ mod tests {
                 result: None,
                 csp: None,
                 question: None,
+                task: None,
             }
             .validate()
             .is_err(),

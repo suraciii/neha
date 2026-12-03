@@ -177,6 +177,7 @@ pub(crate) fn scrubbed_app_card(
         result: Some(result),
         csp: Some(scrubbed_credential_text(csp, credential, scrubbed)),
         question: None,
+        task: None,
     }
 }
 

@@ -540,6 +540,7 @@ mod tests {
             result: None,
             csp: None,
             question: None,
+            task: None,
         };
         let draft = MessageDraft::bot_card(
             bot,
@@ -586,6 +587,7 @@ mod tests {
             result: Some(json!({"ok": true})),
             csp: Some("default-src 'none'".to_owned()),
             question: None,
+            task: None,
         };
         let draft =
             MessageDraft::bot_action_card(bot, acting, chat, message, String::new(), card.clone())

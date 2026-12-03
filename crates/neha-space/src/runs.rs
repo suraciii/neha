@@ -683,6 +683,36 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         }
                     }
                     deps.runs.clear_active(bot, run.id);
+                    if deps
+                        .state
+                        .lock()
+                        .is_ok_and(|state| state.groups.contains_key(&run.chat))
+                    {
+                        match commands::schedule_group(
+                            &deps.store,
+                            &deps.state,
+                            &deps.groups,
+                            &deps.runs,
+                            run.chat,
+                        )
+                        .await
+                        {
+                            Ok(queued) => {
+                                for bot in queued {
+                                    deps.runs.enqueue_deps(&deps, bot);
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    target: "neha::runs",
+                                    event = "board.schedule.fail",
+                                    chat_id = %run.chat,
+                                    error = %error,
+                                    "the Board scheduler could not claim a ready Task"
+                                );
+                            }
+                        }
+                    }
                 }
                 Work::Queued(run) => {
                     #[cfg(feature = "test-support")]
@@ -884,6 +914,36 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         }
                     }
                     deps.runs.clear_active(bot, run.id);
+                    if deps
+                        .state
+                        .lock()
+                        .is_ok_and(|state| state.groups.contains_key(&run.chat))
+                    {
+                        match commands::schedule_group(
+                            &deps.store,
+                            &deps.state,
+                            &deps.groups,
+                            &deps.runs,
+                            run.chat,
+                        )
+                        .await
+                        {
+                            Ok(queued) => {
+                                for bot in queued {
+                                    deps.runs.enqueue_deps(&deps, bot);
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    target: "neha::runs",
+                                    event = "board.schedule.fail",
+                                    chat_id = %run.chat,
+                                    error = %error,
+                                    "the Board scheduler could not claim a ready Task"
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

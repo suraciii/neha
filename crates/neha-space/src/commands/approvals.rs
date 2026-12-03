@@ -407,6 +407,24 @@ pub(super) async fn approval_decide(
         ));
     }
     let mut confirmation = None;
+    if allow {
+        let run = {
+            let state = context
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.runs.get(&view.run).cloned()
+        };
+        if let Some(run) = run
+            && let Some(task) = crate::commands::task_transition_for_run(
+                context.state,
+                &run,
+                neha::record::TaskState::Claimed,
+            )
+        {
+            drafts.insert(0, task);
+        }
+    }
     if !allow {
         // A denied action ends its run now, in the same transaction as the
         // decision: another run may hold the Bot, and a subscriber must see
@@ -423,6 +441,13 @@ pub(super) async fn approval_decide(
         let usage = known_usage(context.state, run.id);
         let text = "You denied the action, so I stopped.";
         let error = text;
+        if let Some(task) = crate::commands::task_transition_for_run(
+            context.state,
+            &run,
+            neha::record::TaskState::Failed,
+        ) {
+            drafts.push(task);
+        }
         drafts.push(
             MessageDraft::bot_reply(
                 view.bot,

@@ -381,7 +381,111 @@ group: string, } } | { "name": "group_delete", "args": {
 /**
  * The Group.
  */
-group: string, } } | { "name": "chat_open", "args": { 
+group: string, } } | { "name": "task_create", "args": { 
+/**
+ * The Group.
+ */
+group: string, 
+/**
+ * The Task's first Message.
+ */
+text: string, 
+/**
+ * A named Bot, when the Task names one.
+ */
+assignee?: string | null, 
+/**
+ * The labels a Board matches.
+ */
+tags: Array<string>, 
+/**
+ * Tasks that must complete first.
+ */
+needs: Array<string>, } } | { "name": "task_promote", "args": { 
+/**
+ * The root Message.
+ */
+message: string, } } | { "name": "task_update", "args": { 
+/**
+ * The Task.
+ */
+task: string, 
+/**
+ * A named Bot, when the change names one.
+ */
+assignee?: string | null, 
+/**
+ * The new labels, when the change replaces them.
+ */
+tags?: Array<string> | null, 
+/**
+ * The new dependencies, when the change replaces them.
+ */
+needs?: Array<string> | null, } } | { "name": "task_list", "args": { 
+/**
+ * The Group, when the list is its Board.
+ */
+group?: string | null, 
+/**
+ * The Board, when a Board owns the list.
+ */
+board?: string | null, } } | { "name": "task_show", "args": { 
+/**
+ * The Task.
+ */
+task: string, } } | { "name": "task_cancel", "args": { 
+/**
+ * The Task.
+ */
+task: string, } } | { "name": "task_reopen", "args": { 
+/**
+ * The Task.
+ */
+task: string, } } | { "name": "board_create", "args": { 
+/**
+ * Its name.
+ */
+name: string, 
+/**
+ * The Bots that may claim its Tasks.
+ */
+claimants: Array<string>, 
+/**
+ * The labels its Tasks match.
+ */
+tags: Array<string>, } } | { "name": "board_update", "args": { 
+/**
+ * The Board.
+ */
+board: string, 
+/**
+ * Its new name.
+ */
+name?: string | null, 
+/**
+ * Its new claimants.
+ */
+claimants?: Array<string> | null, 
+/**
+ * Its new labels.
+ */
+tags?: Array<string> | null, } } | { "name": "board_delete", "args": { 
+/**
+ * The Board.
+ */
+board: string, } } | { "name": "board_list" } | { "name": "board_show", "args": { 
+/**
+ * The Board.
+ */
+board: string, } } | { "name": "group_board_set", "args": { 
+/**
+ * The Group.
+ */
+group: string, 
+/**
+ * The Board, or none.
+ */
+board?: string | null, } } | { "name": "chat_open", "args": { 
 /**
  * The Bot.
  */
@@ -1794,4 +1898,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 16;

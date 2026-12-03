@@ -365,6 +365,61 @@ folder: string, } } | { "legacy": string };
 export type Author = { "kind": "user", "id": string } | { "kind": "bot", "id": string };
 
 /**
+ * The data of `neha.board.created`.
+ */
+export type BoardCreated = { 
+/**
+ * The Board.
+ */
+board: string, 
+/**
+ * The User who owns it.
+ */
+owner: string, 
+/**
+ * Its name.
+ */
+name: string, 
+/**
+ * The Bots that may claim its Tasks.
+ */
+claimants: Array<string>, 
+/**
+ * The labels its Tasks match.
+ */
+tags: Array<string>, };
+
+/**
+ * The data of `neha.board.deleted`.
+ */
+export type BoardDeleted = { 
+/**
+ * The Board.
+ */
+board: string, };
+
+/**
+ * The data of `neha.board.updated`.
+ */
+export type BoardUpdated = { 
+/**
+ * The Board.
+ */
+board: string, 
+/**
+ * Its new name.
+ */
+name?: string, 
+/**
+ * Its new claimants.
+ */
+claimants?: Array<string>, 
+/**
+ * Its new labels.
+ */
+tags?: Array<string>, };
+
+/**
  * Who may use a Bot besides its owner.
  *
  * The owner always may. Sharing widens the users who may open a Chat with it
@@ -562,7 +617,11 @@ csp?: string | null,
 /**
  * The Question a `question` Card asks.
  */
-question?: string | null, };
+question?: string | null, 
+/**
+ * The Task a `task` Card shows.
+ */
+task?: string | null, };
 
 /**
  * A caution the User reads before allowing an action.
@@ -745,7 +804,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.primary_bot_set";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.primary_bot_set";
 
 /**
  * The data of `neha.file.added`.
@@ -775,6 +834,19 @@ size: number,
  * Its lowercase hex SHA-256.
  */
 sha256: string, };
+
+/**
+ * The data of `neha.group.board_set`.
+ */
+export type GroupBoardSet = { 
+/**
+ * The Group.
+ */
+group: string, 
+/**
+ * The Board it uses, or none.
+ */
+board?: string, };
 
 /**
  * How a Bot answers new Messages in one Group.
@@ -1705,7 +1777,7 @@ error: string | null, };
 /**
  * Where a run came from.
  */
-export type RunOrigin = "user" | "standing_work";
+export type RunOrigin = "user" | "standing_work" | "board_task";
 
 /**
  * The data of `neha.run.planned`.
@@ -2332,6 +2404,98 @@ paused?: boolean | null, };
  * What the acting User answered a takeover request.
  */
 export type TakeoverAnswer = "take_control" | "not_now";
+
+/**
+ * The data of `neha.task.created`.
+ */
+export type TaskCreated = { 
+/**
+ * The Task.
+ */
+task: string, 
+/**
+ * The Group the Task belongs to.
+ */
+group: string, 
+/**
+ * The Message that heads the Task's Thread.
+ */
+root_message: string, 
+/**
+ * The User the Task belongs to.
+ */
+owner: string, 
+/**
+ * A named Bot, when the Task names one.
+ */
+assignee?: string, 
+/**
+ * The labels a Board matches.
+ */
+tags: Array<string>, 
+/**
+ * Tasks that must complete first.
+ */
+needs: Array<string>, 
+/**
+ * The state the Task starts in.
+ */
+state: TaskState, };
+
+/**
+ * One Task's lifecycle state.
+ */
+export type TaskState = "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+
+/**
+ * The data of `neha.task.state_changed`.
+ */
+export type TaskStateChanged = { 
+/**
+ * The Task.
+ */
+task: string, 
+/**
+ * Its new state.
+ */
+state: TaskState, 
+/**
+ * The Run bound to the Task, when a state names one.
+ */
+run?: string, 
+/**
+ * The Bot that claimed it, when a state names one.
+ */
+bot?: string, 
+/**
+ * The User or Bot that changed it.
+ */
+by: string, 
+/**
+ * Why it changed.
+ */
+reason?: string, };
+
+/**
+ * The data of `neha.task.updated`.
+ */
+export type TaskUpdated = { 
+/**
+ * The Task.
+ */
+task: string, 
+/**
+ * The new named Bot, when the change names one.
+ */
+assignee?: string, 
+/**
+ * The new labels, when the change replaces them.
+ */
+tags?: Array<string>, 
+/**
+ * The new dependency list, when the change replaces it.
+ */
+needs?: Array<string>, };
 
 /**
  * The data of `neha.user.in_flight_mode`.

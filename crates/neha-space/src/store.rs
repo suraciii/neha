@@ -1368,6 +1368,59 @@ mod tests {
                 Author::User(user),
                 serde_json::json!({"user": user, "in_flight_mode": "steer"}),
             ),
+            EventKind::GroupBoardSet => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"group": Id::new(), "board": null}),
+            ),
+            EventKind::TaskCreated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "task": Id::new(),
+                    "group": Id::new(),
+                    "root_message": Id::new(),
+                    "owner": user,
+                    "tags": [],
+                    "needs": [],
+                    "state": "ready",
+                }),
+            ),
+            EventKind::TaskUpdated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"task": Id::new(), "tags": []}),
+            ),
+            EventKind::TaskStateChanged => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "task": Id::new(),
+                    "state": "canceled",
+                    "by": user,
+                }),
+            ),
+            EventKind::BoardCreated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({
+                    "board": Id::new(),
+                    "owner": user,
+                    "name": "Board",
+                    "claimants": [],
+                    "tags": [],
+                }),
+            ),
+            EventKind::BoardUpdated => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"board": Id::new(), "name": "Board"}),
+            ),
+            EventKind::BoardDeleted => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"board": Id::new()}),
+            ),
             EventKind::UserPrimaryBotSet => EventDraft::new(
                 kind,
                 Author::User(user),

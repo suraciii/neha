@@ -98,6 +98,17 @@ pub(super) fn may_stop_run(
         return Ok(());
     }
     let bot = state.bots.get(&run.bot).ok_or_else(refused)?;
+    if run.origin == neha::record::RunOrigin::BoardTask {
+        if bot.owner == account {
+            return Ok(());
+        }
+        if state
+            .group_role(run.chat, account)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
+        {
+            return Ok(());
+        }
+    }
     if bot.owner == account && !bot.access.allows(bot.owner, run.acting) {
         return Ok(());
     }
@@ -172,10 +183,10 @@ pub(super) async fn run_stop(
         )),
         // A Run that waits in the queue has not started, so it has no work to
         // stop: it starts or joins the queue when its turn comes.
-        RunStatus::Queued => Err(ApiError::invalid_argument(
-            "the run is queued; it has not started",
-        )),
-        RunStatus::Running | RunStatus::Waiting => {
+        RunStatus::Queued if target.origin != neha::record::RunOrigin::BoardTask => Err(
+            ApiError::invalid_argument("the run is queued; it has not started"),
+        ),
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
             let (drafts, confirmation) = stop_end_events(context, &target)?;
             let appended = append(
                 context.store,
@@ -215,6 +226,22 @@ pub(crate) fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
+    stop_end_events_with_task(context, run, true)
+}
+
+/// Stops a Run without writing its Task transition; the caller writes one.
+pub(crate) fn stop_end_events_without_task(
+    context: &CommandContext<'_>,
+    run: &crate::state::RunView,
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
+    stop_end_events_with_task(context, run, false)
+}
+
+fn stop_end_events_with_task(
+    context: &CommandContext<'_>,
+    run: &crate::state::RunView,
+    add_ready: bool,
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = known_usage(context.state, run.id);
     let mut drafts = {
         let state = context
@@ -250,6 +277,9 @@ pub(crate) fn stop_end_events(
             })
             .unwrap_or_default()
     };
+    if add_ready && let Some(task) = task_ready_draft(context.state, run)? {
+        drafts.push(task);
+    }
     drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
@@ -276,6 +306,32 @@ pub(crate) fn stop_end_events(
     });
 
     Ok((drafts, confirmation))
+}
+
+/// The Task event that returns a stopped Run's Task to ready.
+pub(crate) fn task_ready_draft(
+    state: &std::sync::Mutex<crate::state::State>,
+    run: &crate::state::RunView,
+) -> Result<Option<EventDraft>, ApiError> {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    Ok(state
+        .tasks
+        .values()
+        .find(|task| task.active_run == Some(run.id))
+        .map(|task| {
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(run.bot),
+                json!({
+                    "task": task.task,
+                    "state": neha::record::TaskState::Ready,
+                    "run": null,
+                    "bot": null,
+                    "by": task.owner,
+                }),
+            )
+            .acting(run.acting)
+        }))
 }
 
 const RUN_ACTION_ARGUMENT_BYTES: usize = 16 * 1024;

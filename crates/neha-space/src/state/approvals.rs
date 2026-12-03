@@ -55,6 +55,7 @@ pub(super) fn apply_requested(
     // knowing where the action lands. A record written before runs named a
     // directory has none to project.
     let cwd = run.cwd.clone();
+    super::board::apply_run_waiting(state, data.run, true);
     state.approvals.push(ApprovalView {
         approval: data.approval,
         run: data.run,
@@ -135,6 +136,7 @@ pub(super) fn apply_expired(
         .ok_or("an expired approval must belong to a started run")?;
     run.approval = None;
     run.status = RunStatus::Running;
+    super::board::apply_run_waiting(state, data.run, false);
     // The action never ran. Its resumed step reads this exact tool result and
     // records the call as skipped, so no replay can execute it later.
     let skip = neha::record::SkippedCall {
@@ -225,6 +227,9 @@ pub(super) fn apply_decided(
         }
     }
     state.follow_run(data.run);
+    if allow {
+        super::board::apply_run_waiting(state, data.run, false);
+    }
     Ok(())
 }
 
