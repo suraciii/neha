@@ -10479,6 +10479,8 @@ fn fake_credential(directory: &Path, url: &str) -> PathBuf {
             is_admin: false,
             role: None,
         },
+        space_id: None,
+        address: None,
     };
     std::fs::write(&path, serde_json::to_vec(&credential).unwrap()).unwrap();
 

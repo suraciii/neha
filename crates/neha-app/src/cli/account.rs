@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::client::{self, Credential};
 use crate::computer as computer_runtime;
+use crate::host;
 
 #[derive(Subcommand)]
 pub(super) enum UserCommand {
@@ -117,9 +118,19 @@ pub(super) async fn join(link: &str, name: &str) -> Result<()> {
 
 pub(super) async fn login(
     name: Option<String>,
+    email: Option<String>,
     server: Option<String>,
     device_code: bool,
 ) -> Result<()> {
+    if let Some(email) = email {
+        if name.is_some() {
+            bail!("--name signs in to one Space; use --email for a deployment Account");
+        }
+        if device_code {
+            bail!("a deployment Account signs in with its password, not a device code");
+        }
+        return login_deployment(&server, &email).await;
+    }
     let server = match server {
         Some(server) => computer_runtime::normalized_any_space_url(&server)?,
         None => {
@@ -158,6 +169,57 @@ pub(super) async fn login(
     Ok(())
 }
 
+/// Signs in to the deployment root and selects a lone Space.
+async fn login_deployment(server: &Option<String>, email: &str) -> Result<()> {
+    let server = match server {
+        Some(server) => computer_runtime::normalized_any_space_url(server)?,
+        None => {
+            host::HostCredential::load()
+                .context("pass --server when this machine has no saved deployment")?
+                .url
+        }
+    };
+    let password = read_secret("Password: ", "NEHA_PASSWORD")?;
+    let credential = host::login(&server, email, &password).await?;
+    // Read the new directory before touching the old state: a transient
+    // failure leaves a working previous sign-in intact.
+    let spaces = host::spaces(&credential).await?;
+    // A new root Session cannot use Space sessions from the previous one:
+    // every saved Space is bound to the old deployment Session. This also
+    // clears the selected Space.
+    client::forget_all_spaces()?;
+    credential.save()?;
+    println!(
+        "Signed in to {} as {}.",
+        credential.url, credential.account.display_name
+    );
+    let active: Vec<_> = spaces
+        .iter()
+        .filter(|space| space.status == "active")
+        .collect();
+    if let [space] = active.as_slice() {
+        match host::space_credential(&credential, space).await {
+            Ok(selected) => {
+                selected.save_space()?;
+                println!("Now using {} ({}).", space.name, space.address);
+            }
+            Err(error) => {
+                println!(
+                    "The Space could not be opened yet ({error}); run `neha space use {}`.",
+                    space.address
+                );
+            }
+        }
+        return Ok(());
+    }
+    if active.is_empty() {
+        println!("No Space yet. Run `neha space create <name>`.");
+    } else {
+        println!("Run `neha space list`, then `neha space use <address>`.");
+    }
+    Ok(())
+}
+
 /// Signs in from a terminal that has no password prompt, through a code.
 ///
 /// The token is kept only after a User approves the code and the Space accepts
@@ -187,6 +249,8 @@ async fn login_with_device_code(server: String) -> Result<()> {
         url: server,
         token,
         account,
+        space_id: None,
+        address: None,
     };
     // The poll says a User approved this token; one authenticated command says
     // the Space accepts it. Only then replace the saved credential.
@@ -395,14 +459,30 @@ pub(super) async fn logout(all: bool) -> Result<()> {
     let credential = match Credential::load() {
         Ok(credential) => credential,
         Err(error) => {
-            // A credential the Space already ended must not trap the terminal:
-            // forget the stale file, then report that no sign-in remains.
-            client::forget_credential()?;
+            // A credential the Space already ended must not trap the terminal.
+            // A target that does not resolve is an addressing error and
+            // leaves every saved credential alone.
+            if !client::has_target() {
+                if host::HostCredential::load().is_ok() {
+                    bail!(
+                        "no Space selected; run `neha space logout` to end the deployment session ({error})"
+                    );
+                }
+                client::forget_current()?;
+            }
             return Err(error);
         }
     };
+    let deployment = credential.space_id.is_some();
     let outcome = client::logout(&credential, all).await?;
-    client::forget_credential()?;
+    if deployment {
+        // A delegated sign-out ends the deployment Session this Space used,
+        // so every Space it opened is stale.
+        client::forget_all_spaces()?;
+        host::HostCredential::forget()?;
+    } else {
+        credential.forget()?;
+    }
     match (all, outcome) {
         (true, client::LogoutOutcome::AlreadySignedOut) => {
             println!(
@@ -410,9 +490,15 @@ pub(super) async fn logout(all: bool) -> Result<()> {
                  the saved credential is removed."
             );
         }
+        (true, client::LogoutOutcome::SignedOut) if deployment => {
+            println!("Signed out everywhere, including the deployment.");
+        }
         (true, client::LogoutOutcome::SignedOut) => println!("Signed out everywhere."),
         (false, client::LogoutOutcome::AlreadySignedOut) => {
             println!("The Space had already ended this session; the saved credential is removed.");
+        }
+        (false, client::LogoutOutcome::SignedOut) if deployment => {
+            println!("Signed out of the deployment and every saved Space.");
         }
         (false, client::LogoutOutcome::SignedOut) => println!("Signed out."),
     }

@@ -67,6 +67,26 @@ name and, optionally, the address:
 The row opens the Space at its address. Renaming changes the name the list
 shows, not the address.
 
+## Use it from the CLI
+
+The CLI signs in once and keeps one credential per Space:
+
+```bash
+neha login --server https://neha.example.com --email you@example.com
+neha space list
+neha space create "Home" --address home
+neha space use home
+```
+
+`neha space list` marks the selected Space. `neha space use <address>` opens a
+Space and makes it the one later commands use; `neha --target <address>` or
+`NEHA_TARGET=<address>` uses another saved Space for one command.
+
+`neha space rename <address> <name>` changes the name; the address stays.
+`neha space logout` ends the deployment session and forgets every saved Space.
+`neha logout` on a selected Space also ends the deployment session, so every
+Space it opened loses access.
+
 ## Data layout
 
 ```text
@@ -102,7 +122,7 @@ Without the wildcard certificate, browsers cannot reach individual Spaces.
 
 - A Space has one Account: its Owner. Inviting a Member, removing one, and
   leaving a Space arrive with the next Slice.
-- The user CLI has no `neha space` commands yet; use the root domain.
+- Operator account and Space invitations, plus quota changes, are not here yet.
 - Deleting a Space, restoring one from backup, and the operator CLI arrive with
   later Slices.
 - Hosted Computers on a containerized multi-Space deployment wait for the

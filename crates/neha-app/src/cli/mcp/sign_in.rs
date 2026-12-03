@@ -957,6 +957,8 @@ mod tests {
                 is_admin: false,
                 role: None,
             },
+            space_id: None,
+            address: None,
         }
     }
 

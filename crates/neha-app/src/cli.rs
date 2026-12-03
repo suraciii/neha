@@ -26,6 +26,7 @@ mod run;
 mod search;
 mod skill;
 mod space;
+mod spaces;
 mod standing_work;
 mod vault;
 
@@ -40,6 +41,9 @@ use mcp::mcp_reach_label;
 #[derive(Parser)]
 #[command(name = "neha", version, about)]
 struct Cli {
+    /// Use one saved Space for this command; also NEHA_TARGET.
+    #[arg(long, global = true, env = "NEHA_TARGET")]
+    target: Option<String>,
     #[command(subcommand)]
     command: Top,
 }
@@ -64,10 +68,19 @@ enum Top {
         /// The Space URL; defaults to the saved one.
         #[arg(long)]
         server: Option<String>,
+        /// The deployment Account email; signs in to a multi-Space root
+        /// instead of one Space.
+        #[arg(long)]
+        email: Option<String>,
         /// Sign in from a terminal without a password, by approving a code on
         /// a client that is already signed in.
         #[arg(long)]
         device_code: bool,
+    },
+    /// List, create, select, rename, or leave Spaces on a deployment.
+    Space {
+        #[command(subcommand)]
+        command: spaces::SpaceCommand,
     },
     /// Show the account and Space this CLI uses.
     Whoami,
@@ -218,6 +231,7 @@ pub async fn run() -> Result<()> {
     // before it connects.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
+    client::set_target(cli.target);
     diag::init(mode_of(&cli.command))?;
     let result = match cli.command {
         Top::Serve(command) => space::run(command).await,
@@ -225,8 +239,10 @@ pub async fn run() -> Result<()> {
         Top::Login {
             name,
             server,
+            email,
             device_code,
-        } => account::login(name, server, device_code).await,
+        } => account::login(name, email, server, device_code).await,
+        Top::Space { command } => spaces::run(command).await,
         Top::Whoami => account::whoami().await,
         Top::Diagnostics { json } => diagnostics(json).await,
         Top::Device { command } => account::device_command(command).await,
