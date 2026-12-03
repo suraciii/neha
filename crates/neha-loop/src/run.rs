@@ -166,6 +166,19 @@ impl RunRequest {
     }
 }
 
+/// One User Message that steered the Run and that this request reads.
+///
+/// The record keeps the Message; the loop appends its text as the next User
+/// turn, and the reply records which Messages it consumed so a restart
+/// rebuilds the same request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Steer {
+    /// The recorded Message.
+    pub message: Id,
+    /// The text the Model reads.
+    pub text: String,
+}
+
 /// A step that waited for an approval or a credential request and now
 /// continues.
 #[derive(Clone, Debug, PartialEq)]
@@ -425,8 +438,20 @@ pub trait Recorder {
         content: Option<String>,
         calls: Vec<RecordedCall>,
         usage: Usage,
+        steers: Vec<Id>,
         continuation: Option<Continuation>,
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
+
+    /// Returns the User Messages that steered this Run and that no reply has
+    /// consumed, in the record's order.
+    ///
+    /// The loop reads them at the boundary of every new Model request and
+    /// records the list on the reply it produces. A request that is
+    /// interrupted before its reply reaches the record consumes nothing, so
+    /// the next start reads the same Messages again.
+    fn steers(&mut self) -> impl Future<Output = Result<Vec<Steer>, LoopError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
 
     /// Asks whether one action may start under `action`. A call the loop
     /// refused runs nothing and is not asked; every call that can run asks, a
@@ -850,6 +875,16 @@ where
                 )
             }
             None => {
+                // A Message that steered this Run joins the request at its
+                // step boundary, after the results of the step before it. The
+                // reply records the Messages it read, so a steer that lands
+                // after this request stays for the next step.
+                let steers = recorder.steers().await?;
+                for steer in &steers {
+                    messages.push(Message::user(steer.text.clone()));
+                }
+                let consumed_steers: Vec<Id> =
+                    steers.into_iter().map(|steer| steer.message).collect();
                 // The instruction is rebuilt for every request: a record
                 // operation between two steps changes what the next one reads.
                 if let Some(system) = recorder.instruction().await? {
@@ -944,6 +979,7 @@ where
                             reply.content.clone(),
                             Vec::new(),
                             reply.usage,
+                            consumed_steers.clone(),
                             reply.continuation.clone(),
                         )
                         .await?;
@@ -971,6 +1007,7 @@ where
                         reply.content.clone(),
                         calls.iter().map(|call| call.recorded.clone()).collect(),
                         reply.usage,
+                        consumed_steers,
                         reply_continuation.clone(),
                     )
                     .await?;
@@ -2118,6 +2155,7 @@ mod tests {
             content: Option<String>,
             calls: Vec<RecordedCall>,
             usage: Usage,
+            _steers: Vec<Id>,
             _continuation: Option<Continuation>,
         ) -> Result<(), LoopError> {
             self.record("reply")?;

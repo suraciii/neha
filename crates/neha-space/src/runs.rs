@@ -148,6 +148,12 @@ struct Pump {
     gate: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the pump when the record may hold a run for its Bot.
     wake: Arc<Notify>,
+    /// The Run this pump is executing, if any.
+    ///
+    /// A send reads it under the Bot's gate. Only one Run of a Bot executes at
+    /// a time, so the marker is the unique steer target; a Run whose approval
+    /// was allowed while another Run works is `Running` without holding it.
+    active_run: Option<Id>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -157,6 +163,7 @@ impl Pump {
             admit: Arc::new(tokio::sync::Mutex::new(())),
             gate: Arc::new(tokio::sync::Mutex::new(())),
             wake: Arc::new(Notify::new()),
+            active_run: None,
             worker: None,
         }
     }
@@ -211,6 +218,42 @@ impl RunQueue {
         drop(waiting);
 
         gate
+    }
+
+    /// Returns the Run this Bot's pump is executing, when one is.
+    ///
+    /// The caller holds the Bot's gate for the answer to be the one a steer
+    /// decision and a finish guard agree on.
+    #[must_use]
+    pub fn active_run(&self, bot: Id) -> Option<Id> {
+        self.bots
+            .lock()
+            .expect("run queue lock")
+            .get(&bot)
+            .and_then(|pump| pump.active_run)
+    }
+
+    /// Marks one Run as the Bot's executing Run.
+    ///
+    /// The caller holds the Bot's gate: a send that reads the marker and
+    /// records a steer holds the same gate, so the marker it saw is the one
+    /// the pump set.
+    pub(crate) fn set_active(&self, bot: Id, run: Id) {
+        let mut bots = self.bots.lock().expect("run queue lock");
+        bots.entry(bot).or_insert_with(Pump::new).active_run = Some(run);
+    }
+
+    /// Clears the Bot's executing Run when it is the one named.
+    ///
+    /// A later Run that already set the marker is left alone: the named Run
+    /// ended or went to wait, and the marker now describes the next one.
+    pub(crate) fn clear_active(&self, bot: Id, run: Id) {
+        let mut bots = self.bots.lock().expect("run queue lock");
+        if let Some(pump) = bots.get_mut(&bot)
+            && pump.active_run == Some(run)
+        {
+            pump.active_run = None;
+        }
     }
 
     /// Returns whether a Bot's admit lock is held, for lock-order tests.
@@ -529,6 +572,14 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                 }
                 Work::Resume(run) => {
                     drop(admit);
+                    // The Run the pump is about to continue holds the Bot's
+                    // one execution place; a send that steers now joins this
+                    // Run and not the sibling whose approval merely made it
+                    // Running.
+                    {
+                        let _gate = deps.runs.gate(bot).await;
+                        deps.runs.set_active(bot, run.id);
+                    }
                     let started_at = std::time::Instant::now();
                     let run_span = tracing::info_span!(
                         target: "neha::runs",
@@ -589,7 +640,14 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         Ok(commands::Finished::Cancelled) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
+                        // The execution loop continues a run that raced a
+                        // steer; a pending marker here would mean the loop
+                        // returned without finishing it, which it never does.
+                        Ok(commands::Finished::SteersPending) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
                         Err(error) => {
+                            deps.runs.clear_active(bot, run.id);
                             run_span.in_scope(|| {
                                 tracing::error!(
                                     target: "neha::runs",
@@ -604,6 +662,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             return;
                         }
                     }
+                    deps.runs.clear_active(bot, run.id);
                 }
                 Work::Queued(run) => {
                     #[cfg(feature = "test-support")]
@@ -766,7 +825,11 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         Ok(commands::Finished::Cancelled) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
+                        Ok(commands::Finished::SteersPending) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
                         Err(error) => {
+                            deps.runs.clear_active(bot, run.id);
                             // The run stays in the record; the next start reports it.
                             run_span.in_scope(|| {
                                 tracing::error!(
@@ -781,6 +844,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             return;
                         }
                     }
+                    deps.runs.clear_active(bot, run.id);
                 }
             }
         }

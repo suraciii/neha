@@ -2898,7 +2898,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs).await;
             }
             let Some(link) = links.link(computer) else {
                 let outcome = RunOutcome::Reply {
@@ -2906,7 +2906,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs).await;
             };
             RunRuntime::Remote({
                 let mut runtime = RemoteRuntime::new(
@@ -2933,7 +2933,7 @@ async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs).await;
             }
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
@@ -2960,7 +2960,7 @@ async fn finish_run_with(
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
                     };
-                    return finish_completion(store, state, pending, outcome, runs).await;
+                    return finish_completion(store, state, &pending, outcome, runs).await;
                 }
             }
         }

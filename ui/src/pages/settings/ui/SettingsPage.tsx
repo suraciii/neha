@@ -82,6 +82,8 @@ export default function SettingsPage(props: SettingsPageProps) {
         vault={props.state.vault}
         spaceMuted={props.spaceMuted}
         onSpaceMuted={props.onSpaceMuted}
+        inFlightMode={props.state.inFlightMode}
+        onInFlightMode={settings.setInFlightMode}
         deviceCode={props.state.deviceCode}
         onDeviceCode={settings.setDeviceCode}
         section={section()}

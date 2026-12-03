@@ -7,6 +7,7 @@ import type {
   CatalogVendor,
   Computer,
   CreatedInvitation,
+  InFlightMode,
   Invitation,
   Model,
   Provider,
@@ -43,6 +44,7 @@ const SECTION_ICON: Record<SettingsSection, string> = {
   invitations: "message",
   devices: "key",
   notifications: "bell",
+  sending: "send",
   catalog: "book",
   account: "shield",
   appearance: "contrast",
@@ -55,7 +57,10 @@ type SettingsGroup = "space" | "team" | "personal";
 const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
   { group: "space", sections: ["models", "computers", "catalog"] },
   { group: "team", sections: ["members", "invitations"] },
-  { group: "personal", sections: ["vault", "devices", "notifications", "account", "appearance"] },
+  {
+    group: "personal",
+    sections: ["vault", "devices", "sending", "notifications", "account", "appearance"],
+  },
 ];
 
 // What each group is called in the User's words.
@@ -64,6 +69,28 @@ const GROUP_LABEL: Record<SettingsGroup, MessageKey> = {
   team: "settings.group.team",
   personal: "settings.group.personal",
 };
+
+// The two in-flight modes, in the order the Sending section offers them: the
+// default first.
+const SENDING_CHOICES: {
+  value: InFlightMode;
+  label: MessageKey;
+  hint: MessageKey;
+  icon: string;
+}[] = [
+  {
+    value: "steer",
+    label: "settings.sending.steer",
+    hint: "settings.sending.steer.hint",
+    icon: "message",
+  },
+  {
+    value: "queue",
+    label: "settings.sending.queue",
+    hint: "settings.sending.queue.hint",
+    icon: "clock",
+  },
+];
 
 // The three theme choices the Appearance section offers, in the order it offers
 // them: the default first, then the two pinned themes.
@@ -124,6 +151,9 @@ interface SettingsDialogProps {
   // The signed-in User's whole-Space notification mute.
   spaceMuted: boolean;
   onSpaceMuted: (muted: boolean) => Promise<boolean>;
+  // How the signed-in User's Messages behave while a Bot's Run works.
+  inFlightMode: InFlightMode;
+  onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
   // The terminal code the Devices form holds and approves.
   deviceCode: string;
   onDeviceCode: (code: string) => void;
@@ -244,6 +274,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     const changed = await props.onStandingWorkPaused?.(value);
     setStandingPauseWanted(null);
     return changed ?? false;
+  }
+
+  // The Sending section keeps the value the User chose while the write is on
+  // its way, then shows what the Space recorded.
+  async function chooseInFlightMode(mode: InFlightMode) {
+    const saved = await props.onInFlightMode(mode);
+    if (!saved) showNote("settings.sending.error");
   }
 
   // What one section is called, in the User's words.
@@ -436,6 +473,36 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onRevoke={props.onRevoke}
                 onNote={showNote}
               />
+
+              <Show when={shown() === "sending"}>
+                <section class="settings-section">
+                  <h2 class="settings-section__title">{t("settings.section.sending")}</h2>
+                  <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
+                    <For each={SENDING_CHOICES}>
+                      {(choice) => (
+                        <label class="row settings-choice">
+                          <span class="settings-choice__icon">
+                            <Icon name={choice.icon} size="sm" />
+                          </span>
+                          <span class="row__text">
+                            <span class="row__name">{t(choice.label)}</span>
+                            <span class="row__meta">{t(choice.hint)}</span>
+                          </span>
+                          <input
+                            class="settings-choice__input"
+                            type="radio"
+                            name="in_flight_mode"
+                            value={choice.value}
+                            checked={props.inFlightMode === choice.value}
+                            disabled={props.busy}
+                            onChange={() => void chooseInFlightMode(choice.value)}
+                          />
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                </section>
+              </Show>
 
               <NotificationsSection
                 state={sections.notifications}

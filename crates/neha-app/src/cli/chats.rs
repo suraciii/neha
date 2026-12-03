@@ -8,6 +8,7 @@ use clap::{ArgGroup, Subcommand};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use neha::id::Id;
 use neha::record::GroupMemberRef;
+use neha::record::InFlightMode;
 use neha::seq::Seq;
 use neha::surface::{CommandCall, DispatchTarget, GroupCreate, MessageSend, MessageSendResult};
 use serde_json::Value;
@@ -63,6 +64,20 @@ pub(super) enum ChatCommand {
         /// Return as soon as the Space records the Message.
         #[arg(long)]
         no_wait: bool,
+        /// How this Message behaves while the Bot is already working.
+        #[arg(
+            long,
+            value_name = "MODE",
+            value_parser = ["steer", "queue"],
+            conflicts_with_all = ["steer", "queue"]
+        )]
+        in_flight_mode: Option<String>,
+        /// Join the Bot's working Run at its next step.
+        #[arg(long)]
+        steer: bool,
+        /// Queue a new Run behind the Bot's active Runs.
+        #[arg(long, conflicts_with = "steer")]
+        queue: bool,
     },
     /// List a Chat's or Group's Files.
     Files {
@@ -178,6 +193,9 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             cwd,
             follow,
             no_wait: _,
+            in_flight_mode: _,
+            steer: _,
+            queue: _,
         } = command
         else {
             bail!("a Bot's shell can send a Message or a File with `neha chat send`");
@@ -229,6 +247,9 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             cwd,
             follow,
             no_wait,
+            in_flight_mode,
+            steer,
+            queue,
         } => {
             if group.is_some() && cwd.is_some() {
                 bail!("a Group send cannot name --cwd yet");
@@ -268,6 +289,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 mentions,
                 all_bots,
                 reply_to,
+                in_flight_mode: in_flight_override(in_flight_mode.as_deref(), steer, queue),
             });
             let result = client::command(&credential, command).await?;
             let result: MessageSendResult = match decode_send(&result)? {
@@ -453,6 +475,13 @@ fn decode_send(result: &Value) -> Result<SendOutcome> {
         });
     }
     bail!("the Space returned no Message result")
+}
+
+/// Reads the one-shot in-flight mode a send named, if it named one.
+fn in_flight_override(mode: Option<&str>, steer: bool, queue: bool) -> Option<InFlightMode> {
+    mode.map(|mode| InFlightMode::parse(mode).expect("clap checked the mode"))
+        .or_else(|| queue.then_some(InFlightMode::Queue))
+        .or_else(|| steer.then_some(InFlightMode::Steer))
 }
 
 /// Reports the targets of a `--no-wait` send.

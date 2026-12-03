@@ -92,6 +92,7 @@ const UNIT_COMMAND_NAMES = [
   "session_list",
   "session_revoke_all",
   "notification_list",
+  "preference_list",
 ] as const satisfies readonly UnitVariantName[];
 
 const ARGUMENT_COMMAND_NAMES = [
@@ -191,6 +192,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "control_release",
   "vault_set",
   "notification_mute",
+  "preference_set",
   "presence_report",
   "standing_work_list",
   "standing_work_update",
@@ -439,6 +441,7 @@ export class Commands {
             "question",
             "expiry",
             "notification_mute",
+            "in_flight_mode",
             "presence",
             "standing_work",
           ],

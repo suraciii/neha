@@ -10,15 +10,15 @@ use ts_rs::TS;
 use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::record::{
-    Author, BotAccess, ComputerSharing, Event, GroupMemberRef, PageAccess, QuestionDecision,
-    RuleEffect, SkillLibrary,
+    Author, BotAccess, ComputerSharing, Event, GroupMemberRef, InFlightMode, PageAccess,
+    QuestionDecision, RuleEffect, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -76,6 +76,10 @@ pub const EXPIRY_CAPABILITY: &str = "expiry";
 /// The capability a caller names to change its notification mutes.
 pub const NOTIFICATION_MUTE_CAPABILITY: &str = "notification_mute";
 
+/// The capability a caller names to receive the in-flight-mode preference
+/// event.
+pub const IN_FLIGHT_MODE_CAPABILITY: &str = "in_flight_mode";
+
 /// The capability a caller names to report its active desktop lease.
 pub const PRESENCE_CAPABILITY: &str = "presence";
 
@@ -117,6 +121,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::QuestionDecided
         | crate::record::EventKind::QuestionExpired => Some(QUESTION_CAPABILITY),
         crate::record::EventKind::NotificationMuted => Some(NOTIFICATION_MUTE_CAPABILITY),
+        crate::record::EventKind::UserInFlightMode => Some(IN_FLIGHT_MODE_CAPABILITY),
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
             Some(EXPIRY_CAPABILITY)
         }
@@ -179,6 +184,13 @@ pub enum CommandCall {
         scope: crate::record::NotificationScope,
         /// Whether notifications for this scope are muted.
         muted: bool,
+    },
+    /// Lists the caller's recorded sending preferences.
+    PreferenceList,
+    /// Changes how the caller's next Message behaves while its Bot works.
+    PreferenceSet {
+        /// The mode a send uses unless that send names one.
+        in_flight_mode: InFlightMode,
     },
     /// Reports this desktop session's active conversation lease.
     PresenceReport {
@@ -1568,6 +1580,12 @@ pub struct MessageSend {
     /// The Message this one replies to, within the same Conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Id>,
+    /// How this Message behaves while its Bot's Run is working.
+    ///
+    /// Absent reads the caller's recorded preference, which is `steer` until
+    /// the caller changes it. The override applies to this send alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight_mode: Option<InFlightMode>,
 }
 
 /// The parameters of `group_create`.
@@ -2459,6 +2477,7 @@ mod tests {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         });
         let text = serde_json::to_string(&plain).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), plain);
@@ -2480,6 +2499,7 @@ mod tests {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         });
         let text = serde_json::to_string(&file).unwrap();
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), file);
@@ -2494,6 +2514,7 @@ mod tests {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         });
         let text = serde_json::to_string(&directory).unwrap();
         assert_eq!(
@@ -2528,6 +2549,7 @@ mod tests {
             mentions: vec![Id::new()],
             all_bots: true,
             reply_to: Some(Id::new()),
+            in_flight_mode: None,
         });
         let text = serde_json::to_string(&addressed).unwrap();
         assert_eq!(

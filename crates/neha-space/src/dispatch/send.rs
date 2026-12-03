@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, GroupMemberRef};
+use neha::record::{Author, EventDraft, EventKind, GroupMemberRef, InFlightMode};
 use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
 use serde_json::{Value, json};
 
@@ -281,8 +281,40 @@ pub(crate) async fn message_send(
     let mut positions = BTreeMap::new();
     let mut question_answers = Vec::new();
     let mut queue_bots = Vec::new();
+    let mut steered_runs: BTreeMap<Id, Id> = BTreeMap::new();
     let session_time_zone = context.presence.time_zone(account.id, session);
+    // A User Message joins the Bot's one working Run when the User's mode is
+    // steer and that Run is this Conversation's and this User's. A send that
+    // names its own working directory starts its own Run: a steer cannot
+    // change where an active Run works.
+    let effective_mode = arguments.in_flight_mode.unwrap_or_else(|| {
+        context.state.lock().map_or_else(
+            |_| InFlightMode::default(),
+            |state| state.in_flight_mode(account.id),
+        )
+    });
+    let may_steer = effective_mode == InFlightMode::Steer && cwd.is_none();
     for bot in &routing_bots {
+        let steered = if may_steer {
+            context.runs.active_run(*bot).filter(|run| {
+                context.state.lock().is_ok_and(|state| {
+                    state.runs.get(run).is_some_and(|run| {
+                        run.chat == arguments.chat
+                            && run.acting == account.id
+                            && run.status == RunStatus::Running
+                            // A quiet Watcher check posts nothing; a Message
+                            // in the Chat neither joins nor interrupts it.
+                            && !run.quiet
+                    })
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(run) = steered {
+            steered_runs.insert(*bot, run);
+            continue;
+        }
         queue_bots.push(*bot);
         let position = {
             let state = context
@@ -324,17 +356,12 @@ pub(crate) async fn message_send(
 
     let message_at = drafts.len();
     let message = Id::new();
-    let mut queued_targets = Vec::new();
     let mut run_ids = Vec::new();
+    let mut queued = BTreeMap::new();
     for bot in &queue_bots {
         let run = Id::new();
         run_ids.push(run);
-        queued_targets.push(DispatchTarget::Queued {
-            bot: *bot,
-            run,
-            position: positions[bot],
-            cwd: cwd.clone(),
-        });
+        queued.insert(*bot, (run, positions[bot]));
         let allow_silent = is_group
             && context
                 .state
@@ -365,6 +392,13 @@ pub(crate) async fn message_send(
                 account.id,
             ));
         }
+    }
+    for run in steered_runs.values() {
+        drafts.push(EventDraft::new(
+            EventKind::RunSteered,
+            Author::User(account.id),
+            json!({"run": run, "message": message}),
+        ));
     }
     let first_run = run_ids
         .first()
@@ -405,7 +439,22 @@ pub(crate) async fn message_send(
             .acting(account.id),
         );
     }
-    let mut targets = queued_targets;
+    let mut targets = Vec::new();
+    for bot in &routing_bots {
+        if let Some(run) = steered_runs.get(bot) {
+            targets.push(DispatchTarget::Steered {
+                bot: *bot,
+                run: *run,
+            });
+        } else if let Some((run, position)) = queued.get(bot) {
+            targets.push(DispatchTarget::Queued {
+                bot: *bot,
+                run: *run,
+                position: *position,
+                cwd: cwd.clone(),
+            });
+        }
+    }
     targets.extend(
         question_answers
             .iter()

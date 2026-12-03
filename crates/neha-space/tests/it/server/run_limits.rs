@@ -932,3 +932,64 @@ async fn bot_usage_keeps_billed_replies_of_a_cancelled_waiting_run_and_replays()
     local.provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_is_read_before_the_run_stops_at_its_action_limit() {
+    let mut fixture = fixture(
+        "[limits]\nrun_max_actions = 2\nrun_wall_clock = \"1h\"\n",
+        vec![
+            hold_tool("shell", json!({"command": "printf first"})),
+            tool("shell", json!({"command": "printf second"})),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "first", None).await);
+    wait_requests(&fixture.recorded, 1).await;
+
+    // The steer lands while the first step's reply is in flight, so the next
+    // request reads it before the Run reaches its Action limit.
+    let steered = submit(&mut fixture.socket, fixture.chat, "also check this", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    let steer_message: Id =
+        serde_json::from_value(steered["message"].clone()).expect("the steered Message");
+
+    fixture.gates[0].open();
+    wait_requests(&fixture.recorded, 2).await;
+    let second = {
+        let recorded = fixture.recorded.lock().unwrap();
+        request_texts(&recorded[1]).join("\n")
+    };
+    assert!(
+        second.contains("also check this"),
+        "the second request reads the steer: {second}"
+    );
+
+    // The second Action uses the last place the budget allows; the Run ends
+    // with the budget's failure and still consumes the steer it read.
+    let finished = wait_finished(&mut fixture.socket, run).await;
+    assert_eq!(finished["status"], "failed", "{finished}");
+    let events = fixture.events().await;
+    let finished_event = event(&events, EventKind::RunFinished, run);
+    let error = finished_event.data["error"].as_str().unwrap();
+    assert!(error.contains("Action limit"), "{error}");
+    let reply = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunReply
+                && event.data["run"] == json!(run)
+                && event.data["step"] == json!(2)
+        })
+        .expect("the second step recorded its reply");
+    assert_eq!(reply.data["consumed_steers"], json!([steer_message]));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunQueued
+                && event.data["chat"] == json!(fixture.chat))
+            .count(),
+        1,
+        "the steer joined the working Run and queued nothing"
+    );
+
+    fixture.shutdown().await;
+}

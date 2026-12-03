@@ -152,7 +152,7 @@ A Bot can also write files, read them back, and run shell commands in its own di
 
 ## A Bot does one thing at a time
 
-A Bot works on one request at a time. A Message that arrives while the Bot works, or while it waits for your approval or credential answer, queues behind the active Runs. The earlier request keeps working or waiting.
+A Bot works on one request at a time. A Message that arrives while the Bot works joins that request at its next step, so the Bot reads it and carries on with the same work. Choose Queue instead, in Settings → Sending, `neha preference set queue`, or for one Message, to start a new request after the current one. A Message that arrives while the Bot waits for your approval or credential answer queues behind the active Runs. Sending never stops the earlier request.
 
 A Message that answers an open Question settles it instead, and the same run continues.
 

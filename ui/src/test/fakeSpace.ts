@@ -3803,6 +3803,8 @@ export class FakeCommands {
           | "plugin_install_pinned"
           | "plugin_preview"
           | "control_release"
+          | "preference_list"
+          | "preference_set"
           | "vault_set";
         const unsupported: UnsupportedCommandName = name;
         throw new Error(`the fake Space cannot answer ${unsupported}`);

@@ -107,6 +107,8 @@ function defaults(): Props {
     vault,
     spaceMuted: false,
     onSpaceMuted: async () => true,
+    inFlightMode: "steer",
+    onInFlightMode: async () => true,
     deviceCode: "",
     onDeviceCode: () => {},
     section: null,

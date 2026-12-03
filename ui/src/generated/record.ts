@@ -741,7 +741,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.notification.muted";
+export type EventKind = "neha.user.joined" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.state_changed" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.notification.muted" | "neha.user.in_flight_mode";
 
 /**
  * The data of `neha.file.added`.
@@ -874,6 +874,15 @@ path: Array<string>,
  * The send command that makes this Message idempotent.
  */
 command: string, };
+
+/**
+ * How a User Message behaves while the Bot's Run is in flight.
+ *
+ * A steer joins the working Run at its next step; a queue starts a new Run
+ * behind the Bot's active Runs. A User's preference applies unless the send
+ * names its own mode.
+ */
+export type InFlightMode = "steer" | "queue";
 
 /**
  * Where an MCP server's credential and tools belong.
@@ -1731,6 +1740,15 @@ run: string,
  */
 step: number, 
 /**
+ * The steered Messages this reply consumed, in the order the Model read
+ * them.
+ *
+ * A reply recorded before steers existed has none. The projection and the
+ * recovery replay use the list as the exact input this reply was decided
+ * from, so a Message that raced the request stays for the next step.
+ */
+consumed_steers?: Array<string>, 
+/**
  * What the Model said, when it said anything.
  */
 content: string | null, 
@@ -1786,6 +1804,23 @@ budget_deadline?: string | null, };
  * Where a run is: waiting, working, or how it ended.
  */
 export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
+
+/**
+ * The data of `neha.run.steered`.
+ *
+ * The Message joins the Run the record names, which was the Bot's one
+ * working Run for the Conversation and Acting User. The Run reads it at its
+ * next step.
+ */
+export type RunSteered = { 
+/**
+ * The working Run the Message joined.
+ */
+run: string, 
+/**
+ * The Message that steered it.
+ */
+message: string, };
 
 /**
  * The data of `neha.run.step`.
@@ -2219,6 +2254,19 @@ paused?: boolean | null, };
  * What the acting User answered a takeover request.
  */
 export type TakeoverAnswer = "take_control" | "not_now";
+
+/**
+ * The data of `neha.user.in_flight_mode`.
+ */
+export type UserInFlightMode = { 
+/**
+ * The User whose preference changed.
+ */
+user: string, 
+/**
+ * How the next Message behaves while its Bot's Run is working.
+ */
+in_flight_mode: InFlightMode, };
 
 /**
  * The data of `neha.user.joined`.

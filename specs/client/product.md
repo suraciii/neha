@@ -557,6 +557,14 @@ The client states the theme it draws to an embedded Card, so an app paints the s
 
 The Notifications section controls the signed-in User's whole-Space mute. The User can mute or unmute the Space there; the roster's Notifications control enables or disables this device.
 
+### Sending
+
+The Sending section chooses how the signed-in User's Messages behave while a Bot's Run works. Steer, the default, joins the working Run at its next step; Queue starts a new Run behind the Bot's active Runs.
+
+The choice belongs to the User, applies to every client, and changes no Run already in flight. [Bot](../bot/product.md#working) covers what the Bot does with each.
+
+Sending a Message never stops a Run. The Sending section states that only Stop ends one.
+
 ### Vault
 
 The Vault section lists the signed-in User's Vault entries: each row shows the entry's label, kind, hint, and the Bots that MAY use it. A value is never shown.

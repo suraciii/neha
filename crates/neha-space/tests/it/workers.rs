@@ -459,6 +459,7 @@ async fn a_worker_is_created_and_started_on_demand() {
             mentions: Vec::new(),
             all_bots: false,
             reply_to: None,
+            in_flight_mode: None,
         }),
     )
     .await;

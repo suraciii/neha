@@ -2826,6 +2826,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
     let reply = neha::record::RunReply {
         run: Id::new(),
         step: 1,
+        consumed_steers: Vec::new(),
         content: Some("checking".to_owned()),
         calls: vec![neha::record::RecordedCall {
             call: "call-1".to_owned(),
@@ -2903,6 +2904,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
     let reply = neha::record::RunReply {
         run: Id::new(),
         step: 1,
+        consumed_steers: Vec::new(),
         content: Some("checking".to_owned()),
         calls: vec![neha::record::RecordedCall {
             call: "call-1".to_owned(),
@@ -2973,6 +2975,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
     let reply = neha::record::RunReply {
         run,
         step: 1,
+        consumed_steers: Vec::new(),
         content: Some("I will look, then click and type".to_owned()),
         calls: vec![
             recorded_call("call-1", "screenshot", json!({})),
@@ -3055,6 +3058,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
     let reply = neha::record::RunReply {
         run: Id::new(),
         step: 1,
+        consumed_steers: Vec::new(),
         content: Some("checking".to_owned()),
         calls: vec![neha::record::RecordedCall {
             call: "call-1".to_owned(),
@@ -15265,7 +15269,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
     super::finish_completion(
         &space.store,
         &space.state,
-        request,
+        &request,
         super::RunOutcome::Reply {
             text: reply.clone(),
             usage: neha::usage::Usage::default(),

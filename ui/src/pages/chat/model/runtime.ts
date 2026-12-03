@@ -3348,8 +3348,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // into the active projection, and a projected step must not regress.
         if (settledRuns.has(target.run)) continue;
         noteRun(target.run, chat.id, target.bot);
-        const position = target.kind === "queued" ? target.position : undefined;
-        if (target.kind === "queued") seedRun(setChatState, chat.id, target.run, "queued");
+        // A steered Message joined a Run that was already working; it starts
+        // no Run, so the follow state the Run already has stays as it is.
+        if (target.kind !== "queued") continue;
+        const position = target.position;
+        seedRun(setChatState, chat.id, target.run, "queued");
         if (isFollowing(target.run)) {
           advanceRun(target.run, "queued", position);
         } else if (!followed || (!isGroup(chat) && result.targets.length === 1)) {

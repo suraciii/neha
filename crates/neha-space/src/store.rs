@@ -1337,6 +1337,11 @@ mod tests {
                     "muted": true,
                 }),
             ),
+            EventKind::UserInFlightMode => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"user": user, "in_flight_mode": "steer"}),
+            ),
             EventKind::GroupDeleted => EventDraft::new(
                 kind,
                 Author::User(user),
@@ -1505,6 +1510,11 @@ mod tests {
                 }),
             )
             .acting(user),
+            EventKind::RunSteered => EventDraft::new(
+                kind,
+                Author::User(user),
+                serde_json::json!({"run": Id::new(), "message": Id::new()}),
+            ),
             EventKind::ApprovalRequested => EventDraft::new(
                 kind,
                 Author::Bot(Id::new()),

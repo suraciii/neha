@@ -126,6 +126,9 @@ pub enum Finished {
     /// The acting User stopped the run, and the stop command already recorded
     /// its end and settled the run's command.
     Cancelled,
+    /// A final answer raced a steer: the reply is recorded, the Run did not
+    /// end, and the caller continues at the next step to read the Message.
+    SteersPending,
 }
 
 /// Compacts a Chat's history before a run when the projection reaches the
@@ -372,7 +375,7 @@ pub(crate) async fn record_standing_aside(
 pub(crate) async fn finish_completion(
     store: &Store,
     state: &Mutex<State>,
-    pending: PendingRun,
+    pending: &PendingRun,
     outcome: RunOutcome,
     runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
@@ -382,21 +385,45 @@ pub(crate) async fn finish_completion(
             usage,
             succeeded,
         } => (text, usage, succeeded),
-        RunOutcome::Waiting { .. } => return Ok(Finished::Waiting),
-        RunOutcome::StandingAside { .. } => return Ok(Finished::Waiting),
-        RunOutcome::Cancelled => return Ok(Finished::Cancelled),
+        RunOutcome::Waiting { .. } => {
+            runs.clear_active(pending.bot.id, pending.run);
+            return Ok(Finished::Waiting);
+        }
+        RunOutcome::StandingAside { .. } => {
+            runs.clear_active(pending.bot.id, pending.run);
+            return Ok(Finished::Waiting);
+        }
+        RunOutcome::Cancelled => {
+            runs.clear_active(pending.bot.id, pending.run);
+            return Ok(Finished::Cancelled);
+        }
     };
     // The end is recorded under the Bot's gate: a stop that recorded its end
     // first leaves this run nothing to write.
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
+        runs.clear_active(pending.bot.id, pending.run);
         return Ok(Finished::Cancelled);
+    }
+    // The same guard as recovery: a successful answer may end the Run only
+    // once every steer it carried has been read. A steer that landed while the
+    // final request was in flight leaves the Run working; the caller starts
+    // the next step with it.
+    if succeeded {
+        let can_finish = {
+            let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+            state.can_finish_run(pending.run)
+        };
+        if !can_finish {
+            runs.clear_active(pending.bot.id, pending.run);
+            return Ok(Finished::SteersPending);
+        }
     }
     let silent = succeeded && text.trim().is_empty() && {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         pending.allow_silent || state.run_may_finish_silently(pending.run)
     };
-    let (drafts, result) = completion_drafts(state, &pending, text, usage, succeeded, silent)?;
+    let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
     let completion = append(
         store,
         state,
@@ -407,6 +434,7 @@ pub(crate) async fn finish_completion(
         maybe_settle_legacy_command(pending.settles_command, pending.command, result),
     )
     .await?;
+    runs.clear_active(pending.bot.id, pending.run);
 
     Ok(Finished::Completed(completion.events))
 }
@@ -1287,7 +1315,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                             return finish_completion(
                                 store,
                                 state,
-                                pending,
+                                &pending,
                                 RunOutcome::Reply {
                                     text,
                                     usage,
@@ -1302,7 +1330,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                             return finish_completion(
                                 store,
                                 state,
-                                pending,
+                                &pending,
                                 RunOutcome::Reply {
                                     text: "I could not continue after the interruption: another action's result is unknown.".to_owned(),
                                     usage,
@@ -1317,7 +1345,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                             return finish_completion(
                                 store,
                                 state,
-                                pending,
+                                &pending,
                                 RunOutcome::Reply {
                                     text: format!(
                                         "I could not continue after the interruption: {error}"
@@ -1336,7 +1364,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                     return finish_completion(
                         store,
                         state,
-                        pending,
+                        &pending,
                         RunOutcome::Reply {
                             text: unrecoverable_action_reply(&detail),
                             usage,
@@ -1383,68 +1411,131 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         .lock()
         .is_ok_and(|state| state.is_handoff_resume(pending.run));
     let allow_silent = pending.allow_silent;
-    // The prompt is rebuilt for every request: the entries that apply now are
-    // the ones this request reads.
-    let mut request = RunRequest::new(
-        system_prompt_with_skills(state, &pending, &skills),
-        history,
-        pending.model.max_output,
-    )
-    .with_context_window(pending.model.context_limit)
-    .with_tools(tools)
-    .with_thinking(pending.thinking)
-    .with_observe_before_input(observe_before_input)
-    .with_allow_silent(allow_silent)
-    .with_allow_empty(matches!(
-        &pending.chat,
-        crate::state::ConversationView::Group(_)
-    ))
-    .with_continuation(continuation);
-    if let Some(resume) = resume {
-        // A resumed step's calls come from the record; the loop continues at
-        // the call after the approved one.
-        recorder.calls.insert(resume.step, resume.calls.clone());
-        request = request.with_resume(resume);
-    } else if let Some(step) = start_step {
-        request = request.with_start_step(step);
-    }
-    let outcome = match neha_loop::run(&runtime, &space_model, &mut recorder, request).await {
-        Ok(RunOutcome::Waiting { .. }) => {
-            // The approval request is the record's bookmark; the run finishes
-            // after the acting User answers.
-            return Ok(Finished::Waiting);
+    // A successful answer that raced a steer does not end the Run: the answer
+    // is already a recorded step, so the next step replays it and reads the
+    // Message. The loop repeats until a finish writes the Run's end or the
+    // Run stops waiting.
+    loop {
+        // The prompt is rebuilt for every request: the entries that apply now
+        // are the ones this request reads.
+        let mut request = RunRequest::new(
+            system_prompt_with_skills(state, &pending, &skills),
+            std::mem::take(&mut history),
+            pending.model.max_output,
+        )
+        .with_context_window(pending.model.context_limit)
+        .with_tools(tools.clone())
+        .with_thinking(pending.thinking)
+        .with_observe_before_input(observe_before_input)
+        .with_allow_silent(allow_silent)
+        .with_allow_empty(matches!(
+            &pending.chat,
+            crate::state::ConversationView::Group(_)
+        ))
+        .with_continuation(continuation.take());
+        if let Some(resume) = resume.take() {
+            // A resumed step's calls come from the record; the loop continues
+            // at the call after the approved one.
+            recorder.calls.insert(resume.step, resume.calls.clone());
+            request = request.with_resume(resume);
+        } else if let Some(step) = start_step.take() {
+            request = request.with_start_step(step);
         }
-        // The stop command already recorded the end; the loop wrote nothing
-        // after it.
-        Ok(RunOutcome::Cancelled) => return Ok(Finished::Cancelled),
-        Ok(RunOutcome::StandingAside { reason, skipped }) => {
-            // The run's step is recorded as far as it got: the action it
-            // stood before has no record, so the resume meets it as new work.
-            // A takeover request's wait was committed with the served result;
-            // a wait for control names no request and is recorded here, with
-            // the calls the step already skipped, so the resume reads them at
-            // their call positions.
-            if !recorder.recorded_takeover_wait {
-                record_standing_aside(store, state, events, &pending, &reason, &skipped).await?;
+        let outcome = match neha_loop::run(&runtime, &space_model, &mut recorder, request).await {
+            Ok(RunOutcome::Waiting { .. }) => {
+                // The approval request is the record's bookmark; the run
+                // finishes after the acting User answers.
+                runs.clear_active(pending.bot.id, pending.run);
+                return Ok(Finished::Waiting);
             }
-            return Ok(Finished::Waiting);
+            // The stop command already recorded the end; the loop wrote
+            // nothing after it.
+            Ok(RunOutcome::Cancelled) => {
+                runs.clear_active(pending.bot.id, pending.run);
+                return Ok(Finished::Cancelled);
+            }
+            Ok(RunOutcome::StandingAside { reason, skipped }) => {
+                // The run's step is recorded as far as it got: the action it
+                // stood before has no record, so the resume meets it as new
+                // work. A takeover request's wait was committed with the
+                // served result; a wait for control names no request and is
+                // recorded here, with the calls the step already skipped, so
+                // the resume reads them at their call positions.
+                if !recorder.recorded_takeover_wait {
+                    record_standing_aside(store, state, events, &pending, &reason, &skipped)
+                        .await?;
+                }
+                runs.clear_active(pending.bot.id, pending.run);
+                return Ok(Finished::Waiting);
+            }
+            Ok(RunOutcome::Reply {
+                text,
+                usage,
+                succeeded,
+            }) => RunOutcome::Reply {
+                text,
+                usage: usage + base_usage,
+                succeeded,
+            },
+            // An append the stop overtook reports the same thing as the
+            // check.
+            Err(LoopError::Cancelled) => {
+                runs.clear_active(pending.bot.id, pending.run);
+                return Ok(Finished::Cancelled);
+            }
+            Err(error) => RunOutcome::Reply {
+                text: format!("I could not finish the run: {error}"),
+                usage: known_usage(state, pending.run),
+                succeeded: false,
+            },
+        };
+        match finish_completion(store, state, &pending, outcome, runs).await? {
+            Finished::SteersPending => {
+                // The reply is a completed step now; rebuild the next request
+                // from the record, which replays the answer and leaves the
+                // steer for this step's boundary.
+                let current = state
+                    .lock()
+                    .map_err(|_| ApiError::internal("state lock"))?
+                    .runs
+                    .get(&pending.run)
+                    .cloned()
+                    .ok_or_else(|| ApiError::internal("the run is gone"))?;
+                if current.status != crate::state::RunStatus::Running {
+                    return Ok(Finished::Cancelled);
+                }
+                let pictures = replay_pictures(blobs, &current, pending.model.reads_images).await;
+                let plan = planner
+                    .prepare_recovery(state, &current, &offered.mcp, &pictures)
+                    .map_err(ApiError::internal)?;
+                let RecoveryPlan::Continue(plan) = plan else {
+                    return Err(ApiError::internal(
+                        "a steered run was not planned to continue",
+                    ));
+                };
+                let ContinuePlan {
+                    next_step,
+                    history: replay,
+                    resume: replay_resume,
+                    base_usage: replay_usage,
+                    unknown,
+                } = *plan;
+                if unknown.is_some() {
+                    return Err(ApiError::internal(
+                        "a steered run planned an unknown action",
+                    ));
+                }
+                let mut replay_resume = replay_resume;
+                load_resume_continuation(store, pending.run, &mut replay_resume).await?;
+                recorder.pending_takeover = None;
+                recorder.recorded_takeover_wait = false;
+                history = replay;
+                continuation = None;
+                resume = replay_resume;
+                start_step = Some(next_step);
+                base_usage = replay_usage;
+            }
+            finished => return Ok(finished),
         }
-        Ok(RunOutcome::Reply {
-            text,
-            usage,
-            succeeded,
-        }) => RunOutcome::Reply {
-            text,
-            usage: usage + base_usage,
-            succeeded,
-        },
-        // An append the stop overtook reports the same thing as the check.
-        Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
-        Err(error) => RunOutcome::Reply {
-            text: format!("I could not finish the run: {error}"),
-            usage: known_usage(state, pending.run),
-            succeeded: false,
-        },
-    };
-    finish_completion(store, state, pending, outcome, runs).await
+    }
 }

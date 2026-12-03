@@ -181,6 +181,7 @@ pub(crate) fn append_replay(
     mcp: &dyn RecordedToolNames,
     pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
+    append_steers(state, run, history, step, &reply.consumed_steers)?;
     history.push(neha_loop::Message::assistant_with_calls(
         reply.content.clone(),
         reply
@@ -204,6 +205,42 @@ pub(crate) fn append_replay(
         mcp,
         pictures,
     )
+}
+
+/// Appends the steered Messages one reply consumed, in the order it read them.
+///
+/// The record keeps the Message and the reply names it, so a replay rebuilds
+/// the User turns the Model saw instead of guessing them from the Chat's later
+/// history.
+fn append_steers(
+    state: &State,
+    run: Id,
+    history: &mut Vec<neha_loop::Message>,
+    step: u32,
+    consumed: &[Id],
+) -> Result<(), String> {
+    if consumed.is_empty() {
+        return Ok(());
+    }
+    let steered = state
+        .run_steers
+        .get(&run)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for message in consumed {
+        if !steered.contains(message) {
+            return Err(format!(
+                "step {step} consumed a Message that never steered its Run"
+            ));
+        }
+        let view = state
+            .messages
+            .iter()
+            .find(|view| view.id == *message)
+            .ok_or_else(|| format!("step {step} consumed a Message the record lost"))?;
+        history.push(neha_loop::Message::user(state.model_text(view)));
+    }
+    Ok(())
 }
 
 /// Appends the results of a step's calls the resumed step replays.
@@ -662,6 +699,15 @@ pub(crate) fn prepare_resume(
         .iter()
         .filter(|action| action.step == reply.step)
         .collect();
+    // The steered Messages this reply read come before its assistant turn.
+    append_steers(
+        state,
+        run.id,
+        &mut messages,
+        reply.step,
+        &reply.consumed_steers,
+    )
+    .map_err(ApiError::internal)?;
     append_results(
         state,
         run.id,
@@ -770,6 +816,7 @@ pub(crate) fn prepare_recovery(
     // the run's end, not before the Model called again.
     if let Some(last) = run.steps.last()
         && last.tool_calls == 0
+        && state.unconsumed_steers(run.id).is_empty()
     {
         let reply = replies
             .iter()
@@ -826,6 +873,38 @@ pub(crate) fn prepare_recovery(
                 "step {} has a final answer but also actions",
                 next_step
             ));
+        }
+        // The answer raced a steer: recording the step and ending the Run
+        // would lose the Message, so the continuation records the step and
+        // reads the steer at the next one.
+        if !state.unconsumed_steers(run.id).is_empty() {
+            append_steers(
+                state,
+                run.id,
+                &mut history,
+                next_step,
+                &reply.consumed_steers,
+            )?;
+            let resume = Resume {
+                step: next_step,
+                content: reply.content.clone(),
+                calls: Vec::new(),
+                from: 0,
+                approved_action: None,
+                usage: reply.usage.unwrap_or_default(),
+                recovered: true,
+                handoff: false,
+                skipped: Vec::new(),
+                observation_recorded: state.observed_after_handoff(run.id),
+                continuation: None,
+            };
+            return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
+                next_step,
+                history,
+                resume: Some(resume),
+                base_usage,
+                unknown: None,
+            })));
         }
         let usage = base_usage + reply.usage.unwrap_or_default();
         let content = reply.content.clone().unwrap_or_default();
@@ -1000,6 +1079,13 @@ pub(crate) fn prepare_recovery(
     // The loop inserts the assistant Message itself when it rebuilds a
     // resumed step; the history ends with the results the calls before `from`
     // gave back: a Computer result or a recorded memory answer.
+    append_steers(
+        state,
+        run.id,
+        &mut history,
+        next_step,
+        &reply.consumed_steers,
+    )?;
     append_results(
         state,
         run.id,

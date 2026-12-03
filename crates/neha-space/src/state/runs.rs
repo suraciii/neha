@@ -8,7 +8,7 @@
 
 use neha::record::{
     ActionFinished, ActionStarted, Author, Event, RunAccess, RunContext, RunFinished, RunPlanned,
-    RunQueued, RunReply, RunResumed, RunStarted, RunStep, RunWaiting, ScreenControl,
+    RunQueued, RunReply, RunResumed, RunStarted, RunSteered, RunStep, RunWaiting, ScreenControl,
 };
 
 use super::*;
@@ -437,6 +437,36 @@ pub(super) fn apply_reply(state: &mut State, event: &Event, data: RunReply) -> R
         .get(&data.run)
         .ok_or("a reply must belong to a started run")?;
     let pair = run.computer.map(|computer| (computer, run.bot));
+    // A reply consumes exactly the steered Messages the request read. The
+    // record's own list decides the input a replay rebuilds, so a list that
+    // names a Message the Run never steered, or a Message an earlier reply
+    // already consumed, is not a state this Space can replay.
+    if !data.consumed_steers.is_empty() {
+        let steered = state
+            .run_steers
+            .get(&data.run)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let already: std::collections::HashSet<Id> = state
+            .replies
+            .get(&data.run)
+            .map(|replies| {
+                replies
+                    .iter()
+                    .flat_map(|reply| reply.consumed_steers.iter().copied())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        for message in &data.consumed_steers {
+            if !steered.contains(message) {
+                return Err("a reply consumes only a Message that steered its Run".to_owned());
+            }
+            if !seen.insert(*message) || already.contains(message) {
+                return Err("a steered Message is consumed by one reply".to_owned());
+            }
+        }
+    }
     // The reply records the observation the Model decided from, so
     // its dispatch and a replay judge the screen against the same
     // look.
@@ -458,6 +488,46 @@ pub(super) fn apply_reply(state: &mut State, event: &Event, data: RunReply) -> R
         state.refresh_run_usage(data.run, event.seq);
     }
     state.replies.entry(data.run).or_default().push(data);
+    Ok(())
+}
+
+/// Projects one `RunSteered` event into its Run's pending input.
+///
+/// The projection is strict about identity and ownership: the Run must exist
+/// and still be working, its acting User must be the author, and the Message
+/// must be that User's Message in the Run's Conversation. The write path
+/// checks the same rules against the Bot's one active Run.
+pub(super) fn apply_steered(
+    state: &mut State,
+    event: &Event,
+    data: RunSteered,
+) -> Result<(), String> {
+    let Author::User(sender) = event.author else {
+        return Err("a steer is written by the User it came from".to_owned());
+    };
+    let run = state
+        .runs
+        .get(&data.run)
+        .ok_or("a steer must belong to an existing Run")?;
+    if run.status != RunStatus::Running {
+        return Err("a steer joins only a working Run".to_owned());
+    }
+    if run.acting != sender {
+        return Err("a steer names the User its Run acts for".to_owned());
+    }
+    let message = state
+        .messages
+        .iter()
+        .find(|message| message.id == data.message)
+        .ok_or("a steer names a recorded Message")?;
+    if message.chat != run.chat || message.author != Author::User(sender) {
+        return Err("a steer's Message belongs to its Run and its User".to_owned());
+    }
+    let steers = state.run_steers.entry(data.run).or_default();
+    if steers.contains(&data.message) {
+        return Err("a Message steers a Run once".to_owned());
+    }
+    steers.push(data.message);
     Ok(())
 }
 
