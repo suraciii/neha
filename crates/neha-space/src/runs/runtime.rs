@@ -703,10 +703,7 @@ pub(crate) fn bot_environment(
         ("NEHA_SPACE_URL".to_owned(), url),
         ("NEHA_CHAT".to_owned(), pending.chat.id().to_string()),
     ];
-    if worker_hosted
-        && let Ok(host) = std::env::var("NEHA_BOT_HOST")
-        && !host.trim().is_empty()
-    {
+    if worker_hosted && let Some(host) = links.public_host() {
         environment.push(("NEHA_BOT_HOST".to_owned(), host));
     }
 
@@ -1135,7 +1132,7 @@ pub(crate) async fn discover_tools(
     screens: bool,
     mcp: &dyn RunMcpCapabilities,
 ) -> OfferedTools {
-    let (mut tools, skills) = run_tools_and_skills(state, bot, instructions_only, screens);
+    let (mut tools, skills) = run_tools_and_skills(state, bot, acting, instructions_only, screens);
     let servers: Vec<crate::state::McpServerView> = match state.lock() {
         Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
         Err(_) => Vec::new(),

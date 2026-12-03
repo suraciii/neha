@@ -152,7 +152,14 @@ reset_thinking?: boolean,
 /**
  * The Group response mode; absent leaves it unchanged.
  */
-response_mode?: BotResponseMode | null, };
+response_mode?: BotResponseMode | null, 
+/**
+ * Whether the Bot may manage its owner's Bots and Groups.
+ *
+ * Only the owner changes this capability. A Bot's Space management tools
+ * never carry it.
+ */
+manage_bots?: boolean | null, };
 
 /**
  * A frame a client sends.
@@ -1898,4 +1905,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 16;
+export const PROTOCOL_VERSION = 17;

@@ -43,7 +43,7 @@ pub(super) enum BotCommand {
         #[arg(long)]
         model: Option<Id>,
     },
-    /// Change your Bot's Model or thinking level.
+    /// Change your Bot's Model, thinking level, or management capability.
     Set {
         /// The Bot identifier.
         bot: Id,
@@ -59,6 +59,9 @@ pub(super) enum BotCommand {
         /// Use the Space's default thinking level again.
         #[arg(long)]
         reset_thinking: bool,
+        /// Let this Bot manage your Bots and Groups: on or off.
+        #[arg(long, value_parser = parse_full_access)]
+        manage_bots: Option<bool>,
     },
     /// Show, set, or clear the Bot you open first.
     Primary {
@@ -228,6 +231,7 @@ fn access_update(bot: Id) -> BotUpdate {
         model: None,
         thinking: None,
         response_mode: None,
+        manage_bots: None,
     }
 }
 
@@ -355,9 +359,17 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             thinking,
             reset_model,
             reset_thinking,
+            manage_bots,
         } => {
-            if model.is_none() && thinking.is_none() && !reset_model && !reset_thinking {
-                bail!("a Bot update names --model, --thinking, --reset-model, or --reset-thinking");
+            if model.is_none()
+                && thinking.is_none()
+                && !reset_model
+                && !reset_thinking
+                && manage_bots.is_none()
+            {
+                bail!(
+                    "a Bot update names --model, --thinking, --reset-model, --reset-thinking, or --manage-bots"
+                );
             }
             let result = client::command(
                 &credential,
@@ -366,6 +378,7 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                     thinking,
                     reset_model,
                     reset_thinking,
+                    manage_bots,
                     ..access_update(bot)
                 }),
             )
@@ -380,6 +393,12 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                 Some(thinking) => println!("  thinking: {thinking}"),
                 None if reset_thinking => println!("  thinking: Space default"),
                 None => {}
+            }
+            if let Some(manage_bots) = manage_bots {
+                println!(
+                    "  manage Bots and Groups: {}",
+                    if manage_bots { "on" } else { "off" }
+                );
             }
         }
         BotCommand::Primary { command } => match command {
@@ -581,6 +600,14 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             if let Some(thinking) = result["bot"]["thinking"].as_str() {
                 println!("  thinking: {thinking}");
             }
+            println!(
+                "  manage Bots and Groups: {}",
+                if result["bot"]["manage_bots"].as_bool() == Some(true) {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
         }
         BotCommand::Delete { bot, yes } => {
             let stdin = std::io::stdin();
@@ -636,7 +663,7 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             };
             for bot in bots {
                 println!(
-                    "{}  {}  {}  chat {}{}",
+                    "{}  {}  {}  chat {}{}{}",
                     id_of(bot, "id")?,
                     text_of(bot, "name")?,
                     sharing_label(&bot["access"], &users),
@@ -644,6 +671,11 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                     bot["viewer_chat"].as_str().unwrap_or("-"),
                     if bot["primary"].as_bool() == Some(true) {
                         "  primary"
+                    } else {
+                        ""
+                    },
+                    if bot["manage_bots"].as_bool() == Some(true) {
+                        "  manage"
                     } else {
                         ""
                     },

@@ -570,6 +570,14 @@ fn plan_package(
                 }
             }
             crate::plugins::PackageTransport::Stdio(stdio) => {
+                if crate::hosting::is_multi_space() {
+                    skipped.push(format!(
+                        "mcp.json: the server `{}` is skipped because hosted Spaces allow only \
+                         remote HTTP MCP servers",
+                        server.key
+                    ));
+                    continue;
+                }
                 // The contract skips a stdio server a machine cannot sandbox
                 // rather than registering one that can never run. The install
                 // asks the smoke check, not the cheap one: a machine with

@@ -399,6 +399,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_spaces_have_different_master_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = Home::open(directory.path().join("first")).unwrap();
+        let second = Home::open(directory.path().join("second")).unwrap();
+        Secrets::load(&first).unwrap();
+        Secrets::load(&second).unwrap();
+        let first_key = fs::read(first.root().join("secrets").join("master.key")).unwrap();
+        let second_key = fs::read(second.root().join("secrets").join("master.key")).unwrap();
+        assert_ne!(first_key, second_key);
+    }
+
+    #[tokio::test]
     async fn a_different_master_key_cannot_open_the_file() {
         let first = tempfile::tempdir().unwrap();
         let first_home = Home::open(first.path()).unwrap();

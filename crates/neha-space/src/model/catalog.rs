@@ -129,13 +129,19 @@ impl CatalogStore {
             .as_ref()
             .and_then(|metadata| metadata.etag.clone());
 
-        let client = reqwest::Client::builder()
-            .timeout(FETCH_TIMEOUT)
-            .build()
-            .map_err(|source| CatalogError::Fetch {
-                url: self.config.url.clone(),
-                source,
-            })?;
+        let mut builder = reqwest::Client::builder().timeout(FETCH_TIMEOUT);
+        if crate::hosting::is_multi_space() {
+            builder = builder
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(crate::net::EgressResolver {
+                    allow_loopback: false,
+                }));
+        }
+        let client = builder.build().map_err(|source| CatalogError::Fetch {
+            url: self.config.url.clone(),
+            source,
+        })?;
         let mut request = client.get(&self.config.url);
         if let Some(etag) = &known_etag {
             request = request.header(IF_NONE_MATCH, etag);

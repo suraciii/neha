@@ -4,8 +4,8 @@
 //! every capability through one WebSocket and sends and receives Files over
 //! HTTP. The server listens on loopback until a remote Space is configured.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,12 +26,10 @@ use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
-use crate::blobs::{Blobs, BlobsError};
-use crate::catalog::CatalogStore;
-use crate::commands::PendingSignIn;
+use crate::blobs::BlobsError;
+use crate::commands::CommandPlane;
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::{SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL, SignInStatus};
-use crate::computer_link::ComputerLinks;
 use crate::config::{ConfigError, Storage};
 use crate::diagnostics::storage_kind;
 pub use crate::error::ApiError;
@@ -41,11 +39,10 @@ use crate::identity::{Account, Identity, IdentityError};
 use crate::model::{ModelClient, ModelError};
 use crate::proxy::{self as proxy_config, TrustedProxies};
 
-use crate::runs::RunQueue;
-use crate::secrets::{Secrets, SecretsError};
+use crate::secrets::SecretsError;
 pub use crate::space::Running;
 use crate::state::State as SpaceState;
-use crate::store::{Store, StoreError};
+use crate::store::StoreError;
 use crate::ticket::{PairLimiter, TicketError};
 pub(crate) use auth::AuthMode;
 pub(crate) use auth::{
@@ -135,70 +132,27 @@ const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// How many pairing attempts one User may have in a window.
 /// A Space ready to answer clients.
 pub struct SpaceServer {
-    pub(crate) home: Home,
-    /// Who signs this Space's Users in.
-    pub(crate) auth_mode: AuthMode,
     /// The exclusive lock on this home. Run pumps share it so a dropped server
     /// cannot release the home while a pump still writes to the record.
     _home_lock: Arc<HomeLock>,
-    pub(crate) store: Arc<Store>,
-    pub(crate) identity: Identity,
-    pub(crate) blobs: Arc<Blobs>,
+    /// The command authority shared with the Run pumps.
+    pub(crate) plane: Arc<CommandPlane>,
     storage: Storage,
     invite: Mutex<Option<Invite>>,
     login: Mutex<LoginLimiter>,
     joins: Mutex<LoginLimiter>,
-    /// The sign-in second steps waiting for an Authenticator code.
-    authenticators: crate::authenticator::Challenges,
     /// The passkey ceremonies, when the Space answers on a public HTTPS
     /// origin a browser will perform one on.
     passkeys: Option<crate::passkey::Passkeys>,
-    pub(crate) state: Arc<Mutex<SpaceState>>,
-    pub(crate) secrets: Arc<Secrets>,
-    /// The models.dev catalog and its cache.
-    pub(crate) catalog: std::sync::Arc<CatalogStore>,
     pub(crate) model: Arc<ModelClient>,
-    pub(crate) events: broadcast::Sender<neha::record::Event>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
     /// closes instead of acting on a dead session.
-    pub(crate) revocations: broadcast::Sender<Id>,
     /// Tells every accepted socket that the Space is stopping, so its handler
     /// ends and the last handle to the server can drop.
     stopping: broadcast::Sender<()>,
     pub(crate) tool_timeout: Duration,
-    /// The live channel of each connected real Computer.
-    pub(crate) links: Arc<ComputerLinks>,
-    /// The screens clients are watching, by session.
-    pub(crate) screens: Arc<crate::screens::Screens>,
-    /// Live desktop leases and session time zones.
-    pub(crate) presence: crate::presence::Presence,
-    /// Pairing attempts that are running or recently failed, per account.
-    pub(crate) pairings: tokio::sync::Mutex<PairingAttempts>,
-    /// Serializes approval answers, rule changes, and memory writes: each
-    /// reads the projection and then appends, so two writes that read one
-    /// state must not both land.
-    pub(crate) approvals: Arc<tokio::sync::Mutex<()>>,
-    /// Serializes Group membership and sends.
-    pub(crate) groups: Arc<crate::commands::GroupLocks>,
-    /// Serializes Computer creation and Bot assignment, so an exclusive
-    /// Computer cannot take two Bots and a create cannot race a move.
-    pub(crate) computer_assignments: tokio::sync::Mutex<()>,
-    /// Serializes Provider writes, so a refresh and a default change cannot
-    /// each build their Model list from a read the other replaced.
-    pub(crate) provider_writes: tokio::sync::Mutex<()>,
-    /// Serializes a Provider commit with a queued Run's snapshot and recorded
-    /// start. A Provider write holds it only for its append, not its HTTP read.
-    pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
-    /// Serializes changes to the skills of both libraries.
-    pub(crate) library: tokio::sync::Mutex<()>,
-    /// Serializes role changes and the transfer (see the command context).
-    pub(crate) roles: tokio::sync::Mutex<()>,
     /// Whether this Space treats skills as instructions only.
     pub(crate) instructions_only: bool,
-    /// Where this Space may install a package from.
-    pub(crate) plugins: crate::config::PluginsConfig,
-    /// The package indexes this Space has read, with when.
-    pub(crate) package_indexes: crate::package_index::PackageIndexCache,
     /// Local-ticket and device-code starts, counted per source address.
     pub(crate) pairs: Mutex<PairLimiter>,
     /// Device-code polls, counted per source address at polling pace.
@@ -222,39 +176,23 @@ pub struct SpaceServer {
     live_sockets: AtomicU64,
     /// Provisioned worker containers, for the metrics gauge.
     pub(crate) workers_running: AtomicU64,
-    /// Worker provisioning, when this Space runs Hosted Computers in containers.
-    pub(crate) worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
-    pub(crate) runs: Arc<RunQueue>,
-    /// The clock and limit for unattended waiting requests.
-    pub(crate) expiry: crate::expiry::Expiry,
-    /// Standing Work limits and the serialized firing decision.
-    pub(crate) standing: std::sync::Arc<crate::standing::StandingControl>,
     uploads: Mutex<std::collections::HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
     session_cookie: String,
-    pub(crate) browser_host: String,
     /// The authority the browser uses: the public origin or the local host and port.
     browser_authority: Mutex<Option<String>>,
-    /// The public https origin a trusted TLS proxy forwards to this Space.
-    pub(crate) public_url: Option<String>,
     /// The peers whose forwarded client address this Space reads.
     trusted_proxies: Option<TrustedProxies>,
     /// The installed browser clients' push subscriptions.
     pub(crate) push: std::sync::Arc<crate::push::Push>,
-    /// The browser sign-ins the Space is waiting on, by sign-in.
-    ///
-    /// Lock order: a sign-in's token request runs outside every lock, but its
-    /// commit holds this mutex across the admission re-check and the Vault and
-    /// record writes, taking the library lock inside it. `mcp_sign_in_start`
-    /// holds [`signin_start`](Self::signin_start) and then this mutex and never
-    /// the library, and no path takes the library before this mutex.
-    pub(crate) signins: tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
-    /// Serializes the start of one sign-in: a redelivered command waits for
-    /// the delivery already planning, then reads the recorded answer instead
-    /// of planning a second flow and a second external registration.
-    pub(crate) signin_start: tokio::sync::Mutex<()>,
-    /// The OAuth client that plans and finishes a browser sign-in.
-    pub(crate) oauth: crate::oauth::OAuthClient,
+}
+
+impl Deref for SpaceServer {
+    type Target = CommandPlane;
+
+    fn deref(&self) -> &Self::Target {
+        &self.plane
+    }
 }
 
 /// Counts one accepted upgrade from its response until its task ends.
@@ -326,42 +264,7 @@ impl SpaceServer {
         &self,
         connection: Id,
     ) -> crate::commands::CommandContext<'_> {
-        crate::commands::CommandContext {
-            store: &self.store,
-            state: &self.state,
-            home: &self.home,
-            blobs: &self.blobs,
-            secrets: &self.secrets,
-            identity: &self.identity,
-            authenticators: &self.authenticators,
-            links: &self.links,
-            screens: &self.screens,
-            presence: &self.presence,
-            connection,
-            pairings: &self.pairings,
-            approvals: &self.approvals,
-            groups: &self.groups,
-            computer_assignments: &self.computer_assignments,
-            provider_writes: &self.provider_writes,
-            provider_commit: &self.provider_commit,
-            workers: self.worker_runtime.is_some(),
-            worker: self.worker_runtime.as_deref(),
-            library: &self.library,
-            roles: &self.roles,
-            runs: &self.runs,
-            expiry: self.expiry.clone(),
-            standing: &self.standing,
-            events: &self.events,
-            revocations: &self.revocations,
-            catalog: &self.catalog,
-            plugins: &self.plugins,
-            plugin_indexes: &self.package_indexes,
-            signins: &self.signins,
-            signin_start: &self.signin_start,
-            oauth: &self.oauth,
-            browser_origin: self.browser_origin(),
-            auth_mode: &self.auth_mode,
-        }
+        self.plane.context(connection)
     }
 
     /// Returns the authority the browser uses for this Space.
@@ -900,7 +803,7 @@ pub mod test_support {
 
     /// The origin the browser client uses to reach one running Space.
     pub fn browser_origin(running: &Running) -> String {
-        running.server.browser_origin()
+        running.server.plane.browser_origin()
     }
 
     /// The browser sign-ins one running Space holds.

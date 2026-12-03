@@ -159,7 +159,7 @@ Without the option, a new Bot starts on its owner's Space Computer. A machine wh
 
 `neha bot access <bot>` shows a Bot's file access: `full access: on` or `full access: off`, then one `grant <path>` line per granted folder, or `grants: none`. A User the Bot is shared with reads `file access: the owner's` instead: the owner's file access belongs to the owner, and the Space never sends it to another User.
 
-`neha bot show` prints the same lines for the owner, `file access: the owner's` for another User, the Bot's [sharing](#sharing-a-bot), and the Bot's own Model and thinking level when set.
+`neha bot show` prints the same lines for the owner, `file access: the owner's` for another User, the Bot's [sharing](#sharing-a-bot), the Bot's own Model and thinking level when set, and `manage Bots and Groups: on` or `off`.
 
 A Hosted Bot has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
 
@@ -168,6 +168,8 @@ A Hosted Bot has no file access to change: it starts in its own directory inside
 `neha bot set <bot> --model <model> --thinking <level>` changes the Bot's Model or level. A Model that cannot call tools is refused, and a level the Model does not accept is refused.
 
 `neha bot set <bot> --reset-model` puts the Bot back on the Space's default Model, and `--reset-thinking` puts it back on the Space's default level; the command prints `Space default` for each.
+
+`neha bot set <bot> --manage-bots on|off` changes the owner's [Space management capability](../bot/product.md#managing-bots-and-groups). It starts off, the initial Neha Bot starts on, and a Bot created by a management tool stays off until its owner changes it. The command prints `manage Bots and Groups: on` or `off`.
 
 A reset names no value: giving `--model` with `--reset-model`, or `--thinking` with `--reset-thinking`, is refused. The browser's [Bot details panel](../client/product.md#bots) does the same.
 
@@ -204,6 +206,8 @@ A Bot's Grant says who MAY use it: the owner alone, every User of the Space, or 
 A `--user` value reads a listed identifier first, so a User is never read as a name. Otherwise it reads a display name that exactly one User holds, and a name several Users share is refused with their identifiers. This is the `--user` reading, not the `<user>` reading of [Users and invitations](#users-and-invitations).
 
 `neha bot show <bot>` prints the Bot's sharing after the lines `neha bot access` shows: `sharing: owner only`, `sharing: everyone`, or `sharing: <name>, <name>` for the Users it names. `neha bot list` prints each Bot's id, name, its sharing, and the id of the caller's Chat with that Bot, or `-` when the caller has none.
+
+A Bot with management on ends its list line with `manage`, after any `primary` marker.
 
 These commands are not `neha bot access`, which shows and changes the folders a Local Bot MAY write.
 
@@ -452,4 +456,4 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 ## Gaps
 
-- The command surface is not yet specified; it follows the topics as their product contracts settle.
+- On a multi-Space deployment, the CLI does not yet administer Accounts, invite a second Member, or change Space quota.

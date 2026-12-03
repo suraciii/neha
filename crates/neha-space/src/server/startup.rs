@@ -159,6 +159,16 @@ impl RunQueue {
     }
 }
 
+/// Returns the `host[:port]` authority of one public origin.
+fn authority_of(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
 impl SpaceServer {
     /// Opens a home and prepares its invitation when it has no account.
     pub async fn open(home: Home) -> Result<Self, ServerError> {
@@ -219,7 +229,8 @@ impl SpaceServer {
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
     ) -> Result<Self, ServerError> {
-        Self::open_with_ui_workers_with_clock(
+        let authority = public_url.as_deref().and_then(authority_of);
+        let server = Self::open_with_ui_workers_with_clock(
             home,
             ui,
             neha_computer::local::DEFAULT_TIMEOUT,
@@ -229,7 +240,26 @@ impl SpaceServer {
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Delegated { space_id, auth },
         )
-        .await
+        .await?;
+        let authority = authority.unwrap_or_else(|| server.browser_host.clone());
+        let state_url = server
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{authority}"));
+        if let Ok(mut state) = server.state.lock() {
+            state.url = Some(state_url);
+        }
+        *server
+            .browser_authority
+            .lock()
+            .expect("browser authority lock") = Some(authority.clone());
+        server.links.set_public_host(Some(authority));
+        Ok(server)
+    }
+
+    /// Recovers Runs interrupted before this start.
+    pub(crate) async fn recover_interrupted_runs(&self) -> Result<(), crate::store::StoreError> {
+        recover_interrupted(&self.store, &self.state).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -314,45 +344,57 @@ impl SpaceServer {
             None => None,
         };
 
-        Ok(Self {
-            home,
-            auth_mode,
+        let server = Self {
             _home_lock: Arc::new(home_lock),
-            store: Arc::new(store),
-            identity,
-            blobs: Arc::new(blobs),
+            plane: Arc::new(crate::commands::plane::CommandPlane {
+                home,
+                store: Arc::new(store),
+                identity,
+                blobs: Arc::new(blobs),
+                authenticators: crate::authenticator::Challenges::default(),
+                state: Arc::new(Mutex::new(state)),
+                secrets: Arc::new(secrets),
+                catalog,
+                events,
+                revocations,
+                links: Arc::new(if worker_runtime.is_some() {
+                    ComputerLinks::with_hosted_workers()
+                } else {
+                    ComputerLinks::new()
+                }),
+                screens: Arc::new(crate::screens::Screens::default()),
+                presence: crate::presence::Presence::with_clock(presence_clock),
+                pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
+                approvals: Arc::new(tokio::sync::Mutex::new(())),
+                groups: Arc::new(crate::commands::GroupLocks::default()),
+                computer_assignments: tokio::sync::Mutex::new(()),
+                management: tokio::sync::Mutex::new(()),
+                worker_runtime,
+                provider_writes: tokio::sync::Mutex::new(()),
+                provider_commit: Arc::new(tokio::sync::Mutex::new(())),
+                library: tokio::sync::Mutex::new(()),
+                roles: tokio::sync::Mutex::new(()),
+                runs: Arc::new(RunQueue::new()),
+                expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),
+                standing: std::sync::Arc::new(crate::standing::StandingControl::new(config.limits)),
+                plugins,
+                package_indexes: crate::package_index::PackageIndexCache::default(),
+                signins: tokio::sync::Mutex::new(HashMap::new()),
+                signin_start: tokio::sync::Mutex::new(()),
+                oauth: crate::oauth::OAuthClient::new(),
+                auth_mode,
+                browser_host,
+                public_url,
+            }),
             storage,
             invite: Mutex::new(invite),
             login: Mutex::new(LoginLimiter::default()),
             joins: Mutex::new(LoginLimiter::default()),
-            authenticators: crate::authenticator::Challenges::default(),
             passkeys: None,
-            state: Arc::new(Mutex::new(state)),
-            secrets: Arc::new(secrets),
-            catalog,
             model: Arc::new(model),
-            events,
-            revocations,
             stopping,
             tool_timeout,
-            links: Arc::new(if worker_runtime.is_some() {
-                ComputerLinks::with_hosted_workers()
-            } else {
-                ComputerLinks::new()
-            }),
-            screens: Arc::new(crate::screens::Screens::default()),
-            presence: crate::presence::Presence::with_clock(presence_clock),
-            pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
-            approvals: Arc::new(tokio::sync::Mutex::new(())),
-            groups: Arc::new(crate::commands::GroupLocks::default()),
-            computer_assignments: tokio::sync::Mutex::new(()),
-            provider_writes: tokio::sync::Mutex::new(()),
-            provider_commit: Arc::new(tokio::sync::Mutex::new(())),
-            library: tokio::sync::Mutex::new(()),
-            roles: tokio::sync::Mutex::new(()),
             instructions_only,
-            plugins,
-            package_indexes: crate::package_index::PackageIndexCache::default(),
             pairs: Mutex::new(PairLimiter::default()),
             device_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
@@ -361,45 +403,23 @@ impl SpaceServer {
             ws_clients: AtomicU64::new(0),
             live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
-            worker_runtime,
-            runs: Arc::new(RunQueue::new()),
-            expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),
-            standing: std::sync::Arc::new(crate::standing::StandingControl::new(config.limits)),
             uploads: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
-            browser_host,
             browser_authority: Mutex::new(None),
-            public_url,
             trusted_proxies: None,
             push,
-            signins: tokio::sync::Mutex::new(HashMap::new()),
-            signin_start: tokio::sync::Mutex::new(()),
-            oauth: crate::oauth::OAuthClient::new(),
-        })
-    }
-
-    /// Returns the origin the browser client uses for this Space.
-    ///
-    /// A trusted TLS proxy's origin when configured, otherwise the Space's
-    /// stable browser hostname on the loopback port it bound. An authorization
-    /// server sends the browser to exactly this origin, so it must be the one
-    /// the Host guard and the session cookie name.
-    pub(crate) fn browser_origin(&self) -> String {
-        if let Some(public_url) = &self.public_url {
-            return public_url.clone();
+        };
+        if delegated {
+            server
+                .links
+                .set_public_host(Some(server.browser_host.clone()));
+        } else if let Ok(host) = std::env::var("NEHA_BOT_HOST")
+            && !host.trim().is_empty()
+        {
+            server.links.set_public_host(Some(host.trim().to_owned()));
         }
-        let port = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|state| state.url.clone())
-            .and_then(|url| reqwest::Url::parse(&url).ok())
-            .and_then(|url| url.port());
-        match port {
-            Some(port) => format!("http://{}:{port}", self.browser_host),
-            None => format!("http://{}", self.browser_host),
-        }
+        Ok(server)
     }
 
     /// Returns the lock that serializes uploads in one Chat.
@@ -441,6 +461,7 @@ impl SpaceServer {
             runs: Arc::clone(&self.runs),
             expiry: self.expiry.clone(),
             standing: Arc::clone(&self.standing),
+            plane: Arc::clone(&self.plane),
             closed: Arc::clone(&self.closed),
         }
     }
@@ -1409,6 +1430,84 @@ async fn reconcile_pairings(server: &Arc<SpaceServer>) -> Result<(), ServerError
     Ok(())
 }
 
+/// Records the result a management command already committed.
+///
+/// The tool commits before the loop records `ActionFinished`. If the Space
+/// stops between the two, the action reads as unknown and generic recovery
+/// would fail a write that already landed. The deterministic command names
+/// the answer; recording it lets the normal plan replay the step.
+async fn record_recovered_management(
+    store: &Store,
+    state: &Mutex<SpaceState>,
+    run: crate::state::RunView,
+) -> Result<crate::state::RunView, StoreError> {
+    let actions: Vec<crate::state::ActionView> = run
+        .actions
+        .iter()
+        .filter(|action| {
+            action.status == neha::record::ActionStatus::Unknown
+                && action.server.is_none()
+                && neha_loop::tools::is_space_management(&action.tool)
+                && !neha_loop::tools::is_space_management_read(&action.tool)
+        })
+        .cloned()
+        .collect();
+    for action in actions {
+        let command = Id::from_deterministic(0, &[b"space-tool", action.id.as_uuid().as_bytes()]);
+        let Some(record) = store.command(command).await? else {
+            continue;
+        };
+        // The record must be this call's own answer: the fingerprint binds the
+        // id to the tool and its arguments.
+        let Ok(neha_loop::tools::Call::Space(neha_loop::tools::SpaceCall::SpaceManagement(call))) =
+            neha_loop::tools::parse(&action.tool, &action.arguments.to_string())
+        else {
+            continue;
+        };
+        let expected = crate::commands::space_management::tool_fingerprint(&call);
+        if record.fingerprint != expected {
+            continue;
+        }
+        let Some(result) = record.result else {
+            continue;
+        };
+        let draft = EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(run.bot),
+            json!({
+                "run": run.id,
+                "step": action.step,
+                "action": action.id,
+                "tool": action.tool,
+                "server": serde_json::Value::Null,
+                "status": neha::record::ActionStatus::Succeeded,
+                "output": result.to_string(),
+                "truncated": false,
+                "omitted_bytes": 0,
+                "shell": serde_json::Value::Null,
+                "error": serde_json::Value::Null,
+                "image": serde_json::Value::Null,
+                "observation_required": false,
+            }),
+        )
+        .acting(run.acting);
+        record_startup_events(
+            store,
+            state,
+            format!("run.action:{}", action.id),
+            vec![draft],
+        )
+        .await?;
+    }
+    let refreshed = state
+        .lock()
+        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?
+        .runs
+        .get(&run.id)
+        .cloned();
+    Ok(refreshed.unwrap_or(run))
+}
+
 /// Finishes runs the previous Space run left working.
 ///
 /// A one-shot run is answered or failed; it is never silently dropped. The
@@ -1446,6 +1545,10 @@ async fn recover_interrupted(store: &Store, state: &Mutex<SpaceState>) -> Result
                 .mark_recovered(run.id);
             continue;
         }
+        // A management write records its own command before the loop records
+        // the action's result. A stop in between leaves an action that already
+        // happened; the command's result answers it so recovery resumes.
+        let run = record_recovered_management(store, state, run).await?;
         // A run that stood aside resumes once no User can hold the screen it
         // waited for: control is live state and the previous Space process is
         // gone. Its first request reads the sentence the wait implies, and the

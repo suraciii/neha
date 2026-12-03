@@ -236,6 +236,9 @@ pub struct BotView {
     /// A reader that predates the field reads a Bot as its owner's alone.
     #[serde(default)]
     pub access: BotAccess,
+    /// Whether its owner lets it manage the owner's Bots and Groups.
+    #[serde(default)]
+    pub manage_bots: bool,
     /// Its name.
     pub name: String,
     /// Its Computer.
@@ -2091,6 +2094,26 @@ impl State {
         self.bots.get(&bot).filter(|bot| bot.owner == owner)
     }
 
+    /// Returns whether a Bot may manage the owner's Space for this acting User.
+    ///
+    /// This is the single authority for offering, approving, and executing the
+    /// Space management tools. Sharing a Bot never shares this capability.
+    #[must_use]
+    pub fn manages_space(&self, bot: Id, acting: Id) -> bool {
+        self.bots
+            .get(&bot)
+            .is_some_and(|view| view.manage_bots && view.owner == acting)
+    }
+
+    /// Returns whether a User may answer a management Approval.
+    ///
+    /// In a Group the acting User or the Bot's owner may answer. Other Group
+    /// writers cannot authorize the owner's Bots and Groups.
+    #[must_use]
+    pub fn may_answer_space_management(&self, bot: Id, acting: Id, user: Id) -> bool {
+        user == acting || self.bots.get(&bot).is_some_and(|view| view.owner == user)
+    }
+
     /// Returns a Bot the User may use, whether it owns it or was allowed it.
     #[must_use]
     pub fn can_use_bot(&self, bot: Id, account: Id) -> Option<&BotView> {
@@ -2369,7 +2392,9 @@ impl State {
                 decided: view.decided,
                 expires_at: view.expires_at,
                 expired: view.expired,
-                can_answer: (if self.groups.contains_key(&conversation) {
+                can_answer: (if view.reason == ApprovalReason::SpaceManagement {
+                    self.may_answer_space_management(view.bot, view.acting, account)
+                } else if self.groups.contains_key(&conversation) {
                     self.group_role(conversation, account)
                         .is_some_and(|role| role.includes(GroupRole::Post))
                 } else {

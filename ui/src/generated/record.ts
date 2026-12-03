@@ -188,7 +188,7 @@ run: string, };
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "rule" | "grant" | "first_script_run" | "first_mcp_call";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management";
 
 /**
  * The data of `neha.approval.requested`.
@@ -486,7 +486,13 @@ picture?: BotPicture | null,
 /**
  * How it answers unaddressed Group Messages.
  */
-response_mode: BotResponseMode, };
+response_mode: BotResponseMode, 
+/**
+ * Whether its owner lets it manage the owner's Bots and Groups.
+ *
+ * A record written before the capability reads as off.
+ */
+manage_bots: boolean, };
 
 /**
  * The data of `neha.bot.deleted`.
@@ -583,7 +589,14 @@ reset_thinking?: boolean,
 /**
  * The Group response mode; absent leaves it unchanged.
  */
-response_mode?: BotResponseMode | null, };
+response_mode?: BotResponseMode | null, 
+/**
+ * Whether its owner lets it manage the owner's Bots and Groups.
+ *
+ * Absent leaves the capability unchanged, so an old update never turns it
+ * on or off.
+ */
+manage_bots?: boolean | null, };
 
 /**
  * A Card a Message shows after its text.

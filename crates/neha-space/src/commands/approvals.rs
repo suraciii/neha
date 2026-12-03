@@ -47,6 +47,15 @@ pub(super) async fn approval_decide(
         state.approval(approval).cloned()
     }
     .ok_or_else(|| ApiError::not_found("no such Approval"))?;
+    let management = view.reason == ApprovalReason::SpaceManagement;
+    if management
+        && lasting
+        && neha_loop::tools::space_management_lasting_scope(&view.tool, &view.arguments).is_none()
+    {
+        return Err(ApiError::invalid_argument(
+            "this Space management action only allows this one time",
+        ));
+    }
     let group = {
         let state = context
             .state
@@ -54,7 +63,13 @@ pub(super) async fn approval_decide(
             .map_err(|_| ApiError::internal("state lock"))?;
         let group = state.groups.contains_key(&view.chat);
         if group {
-            if !state
+            if management {
+                if !state.may_answer_space_management(view.bot, view.acting, account.id) {
+                    return Err(ApiError::forbidden(
+                        "only the acting User or the Bot's owner answers a Space management approval",
+                    ));
+                }
+            } else if !state
                 .group_role(view.chat, account.id)
                 .is_some_and(|role| role.includes(GroupRole::Post))
             {
@@ -67,7 +82,11 @@ pub(super) async fn approval_decide(
                 "only the User the Bot acts for answers an approval",
             ));
         }
-        if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
+        if management {
+            if !state.may_answer_space_management(view.bot, view.acting, account.id) {
+                return Err(ApiError::not_found("no such Approval"));
+            }
+        } else if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
             return Err(ApiError::not_found("no such Approval"));
         }
         group
@@ -137,7 +156,11 @@ pub(super) async fn approval_decide(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
+        if management {
+            if !state.may_answer_space_management(view.bot, view.acting, account.id) {
+                return Err(ApiError::not_found("no such Approval"));
+            }
+        } else if !state.can_act_in_conversation(view.chat, view.bot, account.id) {
             return Err(ApiError::not_found("no such Approval"));
         }
         let waits = state
@@ -1066,7 +1089,8 @@ pub(super) async fn rule_add(
     if server.is_none()
         && skill.is_none()
         && script.is_none()
-        && (neha_loop::tools::is_memory(&tool)
+        && (neha_loop::tools::is_space_management(&tool)
+            || neha_loop::tools::is_memory(&tool)
             || neha_loop::tools::is_plan(&tool)
             || neha_loop::tools::is_vault(&tool))
     {

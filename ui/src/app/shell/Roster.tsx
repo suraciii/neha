@@ -77,6 +77,8 @@ interface RosterProps {
   // Whether the Space has a Provider to work with: the client creates no Bot
   // before one exists.
   canCreateBot: boolean;
+  // Makes a Bot the caller's Primary Bot, or clears the slot when null.
+  onPrimaryBot?: (bot: string | null) => Promise<boolean>;
   // Creates a Bot, and answers what the Space said when it made none.
   onCreateBot: (
     name: string,
@@ -332,6 +334,7 @@ export default function Roster(props: RosterProps) {
   const [botMenu, setBotMenu] = createSignal<string | null>(null);
   const [botMenuAt, setBotMenuAt] = createSignal({ top: 0, left: 0 });
   const [botMuteError, setBotMuteError] = createSignal(false);
+  const [botPrimaryError, setBotPrimaryError] = createSignal(false);
 
   // Chats and Groups share one scrolling list. Whichever Conversation a link,
   // search result, or creation opened is the row the reader needs to see.
@@ -509,6 +512,12 @@ export default function Roster(props: RosterProps) {
     const id = botMenu();
     setBotMenu(null);
     if (id !== null) list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`)?.focus();
+  }
+
+  async function togglePrimary(bot: Bot) {
+    setBotPrimaryError(false);
+    const saved = await props.onPrimaryBot?.(bot.primary === true ? null : bot.id);
+    if (saved === false) setBotPrimaryError(true);
   }
 
   async function toggleBotMute(bot: Bot) {
@@ -851,6 +860,17 @@ export default function Roster(props: RosterProps) {
                                 </span>
                               )}
                             </Show>
+                            <Show when={bot.primary === true && bot.owner === props.account.id}>
+                              <span
+                                class="roster__badge"
+                                data-primary-bot={bot.id}
+                                role="img"
+                                title={t("roster.primary")}
+                                aria-label={t("roster.primary")}
+                              >
+                                {t("roster.primary")}
+                              </span>
+                            </Show>
                             <Show when={time()}>
                               {(at) => <span class="roster__time">{at()}</span>}
                             </Show>
@@ -891,6 +911,25 @@ export default function Roster(props: RosterProps) {
                             <p class="field__error" role="alert">
                               {t("notify.error")}
                             </p>
+                          </Show>
+                          <Show when={bot.owner === props.account.id && props.onPrimaryBot}>
+                            <button
+                              class="roster__menu-item"
+                              type="button"
+                              role="menuitem"
+                              data-primary-action={bot.id}
+                              onClick={() => void togglePrimary(bot)}
+                            >
+                              <Icon name="arrow-up" size="sm" />
+                              {bot.primary === true
+                                ? t("roster.primary.clear", { name: bot.name })
+                                : t("roster.primary.set", { name: bot.name })}
+                            </button>
+                            <Show when={botPrimaryError()}>
+                              <p class="field__error" role="alert">
+                                {t("roster.primary.error")}
+                              </p>
+                            </Show>
                           </Show>
                         </div>
                       </Show>

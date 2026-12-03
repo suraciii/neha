@@ -246,6 +246,8 @@ interface BotPanelProps {
   error: string | null;
   onClose: () => void;
   onRename: (name: string) => void | Promise<void>;
+  onPrimaryBot: (bot: string | null) => Promise<boolean>;
+  onManageBots: (on: boolean) => Promise<boolean>;
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
@@ -288,6 +290,11 @@ export default function BotPanel(props: BotPanelProps) {
   // viewer returns to the Library it came from; the tab and its pins stay.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
+  const [settingsError, setSettingsError] = createSignal<"primary" | "manage" | null>(null);
+  // The switch shows the User's answer until the Space's projection answers,
+  // so a refused write returns to the value the Bot really has.
+  const [pendingPrimary, setPendingPrimary] = createSignal<boolean | null>(null);
+  const [pendingManage, setPendingManage] = createSignal<boolean | null>(null);
   const botNotifications = createNotificationMuteToggle({
     muted: () => props.bot !== null && props.notificationMuted({ kind: "bot", bot: props.bot.id }),
     busy: () => props.bot !== null && props.notificationBusy({ kind: "bot", bot: props.bot.id }),
@@ -310,6 +317,9 @@ export default function BotPanel(props: BotPanelProps) {
     setDraft(draftOf(props.bot));
     setTab("activity");
     setOpenPage(null);
+    setSettingsError(null);
+    setPendingPrimary(null);
+    setPendingManage(null);
     if (!props.standing.supported) setTab("activity");
   });
 
@@ -365,6 +375,25 @@ export default function BotPanel(props: BotPanelProps) {
   // Whether the reader owns the Bot. Only the owner changes it; another User
   // the Bot is shared with reads the same panel read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
+
+  async function setPrimary(on: boolean) {
+    const known = props.bot;
+    if (!known || props.busy) return;
+    setSettingsError(null);
+    setPendingPrimary(on);
+    const saved = await props.onPrimaryBot(on ? known.id : null);
+    setPendingPrimary(null);
+    if (!saved) setSettingsError("primary");
+  }
+
+  async function setManageBots(on: boolean) {
+    if (props.busy) return;
+    setSettingsError(null);
+    setPendingManage(on);
+    const saved = await props.onManageBots(on);
+    setPendingManage(null);
+    if (!saved) setSettingsError("manage");
+  }
 
   // Who may use this Bot, in the reader's words. A named User the Space no
   // longer lists keeps the identifier rather than vanishing.
@@ -1204,6 +1233,42 @@ export default function BotPanel(props: BotPanelProps) {
                     <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
                       <span>{ownerName()}</span>
                     </Row>
+                    <Show when={isOwner()}>
+                      <Row label={t("bot.primary.label")} note={t("bot.primary.note")}>
+                        <label class="check">
+                          <input
+                            type="checkbox"
+                            name="bot_primary"
+                            aria-label={t("bot.primary.label")}
+                            checked={pendingPrimary() ?? bot().primary === true}
+                            disabled={props.busy}
+                            onChange={(event) => void setPrimary(event.currentTarget.checked)}
+                          />
+                        </label>
+                        <Show when={settingsError() === "primary"}>
+                          <p class="field__error" role="alert">
+                            {t("bot.primary.error")}
+                          </p>
+                        </Show>
+                      </Row>
+                      <Row label={t("bot.manage.label")} note={t("bot.manage.note")}>
+                        <label class="check">
+                          <input
+                            type="checkbox"
+                            name="bot_manage_bots"
+                            aria-label={t("bot.manage.label")}
+                            checked={pendingManage() ?? bot().manage_bots}
+                            disabled={props.busy}
+                            onChange={(event) => void setManageBots(event.currentTarget.checked)}
+                          />
+                        </label>
+                        <Show when={settingsError() === "manage"}>
+                          <p class="field__error" role="alert">
+                            {t("bot.manage.error")}
+                          </p>
+                        </Show>
+                      </Row>
+                    </Show>
                     <Row label={t("notify.bot.label")} note={t("notify.bot.note")}>
                       <label class="check">
                         <input

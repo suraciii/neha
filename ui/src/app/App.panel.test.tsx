@@ -15,6 +15,7 @@ import {
   panelText,
   record,
   renderApp,
+  rosterRow,
   useView,
 } from "@/test/view";
 
@@ -287,6 +288,87 @@ describe("the Bot details panel", () => {
     expect(tabText(view, "Access")).toContain("Only the owner");
     // A Bot that follows the Space's default Model says so.
     expect(tabText(view, "Model")).toContain("Space default");
+  });
+
+  it("sets and clears the Primary Bot from Info and refreshes the roster", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    const primary = element<HTMLInputElement>(view, 'input[name="bot_primary"]');
+    expect(primary.checked).toBe(false);
+
+    flush(() => fireEvent.click(primary));
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set")).toEqual([
+        { name: "user_primary_bot_set", args: { bot: "b1" } },
+      ]),
+    );
+    await waitFor(() => expect(primary.checked).toBe(true));
+    await waitFor(() =>
+      expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")?.textContent).toBe(
+        "Primary",
+      ),
+    );
+
+    await waitFor(() => expect(primary.disabled).toBe(false));
+    flush(() => fireEvent.click(primary));
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set").at(-1)).toEqual({
+        name: "user_primary_bot_set",
+        args: { bot: null },
+      }),
+    );
+    await waitFor(() => expect(primary.checked).toBe(false));
+    await waitFor(() =>
+      expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeNull(),
+    );
+    await drain();
+  });
+
+  it("changes Manage Bots & Groups from Info and shows the saved state", async () => {
+    space.bot.manage_bots = false;
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    const manage = element<HTMLInputElement>(view, 'input[name="bot_manage_bots"]');
+    expect(manage.checked).toBe(false);
+
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
+        { name: "bot_update", args: { bot: "b1", manage_bots: true } },
+      ]),
+    );
+    await waitFor(() => expect(manage.checked).toBe(true));
+    expect(space.bot.manage_bots).toBe(true);
+    await drain();
+  });
+
+  it("puts a refused Primary or Manage switch back to the saved value", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+    const primary = element<HTMLInputElement>(view, 'input[name="bot_primary"]');
+    const manage = element<HTMLInputElement>(view, 'input[name="bot_manage_bots"]');
+    expect(primary.checked).toBe(false);
+    expect(manage.checked).toBe(false);
+
+    space.refuse.user_primary_bot_set = new Error("the Space said no");
+    flush(() => fireEvent.click(primary));
+    await waitFor(() => expect(primary.checked).toBe(false));
+    await waitFor(() =>
+      expect(panelText(view, "Identity")).toContain("The Primary Bot could not be changed."),
+    );
+
+    space.refuse.bot_update = new Error("the Space said no");
+    flush(() => fireEvent.click(manage));
+    await waitFor(() => expect(manage.checked).toBe(false));
+    await waitFor(() =>
+      expect(panelText(view, "Identity")).toContain(
+        "The Bot management setting could not be changed.",
+      ),
+    );
+    await drain();
   });
 
   it("lists the rules and the memory the Bot keeps under Rules & memory", async () => {

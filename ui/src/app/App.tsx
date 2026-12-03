@@ -235,6 +235,8 @@ export default function App() {
     resetWorkspace,
     saveBotModel,
     saveCredential,
+    setManageBots,
+    setPrimaryBot,
     screenOpen,
     selectChat,
     selectPageBot,
@@ -447,6 +449,7 @@ export default function App() {
                 computers={chatState.computers}
                 canCreateBot={canCreateBot()}
                 onCreateBot={(name, computer, picture) => createBot(name, computer, picture)}
+                onPrimaryBot={(bot) => setPrimaryBot(bot)}
                 onChat={(chat) => {
                   setView("chats");
                   // Choosing a Chat is a step of its own: the phone's history gets
@@ -531,6 +534,8 @@ export default function App() {
                     onClose={closeBotPanel}
                     onRename={(name) => renameBot(name)}
                     onAccess={(access) => updateBotAccess(access)}
+                    onPrimaryBot={(bot) => setPrimaryBot(bot)}
+                    onManageBots={(on) => setManageBots(on)}
                     onResponseMode={(mode) => setResponseMode(mode)}
                     onDelete={() => deleteBot()}
                     onModel={(model, thinking) => saveBotModel(model, thinking)}

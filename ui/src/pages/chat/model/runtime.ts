@@ -68,6 +68,7 @@ import {
   ProtocolError,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { orderBots } from "@/shared/lib/botOrder";
 import { messageFor } from "@/shared/lib/errors";
 import { readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
@@ -371,8 +372,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let initialOpenReady: (() => void) | null = null;
   function beginInitialOpen(callback: () => void) {
     initialOpenReady = callback;
+    initialOpenPending = true;
   }
   function finishInitialOpen() {
+    initialOpenPending = false;
     const callback = initialOpenReady;
     initialOpenReady = null;
     callback?.();
@@ -389,6 +392,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // was already running when it opened. It only moves forward, queued → running,
   // and back to running once an approval it waited for is granted.
   let followed: { run: string; step: RunStep } | null = null;
+  // One event consumes the first-open navigation: the Bot, Chat, and Provider
+  // events of one setup arrive together, and a later read must not reopen the
+  // Chat the first one chose (or drop a deep link's focused Message).
+  let firstOpenPending = false;
+  // The startup read owns the first navigation. Events that arrive while it is
+  // in flight only refresh the lists, so its deep link keeps its target and
+  // focused Message.
+  let initialOpenPending = false;
   // The Run the page expects to follow, from the last word it has about the
   // Chat: the Space's, or a live event's. It is set before a read is sent, so a
   // read that is still on its way can tell that the page moved on.
@@ -1819,13 +1830,32 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       event.kind === "neha.provider.added" ||
       event.kind === "neha.provider.removed"
     ) {
-      void loadWorkspace(false);
+      // The first Bot arrives after setup connects a Provider. A wide window
+      // opens the default Chat once that event brings the first conversation;
+      // a phone keeps its roster until the User chooses one.
+      const firstOpen =
+        !isMobile() && chatState.chats.length === 0 && chatState.groups.length === 0;
+      if (firstOpen && !initialOpenPending && !firstOpenPending) {
+        firstOpenPending = true;
+        void loadWorkspace(true).finally(() => {
+          firstOpenPending = false;
+        });
+      } else {
+        void loadWorkspace(false);
+      }
       // A Computer another client paired or created is one the Settings
       // surface lists.
       if (event.kind === "neha.computer.created") {
         setComputerEvents((count) => count + 1);
         void refreshComputers();
       }
+      return;
+    }
+    if (event.kind === "neha.user.primary_bot_set") {
+      if (data.user !== account()?.id) return;
+      void refreshBots();
+      const opened = pageBotId();
+      if (opened) void botPage.reloadPageBot(opened);
       return;
     }
     // A User joined, a role moved, or an Admin changed the Space's settings or
@@ -2901,9 +2931,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         commands.command<User[]>("user_list"),
       ]);
       updateShell({ providers, models });
+      const orderedBots = orderBots(bots);
+      const orderedChats = [...chats].sort((left, right) => left.id.localeCompare(right.id));
       updateChat({
-        bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)),
-        chats: [...chats].sort((left, right) => left.id.localeCompare(right.id)),
+        bots: orderedBots,
+        chats: orderedChats,
         groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
         users,
       });
@@ -2929,14 +2961,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const active = activeConversation()
         ? [...chats, ...groups].find((chat) => chat.id === activeId())
         : undefined;
-      // A refresh reads the Chat that is open again, and a wide window opens the
-      // newest Chat. What a phone reloads into is its history entry's screen,
-      // which enter() restores once the workspace is read, and a link that names
-      // a Chat is the screen the User asked for.
+      const primaryChat = orderedBots.find((bot) => bot.primary === true)?.viewer_chat;
+      const defaultChat = primaryChat
+        ? orderedChats.find((chat) => chat.id === primaryChat)
+        : undefined;
+      // A refresh reads the Chat that is open again. A wide window then follows
+      // a link, opens the Primary Bot's Chat, or falls back to the first Chat.
+      // What a phone reloads into is its history entry's screen, which enter()
+      // restores once the workspace is read.
       const target =
         active ??
         (requested ? [...chats, ...groups].find((chat) => chat.id === requested) : undefined) ??
-        (!isMobile() ? chats[0] : undefined);
+        (!isMobile() ? (defaultChat ?? orderedChats[0]) : undefined);
       // The Chat a link names is a step of its own the way choosing one is, so
       // the entry it landed on records it before it opens: the restore that
       // follows reads it there rather than closing the Chat the link opened.
@@ -3677,7 +3713,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // its Chat, so the page reads them from the answer rather than from the
     // lists: a list that cannot be read leaves the Bot on the screen.
     updateChat({
-      bots: [...chatState.bots, created.bot].sort((left, right) => left.id.localeCompare(right.id)),
+      bots: orderBots([...chatState.bots, created.bot]),
       chats: [...chatState.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
     });
     updateShell({ busy: false });
@@ -3887,7 +3923,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   async function refreshBots() {
     try {
       const bots = await commands.command<Bot[]>("bot_list");
-      updateChat({ bots: [...bots].sort((left, right) => left.id.localeCompare(right.id)) });
+      updateChat({ bots: orderBots(bots) });
       const reading = chatState.activeChat;
       if (reading !== null && !bots.some((bot) => bot.id === reading.bot)) {
         // The Bot left this User's view, so its Chat goes with it: a User whose
@@ -4147,6 +4183,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   async function setResponseMode(mode: ResponseMode): Promise<boolean> {
     return botPage.updateBot({ response_mode: mode });
+  }
+
+  async function setManageBots(on: boolean): Promise<boolean> {
+    return botPage.updateBot({ manage_bots: on });
   }
 
   // Sends only what changed: a Bot without its own Model or level follows the
@@ -4422,6 +4462,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     saveBotModel,
     saveCredential,
     runStandingWork,
+    setManageBots,
     screenOpen,
     selectChat,
     selectGroup,
@@ -4432,6 +4473,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setFocusMessage,
     setFullAccess,
     setPageBotId: botPage.setPageBotId,
+    setPrimaryBot: botPage.setPrimaryBot,
     setResponseMode,
     setStandingPaused,
     setScreenOpen,

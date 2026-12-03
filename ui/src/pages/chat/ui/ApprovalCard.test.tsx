@@ -229,6 +229,39 @@ describe("ApprovalCard", () => {
     ]);
   });
 
+  it("shows a Space management card with its reason and lasting scope", () => {
+    const create: Approval = {
+      ...byRule,
+      tool: "space_create_bot",
+      summary: 'Create Bot "Researcher" on the Space Computer',
+      reason: "space_management",
+      lasting_scope: { tool: { tool: "space_create_bot" } },
+    };
+    const screen = card(create);
+    expect(screen.container.textContent).toContain("This manages your Bots and Groups.");
+    expect(element(screen.container, ".approval__scope").textContent).toBe(
+      "Always allow covers: all space_create_bot actions",
+    );
+    expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow",
+      "Deny",
+    ]);
+
+    // Deleting a Bot offers this one answer only, whatever the tool family.
+    const remove = card({
+      ...create,
+      tool: "space_delete_bot",
+      summary: 'Delete Bot "Researcher"',
+      lasting_scope: null,
+    });
+    expect(remove.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(remove.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+  });
+
   it("offers a shared User no lasting folder grant", () => {
     // A grant widens the owner's machine access for later runs, so only the
     // owner may answer Always allow; the acting User allows this action once.

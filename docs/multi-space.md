@@ -7,6 +7,21 @@ own address, such as `work.example.com`.
 Each Space keeps its own record, files, keys, Bots, and settings. One Space never
 reads another's data.
 
+Each Space also has its own master key. A deployment refuses the shared
+`NEHA_MASTER_KEY`: a key must never unlock two Spaces.
+
+A Hosted Computer runs in a worker container owned by its Space. The Supervisor
+checks the `space_id` and mounts only that Space's Workspace; a worker never
+sees another Space's home. Production deployments must set
+`NEHA_WORKER_SUPERVISOR_URL`; without it Hosted Computers run inside the Neha
+process and are not a tenant security boundary.
+
+Hosted Spaces allow only remote HTTP MCP servers. A tenant cannot start a local
+subprocess MCP server on the Neha host. In multi-Space mode, Provider, MCP, and
+package-index addresses resolve to public addresses only; loopback, private
+ranges, cloud metadata, environment proxies, and redirects are refused. A
+single-Space deployment keeps its existing network behavior.
+
 ## Turn it on
 
 A deployment is single-Space unless it is started in multi-Space mode.
@@ -110,13 +125,34 @@ must preserve the public `Host` and send requests to the Space listener.
 Caddy needs a wildcard certificate for `*.<domain>`, which means a DNS
 challenge:
 
+`deploy/Caddyfile.multi` serves the root and every Space. A wildcard
+certificate requires a DNS-01 challenge, and the stock `caddy:2.10-alpine`
+image has no DNS provider module. Copy it to a local file (for example
+`./Caddyfile.wildcard`) and add the challenge:
+
 ```caddyfile
 neha.example.com, *.neha.example.com {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
 	reverse_proxy space:7337
 }
 ```
 
-Without the wildcard certificate, browsers cannot reach individual Spaces.
+Build the Caddy image with that provider
+(`xcaddy build --with github.com/caddy-dns/cloudflare`), or mount an
+externally issued wildcard certificate and replace the `tls` block with its
+certificate and key. Point `NEHA_CADDYFILE` at the local file and inject the
+provider credential through a Compose override. A single-Space deployment
+keeps the default `deploy/Caddyfile`. Without the wildcard certificate,
+browsers cannot reach individual Spaces.
+
+The deployment's `NEHA_MAX_SPACES` caps how many active Spaces the whole
+deployment holds, separately from each Account's Space quota. The Supervisor
+must mount `data/spaces` at `/spaces` read-only and set
+`NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both. The
+Supervisor is trusted deployment infrastructure: its read-only mount can see
+each Space home, and it mounts exactly one verified Workspace into a worker.
 
 ## What is not here yet
 
@@ -125,6 +161,6 @@ Without the wildcard certificate, browsers cannot reach individual Spaces.
 - Operator account and Space invitations, plus quota changes, are not here yet.
 - Deleting a Space, restoring one from backup, and the operator CLI arrive with
   later Slices.
-- Hosted Computers on a containerized multi-Space deployment wait for the
-  worker path in the deployment Slice; a Space created there runs its Bots
-  without a worker until then.
+- Worker credentials are not yet rotated when a Space is restored from backup.
+- Deployment-level metrics aggregation, total concurrent Worker caps, and
+  per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.

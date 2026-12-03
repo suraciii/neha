@@ -187,6 +187,7 @@ const bot: Bot = {
   chat: "h1",
   created: "2026-01-01T00:00:00.000Z",
   access: { kind: "owner_only" },
+  manage_bots: false,
   full_access: false,
   grants: [] as string[],
   // The Space holds these as absent until a Bot names one, and a test may give
@@ -207,6 +208,7 @@ const otherBot: Bot = {
   chat: "h2",
   created: "2026-01-01T00:00:01.000Z",
   access: { kind: "owner_only" },
+  manage_bots: false,
   full_access: false,
   grants: [] as string[],
   thinking: null,
@@ -224,6 +226,7 @@ const thirdBot: Bot = {
   chat: "h3",
   created: "2026-01-01T00:00:02.000Z",
   access: { kind: "owner_only" },
+  manage_bots: false,
   full_access: false,
   grants: [] as string[],
   thinking: null,
@@ -244,6 +247,7 @@ const sharedBot: Bot = {
   chat: "h4",
   created: "2026-01-01T00:00:03.000Z",
   access: { kind: "named", users: ["u1"] },
+  manage_bots: false,
   full_access: false,
   grants: [],
   thinking: null,
@@ -630,6 +634,7 @@ function viewerBot(known: Bot): Bot {
   return {
     ...known,
     viewer_chat: known.owner === space.account.id ? known.chat : (own?.id ?? null),
+    primary: known.owner === space.account.id && known.id === space.primaryBot,
     ...(known.owner === space.account.id ? {} : { grants: [], full_access: false }),
   };
 }
@@ -637,6 +642,58 @@ function viewerBot(known: Bot): Bot {
 // The Bots a test created, which bot_list and bot_show answer like the Space's.
 const made: Record<string, Bot> = {};
 let madeBots = 0;
+let initialBots = 0;
+
+// Provider setup gives a User without a conversation the same initial Neha Bot
+// the Space creates. The events let the browser exercise its first-open path.
+function ensureInitialBot() {
+  if (
+    !space.welcomeBot ||
+    space.primaryBotInitialized ||
+    space.primaryBot !== null ||
+    space.chats.length > 0 ||
+    space.groups.length > 0 ||
+    !space.models.some((model) => model.is_default)
+  ) {
+    return;
+  }
+  initialBots += 1;
+  const id = `b-initial-${initialBots}`;
+  const chatId = `h-initial-${initialBots}`;
+  const created: Bot = {
+    id,
+    owner: account.id,
+    name: "Neha",
+    computer: hostedComputer.id,
+    chat: chatId,
+    created: "2026-01-01T00:00:00.000Z",
+    access: { kind: "owner_only" },
+    manage_bots: true,
+    full_access: false,
+    grants: [],
+    picture: null,
+    thinking: null,
+    model: null,
+    response_mode: "mentions",
+    usage: botUsageOf(),
+    skills: [],
+    mcps: [],
+  };
+  made[id] = created;
+  space.primaryBotInitialized = true;
+  space.chats = [...space.chats, { id: chatId, owner: account.id, bot: id } as unknown as Chat];
+  space.primaryBot = id;
+  emit("neha.bot.created", {
+    bot: id,
+    owner: account.id,
+    name: created.name,
+    computer: created.computer,
+    chat: chatId,
+    picture: null,
+  });
+  emit("neha.chat.created", { chat: chatId, owner: account.id, bot: id });
+  emit("neha.user.primary_bot_set", { user: account.id, bot: id });
+}
 
 // One Chat as the Space projects it: its own state, and the Run it follows.
 function project(known: Chat): Chat {
@@ -1149,6 +1206,10 @@ export const space = {
   invitationSeq: 0,
   // Whether a User receives the initial Bot, like `space_settings` answers.
   welcomeBot: true,
+  // The caller's Primary Bot, like the User projection in `bot_list`.
+  primaryBot: null as string | null,
+  // Whether the Space offered its one initial Bot to this account.
+  primaryBotInitialized: false,
   // Whether an Admin paused all Standing Work, like `space_settings` answers.
   standingWorkPaused: false,
   // Whether this Space runs managed Desktops. The fake starts without them so
@@ -1281,6 +1342,7 @@ export const space = {
     space.bot.name = "Scout";
     space.bot.computer = "p1";
     space.bot.full_access = false;
+    space.bot.manage_bots = false;
     space.bot.grants = [];
     space.bot.thinking = null;
     space.bot.model = null;
@@ -1290,13 +1352,16 @@ export const space = {
     space.otherBot.response_mode = "mentions";
     space.otherBot.usage = botUsageOf();
     space.otherBot.access = { kind: "owner_only" };
+    space.otherBot.manage_bots = false;
     space.thirdBot.response_mode = "mentions";
     space.thirdBot.usage = botUsageOf();
     space.thirdBot.access = { kind: "owner_only" };
+    space.thirdBot.manage_bots = false;
     space.sharedBot.response_mode = "mentions";
     space.sharedBot.usage = botUsageOf();
     space.sharedBot.access = { kind: "named", users: ["u1"] };
     space.sharedBot.name = "Aria";
+    space.sharedBot.manage_bots = false;
     space.asked = [];
     space.frames = [];
     space.sent = [];
@@ -1436,6 +1501,9 @@ export const space = {
     space.invitations = [];
     space.invitationSeq = 0;
     space.welcomeBot = true;
+    space.primaryBot = null;
+    space.primaryBotInitialized = false;
+    initialBots = 0;
     space.standingWorkPaused = false;
     space.computersCapability = {
       desktops: false,
@@ -2583,6 +2651,7 @@ export class FakeCommands {
           chat: chatId,
           created: new Date().toISOString(),
           access: { kind: "owner_only" },
+          manage_bots: false,
           full_access: false,
           grants: [],
           picture: asked.picture ?? null,
@@ -2606,6 +2675,7 @@ export class FakeCommands {
           computer: target.id,
           chat: chatId,
           picture: asked.picture,
+          manage_bots: false,
         });
         emit("neha.chat.created", { chat: chatId, owner: "u1", bot: id });
         return {
@@ -2646,6 +2716,10 @@ export class FakeCommands {
           known.full_access = asked.full_access;
           changed.full_access = asked.full_access;
         }
+        if (typeof asked.manage_bots === "boolean") {
+          known.manage_bots = asked.manage_bots;
+          changed.manage_bots = known.manage_bots;
+        }
         if ("model" in asked) {
           known.model = (asked.model as string | null) ?? null;
           changed.model = known.model;
@@ -2679,6 +2753,7 @@ export class FakeCommands {
         space.botDeletes.push(asked.bot);
         space.chats = space.chats.filter((chat) => chat.bot !== asked.bot);
         space.extraBots = space.extraBots.filter((bot) => bot.id !== asked.bot);
+        if (space.primaryBot === asked.bot) space.primaryBot = null;
         space.pages = space.pages.filter((page) => page.bot !== asked.bot);
         const groups = space.groups.filter((group) =>
           group.members.some(
@@ -2892,6 +2967,7 @@ export class FakeCommands {
         }));
         space.providers = [...space.providers, provider];
         space.models = [...space.models, ...added];
+        ensureInitialBot();
         return { provider: provider.id, protocol: provider.protocol, models: added } as T;
       }
       case "provider_connect": {
@@ -2921,6 +2997,7 @@ export class FakeCommands {
         };
         space.models = [...space.models, model];
         emit("neha.provider.added", { provider: provider.id });
+        ensureInitialBot();
         return { provider, models: [model] } as T;
       }
       case "provider_update": {
@@ -2954,6 +3031,8 @@ export class FakeCommands {
         const provider = chosen?.provider ?? "";
         // The Provider's Models changed, so the page hears about it.
         emit("neha.provider.models_updated", { provider });
+        // A Space that gains its first default Model offers the initial Bot.
+        ensureInitialBot();
         return {
           provider,
           models: space.models
@@ -3868,6 +3947,18 @@ export class FakeCommands {
         space.sessions = [];
         return { user: space.account.id, revoked } as T;
       }
+      case "user_primary_bot_set": {
+        const asked = args as { bot: string | null };
+        if (asked.bot !== null) {
+          const known = botFor(asked.bot);
+          if (known.id !== asked.bot || known.owner !== account.id) {
+            throw refuseCommand("not_found", "no such Bot");
+          }
+        }
+        space.primaryBot = asked.bot;
+        emit("neha.user.primary_bot_set", { user: account.id, bot: asked.bot });
+        return { user: account.id, primary_bot: asked.bot } as T;
+      }
       case "password_change": {
         const asked = args as { current: string; new: string };
         if (asked.current !== PASSWORD) {
@@ -3903,13 +3994,13 @@ export class FakeCommands {
           | "board_list"
           | "board_show"
           | "group_board_set"
+          | "group_threads_list"
           | "computer_add"
           | "conversation_list"
           | "group_bot_subscribe"
           | "mcp_sign_in_finish"
           | "plugin_install_pinned"
           | "plugin_preview"
-          | "user_primary_bot_set"
           | "control_release"
           | "vault_set";
         const unsupported: UnsupportedCommandName = name;

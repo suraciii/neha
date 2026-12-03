@@ -24,6 +24,17 @@ use serde_json::json;
 
 use crate::model::ToolSpec;
 
+mod space_management;
+
+pub use space_management::{
+    SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOT,
+    SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS,
+    SPACE_MANAGEMENT_NAMES, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
+    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOT, SpaceManagementCall,
+    is_space_management, is_space_management_read, space_management_lasting_scope,
+    space_management_specs,
+};
+
 /// The largest path a file tool accepts.
 const MAX_PATH_BYTES: usize = 4 * 1024;
 
@@ -141,7 +152,7 @@ pub const SCREEN_NAMES: [&str; 14] = [
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 39] = [
+pub const NAMES: [&str; 52] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -167,6 +178,19 @@ pub const NAMES: [&str; 39] = [
     STANDING_WORK_PAUSE,
     STANDING_WORK_REMOVE,
     STANDING_WORK_RUN,
+    SPACE_LIST_BOTS,
+    SPACE_LIST_COMPUTERS,
+    SPACE_LIST_GROUPS,
+    SPACE_LIST_CAPABILITIES,
+    SPACE_CREATE_BOT,
+    SPACE_UPDATE_BOT,
+    SPACE_DELETE_BOT,
+    SPACE_CREATE_GROUP,
+    SPACE_ADD_GROUP_MEMBER,
+    SPACE_REMOVE_GROUP_MEMBER,
+    SPACE_SET_GROUP_GRANT,
+    SPACE_REVOKE_GROUP_GRANT,
+    SPACE_SUBSCRIBE_GROUP_BOT,
     SCREENSHOT,
     LEFT_CLICK,
     DOUBLE_CLICK,
@@ -1067,6 +1091,8 @@ pub enum SpaceCall {
     },
     /// Operates on Standing Work in the record.
     StandingWork(StandingWorkCall),
+    /// Manages the acting User's Bots and Groups.
+    SpaceManagement(SpaceManagementCall),
 }
 
 /// One Board tool operation.
@@ -1216,6 +1242,8 @@ const MAX_SCRIPT_CALL_BYTES: usize = 300 * 1024;
 /// Turns one raw tool call into what it asks for.
 pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
     match name {
+        _ if is_space_management(name) => space_management::parse(name, arguments)
+            .map(|call| Call::Space(SpaceCall::SpaceManagement(call))),
         SKILL => {
             let arguments: SkillArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
@@ -1791,13 +1819,15 @@ mod tests {
         REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_NAMES, SKILL, SpaceCall,
         TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
         VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question, is_screen,
-        is_standing_work, is_takeover, is_vault, list_output, parse, plan_output, request_output,
-        screen_specs, specs, takeover_spec, vault,
+        is_space_management, is_standing_work, is_takeover, is_vault, list_output, parse,
+        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
+        vault,
     };
 
     #[test]
     fn every_builtin_name_is_a_declared_tool() {
         let mut declared: Vec<String> = specs().into_iter().map(|spec| spec.name).collect();
+        declared.extend(space_management_specs().into_iter().map(|spec| spec.name));
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
 
@@ -1822,11 +1852,12 @@ mod tests {
                 is_vault(name),
                 is_question(name),
                 is_standing_work(name),
+                is_space_management(name),
                 matches!(
                     name,
                     SKILL
                         | RUN_SKILL_SCRIPT
-                        | crate::tools::THREAD_REPLY
+                        | THREAD_REPLY
                         | TASK_CREATE
                         | TASK_LIST
                         | TASK_RELEASE
@@ -1954,7 +1985,11 @@ mod tests {
     fn every_tool_has_a_strict_schema() {
         assert_eq!(specs().len(), 25);
         assert_eq!(screen_specs().len(), 14);
-        for spec in specs().iter().chain(screen_specs().iter()) {
+        for spec in specs()
+            .iter()
+            .chain(screen_specs().iter())
+            .chain(space_management_specs().iter())
+        {
             assert_eq!(
                 spec.parameters["additionalProperties"], false,
                 "{}",

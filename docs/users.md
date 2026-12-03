@@ -83,6 +83,19 @@ The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot 
 
 A Bot on a Local Computer is no exception: when you share one, the panel says that an allowed User can make the Bot act on your machine and approves those actions themselves.
 
+## Let a Bot manage your Bots and Groups
+
+The initial Neha Bot can help manage the Bots and Groups you own. Other Bots start with this capability off. Turn it on or off for a Bot you own with:
+
+```bash
+target/debug/neha bot set "$BOT_ID" --manage-bots on
+target/debug/neha bot set "$BOT_ID" --manage-bots off
+```
+
+The capability applies only when you are the Acting User. A Bot shared with someone else gets no management tools in that person's Chat. A Bot created through the management tools starts with the capability off, and those tools cannot turn it on.
+
+The Bot can list metadata and ask to create, update, or delete your Bots and to manage your Groups. A write shows an Approval first. Deletion and Model or thinking changes allow one action only. The tools never read private Chat Messages or private Memory.
+
 ## Chat in a Group
 
 A Group gives several Users and Bots one shared stream. Every member reads the same complete history and can use every Bot member. Each User's one-to-one Chats stay separate and private.
@@ -95,7 +108,7 @@ In the browser, choose **New Group** below the Chats in the roster. From the CLI
 target/debug/neha group create "Project room" --user Grace --bot "$BOT_ID"
 ```
 
-Every member sees a Group Approval, but only the Acting User can answer it. Removing a member stops that member's queued and working Runs in the Group and ends their waiting requests; other members' Runs continue.
+Every member sees an ordinary Group Approval, but only the Acting User can answer it. A Space management Approval is visible to the Group's readers, and only the Acting User or the Bot's owner can answer it. Removing a member stops that member's queued and working Runs in the Group and ends their waiting requests; other members' Runs continue.
 
 [Chat in a Group](groups.md) covers member management, full history, `@Bot`, `@User`, `@all`, Replies, parallel Bots, and the Group limits.
 

@@ -120,6 +120,9 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Quota) => {
                 Self::forbidden("this Account has no Space left to create")
             }
+            HostingError::Host(super::HostError::Capacity) => {
+                Self::forbidden("this deployment has no Space capacity left")
+            }
             HostingError::Host(super::HostError::AlreadyInitialized) => {
                 Self::conflict("this deployment already has an account")
             }

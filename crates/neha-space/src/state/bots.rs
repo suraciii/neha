@@ -37,6 +37,7 @@ pub(super) fn apply_created(
             id: data.bot,
             owner: data.owner,
             access: BotAccess::OwnerOnly,
+            manage_bots: data.manage_bots,
             name: data.name,
             computer: data.computer,
             chat: data.chat,
@@ -125,6 +126,9 @@ pub(super) fn apply_updated(state: &mut State, data: BotUpdated) -> Result<(), S
     }
     if let Some(response_mode) = data.response_mode {
         bot.response_mode = response_mode;
+    }
+    if let Some(manage_bots) = data.manage_bots {
+        bot.manage_bots = manage_bots;
     }
     Ok(())
 }

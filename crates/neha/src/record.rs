@@ -1520,6 +1520,7 @@ mod tests {
         };
         assert!(!update.reset_model);
         assert!(!update.reset_thinking);
+        assert_eq!(update.manage_bots, None);
 
         let reset = serde_json::json!({"bot": bot, "reset_model": true, "reset_thinking": true});
         let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&reset).unwrap() else {
@@ -1528,6 +1529,21 @@ mod tests {
         assert!(update.reset_model);
         assert!(update.reset_thinking);
         assert_eq!(serde_json::from_value::<BotUpdated>(reset).unwrap(), update);
+    }
+
+    #[test]
+    fn an_old_bot_create_has_space_management_off() {
+        let value = serde_json::json!({
+            "bot": Id::new(),
+            "owner": Id::new(),
+            "name": "My Bot",
+            "computer": Id::new(),
+            "chat": Id::new(),
+        });
+        let EventData::BotCreated(created) = EventKind::BotCreated.decode(&value).unwrap() else {
+            panic!("bot_created decodes to its data");
+        };
+        assert!(!created.manage_bots);
     }
 
     #[test]
@@ -4437,6 +4453,11 @@ pub struct BotCreated {
     /// How it answers unaddressed Group Messages.
     #[serde(default)]
     pub response_mode: crate::surface::BotResponseMode,
+    /// Whether its owner lets it manage the owner's Bots and Groups.
+    ///
+    /// A record written before the capability reads as off.
+    #[serde(default)]
+    pub manage_bots: bool,
 }
 
 /// The data of `neha.bot.moved`.
@@ -4492,6 +4513,12 @@ pub struct BotUpdated {
     /// The Group response mode; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mode: Option<crate::surface::BotResponseMode>,
+    /// Whether its owner lets it manage the owner's Bots and Groups.
+    ///
+    /// Absent leaves the capability unchanged, so an old update never turns it
+    /// on or off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_bots: Option<bool>,
 }
 
 /// The data of `neha.bot.renamed`.

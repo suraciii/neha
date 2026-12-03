@@ -2545,6 +2545,7 @@ describe("App management", () => {
     space.providers = [];
     space.models = [];
     space.chats = [];
+    space.welcomeBot = false;
     space.vendors = [openaiVendor];
     const view = renderApp();
 

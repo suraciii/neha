@@ -451,6 +451,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 id: bot,
                 owner: account,
                 access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
                 name: "Scout".to_owned(),
                 computer,
                 chat,
@@ -657,6 +658,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 id: bot,
                 owner: account,
                 access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
                 name: "Scout".to_owned(),
                 computer,
                 chat,
@@ -865,6 +867,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 id: bot,
                 owner: account,
                 access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
                 name: "Scout".to_owned(),
                 computer,
                 chat,
@@ -6951,6 +6954,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -7067,6 +7071,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -8724,6 +8729,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &[
             neha::surface::THINKING_CAPABILITY,
             neha::surface::BOT_PICTURE_CAPABILITY,
+            neha::surface::BOT_MANAGEMENT_CAPABILITY,
         ],
     )
     .await;
@@ -8851,6 +8857,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         event.data["picture"],
         json!({"shape": "sparkle", "colour": "violet", "value": 20})
     );
+    assert_eq!(event.data["manage_bots"], false);
     current_live.push(event);
 
     // The Admin sets the Bot to Off: the legacy reader must see the clear its
@@ -8871,6 +8878,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
             model: None,
             thinking: Some(ThinkingLevel::Off),
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -8979,6 +8987,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &[
             neha::surface::THINKING_CAPABILITY,
             neha::surface::BOT_PICTURE_CAPABILITY,
+            neha::surface::BOT_MANAGEMENT_CAPABILITY,
         ],
     )
     .await;
@@ -9238,6 +9247,7 @@ async fn a_bot_change_answers_with_its_models_name() {
             model: Some(beta),
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -9258,6 +9268,7 @@ async fn a_bot_change_answers_with_its_models_name() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -9431,6 +9442,7 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -9970,6 +9982,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
             model: None,
             thinking: Some(ThinkingLevel::Low),
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -9990,6 +10003,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
             model: None,
             thinking: Some(ThinkingLevel::Minimal),
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -16238,6 +16252,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
                 model: None,
                 thinking: None,
                 response_mode: None,
+                manage_bots: None,
             }),
         )
         .await
@@ -19637,6 +19652,7 @@ async fn a_start_without_a_configuration_directory_has_nothing_to_overlap() {
 mod primary_bot;
 mod question_expiry;
 mod run_limits;
+mod space_management;
 mod standing_work;
 
 /// A Bot on a paired local Computer whose daemon is connected.
@@ -19827,6 +19843,7 @@ fn bot_update(
         model: None,
         thinking: None,
         response_mode: None,
+        manage_bots: None,
     })
 }
 
@@ -20869,6 +20886,7 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -25715,6 +25733,7 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -26628,6 +26647,7 @@ async fn a_text_only_model_never_reads_a_replayed_picture() {
             model: Some(text_only),
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -29668,6 +29688,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
         model: None,
         thinking: None,
         response_mode: None,
+        manage_bots: None,
     });
     let first = command(&mut socket, command_id, update.clone()).await;
     assert_eq!(first["full_access"], json!(true));
@@ -29716,6 +29737,7 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -29776,6 +29798,7 @@ async fn turning_full_access_on_needs_the_current_answer() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         })
     };
 
@@ -29866,6 +29889,7 @@ async fn a_bot_owner_renames_its_bot() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         })
     };
 
@@ -29943,6 +29967,7 @@ async fn a_bot_owner_renames_its_bot() {
             model: None,
             thinking: Some(ThinkingLevel::Low),
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -30020,6 +30045,7 @@ async fn only_a_bots_owner_renames_it() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -30053,6 +30079,7 @@ async fn only_a_bots_owner_renames_it() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -30148,6 +30175,7 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
             model,
             thinking,
             response_mode: None,
+            manage_bots: None,
         })
     };
 
@@ -30304,6 +30332,7 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
         model: None,
         thinking: None,
         response_mode: None,
+        manage_bots: None,
     });
     let before = running.test_fields().store.last_seq().await.unwrap();
     let refused = try_command(&mut socket, Id::new(), reset.clone()).await;
@@ -30387,6 +30416,7 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
             model: None,
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         })
     };
 
@@ -30471,6 +30501,7 @@ async fn a_model_reset_checks_the_default_models_thinking_levels() {
         model: None,
         thinking: None,
         response_mode: None,
+        manage_bots: None,
     });
 
     // The default Model thinks, but not at the level the Bot keeps.

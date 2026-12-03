@@ -6,6 +6,7 @@
 //! it, so each Provider write re-checks the command table under that lock.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use neha::id::Id;
@@ -17,6 +18,7 @@ use neha::surface::{
 use serde_json::{Value, json};
 
 use crate::identity::Account;
+use crate::net::{EgressResolver, destination_is_allowed};
 use crate::server::ApiError;
 use crate::state::{ModelView, legacy_thinking_levels};
 
@@ -1218,12 +1220,37 @@ fn catalog_error(error: crate::catalog::CatalogError) -> ApiError {
 
 /// Asks an OpenAI-compatible endpoint for its Model names.
 async fn discover_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ApiError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(15));
+    if crate::hosting::is_multi_space() {
+        // Discovery asks one exact endpoint; a proxy or redirect would resolve
+        // the destination outside the policy.
+        builder = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(EgressResolver {
+                allow_loopback: false,
+            }));
+    }
+    let client = builder
         .build()
         .map_err(|_| ApiError::internal("cannot build the discovery client"))?;
+    // reqwest connects IP literals without calling the DNS resolver.
+    let url = reqwest::Url::parse(&format!("{}/models", base_url.trim_end_matches('/'))).map_err(
+        |error| {
+            ApiError::unavailable(format!(
+                "the Provider did not list its Models: {error}; declare them with --model"
+            ))
+        },
+    )?;
+    if crate::hosting::is_multi_space()
+        && !destination_is_allowed(url.host_str().unwrap_or_default(), false)
+    {
+        return Err(ApiError::invalid_argument(
+            "the Provider address is not allowed; declare its Models with --model",
+        ));
+    }
     let response = client
-        .get(format!("{}/models", base_url.trim_end_matches('/')))
+        .get(url)
         .bearer_auth(api_key)
         .send()
         .await

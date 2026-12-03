@@ -2006,6 +2006,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
                 reset_model: false,
                 reset_thinking: false,
                 response_mode: None,
+                manage_bots: None,
             }),
         )
         .await
@@ -4796,6 +4797,7 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
             model: Some(good_model),
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;
@@ -4818,6 +4820,7 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
             model: Some(bad_model),
             thinking: None,
             response_mode: None,
+            manage_bots: None,
         }),
     )
     .await;

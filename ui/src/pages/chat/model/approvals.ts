@@ -101,7 +101,8 @@ export function approvalRequested(event: RecordEvent): Approval | null {
     reason !== "first_script_run" &&
     reason !== "first_mcp_call" &&
     reason !== "rule" &&
-    reason !== "grant"
+    reason !== "grant" &&
+    reason !== "space_management"
   )
     return null;
   const card: Approval = {
