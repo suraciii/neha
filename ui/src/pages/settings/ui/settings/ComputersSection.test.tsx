@@ -3,12 +3,12 @@ import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import type { AdminComputer, DesktopCapability } from "../../model/store";
+import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
 import { createComputersSectionState } from "./sectionState";
 
 type Props = ComponentProps<typeof ComputersSection>;
-type Command = "onRevoke" | "onReset" | "onDelete" | "onStop" | "onStopAdminComputer";
+type Command = "onRevoke" | "onReset" | "onDelete" | "onStop";
 
 const capability: DesktopCapability = {
   desktops: true,
@@ -39,36 +39,16 @@ function makeComputer(overrides: Partial<Computer> = {}): Computer {
   };
 }
 
-function makeAdminComputer(overrides: Partial<AdminComputer> = {}): AdminComputer {
-  return {
-    id: "c1",
-    owner: "u1",
-    owner_name: "Ada",
-    name: "Work",
-    space: false,
-    online: true,
-    screen: true,
-    asleep: false,
-    starting: false,
-    bots: [],
-    ...overrides,
-  };
-}
-
 function defaults(overrides: Partial<Props> = {}): Props {
   return {
     shown: true,
     state: createComputersSectionState(),
-    admin: true,
     computers: [],
     bots: [],
     computersCapability: { ...capability },
-    adminComputers: [],
     busy: false,
     onCreate: async () => true,
     onRename: async () => true,
-    onSetDesktopQuotas: async () => true,
-    onStopAdminComputer: async () => true,
     onOpenDesktop: () => {},
     onWake: async () => true,
     onStop: async () => true,
@@ -100,7 +80,6 @@ const destructiveCases: Array<{
   hint: string;
   command: Command;
   computers?: Computer[];
-  adminComputers?: AdminComputer[];
   done?: string;
 }> = [
   {
@@ -138,15 +117,6 @@ const destructiveCases: Array<{
     command: "onStop",
     computers: [makeComputer()],
   },
-  {
-    name: "Managed Computer Stop",
-    trigger: "Stop",
-    confirm: "Stop this Desktop?",
-    hint: "This stops the Desktop and its running work. Its files and Workspace stay saved.",
-    command: "onStopAdminComputer",
-    adminComputers: [makeAdminComputer()],
-    done: "settings.computers.admin.stop.done",
-  },
 ];
 
 beforeEach(() => setLocale("en-US"));
@@ -164,7 +134,6 @@ describe("ComputersSection confirmations", () => {
       const onNote = vi.fn();
       const view = renderSection({
         computers: testCase.computers ?? [],
-        adminComputers: testCase.adminComputers ?? [],
         onNote,
         [testCase.command]: command,
       });
@@ -220,17 +189,81 @@ describe("ComputersSection confirmations", () => {
     }
   });
 
-  it("keeps Stop unavailable for owner and managed Computers in an always-on Space", () => {
+  it("keeps Stop unavailable for owner Computers in an always-on Space", () => {
     const view = renderSection({
       computers: [makeComputer()],
-      adminComputers: [makeAdminComputer()],
       computersCapability: { ...capability, always_on: true },
     });
 
     expect(view.queryByRole("button", { name: "Stop" })).toBeNull();
     expect(view.queryByRole("button", { name: "Stop Work?" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Stop this Desktop?" })).toBeNull();
     expect(view.getByText("This Space keeps Desktops awake; Stop is off.")).toBeTruthy();
+  });
+
+  it("keeps Space quotas and managed inventory out of Personal Computers", () => {
+    const view = renderSection({ computers: [makeComputer()] });
+
+    expect(view.queryByText("Desktop quotas")).toBeNull();
+    expect(view.queryByRole("button", { name: "Change quotas" })).toBeNull();
+    expect(view.queryByText("Managed Computers")).toBeNull();
+    expect(view.queryByRole("spinbutton", { name: "Per User" })).toBeNull();
+    expect(view.queryByRole("spinbutton", { name: "Per Space" })).toBeNull();
+  });
+
+  it("shows only the per-User usage in the personal create form", () => {
+    const state = createComputersSectionState();
+    state.setComputerName("New");
+    const view = renderSection({
+      state,
+      computersCapability: { ...capability, used: 1, limit: 3, space_used: 4, space_limit: 5 },
+    });
+
+    expect(view.getByText("1 of 3 Desktops used")).toBeTruthy();
+    expect(view.queryByText(/4 of 5/)).toBeNull();
+    expect(view.queryByText("This Space has reached its Desktop limit.")).toBeNull();
+    expect(view.getByRole("button", { name: "Create Desktop" }).hasAttribute("disabled")).toBe(
+      false,
+    );
+  });
+
+  it("attributes a full personal quota to the User", () => {
+    const state = createComputersSectionState();
+    state.setComputerName("New");
+    const view = renderSection({
+      state,
+      computersCapability: { ...capability, used: 3, limit: 3, space_used: 4, space_limit: 5 },
+    });
+
+    expect(view.getByText("3 of 3 Desktops used")).toBeTruthy();
+    expect(view.getByText("You have reached your Desktop limit.")).toBeTruthy();
+    expect(view.queryByText("This Space has reached its Desktop limit.")).toBeNull();
+    expect(view.getByRole("button", { name: "Create Desktop" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
+  it("attributes a full Space quota without showing Space usage", async () => {
+    const state = createComputersSectionState();
+    state.setComputerName("New");
+    const onCreate = vi.fn(async () => true);
+    const view = renderSection({
+      state,
+      onCreate,
+      computersCapability: { ...capability, used: 1, limit: 3, space_used: 5, space_limit: 5 },
+    });
+
+    expect(view.getByText("1 of 3 Desktops used")).toBeTruthy();
+    expect(view.getByText("This Space has reached its Desktop limit.")).toBeTruthy();
+    expect(view.queryByText("You have reached your Desktop limit.")).toBeNull();
+    expect(view.queryByText(/5 of 5/)).toBeNull();
+    expect(view.getByRole("button", { name: "Create Desktop" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    const form = view.container.querySelector("form");
+    if (!form) throw new Error("missing create Desktop form");
+    fireEvent.submit(form);
+    flush();
+    expect(onCreate).not.toHaveBeenCalled();
   });
 
   it("keeps a failed reset armed and returns focus to Cancel", async () => {

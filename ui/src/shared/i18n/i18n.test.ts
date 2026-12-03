@@ -233,6 +233,22 @@ describe("i18n", () => {
     expect(t("settings.section.space-computers")).toBe("计算机");
   });
 
+  it("names whether the User or the Space reached the Desktop limit", () => {
+    expect(t("settings.computers.desktop.userFull")).toBe("You have reached your Desktop limit.");
+    expect(t("settings.computers.desktop.full")).toBe("This Space has reached its Desktop limit.");
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.computers.desktop.userFull")).toBe("你的桌面数量已达上限。");
+    expect(t("settings.computers.desktop.full")).toBe("这个 Space 的桌面数量已达上限。");
+  });
+
+  it("states the Desktop quota bounds and the relation between them", () => {
+    expect(t("settings.computers.quotas.range")).toBe("Enter a whole number from 1 to 4294967295.");
+    expect(t("settings.computers.quotas.relation")).toBe("Per User cannot exceed Per Space.");
+    flush(() => setLocale("zh-CN"));
+    expect(t("settings.computers.quotas.range")).toBe("请输入 1 到 4294967295 之间的整数。");
+    expect(t("settings.computers.quotas.relation")).toBe("每位用户配额不能超过每个 Space 配额。");
+  });
+
   it("names the moved Settings blocks and states", () => {
     expect(t("settings.preferences.note")).toBe(
       "Appearance and language apply to this browser; Sending applies to every client.",

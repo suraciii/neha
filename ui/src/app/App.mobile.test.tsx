@@ -118,7 +118,7 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
     await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
     await waitFor(() =>
       expect(view.container.querySelector('button[aria-label="Open Scout desktop"]')).toBeTruthy(),
@@ -335,6 +335,55 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(panelText(view, current)).toBeTruthy());
+    expect(history.length).toBe(before);
+  });
+
+  it("restores the older Computers history as Personal Computers", async () => {
+    history.replaceState(
+      { chat: space.chat.id, view: "chats", settings: true, section: "computers", bot: null },
+      "",
+    );
+    const before = history.length;
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    expect(element(view, ".dialog__title").textContent).toBe("Computers");
+    expect(history.state?.section).toBe("computers");
+    expect(view.container.querySelector('[name="pairing_code"]')).toBeTruthy();
+    expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
+    expect(history.length).toBe(before);
+  });
+
+  it("restores the Space Computers history without adding a step", async () => {
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 1,
+      space_limit: 10,
+      space_used: 1,
+      always_on: false,
+    };
+    history.replaceState(
+      {
+        chat: space.chat.id,
+        view: "chats",
+        settings: true,
+        section: "space-computers",
+        bot: null,
+      },
+      "",
+    );
+    const before = history.length;
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    expect(element(view, ".dialog__title").textContent).toBe("Computers");
+    expect(history.state?.section).toBe("space-computers");
+    expect(panelText(view, "Computers")).toContain("Desktop quotas");
+    expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
+    expect(space.asked).toContain("computer_admin_inventory");
     expect(history.length).toBe(before);
   });
 

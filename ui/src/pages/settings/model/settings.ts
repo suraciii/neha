@@ -37,6 +37,7 @@ export type SettingsSection =
   | "preferences"
   | "models"
   | "computers"
+  | "space-computers"
   | "general"
   | "vault"
   | "members"
@@ -53,6 +54,7 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
   return value === "preferences" ||
     value === "models" ||
     value === "computers" ||
+    value === "space-computers" ||
     value === "general" ||
     value === "vault" ||
     value === "members" ||
@@ -159,11 +161,13 @@ export function createSettings(deps: SettingsDeps) {
     const me = account();
     const self = me ? users.find((known) => known.id === me.id) : undefined;
     if (me && self && (me.role !== self.role || me.is_admin !== (self.role !== "member"))) {
+      const isAdmin = self.role === "owner" || self.role === "admin";
       setAccount({
         ...me,
         role: self.role,
-        is_admin: self.role === "owner" || self.role === "admin",
+        is_admin: isAdmin,
       });
+      if (!isAdmin) patch({ adminComputers: [] });
     }
     patch({ users });
   }
@@ -621,25 +625,35 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  // The Admin's read-only inventory. A Member never asks for it, and a failed
-  // read keeps the rows the page already shows.
+  // The Admin's read-only inventory belongs to Space Computers. A personal
+  // Computer write still refreshes both lists, but this read runs only while
+  // that section is open. Only the newest request may fill the inventory.
+  let adminComputersRequest = 0;
+  onCleanup(() => {
+    adminComputersRequest += 1;
+  });
+  const canReadAdminComputers = () =>
+    deps.open() && deps.section() === "space-computers" && account()?.is_admin === true;
+
   async function refreshAdminComputers(): Promise<void> {
-    if (!account()?.is_admin) {
-      patch({ adminComputers: [] });
+    const request = ++adminComputersRequest;
+    if (!canReadAdminComputers()) {
+      if (!account()?.is_admin) patch({ adminComputers: [] });
       return;
     }
     try {
       const answer = await commands.command<{ computers: AdminComputer[] }>(
         "computer_admin_inventory",
       );
+      if (request !== adminComputersRequest || !canReadAdminComputers()) return;
       patch({ adminComputers: answer.computers });
     } catch {
       // The next opening reads it again.
     }
   }
 
-  // The two lists a Computer change affects: the caller's own list and the
-  // Admin's inventory. A Member's inventory read keeps nothing.
+  // The two lists a Computer change affects: the caller's own list and, while
+  // Space Computers is open, the Admin's inventory.
   async function refreshComputerLists(): Promise<void> {
     await Promise.all([refreshComputers(), refreshAdminComputers()]);
   }
@@ -905,10 +919,11 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
-  // The Computers section reads the Admin inventory when it opens, including
-  // when the dialog opened on its list and the User then chose Computers.
+  // Space Computers reads the Admin inventory when it opens, including when
+  // the dialog opened on its list and the User then chose that section. The
+  // personal Computers section never asks for the Admin inventory.
   createEffect(
-    () => deps.open() && deps.section() === "computers" && account()?.is_admin === true,
+    () => deps.open() && deps.section() === "space-computers" && account()?.is_admin === true,
     (shown) => {
       if (shown) void refreshAdminComputers();
     },
@@ -920,7 +935,9 @@ export function createSettings(deps: SettingsDeps) {
     () => deps.computerEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
-      if (deps.open() && deps.section() === "computers") void refreshAdminComputers();
+      if (deps.open() && deps.section() === "space-computers") {
+        void refreshAdminComputers();
+      }
     },
   );
 

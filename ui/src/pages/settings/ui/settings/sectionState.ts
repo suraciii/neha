@@ -49,10 +49,6 @@ export function createComputersSectionState() {
   const [armedDesktopStop, setArmedDesktopStop] = createSignal<string | null>(null);
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
-  const [editingQuotas, setEditingQuotas] = createSignal(false);
-  const [quotaUserDraft, setQuotaUserDraft] = createSignal("1");
-  const [quotaSpaceDraft, setQuotaSpaceDraft] = createSignal("1");
-  const [armedAdminStop, setArmedAdminStop] = createSignal<string | null>(null);
   const [computerName, setComputerName] = createSignal("");
   const [computerSharing, setComputerSharing] = createSignal<Computer["sharing"]>("exclusive");
   const [pairingCode, setPairingCode] = createSignal("");
@@ -68,14 +64,6 @@ export function createComputersSectionState() {
     setRenaming,
     renameDraft,
     setRenameDraft,
-    editingQuotas,
-    setEditingQuotas,
-    quotaUserDraft,
-    setQuotaUserDraft,
-    quotaSpaceDraft,
-    setQuotaSpaceDraft,
-    armedAdminStop,
-    setArmedAdminStop,
     computerName,
     setComputerName,
     computerSharing,
@@ -84,6 +72,23 @@ export function createComputersSectionState() {
     setPairingCode,
     armedComputerRevoke,
     setArmedComputerRevoke,
+  };
+}
+
+export function createSpaceComputersSectionState() {
+  const [editingQuotas, setEditingQuotas] = createSignal(false);
+  const [quotaUserDraft, setQuotaUserDraft] = createSignal("1");
+  const [quotaSpaceDraft, setQuotaSpaceDraft] = createSignal("1");
+  const [armedAdminStop, setArmedAdminStop] = createSignal<string | null>(null);
+  return {
+    editingQuotas,
+    setEditingQuotas,
+    quotaUserDraft,
+    setQuotaUserDraft,
+    quotaSpaceDraft,
+    setQuotaSpaceDraft,
+    armedAdminStop,
+    setArmedAdminStop,
   };
 }
 
@@ -135,6 +140,7 @@ export function createSettingsSectionState() {
     account: createAccountSectionState(),
     models: createModelSectionState(),
     computers: createComputersSectionState(),
+    spaceComputers: createSpaceComputersSectionState(),
     invitations: createInvitationsSectionState(),
     members: createMembersSectionState(),
     notifications: createNotificationsSectionState(),
@@ -150,8 +156,8 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.computers.setArmedReset(null);
   state.computers.setArmedDesktopDelete(null);
   state.computers.setArmedDesktopStop(null);
-  state.computers.setArmedAdminStop(null);
   state.computers.setArmedComputerRevoke(null);
+  state.spaceComputers.setArmedAdminStop(null);
   state.invitations.setArmedRevoke(null);
   state.members.setArmedTransfer(null);
   state.members.setArmedAuthenticatorReset(null);
