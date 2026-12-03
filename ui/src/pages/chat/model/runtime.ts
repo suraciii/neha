@@ -206,7 +206,11 @@ export interface ChatRuntimeDeps {
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
   updateChat: (patch: Partial<ChatState>) => void;
-  updateSettings: (patch: { managing?: boolean; manageError?: unknown }) => void;
+  updateSettings: (patch: {
+    managing?: boolean;
+    manageError?: unknown;
+    inFlightMode?: InFlightMode;
+  }) => void;
   updateShell: (patch: {
     busy?: boolean;
     error?: unknown;
@@ -1685,6 +1689,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrateEvents?.push(event);
     if (notifications.applyEvent(event)) return;
     const data = event.data ?? {};
+    // Another client changed this User's sending preference: the composer
+    // reads the change without waiting for a Settings visit.
+    if (event.kind === "neha.user.in_flight_mode") {
+      const user = typeof data.user === "string" ? data.user : null;
+      const mode = data.in_flight_mode;
+      if (user === account()?.id && (mode === "steer" || mode === "queue")) {
+        updateSettings({ inFlightMode: mode });
+      }
+      return;
+    }
     const chat = typeof data.chat === "string" ? data.chat : null;
     if (event.kind === "neha.group.state_changed") {
       if (typeof data.group === "string") {

@@ -30,6 +30,9 @@ export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
   const [settingsState, setSettingsState] = createStore<SettingsState>(emptySettingsState());
   const [shellState, setShellState] = createStore<ShellState>(emptyShellState());
+  // Moves whenever the recorded sending preference changes, so a read that
+  // started before the change cannot put its older answer back.
+  let inFlightModeVersion = 0;
   // Writes one slice's fields. Solid 2's store setter takes an updater, so a
   // patch is assigned into the draft; the page slice owns the shape.
   function updateChat(patch: Partial<ChatState>) {
@@ -38,6 +41,7 @@ export default function App() {
     });
   }
   function updateSettings(patch: Partial<SettingsState>) {
+    if (patch.inFlightMode !== undefined) inFlightModeVersion += 1;
     setSettingsState((draft) => {
       Object.assign(draft, patch);
     });
@@ -254,9 +258,16 @@ export default function App() {
     () => ready() && shellState.account !== null,
     (signedIn) => {
       if (!signedIn) return;
+      const version = ++inFlightModeVersion;
+      const before = settingsState.inFlightMode;
       void commands
         .command<{ in_flight_mode: InFlightMode }>("preference_list")
-        .then((answer) => updateSettings({ inFlightMode: answer.in_flight_mode }))
+        .then((answer) => {
+          // A streamed change or a local save since this read began is newer:
+          // its value stays, whatever this older answer says.
+          if (version !== inFlightModeVersion || settingsState.inFlightMode !== before) return;
+          updateSettings({ inFlightMode: answer.in_flight_mode });
+        })
         .catch(() => {
           // A failed read keeps the default the composer already shows.
         });

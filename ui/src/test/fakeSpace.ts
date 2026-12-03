@@ -2994,14 +2994,20 @@ export class FakeCommands {
               targets: runs.map((queued) => ({ kind: "queued", ...queued })),
             } as T;
           }
-          // A send never stops existing Runs. The new Run joins the back of
+          const chatBot = space.chat.id === sent.chat ? space.bot.id : space.otherBot.id;
+          // Steer mode joins the Chat's working Run: no new Run and no place.
+          const workingRun = space.activeRuns[sent.chat];
+          const working = workingRun ? space.runs[workingRun] : undefined;
+          const mode = sent.in_flight_mode ?? space.inFlightMode;
+          const steered = mode === "steer" && working?.status === "running";
+          // A send never stops existing Runs. A queued Run joins the back of
           // the Bot's active queue, while working and waiting Runs continue.
-          const run = `r${space.sends}`;
+          const run = steered ? null : `r${space.sends}`;
           // The place sits behind every Run its Bot has not finished.
           const active = Object.values(space.runs).filter(
             (known) => known.status === "queued" || known.status === "running",
           ).length;
-          const position = active + 1;
+          const position = steered ? null : active + 1;
           const message: Message = {
             id: `m${space.messages.length + 1}`,
             chat: sent.chat,
@@ -3011,15 +3017,17 @@ export class FakeCommands {
             at: "2026-01-01T00:00:00.000Z",
             seq: "3",
             run,
-            runs: [run],
+            runs: run === null ? [] : [run],
             mentions: [],
             all_bots: false,
             file: sent.file ?? null,
           };
           space.messages.push(message);
-          space.runs[run] = { status: "queued", position };
-          space.runConversations[run] = sent.chat;
-          space.runBots[run] = space.chat.id === sent.chat ? space.bot.id : space.otherBot.id;
+          if (run !== null && position !== null) {
+            space.runs[run] = { status: "queued", position };
+            space.runConversations[run] = sent.chat;
+            space.runBots[run] = chatBot;
+          }
           if (sendAckGate) await sendAckGate;
           if (sendAckLost !== null) {
             const lost = sendAckLost;
@@ -3029,14 +3037,9 @@ export class FakeCommands {
           return {
             message: message.id,
             sender: account.id,
-            targets: [
-              {
-                kind: "queued",
-                bot: space.chat.id === sent.chat ? space.bot.id : space.otherBot.id,
-                run,
-                position,
-              },
-            ],
+            targets: steered
+              ? [{ kind: "steered", bot: chatBot, run: workingRun }]
+              : [{ kind: "queued", bot: chatBot, run, position }],
           } as T;
         } finally {
           space.sendsDone += 1;

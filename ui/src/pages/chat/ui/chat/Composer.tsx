@@ -58,18 +58,22 @@ export default function Composer(props: ComposerProps) {
           </div>
         )}
       </Show>
-      <Show when={status.queueLabel()}>
-        <p class="composer__queue" role="status">
-          {status.queueLabel()}
-        </p>
-      </Show>
-      <Show when={props.busy && !status.queueLabel()}>
+      <Show when={props.busy}>
         <div class="composer__status">
-          <Show when={!props.group}>
+          <Show when={status.queueLabel()}>
+            {(label) => (
+              <p class="composer__queue" role="status">
+                {label()}
+              </p>
+            )}
+          </Show>
+          <Show when={!props.group && !status.queueLabel()}>
             <p class="composer__pending" role="status">
               {status.sendReason(composer.mode())}
             </p>
           </Show>
+          {/* The mode stays available while the Chat follows a queued sibling:
+              the next Message can still join the working predecessor. */}
           <button
             class="composer__mode"
             type="button"

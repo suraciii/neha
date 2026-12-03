@@ -711,12 +711,14 @@
 /* The caption and the one-shot mode it names share one quiet row. */
 .composer__status {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   margin: 0 6px 6px;
 }
 
-.composer__status .composer__pending {
+.composer__status .composer__pending,
+.composer__status .composer__queue {
   margin: 0;
 }
 

@@ -339,6 +339,8 @@ Sending a Message while the Bot waits for a Question answers that Question inste
 
 Sending while earlier requests wait in the queue joins that queue instead, and a caption above the composer shows how many requests are ahead, such as `Waiting behind 2 requests`.
 
+A Chat that follows a queued Run still shows the mode control beside that count, so the next Message can join the working predecessor instead.
+
 A Chat shows a Stop control in its header while the Bot works or waits for the User. Choosing it stops the current request; the control says when the stop is on its way. The Stop control answers no waiting Card for the User.
 
 A stopped Run does no more work and leaves no reply. The Chat shows one quiet row that says the User stopped it, and a Run that starts beside it shows its own row. The page keeps that row while the page holds the stop; the record holds the Run's stopped end.
@@ -565,7 +567,7 @@ The Notifications section controls the signed-in User's whole-Space mute. The Us
 
 The Sending section chooses how the signed-in User's Messages behave while a Bot's Run works. Steer, the default, joins the working Run at its next step; Queue starts a new Run behind the Bot's active Runs.
 
-The choice belongs to the User, applies to every client, and changes no Run already in flight. [Bot](../bot/product.md#working) covers what the Bot does with each.
+The choice belongs to the User, applies to every client, and changes no Run already in flight. An open composer takes a change another client records without a reload. [Bot](../bot/product.md#working) covers what the Bot does with each.
 
 While a Run works, the composer says what the next Message does and offers the other mode for that Message alone. The one-shot choice leaves after the send, and the User's recorded choice applies again. A Run that waits queues the Message instead.
 
