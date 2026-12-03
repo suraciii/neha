@@ -1046,7 +1046,7 @@ const en = {
   "settings.catalog.kept": "The last known good catalog is kept.",
 
   "settings.people.firstBot": "First Bot",
-  "settings.people.firstBot.hint": "New members get My Bot when a default Model is set.",
+  "settings.people.firstBot.hint": "A User gets Neha when the Space has a default Model.",
   "settings.people.standingWorkPaused": "Pause all Standing Work",
   "settings.people.standingWorkPaused.hint":
     "This pauses Standing Work for every User in this Space. Only the Space Owner or an Admin can change it.",
@@ -2292,7 +2292,7 @@ const zh: Record<MessageKey, string> = {
   "settings.catalog.kept": "保留上一次可用的目录。",
 
   "settings.people.firstBot": "First Bot",
-  "settings.people.firstBot.hint": "设置了默认 Model 时，新成员会收到 My Bot。",
+  "settings.people.firstBot.hint": "Space 有默认 Model 时，用户会收到 Neha。",
   "settings.people.standingWorkPaused": "暂停所有常驻工作",
   "settings.people.standingWorkPaused.hint":
     "这会暂停这个 Space 中所有用户的常驻工作。只有 Space 所有者或管理员可以更改。",

@@ -4891,7 +4891,13 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     )
     .await;
     let bot = fixture.bots[0];
-    let private_chat = command(&mut fixture.owner, CommandCall::ChatList).await[0]["id"]
+    let chats = command(&mut fixture.owner, CommandCall::ChatList).await;
+    let private_chat = chats
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|chat| chat["bot"] == json!(bot))
+        .expect("the Bot has the Owner's Chat")["id"]
         .as_str()
         .unwrap()
         .parse()
@@ -5106,12 +5112,15 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         delete_download(&fixture.running, &fixture.member_token, group_file).await,
         reqwest::StatusCode::OK
     );
+    // The deleted Bot's Chat is gone; another Bot's Chat is not the deleted
+    // Bot's.
     assert!(
-        command(&mut fixture.owner, CommandCall::ChatList)
+        !command(&mut fixture.owner, CommandCall::ChatList)
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|chat| chat["bot"] == json!(bot))
     );
     assert_eq!(
         try_command(
@@ -5151,11 +5160,12 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         ErrorCode::NotFound
     );
     assert!(
-        command(&mut fixture.owner, CommandCall::BotList)
+        !command(&mut fixture.owner, CommandCall::BotList)
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|view| view["id"] == json!(bot))
     );
 
     // A token saved before deletion cannot append a late Bot Message or Page.
@@ -5236,22 +5246,24 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         reqwest::StatusCode::NOT_FOUND
     );
     assert!(
-        command(&mut owner, CommandCall::ChatList)
+        !command(&mut owner, CommandCall::ChatList)
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|chat| chat["bot"] == json!(bot))
     );
     assert_eq!(
         delete_download(&restarted, &owner_token, private_file).await,
         reqwest::StatusCode::NOT_FOUND
     );
     assert!(
-        command(&mut owner, CommandCall::BotList)
+        !command(&mut owner, CommandCall::BotList)
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|view| view["id"] == json!(bot))
     );
     owner.close(None).await.unwrap();
     member.close(None).await.unwrap();

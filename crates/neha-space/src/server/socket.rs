@@ -238,6 +238,21 @@ async fn handle_socket(
         return;
     }
 
+    // A User who existed before the initial-Bot offer reaches it here: the
+    // first connection after the upgrade is enough. The offer is recorded
+    // once per account, so a reconnect or a second device changes nothing.
+    match commands::ensure_primary_bot(&server.command_context(), &account).await {
+        Ok(Some(outcome)) => broadcast(&server, &outcome.events),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::ws",
+                event = "primary_bot.offer_failed",
+                "the initial Bot offer failed: {error}"
+            );
+        }
+    }
+
     let (mut sink, mut stream) = socket.split();
     let (out, mut pending) = mpsc::channel::<ServerFrame>(128);
     let writer = tokio::spawn(async move {

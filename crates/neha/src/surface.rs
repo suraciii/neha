@@ -81,6 +81,9 @@ pub const NOTIFICATION_MUTE_CAPABILITY: &str = "notification_mute";
 /// event.
 pub const IN_FLIGHT_MODE_CAPABILITY: &str = "in_flight_mode";
 
+/// The capability a caller names to receive the Primary Bot event.
+pub const PRIMARY_BOT_CAPABILITY: &str = "primary_bot";
+
 /// The capability a caller names to report its active desktop lease.
 pub const PRESENCE_CAPABILITY: &str = "presence";
 
@@ -123,6 +126,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::QuestionExpired => Some(QUESTION_CAPABILITY),
         crate::record::EventKind::NotificationMuted => Some(NOTIFICATION_MUTE_CAPABILITY),
         crate::record::EventKind::UserInFlightMode => Some(IN_FLIGHT_MODE_CAPABILITY),
+        crate::record::EventKind::UserPrimaryBotSet => Some(PRIMARY_BOT_CAPABILITY),
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
             Some(EXPIRY_CAPABILITY)
         }
@@ -192,6 +196,11 @@ pub enum CommandCall {
     PreferenceSet {
         /// The mode a send uses unless that send names one.
         in_flight_mode: InFlightMode,
+    },
+    /// Sets the Bot the caller opens first, or clears the choice.
+    UserPrimaryBotSet {
+        /// The Bot the caller owns, or none to clear the choice.
+        bot: Option<Id>,
     },
     /// Reports this desktop session's active conversation lease.
     PresenceReport {

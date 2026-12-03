@@ -85,7 +85,7 @@ An Admin MAY give an invitation a label of at most 64 printable characters that 
 
 The invited User opens the link in an app or a browser, sets a display name and a password, and joins as a Member.
 
-A join also gives the Member their first Bot when the Space can run one; [Bot](../bot/product.md#creating-a-bot) owns My Bot and the Chat it brings.
+A join also gives the Member their first Bot when the Space can run one; [Bot](../bot/product.md#creating-a-bot) owns Neha and the Chat it brings.
 
 Every Space offers invitations. A Local Space's link works only from a device that can reach that machine.
 

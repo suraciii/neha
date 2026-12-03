@@ -28,7 +28,7 @@ printf 'buy milk\n' > todo.txt
 target/debug/neha chat send --file todo.txt
 ```
 
-With several Chats, name the Chat or the Bot as for any `chat send`:
+Without a Primary Bot, several Chats need the Chat or the Bot named, as for any `chat send`:
 
 ```bash
 BOT_ID=$(target/debug/neha bot list | awk '$2 == "Scout" {print $1; exit}')
@@ -41,7 +41,7 @@ Sending the same file to the same Chat again adds no File. The Space answers wit
 
 ## List and download Files from the CLI
 
-List the Files of a Chat, in the order the Space recorded them. With one Chat, no identifier is needed:
+List the Files of a Chat, in the order the Space recorded them. The Primary Bot's Chat, or the only Chat, needs no identifier:
 
 ```bash
 target/debug/neha chat files

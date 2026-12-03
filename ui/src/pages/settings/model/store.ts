@@ -45,7 +45,7 @@ export interface SettingsState {
   // admit a User. A Member reads the Users and no invitations.
   users: User[];
   invitations: Invitation[];
-  // Whether a User who joins receives My Bot. Every User reads it; only the
+  // Whether a User receives the initial Bot. Every User reads it; only the
   // Space Owner or an Admin changes it.
   welcomeBot: boolean;
   // Whether an Admin paused all Standing Work for every User in this Space.

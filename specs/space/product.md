@@ -81,7 +81,7 @@ Users join a Space as [Identity](../identity/product.md) describes.
 
 The Space Owner or an Admin changes the Space's settings. Every User reads the settings.
 
-First Bot decides whether a User who joins receives My Bot; it is on by default. [Bot](../bot/product.md#creating-a-bot) covers what a join creates.
+First Bot decides whether a User receives the initial Bot `Neha`; it is on by default. It covers a join, the first default Model a Space gains, and an existing User's next connection. [Bot](../bot/product.md#creating-a-bot) covers each offer, and [Primary Bot](../bot/product.md#primary-bot) the slot it fills.
 
 The Space's Operator sets the unattended request period in the Space's configuration. It defaults to 30 minutes. [Bot](../bot/product.md#asking-before-an-action) owns which requests use it and what expiry does.
 
