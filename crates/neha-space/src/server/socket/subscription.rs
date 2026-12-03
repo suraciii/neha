@@ -657,7 +657,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             readable_pages: state
                 .pages
                 .values()
-                .filter(|page| page.view.access.allows(page.view.owner, account))
+                .filter(|page| state.reads_page(page.view.id, account).is_some())
                 .map(|page| page.view.id)
                 .collect(),
             readable_chats_known: true,
@@ -934,6 +934,16 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
             .get("access")
             .cloned()
             .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+        let group = event
+            .data
+            .get("source_chat")
+            .and_then(Value::as_str)
+            .and_then(|group| group.parse::<Id>().ok());
+        if matches!(access, Some(neha::record::PageAccess::Group))
+            && group.is_some_and(|group| view.readable_groups.contains(&group))
+        {
+            return true;
+        }
         return owner == account || access.is_some_and(|access| access.allows(owner, account));
     }
     if matches!(event.author, neha::record::Author::User(author) if author == account) {

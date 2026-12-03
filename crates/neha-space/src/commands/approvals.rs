@@ -1157,6 +1157,7 @@ pub(super) async fn rule_add(
                         account.id,
                         false,
                         false,
+                        None,
                     )
                     .await,
                 )
@@ -1228,6 +1229,7 @@ pub(super) async fn rule_add(
             account.id,
             false,
             false,
+            None,
         )
         .await;
         let known = offered

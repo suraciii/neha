@@ -73,8 +73,9 @@ pub(crate) fn resolve_group_route(
         mut mentions,
         all_bots,
     } = addresses;
-    if mentions.is_empty()
-        && !all_bots
+    let explicit_bot = !bots.is_empty() || all_bots;
+    if !explicit_bot
+        && mentions.is_empty()
         && let Some(reply) = arguments.reply_to
     {
         let replied = state
@@ -92,12 +93,41 @@ pub(crate) fn resolve_group_route(
             bots.push(id);
         }
     }
-    if mentions.is_empty() && !all_bots && arguments.reply_to.is_none() {
-        for member in &view.members {
-            if let GroupMemberRef::Bot { id } = member.member
-                && state.bot_subscription(group, id) == Some(GroupBotSubscription::NewThreads)
+    if bots.is_empty() && !all_bots && mentions.is_empty() {
+        if let Some(reply) = arguments.reply_to {
+            let thread = state
+                .messages
+                .iter()
+                .find(|message| message.id == reply && message.chat == group)
+                .and_then(|message| message.thread_id);
+            if let Some(thread) = thread
+                && let Some(view) = state.thread(group, thread)
             {
-                bots.push(id);
+                let mut participants = view
+                    .participants
+                    .iter()
+                    .filter_map(|author| match author {
+                        Author::Bot(id) => Some(*id),
+                        Author::User(_) => None,
+                    })
+                    .collect::<Vec<_>>();
+                participants.sort_unstable();
+                participants.dedup();
+                if participants.len() == 1
+                    && state
+                        .bot_role(group, participants[0])
+                        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                {
+                    bots.push(participants[0]);
+                }
+            }
+        } else if mentions.is_empty() {
+            for member in &view.members {
+                if let GroupMemberRef::Bot { id } = member.member
+                    && state.bot_subscription(group, id) == Some(GroupBotSubscription::NewThreads)
+                {
+                    bots.push(id);
+                }
             }
         }
     }

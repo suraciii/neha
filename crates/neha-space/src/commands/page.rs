@@ -146,6 +146,11 @@ pub(super) async fn page_sharing(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut view = owned_page(&state, page, account.id)?;
+        if view.access == PageAccess::Group || access == PageAccess::Group {
+            return Err(ApiError::invalid_argument(
+                "a Group Page is shared with its Group",
+            ));
+        }
         let access = checked_page_access(&state, view.owner, access.clone())?;
         let previous = view.access.clone();
         let changed = previous != access;
@@ -213,15 +218,20 @@ pub(super) async fn page_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let access = {
+    let (access, source_chat) = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        owned_page(&state, page, account.id)?.access
+        let view = owned_page(&state, page, account.id)?;
+        (view.access, Some(view.chat))
     };
     let result = json!({"page": page, "user": account.id});
-    let data = PageDeleted { page, access };
+    let data = PageDeleted {
+        page,
+        access,
+        source_chat,
+    };
     let draft = EventDraft::new(
         EventKind::PageDeleted,
         Author::User(account.id),
@@ -269,15 +279,22 @@ pub(super) fn page_library(
     bot: Id,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        state
-            .can_use_bot(bot, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let usable = state.can_use_bot(bot, account.id).is_some()
+            || state.groups.values().any(|group| {
+                state.user_in_group(group.id, account.id)
+                    && group.members.iter().any(|member| {
+                        member.member == neha::record::GroupMemberRef::Bot { id: bot }
+                    })
+            });
+        if !usable {
+            return Err(ApiError::not_found("no such Bot"));
+        }
         let pages = state.pages_for(bot, account.id);
         let files = state
             .files
             .iter()
             .filter(|file| file.author == Author::Bot(bot))
-            .filter(|file| state.reads_chat(file.chat, account.id).is_some())
+            .filter(|file| state.reads_conversation(file.chat, account.id))
             .cloned()
             .collect::<Vec<_>>();
         serde_json::to_value(PageLibraryView { bot, pages, files }).map_err(json_error)

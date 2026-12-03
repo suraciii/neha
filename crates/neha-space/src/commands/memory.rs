@@ -24,7 +24,7 @@ pub(super) fn memory_list(state: &State, bot: &BotView, viewer: Id) -> Result<Va
         .active_memories_of(bot.id)
         .into_iter()
         .filter(|entry| viewer == bot.owner || state.reads_memory(entry, viewer))
-        .map(|entry| memory_entry_json(state, entry, viewer))
+        .map(|entry| memory_entry_json(state, entry, viewer, false))
         .collect();
 
     Ok(json!({

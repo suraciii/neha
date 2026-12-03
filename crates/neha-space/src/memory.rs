@@ -40,8 +40,13 @@ pub(crate) fn memory_limits_json() -> Value {
 /// A caller who does not read an entry's text gets its metadata and the mark
 /// that the text is withheld, so the owner can audit a User's entry without
 /// reading it.
-pub(crate) fn memory_entry_json(state: &State, entry: &MemoryView, viewer: Id) -> Value {
-    let readable = state.reads_memory(entry, viewer);
+pub(crate) fn memory_entry_json(
+    state: &State,
+    entry: &MemoryView,
+    viewer: Id,
+    reveal: bool,
+) -> Value {
+    let readable = reveal || state.reads_memory(entry, viewer);
     let mut value = json!({
         "memory": entry.memory,
         "kind": entry.kind,
@@ -90,14 +95,20 @@ pub(crate) fn memory_remaining_json(state: &State, bot: Id) -> Value {
 
 /// Returns whether a memory entry applies to one request.
 ///
-/// An owner entry applies in every Chat of the owner; a user entry applies in
-/// the Chat where it was written, for the User the Bot acted for; a group
-/// entry has no group to apply in this build.
-pub(crate) fn memory_applies(entry: &MemoryView, acting: Id, chat: Id, owner: Id) -> bool {
+/// An owner entry applies in every Chat of the owner; a private User entry
+/// applies only in its Chat; a Group entry applies in its Group. A Group
+/// prompt injects only the owner's job rule and the Group's own memory.
+pub(crate) fn memory_applies(
+    entry: &MemoryView,
+    acting: Id,
+    chat: Id,
+    owner: Id,
+    group: bool,
+) -> bool {
     match entry.scope {
-        MemoryScope::Owner => acting == owner,
-        MemoryScope::User => entry.scope_id == Some(chat) && entry.acting == acting,
-        MemoryScope::Group => false,
+        MemoryScope::Owner => acting == owner || group,
+        MemoryScope::User => !group && entry.scope_id == Some(chat) && entry.acting == acting,
+        MemoryScope::Group => group && entry.scope_id == Some(chat),
     }
 }
 
@@ -161,11 +172,6 @@ pub(crate) fn plan_memory(
     run: Id,
     request: &MemoryCall,
 ) -> MemoryWrite {
-    if state.groups.contains_key(&chat) {
-        return MemoryWrite::Nothing(
-            "Memory tools are unavailable in a Group in this version".to_owned(),
-        );
-    }
     let Some(bot_view) = state.bots.get(&bot) else {
         return MemoryWrite::Nothing("the Bot is gone".to_owned());
     };
@@ -205,25 +211,37 @@ pub(crate) fn plan_remember(
     // The conversation decides the scope: the owner's own Chat writes owner
     // entries, and another User's Chat writes that User's own entries. A
     // caller cannot pick a scope the conversation does not give.
-    let allowed = match (state.chats.get(&chat), acting == owner) {
-        (Some(view), true) if view.bot == bot && view.owner == acting => MemoryScope::Owner,
-        (Some(view), false) if view.bot == bot && view.owner == acting => MemoryScope::User,
-        _ => {
+    let allowed = if state.groups.contains_key(&chat) {
+        if !state
+            .group_role(chat, acting)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        {
             return MemoryWrite::Nothing(
-                "the memory write changed nothing: this Chat is not the acting User's Chat with the Bot"
+                "the memory write changed nothing: the acting User cannot post in the Group"
                     .to_owned(),
             );
         }
+        MemoryScope::Group
+    } else {
+        match (state.chats.get(&chat), acting == owner) {
+            (Some(view), true) if view.bot == bot && view.owner == acting => MemoryScope::Owner,
+            (Some(view), false) if view.bot == bot && view.owner == acting => MemoryScope::User,
+            _ => {
+                return MemoryWrite::Nothing(
+                    "the memory write changed nothing: this Chat is not the acting User's Chat with the Bot"
+                        .to_owned(),
+                );
+            }
+        }
     };
-    if scope == MemoryScope::Group {
-        return MemoryWrite::Nothing("group memory is not available yet".to_owned());
-    }
     if scope != allowed {
-        return MemoryWrite::Nothing(if allowed == MemoryScope::Owner {
-            "the Bot's owner writes owner entries in this Chat".to_owned()
-        } else {
-            "a User writes user entries in this Chat; only the Bot's owner writes owner entries"
-                .to_owned()
+        return MemoryWrite::Nothing(match allowed {
+            MemoryScope::Owner => "the Bot's owner writes owner entries in this Chat".to_owned(),
+            MemoryScope::User => {
+                "a User writes user entries in this Chat; only the Bot's owner writes owner entries"
+                    .to_owned()
+            }
+            MemoryScope::Group => "a Group writes group entries".to_owned(),
         });
     }
     let scope_id = if scope == MemoryScope::Owner {
@@ -429,11 +447,25 @@ pub(crate) fn list_memories_output(
     chat: Id,
     owner: Id,
 ) -> String {
-    let entries: Vec<Value> = state
-        .active_memories_of(bot)
+    let group = state.groups.contains_key(&chat);
+    let all = state.active_memories_of(bot);
+    let job = group.then(|| {
+        all.iter()
+            .copied()
+            .find(|entry| entry.scope == MemoryScope::Owner && entry.kind == MemoryKind::Rule)
+    });
+    let job_id = job.flatten().map(|entry| entry.memory);
+    let entries: Vec<Value> = all
         .into_iter()
-        .filter(|entry| memory_applies(entry, acting, chat, owner))
-        .map(|entry| memory_entry_json(state, entry, acting))
+        .filter(|entry| {
+            if group {
+                (entry.scope == MemoryScope::Group && entry.scope_id == Some(chat))
+                    || Some(entry.memory) == job_id
+            } else {
+                memory_applies(entry, acting, chat, owner, false)
+            }
+        })
+        .map(|entry| memory_entry_json(state, entry, acting, Some(entry.memory) == job_id))
         .collect();
 
     json!({

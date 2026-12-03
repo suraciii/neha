@@ -41,7 +41,8 @@ pub(crate) use lifecycle::{fail_resume, fail_run, known_usage, run_is_active};
 pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
 pub(crate) use prompt::{
-    MemoryPrompt, compaction_span, history_messages, memory_prompt, model_message, system_prompt,
+    MemoryPrompt, compaction_span, history_messages, memory_prompt, memory_prompt_for,
+    model_message, system_prompt,
 };
 pub(crate) use prompt::{build_history, history_messages_for_run};
 #[cfg(test)]
@@ -115,6 +116,7 @@ pub(crate) struct RunDeps {
     pub(crate) links: Arc<ComputerLinks>,
     pub(crate) screens: Arc<Screens>,
     pub(crate) approvals: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) groups: Arc<crate::commands::GroupLocks>,
     pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
@@ -617,6 +619,8 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         &deps.links,
                         &deps.screens,
                         &deps.approvals,
+                        &deps.groups,
+                        &deps,
                         &deps.provider_commit,
                         &run,
                         &deps.runs,
@@ -797,6 +801,8 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.links,
                             &deps.screens,
                             &deps.approvals,
+                            &deps.groups,
+                            &deps,
                             pending,
                             &deps.runs,
                             &deps.expiry,
@@ -818,6 +824,8 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.links,
                             &deps.screens,
                             &deps.approvals,
+                            &deps.groups,
+                            &deps,
                             pending,
                             &deps.runs,
                             &deps.expiry,

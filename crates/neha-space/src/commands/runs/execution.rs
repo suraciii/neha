@@ -58,6 +58,8 @@ pub(crate) async fn finish_quiet_run(
     links: &ComputerLinks,
     screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
+    groups: &crate::commands::GroupLocks,
+    deps: &crate::runs::RunDeps,
     pending: PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
@@ -161,6 +163,8 @@ pub(crate) async fn finish_quiet_run(
         instructions_only,
         acting: pending.acting,
         secrets: Some(secrets),
+        groups,
+        deps: Some(deps),
         log: Some(log.clone()),
         mcp: McpCatalog::default(),
         screens,
@@ -446,6 +450,8 @@ pub(crate) async fn finish_run(
     links: &ComputerLinks,
     screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
+    groups: &crate::commands::GroupLocks,
+    deps: &crate::runs::RunDeps,
     pending: PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
@@ -462,6 +468,7 @@ pub(crate) async fn finish_run(
         pending.acting,
         instructions_only,
         screens_offered(state, &pending.model, pending.computer, links),
+        Some(pending.chat.id()),
     )
     .await;
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
@@ -512,6 +519,8 @@ pub(crate) async fn finish_run(
         links,
         screens,
         approvals,
+        groups,
+        deps,
         pending,
         history,
         None,
@@ -541,6 +550,8 @@ pub(super) async fn finish_run_with(
     links: &ComputerLinks,
     screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
+    groups: &crate::commands::GroupLocks,
+    deps: &crate::runs::RunDeps,
     pending: PendingRun,
     history: Vec<neha_loop::Message>,
     continuation: Option<neha_loop::Continuation>,
@@ -687,6 +698,8 @@ pub(super) async fn finish_run_with(
         instructions_only,
         acting: pending.acting,
         secrets: Some(secrets),
+        groups,
+        deps: Some(deps),
         log: Some(log.clone()),
         mcp: offered.mcp.clone(),
         screens,
@@ -715,6 +728,7 @@ pub(super) async fn finish_run_with(
 }
 
 /// Builds the tools one run offers through the command surface's MCP capabilities.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn offered_tools(
     state: &Mutex<State>,
     home: &Home,
@@ -723,8 +737,9 @@ pub(crate) async fn offered_tools(
     acting: Id,
     instructions_only: bool,
     screens: bool,
+    chat: Option<Id>,
 ) -> OfferedTools {
-    discover_tools(
+    let mut offered = discover_tools(
         state,
         home,
         secrets,
@@ -734,7 +749,17 @@ pub(crate) async fn offered_tools(
         screens,
         &CommandMcp,
     )
-    .await
+    .await;
+    if let Some(chat) = chat
+        && !state
+            .lock()
+            .is_ok_and(|state| state.groups.contains_key(&chat))
+    {
+        offered
+            .tools
+            .retain(|tool| tool.name != neha_loop::tools::THREAD_REPLY);
+    }
+    offered
 }
 
 struct CommandMcp;

@@ -57,6 +57,10 @@ pub(crate) struct RedactingRuntime<'a> {
     pub(crate) acting: Id,
     /// The Vault, where an MCP server's credential lives.
     pub(crate) secrets: Option<&'a Secrets>,
+    /// The Space's Group locks, for a Group tool that records a Handoff.
+    pub(crate) groups: &'a crate::commands::GroupLocks,
+    /// The Space's run dependencies, for a Group tool that starts a queued Run.
+    pub(crate) deps: Option<&'a crate::runs::RunDeps>,
     /// Where this run records the Files an MCP answer carries.
     pub(crate) log: Option<RunLog<'a>>,
     /// The MCP tools this run offers, by the name the Model sees.
@@ -552,6 +556,22 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 }),
                 SpaceCall::Mcp { name, arguments } => {
                     Ok(self.mcp_call(action, &name, &arguments).await)
+                }
+                SpaceCall::ThreadReply { to, text } => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed("the Group run is gone".to_owned()));
+                    };
+                    match log.thread_reply(self.groups, to, text).await {
+                        Ok(value) => {
+                            if let Some(deps) = self.deps {
+                                deps.runs.enqueue_deps(deps, to);
+                            }
+                            Ok(ActionResult::succeeded(ToolOutput::full(
+                                serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
+                            )))
+                        }
+                        Err(error) => Ok(ActionResult::failed(error.to_string())),
+                    }
                 }
                 SpaceCall::StandingWork(call) => {
                     let Some(log) = self.log.as_ref() else {

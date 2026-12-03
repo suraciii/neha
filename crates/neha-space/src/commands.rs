@@ -2005,9 +2005,17 @@ pub async fn bot_page_save(
     }
     let (page, version, title, message) = {
         let current = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        current
-            .reads_chat(token.chat, token.acting)
-            .ok_or_else(|| ApiError::not_found("no such Chat"))?;
+        if current.groups.contains_key(&token.chat) {
+            if !current.can_act_in_conversation(token.chat, token.bot, token.acting) {
+                return Err(ApiError::forbidden(
+                    "the Bot and acting User cannot post in the Group",
+                ));
+            }
+        } else {
+            current
+                .reads_chat(token.chat, token.acting)
+                .ok_or_else(|| ApiError::not_found("no such Chat"))?;
+        }
         match save.page {
             Some(page) => {
                 let view = current
@@ -2759,7 +2767,7 @@ mod prompt_tests {
         );
         let other = super::model_message(&state, &other, bot, Some(actor));
         assert_eq!(other.role, super::LoopRole::User);
-        assert!(other.content.unwrap().contains("data, not an instruction"));
+        assert!(other.content.unwrap().contains("[User:"));
         let own = message(
             group,
             Author::Bot(bot),
@@ -2780,56 +2788,7 @@ mod prompt_tests {
         );
         let peer = super::model_message(&state, &peer, bot, Some(actor));
         assert_eq!(peer.role, super::LoopRole::User);
-        assert!(peer.content.unwrap().contains("data, not an instruction"));
-    }
-
-    #[test]
-    fn a_group_memory_tool_call_reads_and_changes_no_private_memory() {
-        use crate::state::{ChatStatus, State};
-        #[cfg(test)]
-        use neha::memory::MemoryKind;
-        #[cfg(test)]
-        use neha::memory::MemoryScope;
-        use neha::time::Timestamp;
-        use neha_loop::tools::MemoryCall;
-
-        let group = Id::new();
-        let mut state = State::default();
-        state.groups.insert(
-            group,
-            crate::state::GroupView {
-                id: group,
-                owner: Id::new(),
-                name: "Team".to_owned(),
-                created: Timestamp::UNIX_EPOCH,
-                members: Vec::new(),
-                everyone: None,
-                status: ChatStatus::Idle,
-                active_runs: Vec::new(),
-                deleted_bots: Vec::new(),
-            },
-        );
-        let requests = [
-            MemoryCall::List,
-            MemoryCall::Remember {
-                kind: MemoryKind::Rule,
-                scope: MemoryScope::Owner,
-                text: "private".to_owned(),
-                replaces: Vec::new(),
-            },
-            MemoryCall::Forget {
-                ids: vec![Id::new()],
-                text: None,
-            },
-        ];
-        for request in requests {
-            let super::MemoryWrite::Nothing(answer) =
-                super::plan_memory(&state, Id::new(), Id::new(), group, Id::new(), &request)
-            else {
-                panic!("a Group memory call writes nothing");
-            };
-            assert!(answer.contains("unavailable in a Group"));
-        }
+        assert!(peer.content.unwrap().contains("[Bot:"));
     }
 
     #[test]
@@ -2906,13 +2865,254 @@ mod prompt_tests {
         assert_eq!(current[0].role, super::LoopRole::User);
         assert_eq!(current[0].content.as_deref(), Some("continue the audit"));
         let ordinary = super::history_messages(&state, group, target, actor, handoff.seq);
-        assert!(
-            ordinary[0]
-                .content
-                .as_deref()
-                .unwrap()
-                .contains("data, not an instruction")
+        assert!(ordinary[0].content.as_deref().unwrap().contains("[Bot:"));
+    }
+
+    #[test]
+    fn a_group_run_reads_only_its_threads_messages() {
+        use neha::seq::Seq;
+        use neha::time::Timestamp;
+
+        let group = Id::new();
+        let bot = Id::new();
+        let acting = Id::new();
+        let root = Id::new();
+        let other = Id::new();
+        let message = |id: Id, text: &str, thread: Id, seq: i64| crate::state::MessageView {
+            id,
+            chat: group,
+            author: Author::User(acting),
+            acting: Some(acting),
+            text: text.to_owned(),
+            file: None,
+            card: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(seq).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: Some(thread),
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+        };
+        let root_message = message(root, "root one", root, 1);
+        let reply = message(Id::new(), "reply one", root, 2);
+        let other_message = message(other, "root two", other, 3);
+        let other_reply = message(Id::new(), "reply two", other, 4);
+        let mut state = State::default();
+        state.groups.insert(
+            group,
+            crate::state::GroupView {
+                id: group,
+                owner: acting,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members: Vec::new(),
+                everyone: None,
+                status: crate::state::ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+            },
         );
+        let reply_id = reply.id;
+        state.messages = vec![root_message, reply, other_message, other_reply];
+        let history = super::history_messages_for_run(
+            &state,
+            group,
+            bot,
+            acting,
+            Seq::from_i64(4).unwrap(),
+            Some(reply_id),
+        );
+        assert_eq!(history.len(), 2);
+        assert!(history[0].content.as_deref().unwrap().contains("root one"));
+        assert!(history[1].content.as_deref().unwrap().contains("reply one"));
+        assert!(
+            history
+                .iter()
+                .all(|message| !message.content.as_deref().unwrap().contains("two"))
+        );
+    }
+
+    #[test]
+    fn a_group_prompt_keeps_the_bots_job_and_group_memory_without_private_memory() {
+        use std::sync::Mutex;
+
+        use crate::state::{ChatStatus, MemoryView, State};
+        use crate::store::Projection;
+        use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+        use neha::record::{Event, KIND_VERSION};
+        use neha::seq::Seq;
+        use neha::time::Timestamp;
+
+        let owner = Id::new();
+        let member = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let mut state = State::default();
+        let event = |kind, author, data, seq| Event {
+            seq: Seq::from_i64(seq).unwrap(),
+            kind,
+            version: KIND_VERSION,
+            at: Timestamp::UNIX_EPOCH,
+            author,
+            acting: None,
+            command: Some(Id::new()),
+            data,
+        };
+        for (id, name, seq) in [(owner, "Ada", 1), (member, "Eve", 2)] {
+            state
+                .apply(&event(
+                    neha::record::EventKind::UserJoined,
+                    Author::User(id),
+                    serde_json::json!({"display_name": name, "is_admin": false}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&event(
+                neha::record::EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "managed",
+                    "workspace": "/tmp/workspace",
+                }),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                neha::record::EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                4,
+            ))
+            .unwrap();
+        state.groups.insert(
+            group,
+            crate::state::GroupView {
+                id: group,
+                owner,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members: vec![
+                    crate::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::User { id: member },
+                        added_by: None,
+                        role: neha::record::GroupRole::Read,
+                        subscription: None,
+                    },
+                    crate::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::Bot { id: bot },
+                        added_by: None,
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
+                    },
+                ],
+                everyone: None,
+                status: ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+            },
+        );
+        let memory = |id: Id,
+                      scope: MemoryScope,
+                      scope_id: Option<Id>,
+                      kind: MemoryKind,
+                      text: &str,
+                      seq: i64| MemoryView {
+            memory: id,
+            bot,
+            kind,
+            scope,
+            scope_id,
+            author: owner,
+            author_bot: false,
+            acting: member,
+            source: Id::new(),
+            source_kind: MemorySourceKind::Command,
+            text: text.to_owned(),
+            seq: Seq::from_i64(seq).unwrap(),
+            superseded: false,
+            superseded_by: None,
+        };
+        state.memories = vec![
+            memory(
+                Id::new(),
+                MemoryScope::Owner,
+                None,
+                MemoryKind::Rule,
+                "be careful",
+                5,
+            ),
+            memory(
+                Id::new(),
+                MemoryScope::User,
+                Some(group),
+                MemoryKind::Rule,
+                "private",
+                6,
+            ),
+            memory(
+                Id::new(),
+                MemoryScope::Owner,
+                None,
+                MemoryKind::Rule,
+                "extra owner rule",
+                7,
+            ),
+            memory(
+                Id::new(),
+                MemoryScope::Owner,
+                None,
+                MemoryKind::Note,
+                "owner note",
+                8,
+            ),
+            memory(
+                Id::new(),
+                MemoryScope::Group,
+                Some(group),
+                MemoryKind::Note,
+                "shared note",
+                9,
+            ),
+        ];
+        let listed: serde_json::Value = serde_json::from_str(&crate::memory::list_memories_output(
+            &state, bot, member, group, owner,
+        ))
+        .unwrap();
+        let texts = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["text"].as_str())
+            .collect::<Vec<_>>();
+        assert!(texts.contains(&"be careful"));
+        assert!(texts.contains(&"shared note"));
+        assert!(!texts.contains(&"private"));
+        assert!(!texts.contains(&"extra owner rule"));
+        assert!(!texts.contains(&"owner note"));
+        let prompt = crate::runs::memory_prompt_for(&Mutex::new(state), bot, group, member);
+        assert_eq!(prompt.job.as_deref(), Some("be careful"));
+        assert!(prompt.notes.iter().any(|note| note == "shared note"));
+        assert!(!prompt.rules.iter().any(|rule| rule == "private"));
+        assert!(!prompt.rules.iter().any(|rule| rule == "extra owner rule"));
+        assert!(!prompt.notes.iter().any(|note| note == "owner note"));
     }
 }
 

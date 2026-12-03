@@ -178,7 +178,13 @@ pub(crate) async fn compact_history(
         let Ok(state) = state.lock() else {
             return history;
         };
-        compaction_span(&state, pending.chat.id(), pending.bot.id, cutoff)
+        compaction_span(
+            &state,
+            pending.chat.id(),
+            pending.bot.id,
+            cutoff,
+            Some(pending.message),
+        )
     };
     let Some(plan) = plan else {
         return history;
@@ -192,7 +198,10 @@ pub(crate) async fn compact_history(
     let Some(summary) = compactor.summarize(&plan.span).await else {
         return history;
     };
-    if let Err(error) = log.record_compaction(plan.up_to_seq, summary).await {
+    if let Err(error) = log
+        .record_compaction(plan.thread, plan.up_to_seq, summary)
+        .await
+    {
         tracing::warn!(
             target: "neha::store",
             event = "store.fail",

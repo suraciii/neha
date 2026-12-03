@@ -745,15 +745,15 @@ mod tests {
         APP_CARD_KIND, ActionFinished, ActionStatus, Author, BotAccess, BotAccessChanged, BotMoved,
         BotRenamed, BotUpdated, CardData, Compacted, ComputerKind, ComputerSharing,
         ComputerUpdated, EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError,
-        GroupMemberRef, Handoff, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_PLAN_ENTRIES,
-        MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
-        MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered,
-        MemoryRemoved, MessageAdded, PlanEntry, PlanState, PluginReported, QuestionDecided,
-        QuestionDecision, QuestionInput, QuestionRequested, RunAccess, RunPlanned, RunQueued,
-        RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl,
-        ScreenControlAction, SkillAdded, SkillLibrary, SkillScript, SkippedCall, TakeoverAnswer,
-        VaultAnswered, VaultDeclined, VaultKind, VaultRemoved, VaultRequested, VaultSaved,
-        VaultUpdated, VaultUsed,
+        GroupMemberRef, Handoff, MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS,
+        MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
+        MAX_PLUGIN_SKIPPED_LINES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+        MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PlanEntry, PlanState,
+        PluginReported, QuestionDecided, QuestionDecision, QuestionInput, QuestionRequested,
+        RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep, RunWaitReason,
+        RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillLibrary, SkillScript,
+        SkippedCall, TakeoverAnswer, VaultAnswered, VaultDeclined, VaultKind, VaultRemoved,
+        VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
     };
     use crate::event::EventClass;
     use crate::file::MAX_FILE_BYTES;
@@ -1044,10 +1044,12 @@ mod tests {
     }
 
     #[test]
-    fn a_handoff_stops_at_four_hops() {
+    fn a_handoff_stops_at_the_hard_ceiling() {
         let run = Id::new();
         let target = Id::new();
-        let path = (0..5).map(|_| Id::new()).collect::<Vec<_>>();
+        let path = (0..=MAX_HANDOFF_HOPS)
+            .map(|_| Id::new())
+            .collect::<Vec<_>>();
         let message = MessageAdded {
             message: Id::new(),
             chat: Id::new(),
@@ -1061,17 +1063,42 @@ mod tests {
             card: None,
             handoff: Some(Handoff {
                 root: Id::new(),
-                hop: 4,
+                hop: MAX_HANDOFF_HOPS,
                 path,
                 command: Id::new(),
             }),
         };
         assert!(message.validate().is_ok());
-        let mut fifth = message;
-        let handoff = fifth.handoff.as_mut().unwrap();
-        handoff.hop = 5;
+        let mut beyond = message;
+        let handoff = beyond.handoff.as_mut().unwrap();
+        handoff.hop = MAX_HANDOFF_HOPS + 1;
         handoff.path.push(Id::new());
-        assert!(fifth.validate().is_err());
+        assert!(beyond.validate().is_err());
+    }
+
+    #[test]
+    fn a_handoff_may_return_to_a_bot_on_its_path() {
+        let source = Id::new();
+        let peer = Id::new();
+        let message = MessageAdded {
+            message: Id::new(),
+            chat: Id::new(),
+            text: "return".to_owned(),
+            file: None,
+            run: Some(Id::new()),
+            runs: vec![Id::new()],
+            mentions: vec![source],
+            all_bots: false,
+            reply_to: None,
+            card: None,
+            handoff: Some(Handoff {
+                root: Id::new(),
+                hop: 2,
+                path: vec![source, peer, source],
+                command: Id::new(),
+            }),
+        };
+        assert!(message.validate().is_ok());
     }
 
     #[test]
@@ -2720,6 +2747,7 @@ mod tests {
     fn a_chat_compacted_round_trips() {
         let data = Compacted {
             chat: Id::new(),
+            thread: None,
             bot: Id::new(),
             up_to_seq: crate::seq::Seq::from_i64(7).unwrap(),
             summary: "The deploy notes live in eng/deploy.md.".to_owned(),
@@ -5354,6 +5382,9 @@ pub struct Handoff {
     pub command: Id,
 }
 
+/// The record's hard ceiling on one handoff chain.
+pub const MAX_HANDOFF_HOPS: u8 = 32;
+
 /// The data of `neha.message.added`.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -5398,11 +5429,11 @@ impl MessageAdded {
             card.validate()?;
         }
         if let Some(handoff) = &self.handoff
-            && (!(1..=4).contains(&handoff.hop)
+            && (!(1..=MAX_HANDOFF_HOPS).contains(&handoff.hop)
                 || handoff.path.len() != usize::from(handoff.hop) + 1)
         {
             return Err(EventDataError::Data(
-                "a handoff has one to four hops and names every Bot on its path".to_owned(),
+                "a handoff has one to thirty-two hops and names every Bot on its path".to_owned(),
             ));
         }
         if self.handoff.is_some() && (self.run.is_none() || self.runs.len() != 1 || self.all_bots) {
@@ -6826,6 +6857,10 @@ pub struct PluginDisabled {
 pub struct Compacted {
     /// The Chat the span belongs to.
     pub chat: Id,
+    /// The Group Thread the span belongs to; absent for a Chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
     /// The Bot that wrote the summary.
     pub bot: Id,
     /// The cursor of the last Message the summary covers.

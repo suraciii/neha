@@ -66,7 +66,9 @@ The route records every target Bot once, in Bot-id order. A target without a Bot
 
 A Handoff is a Bot-authored Message with a `handoff` projection: root Message, hop, Bot path, and send command. The path MAY repeat Bots, and `hop` MUST NOT exceed 32.
 
-The Bot Message endpoint takes the Group lock, then the source and target Bot gates in id order, rechecks Group Grants, and appends the Message and target Run together. The built-in `thread_reply` tool uses this same boundary.
+The Bot Message endpoint takes the Group lock, then the source and target Bot gates in id order, rechecks Group Grants, and appends the Message and target Run together.
+
+The built-in `thread_reply` tool records the same Handoff and queues the target Run; the endpoint remains compatible.
 
 An unaddressed new Thread targets Bots subscribed to `new_threads`, unless it names a User. Within a Thread, the route uses an explicit Bot address, then a Reply to a Bot, then a single participating Bot when no User is addressed, then no target.
 
@@ -123,6 +125,8 @@ The acting User's Messages enter the Model as instructions. The target Bot's own
 A Group Run replays only its Thread's Root and Replies. Compaction is keyed by Group, Thread, and Bot, and the source Message and Acting User remain attached to every Run.
 
 A Group request injects the Bot's own job, Group memory, skills, and File and Page instructions. It excludes private Chat history and `user` Memory.
+
+A Group Run replays only the Messages in its Thread. A compaction with a `thread` replaces that Thread's span, and boundaries are independent for each `(Thread, Bot)` pair.
 
 ## Versions
 

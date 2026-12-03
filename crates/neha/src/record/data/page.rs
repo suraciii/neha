@@ -75,6 +75,8 @@ pub enum PageAccess {
     },
     /// Every member of the Space may read it.
     Space,
+    /// Every Group member who can read the Group may read it.
+    Group,
 }
 
 impl PageAccess {
@@ -88,6 +90,9 @@ impl PageAccess {
             Self::OwnerOnly => false,
             Self::People { users } => users.contains(&account),
             Self::Space => true,
+            // Group membership is projected by the Space, which knows the
+            // Page's source Group.
+            Self::Group => false,
         }
     }
 
@@ -217,6 +222,10 @@ pub struct PageDeleted {
     pub page: Id,
     /// The access the Page had when it was deleted.
     pub access: PageAccess,
+    /// The Group whose members could read a Group Page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_chat: Option<Id>,
 }
 
 impl PageDeleted {

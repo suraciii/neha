@@ -62,6 +62,8 @@ pub(crate) async fn resume_run(
     links: &ComputerLinks,
     screens: &crate::screens::Screens,
     approvals: &tokio::sync::Mutex<()>,
+    groups: &crate::commands::GroupLocks,
+    deps: &crate::runs::RunDeps,
     provider_commit: &tokio::sync::Mutex<()>,
     run: &crate::state::RunView,
     runs: &RunQueue,
@@ -83,6 +85,8 @@ pub(crate) async fn resume_run(
             links,
             screens,
             approvals,
+            groups,
+            deps,
             pending,
             runs,
             expiry,
@@ -126,6 +130,7 @@ pub(crate) async fn resume_run(
             run.acting,
             instructions_only,
             screens_for_run,
+            Some(run.chat),
         )
         .await;
         // The run's Model is resolved once, before its tools are chosen: the
@@ -159,6 +164,8 @@ pub(crate) async fn resume_run(
             links,
             screens,
             approvals,
+            groups,
+            deps,
             pending,
             history,
             None,
@@ -201,6 +208,7 @@ pub(crate) async fn resume_run(
         run.acting,
         instructions_only,
         screens_for_run,
+        Some(run.chat),
     )
     .await;
     let reads_images = pending
@@ -355,6 +363,8 @@ pub(crate) async fn resume_run(
                     links,
                     screens,
                     approvals,
+                    groups,
+                    deps,
                     pending,
                     history,
                     continuation,
