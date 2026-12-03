@@ -737,6 +737,13 @@ impl Hosting {
         display_name: &str,
         password: &str,
     ) -> Result<(HostAccount, String), HostingError> {
+        if !store::canonical_invitation_token(token)
+            || self.store.live_invitation_quota(token).await?.is_none()
+        {
+            return Err(HostingError::Host(HostError::Invitation(
+                "the invitation is not valid or has expired",
+            )));
+        }
         HostStore::validate_signup(email, display_name)?;
         if password.len() < crate::identity::MIN_PASSWORD_BYTES {
             return Err(HostingError::Message(
@@ -748,15 +755,17 @@ impl Hosting {
             .acquire()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
-        let hash = crate::identity::hash_password(password)?;
+        let password = password.to_owned();
+        let hash = tokio::task::spawn_blocking(move || crate::identity::hash_password(&password))
+            .await
+            .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
+        let session_token = store::random_token();
+        let session_hash = store::hash_token(&session_token);
         let account = self
             .store
-            .redeem_account_invitation(token, email, display_name, &hash)
+            .redeem_account_invitation(token, email, display_name, &hash, &session_hash)
             .await?;
-        let token = self
-            .issue_host_session(account.id, "invitation", "Invitation")
-            .await?;
-        Ok((account, token))
+        Ok((account, session_token))
     }
 
     /// Applies one public invitation to an already signed-in Account.

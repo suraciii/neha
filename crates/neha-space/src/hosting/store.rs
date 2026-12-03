@@ -488,6 +488,18 @@ impl HostStore {
         Ok(revoked.rows_affected() > 0)
     }
 
+    /// Returns an invitation's quota without consuming it.
+    pub async fn live_invitation_quota(&self, token: &str) -> Result<Option<u32>, HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let token_hash = hash_token(token);
+        let quota: Option<i64> = sqlx::query_scalar(LIVE_INVITATION_QUOTA_SQL)
+            .bind(token_hash.as_slice())
+            .bind(now)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(quota.and_then(|quota| u32::try_from(quota).ok()))
+    }
+
     /// Creates an Account from one invitation and consumes it atomically.
     pub async fn redeem_account_invitation(
         &self,
@@ -495,6 +507,7 @@ impl HostStore {
         email: &str,
         display_name: &str,
         password_hash: &str,
+        session_hash: &[u8; 32],
     ) -> Result<HostAccount, HostError> {
         HostStore::validate_signup(email, display_name)?;
         let email = normalize_email(email)?;
@@ -502,10 +515,11 @@ impl HostStore {
         let token_hash = hash_token(token);
         let id = Id::new();
         let now = Timestamp::now().as_microseconds();
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
+        let connection = &mut *transaction;
         let result = async {
             let quota: i64 = sqlx::query_scalar(LIVE_INVITATION_QUOTA_SQL)
                 .bind(token_hash.as_slice())
@@ -552,6 +566,18 @@ impl HostStore {
                     "the invitation is not valid or has expired",
                 ));
             }
+            sqlx::query(
+                "INSERT INTO sessions \
+                 (id, token_hash, account_id, kind, name, created_at, last_seen) \
+                 VALUES (?, ?, ?, 'invitation', 'Invitation', ?, ?)",
+            )
+            .bind(Id::new().to_string())
+            .bind(session_hash.as_slice())
+            .bind(id.to_string())
+            .bind(now)
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
 
             Ok(HostAccount {
                 id,
@@ -562,17 +588,9 @@ impl HostStore {
                 created_at: now,
             })
         }
-        .await;
-        match result {
-            Ok(account) => {
-                sqlx::query("COMMIT").execute(&mut *connection).await?;
-                Ok(account)
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                Err(error)
-            }
-        }
+        .await?;
+        transaction.commit().await?;
+        Ok(result)
     }
 
     /// Applies one invitation to an existing Account, consuming it only when
@@ -584,10 +602,11 @@ impl HostStore {
     ) -> Result<HostAccount, HostError> {
         let token_hash = hash_token(token);
         let now = Timestamp::now().as_microseconds();
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
+        let connection = &mut *transaction;
         let result = async {
             let quota: i64 = sqlx::query_scalar(LIVE_INVITATION_QUOTA_SQL)
                 .bind(token_hash.as_slice())
@@ -636,17 +655,9 @@ impl HostStore {
             account.space_quota = quota;
             Ok(account)
         }
-        .await;
-        match result {
-            Ok(account) => {
-                sqlx::query("COMMIT").execute(&mut *connection).await?;
-                Ok(account)
-            }
-            Err(error) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-                Err(error)
-            }
-        }
+        .await?;
+        transaction.commit().await?;
+        Ok(result)
     }
 
     /// Stores one host session and returns it.
@@ -780,10 +791,11 @@ impl HostStore {
         account: Id,
         caller: Id,
     ) -> Result<Option<Vec<Id>>, HostError> {
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
+        let connection = &mut *transaction;
         let result = async {
             let now = Timestamp::now().as_microseconds();
             let (idle, age) = liveness_cutoffs(now);
@@ -966,10 +978,11 @@ impl HostStore {
         deployment_max: Option<u32>,
     ) -> Result<HostSpace, HostError> {
         let created_at = Timestamp::now().as_microseconds();
-        let mut connection = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *connection)
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
+        let connection = &mut *transaction;
         let result = async {
             let owned: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM spaces \
@@ -1349,6 +1362,14 @@ pub(crate) fn random_token() -> String {
 /// Returns a secret's SHA-256 digest.
 pub(crate) fn hash_token(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
+}
+
+/// Returns whether a string has the exact shape of an invitation token.
+pub(crate) fn canonical_invitation_token(token: &str) -> bool {
+    token.len() == 43
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 #[cfg(test)]

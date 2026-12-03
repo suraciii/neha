@@ -84,7 +84,7 @@ async fn revoke(id: &str) -> Result<()> {
 
 async fn accept(link_or_token: &str) -> Result<()> {
     let mut credential = HostCredential::load()?;
-    let token = invitation_token(link_or_token)?;
+    let token = invitation_token(link_or_token, &credential.url)?;
     credential.account = host::accept(&credential, &token).await?;
     credential.save()?;
     println!(
@@ -103,7 +103,7 @@ fn load_operator() -> Result<HostCredential> {
 }
 
 /// Reads the bearer token from a raw token or an invitation URL.
-fn invitation_token(link_or_token: &str) -> Result<String> {
+fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
     if !link_or_token.contains('#') && !link_or_token.contains("://") {
         let token = link_or_token.trim();
         if token.is_empty() {
@@ -115,6 +115,11 @@ fn invitation_token(link_or_token: &str) -> Result<String> {
     let url = reqwest::Url::parse(link_or_token).context("the invitation link is not a URL")?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         bail!("the invitation link must start with http:// or https://");
+    }
+    let expected =
+        reqwest::Url::parse(deployment).context("the saved deployment URL is not valid")?;
+    if url.origin() != expected.origin() {
+        bail!("the invitation belongs to another deployment");
     }
     let token = url
         .fragment()
@@ -200,15 +205,25 @@ mod tests {
 
     #[test]
     fn an_invitation_token_comes_from_a_link_or_the_token_itself() {
-        assert_eq!(invitation_token("raw-token").unwrap(), "raw-token");
         assert_eq!(
-            invitation_token("https://neha.example/join#one-time-token").unwrap(),
+            invitation_token("raw-token", "https://neha.example").unwrap(),
+            "raw-token"
+        );
+        assert_eq!(
+            invitation_token(
+                "https://neha.example/join#one-time-token",
+                "https://neha.example"
+            )
+            .unwrap(),
             "one-time-token"
         );
-        assert!(invitation_token("https://neha.example/join").is_err());
-        assert!(invitation_token("https://neha.example/join#").is_err());
-        assert!(invitation_token("ftp://neha.example/join#token").is_err());
-        assert!(invitation_token("  ").is_err());
+        assert!(invitation_token("https://neha.example/join", "https://neha.example").is_err());
+        assert!(invitation_token("https://neha.example/join#", "https://neha.example").is_err());
+        assert!(invitation_token("ftp://neha.example/join#token", "https://neha.example").is_err());
+        assert!(
+            invitation_token("https://other.example/join#token", "https://neha.example").is_err()
+        );
+        assert!(invitation_token("  ", "https://neha.example").is_err());
     }
 
     #[test]
