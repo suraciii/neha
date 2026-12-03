@@ -24,6 +24,9 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   const [code, setCode] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [status, setStatus] = createSignal<string | null>(null);
+  const [copied, setCopied] = createSignal(false);
+  const [copyFailed, setCopyFailed] = createSignal(false);
+  let copyRequest = 0;
 
   const known = () => props.users.some((user) => user.id === props.userId);
   const enabled = () =>
@@ -31,8 +34,32 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   const validCode = () => /^\d{6}$/.test(code());
 
   function clearDraft() {
+    copyRequest += 1;
     setCode("");
     setError(null);
+    setCopied(false);
+    setCopyFailed(false);
+  }
+
+  function focusCode(input: HTMLInputElement) {
+    queueMicrotask(() => input.focus());
+  }
+
+  async function copySecret() {
+    const secret = enrollment()?.secret;
+    if (secret === undefined) return;
+    const request = ++copyRequest;
+    setCopied(false);
+    setCopyFailed(false);
+    try {
+      await navigator.clipboard.writeText(secret);
+      if (request !== copyRequest) return;
+      setCopied(true);
+    } catch {
+      if (request !== copyRequest) return;
+      // The key stays selectable for a browser that refuses the clipboard.
+      setCopyFailed(true);
+    }
   }
 
   async function start() {
@@ -145,6 +172,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                   maxlength={6}
                   required
                   value={code()}
+                  ref={focusCode}
                   onInput={(event) => {
                     setCode(event.currentTarget.value);
                     setError(null);
@@ -199,9 +227,27 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
             <p class="panel__note">{t("settings.account.authenticator.setup")}</p>
             <div class="field">
               <span class="field__label">{t("settings.account.authenticator.secret")}</span>
-              <code class="invite__link mono">{setup().secret}</code>
+              <div class="invite__actions">
+                <code class="invite__link mono">{setup().secret}</code>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => void copySecret()}
+                >
+                  <Icon name="copy" size="sm" />
+                  {copied()
+                    ? t("settings.account.authenticator.copied")
+                    : t("settings.account.authenticator.copy")}
+                </button>
+              </div>
               <span class="field__hint">{t("settings.account.authenticator.once")}</span>
             </div>
+            <Show when={copyFailed()}>
+              <p class="form__error" role="alert">
+                {t("settings.account.authenticator.copy.failed")}
+              </p>
+            </Show>
             <label class="field">
               <span class="field__label">{t("settings.account.authenticator.confirm.code")}</span>
               <div class="detail-row__form">
@@ -213,7 +259,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                   pattern="[0-9]{6}"
                   maxlength={6}
                   required
-                  autofocus
+                  ref={focusCode}
                   value={code()}
                   onInput={(event) => {
                     setCode(event.currentTarget.value);

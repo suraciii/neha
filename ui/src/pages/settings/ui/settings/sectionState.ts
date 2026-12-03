@@ -12,6 +12,7 @@ export interface VaultEditor {
 export function createAccountSectionState() {
   const [armedSignOutEverywhere, setArmedSignOutEverywhere] = createSignal(false);
   const [armedPasskeyRemove, setArmedPasskeyRemove] = createSignal<string | null>(null);
+  const [armedDeviceApprove, setArmedDeviceApprove] = createSignal(false);
   const [currentPassword, setCurrentPassword] = createSignal("");
   const [newPassword, setNewPassword] = createSignal("");
   const [againPassword, setAgainPassword] = createSignal("");
@@ -22,6 +23,8 @@ export function createAccountSectionState() {
     setArmedSignOutEverywhere,
     armedPasskeyRemove,
     setArmedPasskeyRemove,
+    armedDeviceApprove,
+    setArmedDeviceApprove,
     currentPassword,
     setCurrentPassword,
     newPassword,
@@ -142,6 +145,7 @@ export function createSettingsSectionState() {
 export function disarmSettingsConfirmations(state: ReturnType<typeof createSettingsSectionState>) {
   state.account.setArmedSignOutEverywhere(false);
   state.account.setArmedPasskeyRemove(null);
+  state.account.setArmedDeviceApprove(false);
   state.models.setArmedRemove(null);
   state.computers.setArmedReset(null);
   state.computers.setArmedDesktopDelete(null);

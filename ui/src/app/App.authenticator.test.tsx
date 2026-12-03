@@ -1,6 +1,6 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { space, TOTP_CODE } from "@/test/fakeSpace";
 import {
   button,
@@ -20,7 +20,18 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 describe("Authenticator settings", () => {
   useView();
 
+  const secret = "JBSWY3DPEHPK3PXP";
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
   it("adds an Authenticator with its one-time key and confirms the code", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
     const view = renderApp();
     await openSettingsSection(view, "Account");
     await waitFor(() => expect(button(view, "Add an Authenticator")).toBeTruthy());
@@ -29,6 +40,14 @@ describe("Authenticator settings", () => {
       expect(element(view, 'svg[aria-label="Authenticator QR code"]')).toBeTruthy(),
     );
     expect(panelText(view, "Account")).toContain("JBSWY3DPEHPK3PXP");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        element(view, 'input[name="authenticator_confirm_code"]'),
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Copy key")));
+    await waitFor(() => expect(button(view, "Key copied")).toBeTruthy());
+    expect(writeText).toHaveBeenCalledWith(secret);
     flush(() =>
       fireEvent.input(element(view, 'input[name="authenticator_confirm_code"]'), {
         target: { value: TOTP_CODE },
@@ -38,6 +57,7 @@ describe("Authenticator settings", () => {
     await waitFor(() => expect(panelText(view, "Account")).toContain("Authenticator is on"));
     expect(panelText(view, "Account")).toContain("Authenticator — On");
     expect(panelText(view, "Account")).not.toContain("JBSWY3DPEHPK3PXP");
+    expect(maybeButton(view, "Key copied")).toBeNull();
     expect(view.container.querySelector('input[name="authenticator_confirm_code"]')).toBeNull();
     expect(space.frames.filter((frame) => frame.name === "authenticator_start")).toEqual([
       { name: "authenticator_start", args: undefined },
@@ -46,6 +66,32 @@ describe("Authenticator settings", () => {
       { name: "authenticator_confirm", args: { code: "123456" } },
     ]);
     expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
+  });
+
+  it("keeps the key selectable when copying is refused and clears it on Cancel", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("clipboard denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const view = renderApp();
+    await openSettingsSection(view, "Account");
+    await waitFor(() => expect(button(view, "Add an Authenticator")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Add an Authenticator")));
+    await waitFor(() => expect(panelText(view, "Account")).toContain(secret));
+
+    flush(() => fireEvent.click(button(view, "Copy key")));
+    await waitFor(() =>
+      expect(panelText(view, "Account")).toContain(
+        "The key could not be copied. Select it and copy it yourself.",
+      ),
+    );
+    expect(writeText).toHaveBeenCalledWith(secret);
+    expect(panelText(view, "Account")).toContain(secret);
+
+    flush(() => fireEvent.click(button(view, "Cancel")));
+    expect(panelText(view, "Account")).not.toContain(secret);
+    expect(panelText(view, "Account")).not.toContain("The key could not be copied");
   });
 
   it("removes an Authenticator only after a code", async () => {

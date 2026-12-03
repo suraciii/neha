@@ -2522,11 +2522,68 @@ describe("App management", () => {
       fireEvent.input(code, { target: { value: "ABCD-2345" } });
     });
     press(view, "Approve sign-in");
+    expect(space.deviceApprovals).toEqual([]);
+    await waitFor(() => expect(button(view, "Approve sign-in?")).toBeTruthy());
+    expect(element(view, ".inline-confirm__hint").textContent).toBe(
+      "Sign in the terminal using ABCD-2345 as Ada (Owner)?",
+    );
+    expect(space.deviceApprovals).toEqual([]);
+
+    press(view, "Approve sign-in?");
     await waitFor(() => expect(space.deviceApprovals).toEqual(["ABCD-2345"]));
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Terminal signed in"),
     );
     await waitFor(() => expect(code?.value).toBe(""));
+  });
+
+  it("disarms terminal approval when the code is edited", async () => {
+    const view = await openSettings("Account");
+    type(view, "device_code", "ABCD-2345");
+    press(view, "Approve sign-in");
+    await waitFor(() => expect(button(view, "Approve sign-in?")).toBeTruthy());
+
+    type(view, "device_code", "WXYZ-6789");
+    expect(button(view, "Approve sign-in")).toBeTruthy();
+    expect(() => button(view, "Approve sign-in?")).toThrow();
+    expect(space.deviceApprovals).toEqual([]);
+  });
+
+  it("never approves a terminal through implicit form submission", async () => {
+    const view = await openSettings("Account");
+    type(view, "device_code", "ABCD-2345");
+    press(view, "Approve sign-in");
+    await waitFor(() => expect(button(view, "Approve sign-in?")).toBeTruthy());
+    const form = field<HTMLInputElement>(view, "device_code").closest("form");
+    if (!form) throw new Error("no terminal sign-in form");
+    flush(() => fireEvent.submit(form));
+    expect(space.deviceApprovals).toEqual([]);
+    expect(button(view, "Approve sign-in?")).toBeTruthy();
+  });
+
+  it("keeps a refused terminal approval armed so the same code can be retried", async () => {
+    space.refuse.device_approve = new Error("terminal unavailable");
+    const view = await openSettings("Account");
+    type(view, "device_code", "ABCD-2345");
+    press(view, "Approve sign-in");
+    await waitFor(() => expect(button(view, "Approve sign-in?")).toBeTruthy());
+    press(view, "Approve sign-in?");
+
+    await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
+    expect(button(view, "Approve sign-in?")).toBeTruthy();
+    expect(field<HTMLInputElement>(view, "device_code").value).toBe("ABCD-2345");
+    expect(space.deviceApprovals).toEqual([]);
+
+    space.refuse.device_approve = undefined;
+    const retry = button(view, "Approve sign-in?");
+    await waitFor(() => expect(retry.disabled).toBe(false));
+    press(view, "Approve sign-in?");
+    await waitFor(() => expect(space.deviceApprovals).toEqual(["ABCD-2345"]));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Terminal signed in"),
+    );
+    expect(field<HTMLInputElement>(view, "device_code").value).toBe("");
+    expect(button(view, "Approve sign-in")).toBeTruthy();
   });
 
   it("says when one Provider offers no Models", async () => {

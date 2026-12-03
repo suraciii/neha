@@ -138,6 +138,10 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Details row | Label, optional explanation, value or control | Read-only, editable, destructive | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
 | Settings dialog | Small semibold title, quiet section list with icons under Personal and then Space, chosen section, Close | List, section, working, error; full-screen sheet | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Inline confirmation | Consequence text with Cancel and Confirm on the action's row | Idle, armed, working, refused; arming focuses Cancel, Escape cancels and returns focus to the trigger, and controls keep a 40px minimum target | [InlineConfirm.tsx](../../ui/src/pages/settings/ui/InlineConfirm.tsx) |
+| Account section | Identity line, Passkeys, Authenticator, Sessions, terminal sign-in, and password forms | Ready, loading, empty, failed; full-screen sheet | [AccountSection.tsx](../../ui/src/pages/settings/ui/settings/AccountSection.tsx) |
+| Passkeys | Quiet heading, Add control, hairline rows with addition time and inline removal | Loading, empty, failed, working | [AccountPasskeys.tsx](../../ui/src/pages/settings/ui/AccountPasskeys.tsx) |
+| Terminal sign-in | Device-code field, Account/role/code review, inline confirmation | Ready, armed, working, refused | [TerminalLoginSection.tsx](../../ui/src/pages/settings/ui/settings/TerminalLoginSection.tsx) |
+| Authenticator setup | QR code, selectable secret, Copy control, one-time note, six-digit confirmation | Ready, working, failed | [AccountAuthenticator.tsx](../../ui/src/pages/settings/ui/AccountAuthenticator.tsx) |
 | Preferences section | Language, Appearance, and Sending in one section; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
 | Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
 | Chat header | One quiet line: Bot picture and name, state marks, Stop, the screen toggle as an icon control | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
@@ -179,6 +183,18 @@ The picker opens above the Models section while the Settings dialog stays behind
 - Opening moves focus to search. Escape or choosing a Model closes the picker and returns focus to the Default Model control.
 - Escape closes only the picker first; the next Escape closes the Settings dialog.
 - Each Model row has a 40px minimum touch target.
+
+#### Account section
+
+The Account section keeps one quiet identity line with the signed-in Account's display name and current role. Its blocks use the Settings section's hairlines and inline recovery.
+
+| Part | Layout |
+| --- | --- |
+| Sessions | Loading and ready-empty replace the rows with one quiet line. A failed read keeps the section in place and pairs its error with Retry. |
+| Terminal sign-in | The code field precedes an inline confirmation with room for the Account, current role, and code. |
+| Authenticator setup | The QR code and selectable secret share one enrollment block. Copy stays beside the secret, with the one-time note. |
+| Passkeys | Each row keeps the generic Passkey label and its addition time. |
+| Password | Current password takes a full row. New password and confirmation share the next row when width permits. At 560 CSS pixels and narrower, all three fields stack; the submit action stays end-aligned. |
 
 #### The Space chip
 

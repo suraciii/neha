@@ -1,7 +1,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { ApiError } from "@/shared/api";
 import { ApiError as ApiFailure, api } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import InlineConfirm from "./InlineConfirm";
 import type { createAccountSectionState } from "./settings/sectionState";
@@ -113,7 +113,7 @@ export default function AccountPasskeys(props: {
                       <span class="row__name">{t("settings.account.passkeys.one")}</span>
                       <span class="row__meta">
                         {t("settings.account.passkeys.addedAt", {
-                          time: new Date(key.createdAt / 1000).toLocaleString(),
+                          time: new Date(key.createdAt / 1000).toLocaleString(locale()),
                         })}
                       </span>
                     </span>

@@ -35,6 +35,8 @@ export interface AdminComputer {
   bots: { id: string; name: string }[];
 }
 
+export type SessionsStatus = "idle" | "loading" | "ready" | "error";
+
 export interface SettingsState {
   // The Settings surface: every vendor the catalog knows, the cache state, and
   // the Vault entries the signed-in User holds.
@@ -61,6 +63,7 @@ export interface SettingsState {
   adminComputers: AdminComputer[];
   // The Account section: the clients signed in as this User.
   sessions: Session[];
+  sessionsStatus: SessionsStatus;
   // The terminal code the User is approving in the Devices section.
   deviceCode: string;
   // A management read or write is in flight.
@@ -90,6 +93,7 @@ export function emptySettingsState(): SettingsState {
     },
     adminComputers: [],
     sessions: [],
+    sessionsStatus: "idle",
     deviceCode: "",
     managing: false,
     manageError: null,
