@@ -206,7 +206,11 @@ muted: boolean, } } | { "name": "preference_list" } | { "name": "preference_set"
 /**
  * The mode a send uses unless that send names one.
  */
-in_flight_mode: InFlightMode, } } | { "name": "presence_report", "args": { 
+in_flight_mode: InFlightMode, } } | { "name": "user_primary_bot_set", "args": { 
+/**
+ * The Bot the caller owns, or none to clear the choice.
+ */
+bot: string | null, } } | { "name": "presence_report", "args": { 
 /**
  * Whether the client is visible and focused.
  */
@@ -1790,4 +1794,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;

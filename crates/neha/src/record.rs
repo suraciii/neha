@@ -341,6 +341,9 @@ pub enum EventKind {
     /// A User changed how a Message behaves while its Bot's Run works.
     #[serde(rename = "neha.user.in_flight_mode")]
     UserInFlightMode,
+    /// A User chose the Bot that is their default entry point.
+    #[serde(rename = "neha.user.primary_bot_set")]
+    UserPrimaryBotSet,
 }
 
 impl EventKind {
@@ -440,6 +443,7 @@ impl EventKind {
             Self::StandingWorkAutoPaused => "neha.standing_work.auto_paused",
             Self::NotificationMuted => "neha.notification.muted",
             Self::UserInFlightMode => "neha.user.in_flight_mode",
+            Self::UserPrimaryBotSet => "neha.user.primary_bot_set",
         }
     }
 
@@ -567,6 +571,10 @@ impl EventKind {
             // How a Message behaves decides no right to read or act: a reader
             // that does not know the preference keeps the default and reads on.
             Self::UserInFlightMode => EventClass::Presentation,
+            // Which Bot a User opens first decides no right either: it is a
+            // pointer into Bots the User already owns, and a reader that does
+            // not know it keeps the order it already had.
+            Self::UserPrimaryBotSet => EventClass::Presentation,
         }
     }
 }
@@ -668,6 +676,7 @@ impl FromStr for EventKind {
             "neha.standing_work.auto_paused" => Ok(Self::StandingWorkAutoPaused),
             "neha.notification.muted" => Ok(Self::NotificationMuted),
             "neha.user.in_flight_mode" => Ok(Self::UserInFlightMode),
+            "neha.user.primary_bot_set" => Ok(Self::UserPrimaryBotSet),
             _ => Err(UnknownEventKind(text.to_owned())),
         }
     }
@@ -875,6 +884,7 @@ mod tests {
             EventKind::ScreenControl,
             EventKind::RunWaiting,
             EventKind::RunResumed,
+            EventKind::UserPrimaryBotSet,
         ];
 
         for kind in kinds {
@@ -906,6 +916,10 @@ mod tests {
         assert_eq!(EventKind::UserTransferred.class(), EventClass::Authority);
         assert_eq!(EventKind::SpaceUpdated.class(), EventClass::Authority);
         assert_eq!(EventKind::SpaceQuotasUpdated.class(), EventClass::Authority);
+        assert_eq!(
+            EventKind::UserPrimaryBotSet.class(),
+            EventClass::Presentation
+        );
         assert_eq!(
             EventKind::InvitationChanged.class(),
             EventClass::Presentation
@@ -3579,6 +3593,8 @@ pub enum EventData {
     NotificationMuted(NotificationMuted),
     /// A User changed how a Message behaves while a Run works.
     UserInFlightMode(UserInFlightMode),
+    /// A User changed the Bot they open first.
+    UserPrimaryBotSet(UserPrimaryBotSet),
 }
 
 /// The first version of every event kind.
@@ -3844,6 +3860,7 @@ impl EventKind {
             Self::StandingWorkAutoPaused => EventData::StandingWorkAutoPaused(decode(data)?),
             Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
             Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
+            Self::UserPrimaryBotSet => EventData::UserPrimaryBotSet(decode(data)?),
         };
 
         Ok(decoded)
@@ -3906,6 +3923,11 @@ impl EventKind {
                 }
             }
             Self::UserInFlightMode => {
+                if !matches!(author, Author::User(_)) || acting.is_some() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            Self::UserPrimaryBotSet => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -4056,6 +4078,12 @@ impl EventDraft {
             }
             EventKind::UserInFlightMode => {
                 let data: UserInFlightMode = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::UserPrimaryBotSet => {
+                let data: UserPrimaryBotSet = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
                     return Err(EventDataError::Author);
                 }
@@ -5113,6 +5141,21 @@ pub struct UserInFlightMode {
     pub user: Id,
     /// How the next Message behaves while its Bot's Run is working.
     pub in_flight_mode: InFlightMode,
+}
+
+/// The data of `neha.user.primary_bot_set`.
+///
+/// The pointer is the User's own: it can name only a Bot the User owns, and a
+/// Space that already ran its first-Bot offer keeps the event even after the
+/// Bot is gone. That is what stops a deleted Bot from coming back.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct UserPrimaryBotSet {
+    /// The User whose entry point changed.
+    pub user: Id,
+    /// The Bot the User chose, or none.
+    pub bot: Option<Id>,
 }
 
 /// The data of `neha.chat.created`.

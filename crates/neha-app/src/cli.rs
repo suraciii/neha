@@ -1208,7 +1208,38 @@ mod tests {
     };
     use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice};
 
-    use super::bot::{BotCommand, confirm_bot_delete, confirm_full_access};
+    use super::bot::{BotCommand, BotPrimaryCommand, confirm_bot_delete, confirm_full_access};
+
+    #[test]
+    fn bot_primary_parses_view_set_and_clear() {
+        assert!(matches!(
+            parse(&["bot", "primary"]),
+            Top::Bot {
+                command: BotCommand::Primary { command: None }
+            }
+        ));
+
+        let bot = Id::new();
+        let Top::Bot {
+            command:
+                BotCommand::Primary {
+                    command: Some(BotPrimaryCommand::Set { bot: shown }),
+                },
+        } = parse(&["bot", "primary", "set", &bot.to_string()])
+        else {
+            panic!("expected bot primary set");
+        };
+        assert_eq!(shown, bot);
+
+        assert!(matches!(
+            parse(&["bot", "primary", "clear"]),
+            Top::Bot {
+                command: BotCommand::Primary {
+                    command: Some(BotPrimaryCommand::Clear)
+                }
+            }
+        ));
+    }
 
     /// Parses a CLI command line.
     fn parse(args: &[&str]) -> Top {

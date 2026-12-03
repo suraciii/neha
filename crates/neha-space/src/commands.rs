@@ -122,8 +122,11 @@ pub(crate) use approvals::claim_takeover_drafts;
 use approvals::{
     approval_cards_in, approval_decide, control_release, rule_add, rule_remove, takeover_decide,
 };
-pub use bots::welcome_bot;
-use bots::{bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update};
+pub(crate) use bots::ensure_primary_bot;
+use bots::{
+    bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
+    user_primary_bot_set,
+};
 pub use chats::file_upload;
 use chats::{
     chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list,
@@ -468,6 +471,9 @@ pub async fn execute(
         CommandCall::PreferenceSet { in_flight_mode } => {
             preferences::preference_set(context, account, command_id, fingerprint, in_flight_mode)
                 .await
+        }
+        CommandCall::UserPrimaryBotSet { bot } => {
+            user_primary_bot_set(context, account, command_id, fingerprint, bot).await
         }
         CommandCall::PresenceReport {
             active,

@@ -189,6 +189,12 @@ A `--user` value reads a listed identifier first, so a User is never read as a n
 
 These commands are not `neha bot access`, which shows and changes the folders a Local Bot MAY write.
 
+## Primary Bot
+
+`neha bot primary` prints the caller's Primary Bot, or `No Primary Bot.` when the slot is empty. The slot is the User's own, and only a Bot the caller owns MAY fill it. `neha bot list` ends the Primary Bot's line with `primary`.
+
+`neha bot primary set <bot>` makes one of the caller's Bots primary. `neha bot primary clear` empties the slot. Deleting the Primary Bot also empties it, and the Space does not choose another.
+
 ## Runs
 
 `neha run show <run>` prints a Run's status, its steps, and its actions. A stopped Run prints `cancelled` as its status.
@@ -237,6 +243,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 `neha bot delete <bot>` deletes a Bot after confirmation. It stops the Bot's Runs, removes its private Chats and details, deletes its Pages, and leaves deleted-name tombstones in Groups.
 
 `neha chat send --bot <bot>` sends to that Bot, and it opens the caller's Chat with the Bot when the caller has none. `neha chat files --bot <bot>` reads the Files of that same Chat. [Chat](../messaging/chat/product.md#opening-a-chat) owns when a Chat is created.
+
+`neha chat send` and `neha chat files` without `--chat` or `--bot` use the caller's Primary Bot. Without one they read the caller's only Chat, and a Space with several Chats is refused.
 
 | Command | What it does |
 | --- | --- |

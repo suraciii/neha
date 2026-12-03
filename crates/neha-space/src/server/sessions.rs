@@ -229,13 +229,17 @@ async fn join_invited(
     // A Member who joins a Space that can already run a Bot finds a working
     // one instead of its first-run setup. The Owner's first join names no
     // default Model, so it creates nothing. The join is already recorded, so
-    // a welcome that cannot be written must not undo it: the client falls
+    // an offer that cannot be written must not undo it: the client falls
     // back to setup.
-    if let Err(error) = commands::welcome_bot(&server.command_context(), &account).await {
-        eprintln!(
-            "neha: cannot create the first Bot for {}: {error}",
-            account.id
-        );
+    match commands::ensure_primary_bot(&server.command_context(), &account).await {
+        Ok(Some(outcome)) => broadcast(server, &outcome.events),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!(
+                "neha: cannot create the first Bot for {}: {error}",
+                account.id
+            );
+        }
     }
 
     let cookie = browser.then(|| server.session_headers(&token));

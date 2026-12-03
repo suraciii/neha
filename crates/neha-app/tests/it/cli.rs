@@ -1600,7 +1600,11 @@ async fn a_bot_works_on_its_computer_with_tools() {
     let computer = field(&created, "Computer:");
     let chat = field(&created, "Chat:");
 
-    let sent = run(&home, &credential, &["chat", "send", "make hello.txt"]);
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--bot", &bot, "make hello.txt"],
+    );
     assert!(sent.contains("The file says hello neha."), "{sent}");
     let run_id = field(&sent, "run ")
         .split_whitespace()
@@ -1620,7 +1624,7 @@ async fn a_bot_works_on_its_computer_with_tools() {
     let followed = cli(
         &home,
         &credential,
-        &["chat", "send", "--follow", "run printf 42"],
+        &["chat", "send", "--bot", &bot, "--follow", "run printf 42"],
     );
     let stdout = String::from_utf8_lossy(&followed.stdout);
     let stderr = String::from_utf8_lossy(&followed.stderr);
@@ -1762,7 +1766,8 @@ async fn a_user_runs_a_space_and_chats_with_a_bot() {
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(shown.contains("workspace"), "{shown}");
 
-    // With one Chat, `chat send` needs no identifier.
+    // The Bot the test made is the one `chat send` uses without an identifier.
+    run(&home, &credential, &["bot", "primary", "set", &bot]);
     let sent = run(&home, &credential, &["chat", "send", "hello"]);
     assert!(sent.contains("Hello from fake"), "{sent}");
 
@@ -2601,7 +2606,11 @@ async fn a_file_travels_between_a_user_and_a_bot() {
 
     // A File alone is a Message.
     script.say("Got the file.");
-    let sent = run(&home, &credential, &["chat", "send", "--file", notes]);
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--bot", &bot, "--file", notes],
+    );
     assert!(sent.contains("Got the file."), "{sent}");
     let file = field(&sent, "file ")
         .split_whitespace()
@@ -2610,7 +2619,7 @@ async fn a_file_travels_between_a_user_and_a_bot() {
         .to_owned();
     let read = run(&home, &credential, &["chat", "read", &chat]);
     assert!(read.contains(&format!("User:\n  file {file}")), "{read}");
-    let listed = run(&home, &credential, &["chat", "files"]);
+    let listed = run(&home, &credential, &["chat", "files", "--bot", &bot]);
     assert!(
         listed.contains(&format!("{file}  notes.txt  20 bytes  text/plain")),
         "{listed}"
@@ -7675,6 +7684,135 @@ fn a_bot_owner_renames_it_from_the_cli() {
     assert!(shown.contains("Pathfinder"), "{shown}");
 }
 
+#[test]
+fn a_bot_owner_chooses_the_primary_bot_from_the_cli() {
+    let directory = tempfile::tempdir().unwrap();
+    let (server, url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+
+    // A Space that never offered a Bot has an empty slot.
+    assert_eq!(
+        run(&home, &credential, &["bot", "primary"]).trim(),
+        "No Primary Bot."
+    );
+
+    let scout = first_word(&field(
+        &run(&home, &credential, &["bot", "create", "Scout"]),
+        "Created Bot ",
+    ));
+    let writer = first_word(&field(
+        &run(&home, &credential, &["bot", "create", "Writer"]),
+        "Created Bot ",
+    ));
+
+    let set = run(&home, &credential, &["bot", "primary", "set", &scout]);
+    assert!(set.contains(&scout), "{set}");
+    let viewed = run(&home, &credential, &["bot", "primary"]);
+    assert!(
+        viewed.contains(&scout) && viewed.contains("Scout"),
+        "{viewed}"
+    );
+    let listed = run(&home, &credential, &["bot", "list"]);
+    let line = listed
+        .lines()
+        .find(|line| line.contains("Scout"))
+        .expect("Scout is listed");
+    assert!(line.ends_with("primary"), "{line}");
+    let writer_line = listed
+        .lines()
+        .find(|line| line.contains("Writer"))
+        .expect("Writer is listed");
+    assert!(!writer_line.ends_with("primary"), "{writer_line}");
+
+    // The slot replaces, and clearing it is the answer the record keeps.
+    run(&home, &credential, &["bot", "primary", "set", &writer]);
+    let viewed = run(&home, &credential, &["bot", "primary"]);
+    assert!(viewed.contains(&writer), "{viewed}");
+    run(&home, &credential, &["bot", "primary", "clear"]);
+    assert_eq!(
+        run(&home, &credential, &["bot", "primary"]).trim(),
+        "No Primary Bot."
+    );
+
+    // The cleared slot replays from the record after a restart.
+    let port = space_port(&url);
+    drop(server);
+    let (_server, _url, _invite) = serve_on(&home, port);
+    assert_eq!(
+        run(&home, &credential, &["bot", "primary"]).trim(),
+        "No Primary Bot."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_send_uses_the_primary_bot_when_a_space_has_several_chats() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (base, script, provider_task) = scripted_provider().await;
+
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &base,
+            "--model",
+            "test-model",
+        ],
+    );
+    // The Provider write offered Neha; the test names its own two Bots.
+    let scout = first_word(&field(
+        &run(&home, &credential, &["bot", "create", "Scout"]),
+        "Created Bot ",
+    ));
+    let writer = first_word(&field(
+        &run(&home, &credential, &["bot", "create", "Writer"]),
+        "Created Bot ",
+    ));
+    run(&home, &credential, &["bot", "primary", "set", &writer]);
+    let chats = run(&home, &credential, &["chat", "list"]);
+    let chat_of = |bot: &str| {
+        chats
+            .lines()
+            .find(|line| line.split_whitespace().nth(2) == Some(bot))
+            .and_then(|line| line.split_whitespace().next())
+            .map(str::to_owned)
+            .expect("the Bot has a Chat")
+    };
+    let writer_chat = chat_of(&writer);
+    let scout_chat = chat_of(&scout);
+
+    // No --bot and no --chat: the Primary Bot is the target.
+    script.say("Hello from the primary.");
+    let sent = run(&home, &credential, &["chat", "send", "hello"]);
+    assert!(sent.contains("Hello from the primary."), "{sent}");
+    assert!(run(&home, &credential, &["chat", "read", &writer_chat]).contains("User: hello"));
+    assert!(
+        !run(&home, &credential, &["chat", "read", &scout_chat]).contains("hello"),
+        "the other Chat stays untouched"
+    );
+
+    // Without a Primary Bot, several Chats stay ambiguous.
+    run(&home, &credential, &["bot", "primary", "clear"]);
+    let ambiguous = cli(&home, &credential, &["chat", "send", "again"]);
+    assert!(!ambiguous.status.success());
+    let stderr = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(
+        stderr.contains("pass --chat or --bot"),
+        "several Chats need an identifier: {stderr}"
+    );
+
+    drop(server);
+    provider_task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_owner_reads_and_removes_memory_from_the_cli() {
     let directory = tempfile::tempdir().unwrap();
@@ -9558,7 +9696,7 @@ async fn a_user_searches_the_record_from_the_cli() {
     let sent = run(
         &home,
         &credential,
-        &["chat", "send", "the budget is approved"],
+        &["chat", "send", "--bot", &bot, "the budget is approved"],
     );
     assert!(sent.contains("Hello from fake"), "{sent}");
     // A second Bot and its Chat hold the word too, so a Chat narrowing can

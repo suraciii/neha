@@ -139,7 +139,11 @@ _Avoid_: TOTP, MFA, second factor, 2FA, one-time password
 
 **Bot**:
 Neha's own agent: a persistent identity with memory and a Computer that takes work and returns results. The vision calls it a teammate.
-_Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant, primary bot
+_Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant
+
+**Primary Bot**:
+The Bot a User opens first: a choice among the Bots the User owns, which no one else reads. It pins that Bot first in the roster, opens its Chat, and stands in for `--bot` when a CLI command names none.
+_Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
 **Hosted Bot**:
 A Bot whose Computer is a Hosted Computer; a Bot on a Local Computer is a Local Bot. The kind follows the Computer the Bot is on now.

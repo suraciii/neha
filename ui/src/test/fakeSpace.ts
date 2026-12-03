@@ -3821,6 +3821,7 @@ export class FakeCommands {
           | "mcp_sign_in_finish"
           | "plugin_install_pinned"
           | "plugin_preview"
+          | "user_primary_bot_set"
           | "control_release"
           | "vault_set";
         const unsupported: UnsupportedCommandName = name;

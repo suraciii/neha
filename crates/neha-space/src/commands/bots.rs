@@ -82,6 +82,7 @@ fn viewed_bot(
     let mut value = serde_json::to_value(bot).map_err(json_error)?;
     value["usage"] = serde_json::to_value(usage).map_err(json_error)?;
     value["viewer_chat"] = json!(state.chat_with(bot.id, viewer).map(|chat| chat.id));
+    value["primary"] = json!(viewer == bot.owner && state.primary_bot(viewer) == Some(bot.id));
     if viewer != bot.owner {
         value["full_access"] = json!(false);
         value["grants"] = json!([]);
@@ -363,16 +364,21 @@ pub(super) async fn bot_create(
     })
 }
 
-/// Gives a User who joins a Space that can run a Bot their first Bot.
+/// Gives a User who has no Primary Bot one named `Neha`, and points the slot
+/// at it.
 ///
-/// A Space with no default Model has no Bot to give, so a join creates nothing.
-pub async fn welcome_bot(
+/// The offer is the Space's, not a Bot's: a Space with no default Model has
+/// nothing to give, and a Space that turned the first Bot off offers nothing.
+/// The deterministic command is what makes the offer happen once per User:
+/// deleting the Bot or clearing the slot leaves the recorded command behind,
+/// so the same User is never offered another.
+pub async fn ensure_primary_bot(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
     // The assignment lock is the one every Bot create and Computer assignment
-    // takes, so a join that races the Member's first command cannot make a
-    // second Space Computer or Bot.
+    // takes, so a join or a connection that races another cannot make a second
+    // Space Computer or Bot.
     let _assignment = context.computer_assignments.lock().await;
     {
         let state = context
@@ -387,16 +393,16 @@ pub async fn welcome_bot(
         if state.default_model().is_none() {
             return Ok(None);
         }
-        // A second welcome for the same account must not add a second Bot: a
-        // User who already has one is already welcomed.
-        if state.bots.values().any(|bot| bot.owner == account.id) {
+        // A User who already points at a Bot, or who was offered one before
+        // and deleted it, is not offered another.
+        if state.primary_bot(account.id).is_some() || state.primary_bot_initialized(account.id) {
             return Ok(None);
         }
     }
 
     let bot = Id::new();
     let chat = Id::new();
-    let name = "My Bot".to_owned();
+    let name = "Neha".to_owned();
     let picture = random_bot_picture();
     let (computer, created_computer) = ensure_space_computer(context, account)?;
     let workspace = created_computer
@@ -416,6 +422,11 @@ pub async fn welcome_bot(
         Author::User(account.id),
         json!({"chat": chat, "owner": account.id, "bot": bot}),
     ));
+    drafts.push(EventDraft::new(
+        EventKind::UserPrimaryBotSet,
+        Author::User(account.id),
+        json!({"user": account.id, "bot": bot}),
+    ));
     let result = json!({
         "bot": {
             "id": bot,
@@ -434,13 +445,16 @@ pub async fn welcome_bot(
         },
         "computer": viewed_computer(&computer, context.links, context.worker),
         "chat": {"id": chat, "owner": account.id, "bot": bot},
+        "primary_bot": bot,
         "user": account.id,
     });
     let appended = match append(
         context.store,
         context.state,
-        Id::new(),
-        format!("welcome:{}", account.id),
+        // The offer is a stable command: every trigger names the same one, so
+        // the Store answers a second offer with the recorded outcome.
+        Id::from_deterministic(0, &[b"primary-bot-init", account.id.as_uuid().as_bytes()]),
+        format!("primary_bot_init:{}", account.id),
         drafts,
         Some(result.clone()),
         None,
@@ -455,6 +469,15 @@ pub async fn welcome_bot(
             return Err(error);
         }
     };
+    if appended.existing {
+        // The offer already happened. The trigger before the append cannot see
+        // that when the recorded command is older than the projection's Bot,
+        // so the cleanup above covers the Workspace this attempt made.
+        if let Some(workspace) = &workspace {
+            let _ = std::fs::remove_dir_all(workspace);
+        }
+        return Ok(None);
+    }
 
     Ok(Some(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -462,6 +485,57 @@ pub async fn welcome_bot(
         queued: Vec::new(),
         events: appended.events,
     }))
+}
+
+/// Sets or clears the Bot the caller opens first.
+///
+/// The slot names only a Bot the caller owns: a shared Bot stays usable, not
+/// the caller's entry point. A tap on a Bot the caller cannot own answers as
+/// if it did not exist, like every other off-limits Bot.
+pub(super) async fn user_primary_bot_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Option<Id>,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    if let Some(bot) = bot {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.owned_bot(bot, account.id).is_none() {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+    }
+    let result = json!({"user": account.id, "primary_bot": bot});
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::UserPrimaryBotSet,
+            Author::User(account.id),
+            json!({"user": account.id, "bot": bot}),
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
 }
 
 /// Moves a Bot to another Computer its owner owns.

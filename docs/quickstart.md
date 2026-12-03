@@ -132,11 +132,14 @@ target/debug/neha bot show "$BOT_ID"
 
 For a Hosted Computer, `neha bot show` prints the Workspace root, and the Bot works in a directory of its own inside it: `$NEHA_HOME/workspaces/<computer-id>/<bot-id>`.
 
-Send a Message and wait for the Bot's reply, including any steps it took on its Computer. With one Chat, no identifier is needed:
+Send a Message and wait for the Bot's reply, including any steps it took on its Computer. Without `--bot` or `--chat`, the command uses your Primary Bot; the first Bot the Space gives you fills that slot:
 
 ```bash
+target/debug/neha bot primary
 target/debug/neha chat send "hello"
 ```
+
+`neha bot primary set <bot>` points the slot at another Bot you own, and `neha bot primary clear` empties it.
 
 The CLI prints the Bot's reply and the run that produced it. Read the whole Chat:
 
@@ -283,7 +286,7 @@ target/debug/neha invitation revoke <invitation-id>
 
 The invited person opens the link in an app or a browser, sets a display name and a password, and joins as a Member. A used or revoked invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 
-On a Space that already has a default Model, the join also creates My Bot on the Member's own Space Computer, with a Chat the browser opens on a wide viewport. Rename it from its details panel, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Members, so joining creates no Bot.
+On a Space that already has a default Model, the join also creates Neha on the Member's own Space Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its details panel, or with `neha bot rename`. The Space Owner or an Admin can turn First Bot off in Settings → Members, so joining creates no Bot.
 
 The Space Owner can make the new Member an Admin in Settings → Members, or from the CLI:
 

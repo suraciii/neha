@@ -959,6 +959,29 @@ async fn resolve_chat(credential: &Credential, chat: Option<Id>, bot: Option<Id>
             id_of(&opened["chat"], "id")
         }
         (None, None) => {
+            // The Primary Bot is the User's default entry point. A Space with
+            // one needs no identifier; the older single-Chat rule still covers
+            // a User who never chose.
+            let bots = client::command(credential, CommandCall::BotList).await?;
+            let primary = bots.as_array().and_then(|bots| {
+                bots.iter()
+                    .find(|bot| bot["primary"].as_bool() == Some(true))
+            });
+            if let Some(bot) = primary {
+                if let Some(chat) = bot["viewer_chat"].as_str() {
+                    return chat.parse().map_err(|error| {
+                        anyhow!("the Space returned a malformed Chat id: {error}")
+                    });
+                }
+                let opened = client::command(
+                    credential,
+                    CommandCall::ChatOpen {
+                        bot: id_of(bot, "id")?,
+                    },
+                )
+                .await?;
+                return id_of(&opened["chat"], "id");
+            }
             let chats = client::command(credential, CommandCall::ChatList).await?;
             let chats = chats.as_array().context("no Chats in the answer")?;
             match chats.as_slice() {
