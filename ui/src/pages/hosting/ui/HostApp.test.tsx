@@ -44,7 +44,7 @@ function mockHostApi(options: {
       });
     }
     if (path === "/api/host/login") return answer(options.loginAccount);
-    if (path.startsWith("/api/host/invitations/lookup?token=")) {
+    if (path === "/api/host/invitations/lookup") {
       return answer({ quota: options.quota });
     }
     if (path === "/api/host/invitations/accept") {
@@ -129,9 +129,15 @@ describe("HostApp invitations", () => {
       }),
     );
     expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/invitations/lookup?token=token%2F123",
-      expect.objectContaining({ method: "GET" }),
+      "/api/host/invitations/lookup",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ token: "token/123" }),
+      }),
     );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain("token");
+    }
 
     await waitFor(() => expect(buttonByText(view.container, "Accept invitation")).toBeTruthy());
     flush(() =>

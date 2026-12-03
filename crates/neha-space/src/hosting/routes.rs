@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, Query, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, State};
 use axum::http::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
@@ -30,7 +30,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
             get(list_invitations).post(create_invitation),
         )
         .route("/api/host/invitations/accept", post(accept_invitation))
-        .route("/api/host/invitations/lookup", get(lookup_invitation))
+        .route("/api/host/invitations/lookup", post(lookup_invitation))
         .route("/api/host/invitations/redeem", post(redeem_invitation))
         .route("/api/host/invitations/{id}", delete(revoke_invitation))
         .route("/api/host/spaces", get(spaces).post(create_space))
@@ -244,7 +244,7 @@ struct LookupInvitation {
 
 async fn lookup_invitation(
     State(hosting): State<Arc<Hosting>>,
-    Query(request): Query<LookupInvitation>,
+    Json(request): Json<LookupInvitation>,
 ) -> Result<Json<Value>, HostApiError> {
     match hosting.invitation_quota(&request.token).await? {
         Some(quota) => Ok(Json(json!({"quota": quota}))),

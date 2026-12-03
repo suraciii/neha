@@ -424,10 +424,9 @@ export default function HostApp() {
 
       setInviteQuota(null);
       setInviteQuotaFailed(false);
-      void call<{ quota: number }>(
-        "GET",
-        `/api/host/invitations/lookup?token=${encodeURIComponent(value)}`,
-      )
+      void call<{ quota: number }>("POST", "/api/host/invitations/lookup", {
+        token: value,
+      })
         .then((answer) => {
           if (generation !== inviteLookupGeneration) return;
           if (!Number.isInteger(answer.quota) || answer.quota < 1) {
