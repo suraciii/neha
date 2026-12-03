@@ -1447,7 +1447,7 @@ const en = {
   "host.space_delete.aria": "Delete Space {name}",
   "host.space_delete.title": "Delete {name}?",
   "host.space_delete.description":
-    "This stops the Space immediately and frees one Space from your quota. Its address stays reserved, and its data is permanently deleted after 7 days.",
+    "This stops the Space immediately, cannot be undone, and removes access for every Member. It frees one Space from your quota; its address stays reserved and cannot be reused, and its data is permanently deleted after 7 days.",
   "host.space_delete.name": "Space name",
   "host.space_delete.name_hint": "Type {name} exactly to confirm.",
   "host.space_delete.name_mismatch": "The name does not match. Type {name} exactly to confirm.",
@@ -3088,7 +3088,7 @@ const zh: Record<MessageKey, string> = {
   "host.space_delete.aria": "删除 Space {name}",
   "host.space_delete.title": "删除 {name}？",
   "host.space_delete.description":
-    "这会立即停用这个 Space，并返还一个 Space 配额。地址仍会保留，不能重新使用；数据将在 7 天后删除，无法恢复。",
+    "这会立即停止这个 Space 且无法撤销，所有成员将失去访问。它会返还一个 Space 配额；地址仍会保留且不能重新使用，数据将在 7 天后删除。",
   "host.space_delete.name": "Space 名称",
   "host.space_delete.name_hint": "请完整输入 {name} 以确认。",
   "host.space_delete.name_mismatch": "名称不匹配，请完整输入 {name}。",

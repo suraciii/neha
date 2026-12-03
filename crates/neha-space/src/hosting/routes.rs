@@ -194,7 +194,8 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
             HostingError::Forbidden(message) => Self::forbidden(message),
             HostingError::NotFound(message) => Self::not_found(message),
-            HostingError::ConfirmationMismatch => Self {
+            HostingError::Host(super::HostError::ConfirmationMismatch)
+            | HostingError::ConfirmationMismatch => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "confirmation_mismatch",
                 message: "the Space name does not match".to_owned(),

@@ -291,6 +291,23 @@ impl Fixture {
         .await
     }
 
+    async fn set_space_deleted_at(&self, id: &str, deleted_at: i64) {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self._directory.path().join("host/host.db"));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("the host database");
+        sqlx::query("UPDATE spaces SET deleted_at = ? WHERE id = ?")
+            .bind(deleted_at)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect("the aged deletion");
+        pool.close().await;
+    }
+
     async fn enter_space(&self, root_cookie: &str, id: &str, address: &str) -> (String, String) {
         let entered = self
             .post(
@@ -4341,6 +4358,99 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
 }
 
 #[tokio::test]
+async fn deleting_a_space_shuts_down_an_active_run_pump() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Running Space").await;
+    let id = space["id"].as_str().expect("a Space id");
+    let space_id: Id = id.parse().expect("a Space identifier");
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open Space");
+    let bot = Id::new();
+    let run_id = Id::new();
+    let run = crate::state::RunView {
+        id: run_id,
+        chat: Id::new(),
+        bot,
+        acting: Id::new(),
+        command: Id::new(),
+        settles_command: false,
+        allow_silent: false,
+        origin: neha::record::RunOrigin::User,
+        standing_work: None,
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone: None,
+        budget_deadline: None,
+        message: Id::new(),
+        seq: Seq::from_i64(1).expect("a run cursor"),
+        started: Some(Seq::from_i64(2).expect("a start cursor")),
+        started_at: Some(neha::time::Timestamp::now()),
+        status: crate::state::RunStatus::Running,
+        reply: None,
+        usage: None,
+        usage_seq: Seq::ZERO,
+        error: None,
+        approval: None,
+        vault_request: None,
+        question: None,
+        cwd: None,
+        cwd_writable: false,
+        once_grant: None,
+        computer: None,
+        access: None,
+        steps: Vec::new(),
+        actions: Vec::new(),
+        plan: Vec::new(),
+        waiting: None,
+    };
+    runtime
+        .server
+        .state
+        .lock()
+        .expect("the Space state")
+        .runs
+        .insert(run_id, run);
+    let (reached, release) = crate::runs::pause_work_for_test(bot);
+    let reached = reached.notified();
+    runtime.server.runs.set_active(bot, run_id);
+    runtime
+        .server
+        .runs
+        .enqueue_deps(&runtime.server.run_deps(), bot);
+    tokio::time::timeout(Duration::from_secs(2), reached)
+        .await
+        .expect("the Run pump reaches its pause");
+    assert_eq!(runtime.server.runs.active_run(bot), Some(run_id));
+
+    assert_eq!(
+        fixture
+            .delete_space(&root_cookie, id, "Running Space")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        runtime.server.runs.active_run(bot),
+        None,
+        "deletion shuts down the pump instead of leaving an active Run behind"
+    );
+    release.notify_one();
+}
+
+#[tokio::test]
 async fn purging_a_deleted_space_removes_its_directory_but_keeps_its_address_sealed() {
     let fixture = Fixture::start().await;
     let (owner, owner_cookie) = fixture.account_cookie("purge-owner@example.com", 1).await;
@@ -4368,21 +4478,8 @@ async fn purging_a_deleted_space_removes_its_directory_but_keeps_its_address_sea
     );
     assert!(path.is_dir(), "a new deletion is retained for seven days");
 
-    let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(fixture._directory.path().join("host/host.db"));
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("the host database");
     let expired = neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000;
-    sqlx::query("UPDATE spaces SET deleted_at = ? WHERE id = ?")
-        .bind(expired)
-        .bind(id)
-        .execute(&pool)
-        .await
-        .expect("the aged deletion");
-    pool.close().await;
+    fixture.set_space_deleted_at(id, expired).await;
 
     assert_eq!(
         fixture
@@ -4429,5 +4526,88 @@ async fn purging_a_deleted_space_removes_its_directory_but_keeps_its_address_sea
             .await
             .expect("the unused quota"),
         0
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_purge_keeps_the_row_and_retries_after_the_path_is_repaired() {
+    let fixture = Fixture::start().await;
+    let (_owner, owner_cookie) = fixture.account_cookie("retry-owner@example.com", 1).await;
+    let space = fixture.create_space(&owner_cookie, "Retry Purge").await;
+    let id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_id: Id = id.parse().expect("a Space identifier");
+    assert_eq!(
+        fixture
+            .delete_space(&owner_cookie, id, "Retry Purge")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let expired = neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000;
+    fixture.set_space_deleted_at(id, expired).await;
+
+    let path = fixture._running.hosting.space_path(space_id);
+    let backup = path.with_extension("backup");
+    let outside = tempfile::tempdir().expect("an outside directory");
+    let marker = outside.path().join("keep");
+    std::fs::write(&marker, b"keep").expect("the outside marker");
+    std::fs::rename(&path, &backup).expect("move the cold directory aside");
+    std::os::unix::fs::symlink(outside.path(), &path).expect("the unsafe symlink");
+
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .expect("the refused sweep")
+            .is_empty()
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the retained Space")
+            .is_some(),
+        "a directory failure must not delete the row"
+    );
+    assert!(path.is_symlink());
+    assert!(marker.exists(), "the symlink target must not be removed");
+
+    std::fs::remove_file(&path).expect("remove the unsafe symlink");
+    std::fs::remove_dir_all(&backup).expect("remove the cold directory");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .expect("the retry"),
+        [(space_id, address.to_owned())]
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .expect("the purged Space")
+            .is_none()
+    );
+    assert!(marker.exists());
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .sealed_address(address)
+            .await
+            .expect("the permanent address reservation")
     );
 }

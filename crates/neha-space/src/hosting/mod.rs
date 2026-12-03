@@ -78,6 +78,8 @@ const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long a deleted Space stays on disk before its cold data is purged.
 const SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How often a long-running deployment checks for expired deleted Spaces.
+const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long one email verification or password-reset code lives.
 const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The self-test mode's answer to a password-reset request.
@@ -157,6 +159,7 @@ pub struct RunningHosting {
     pub addr: SocketAddr,
     hosting: Arc<Hosting>,
     task: JoinHandle<()>,
+    maintenance: JoinHandle<()>,
 }
 
 /// The deployment's hosting state.
@@ -208,6 +211,7 @@ impl RunningHosting {
     /// Stops the listener and every Space this deployment opened.
     pub async fn shutdown(self) {
         self.task.abort();
+        self.maintenance.abort();
         for (_, space) in self.hosting.spaces.lock().await.drain() {
             drop(space);
         }
@@ -351,15 +355,22 @@ impl Hosting {
             )
             .await;
         });
-        let maintenance = Arc::clone(&hosting);
-        tokio::spawn(async move {
-            if let Err(error) = maintenance.purge_expired_spaces().await {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.purge_failed",
-                    error = %error,
-                    "expired Spaces could not be purged"
-                );
+        let maintenance_hosting = Arc::downgrade(&hosting);
+        let maintenance = tokio::spawn(async move {
+            loop {
+                let Some(hosting) = maintenance_hosting.upgrade() else {
+                    break;
+                };
+                if let Err(error) = hosting.purge_expired_spaces().await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.purge_failed",
+                        error = %error,
+                        "expired Spaces could not be purged"
+                    );
+                }
+                drop(hosting);
+                tokio::time::sleep(SPACE_PURGE_INTERVAL).await;
             }
         });
 
@@ -367,6 +378,7 @@ impl Hosting {
             addr,
             hosting,
             task,
+            maintenance,
         })
     }
 
@@ -551,7 +563,8 @@ impl Hosting {
         if space.owner_account_id != account.id {
             return Err(HostingError::NotFound("no such Space"));
         }
-        if confirm_name.trim() != space.name {
+        let confirm_name = confirm_name.trim();
+        if confirm_name.is_empty() {
             return Err(HostingError::ConfirmationMismatch);
         }
 
@@ -561,10 +574,11 @@ impl Hosting {
             let late_runtime = spaces.remove(&id);
             if let Some(runtime) = &late_runtime {
                 runtime.server.close();
+                runtime.server.runs.shutdown().await;
             }
             let deleted = self
                 .store
-                .delete_space(id, Timestamp::now().as_microseconds())
+                .delete_space(id, confirm_name, Timestamp::now().as_microseconds())
                 .await;
             (deleted, late_runtime)
         };
@@ -969,34 +983,67 @@ impl Hosting {
         let now = Timestamp::now().as_microseconds();
         let before =
             now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
-        let purged = self.store.purge_deleted_spaces(before).await?;
-        let spaces_root = self.config.root.join("spaces");
-        for (id, _) in &purged {
-            let path = self.space_path(*id);
-            if path.parent() != Some(spaces_root.as_path()) {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.purge_path_refused",
-                    space = %id,
-                    path = %path.display(),
-                    "a purged Space directory was outside the Spaces root"
-                );
-                continue;
-            }
-            if let Err(error) = tokio::fs::remove_dir_all(&path).await
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
+        let candidates = self.store.purge_deleted_spaces(before).await?;
+        let mut purged = Vec::with_capacity(candidates.len());
+        for (id, address) in candidates {
+            if let Err(error) = self.remove_space_directory(id).await {
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.purge_directory_failed",
                     space = %id,
-                    path = %path.display(),
+                    path = %self.space_path(id).display(),
                     error = %error,
-                    "a purged Space directory could not be removed"
+                    "a purged Space directory could not be removed; its row was retained"
                 );
+                continue;
             }
+            if let Err(error) = self.store.delete_space_row(id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_row_failed",
+                    space = %id,
+                    error = %error,
+                    "a purged Space row could not be deleted; it will be retried"
+                );
+                continue;
+            }
+            purged.push((id, address));
         }
         Ok(purged)
+    }
+
+    /// Removes one cold Space directory without following a symlink outside the
+    /// Spaces root. A missing directory is already in the requested state.
+    async fn remove_space_directory(&self, id: Id) -> Result<(), HostingError> {
+        let spaces_root = self.config.root.join("spaces");
+        let path = self.space_path(id);
+        if path.parent() != Some(spaces_root.as_path()) {
+            return Err(HostingError::Message(
+                "the Space directory is outside the Spaces root".to_owned(),
+            ));
+        }
+        let metadata = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(HostingError::Message(
+                "the Space directory is a symlink".to_owned(),
+            ));
+        }
+        let root = tokio::fs::canonicalize(&self.config.root).await?;
+        let spaces_root = tokio::fs::canonicalize(&spaces_root).await?;
+        let canonical = tokio::fs::canonicalize(&path).await?;
+        if spaces_root.parent() != Some(root.as_path())
+            || canonical != spaces_root.join(id.to_string())
+        {
+            return Err(HostingError::Message(
+                "the Space directory resolves outside the Spaces root".to_owned(),
+            ));
+        }
+        tokio::fs::remove_dir_all(&path).await?;
+        Ok(())
     }
 
     /// Removes a Space from the serving maps and stops its runtime and workers.
@@ -1005,6 +1052,7 @@ impl Hosting {
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
             runtime.server.close();
+            runtime.server.runs.shutdown().await;
             if let Err(error) = Self::park_workers(&runtime).await {
                 tracing::warn!(
                     target: "neha::hosting",

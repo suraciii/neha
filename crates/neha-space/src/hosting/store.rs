@@ -45,6 +45,9 @@ pub enum HostError {
     /// The requested Space does not exist.
     #[error("no such Space")]
     SpaceNotFound,
+    /// The confirmation did not name the Space exactly.
+    #[error("the Space name does not match")]
+    ConfirmationMismatch,
     /// The Account is frozen.
     #[error("this Account is not active")]
     AccountDisabled,
@@ -1847,7 +1850,12 @@ impl HostStore {
     }
 
     /// Deletes one Space logically and permanently reserves its address.
-    pub async fn delete_space(&self, id: Id, now: i64) -> Result<HostSpace, HostError> {
+    pub async fn delete_space(
+        &self,
+        id: Id,
+        expected_name: &str,
+        now: i64,
+    ) -> Result<HostSpace, HostError> {
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -1860,6 +1868,9 @@ impl HostStore {
                 .await?
                 .ok_or(HostError::SpaceNotFound)?;
             let mut space = HostSpace::from_row(&row)?;
+            if space.name != expected_name {
+                return Err(HostError::ConfirmationMismatch);
+            }
             let updated = sqlx::query(
                 "UPDATE spaces SET status = 'deleted', deleted_at = ? \
                  WHERE id = ? AND deleted_at IS NULL",
@@ -1895,42 +1906,36 @@ impl HostStore {
         }
     }
 
-    /// Purges Spaces whose cold-retention period ended, keeping their addresses
-    /// sealed. Returns the identifiers and addresses whose directories should
-    /// also be removed.
+    /// Returns deleted Spaces whose cold-retention period ended. The caller
+    /// removes each directory before calling `delete_space_row`.
     pub async fn purge_deleted_spaces(&self, before: i64) -> Result<Vec<(Id, String)>, HostError> {
-        let mut transaction = self
-            .pool
-            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-            .await?;
         let rows = sqlx::query(
             "SELECT id, address FROM spaces \
              WHERE deleted_at IS NOT NULL AND deleted_at <= ? ORDER BY deleted_at, id",
         )
         .bind(before)
-        .fetch_all(&mut *transaction)
+        .fetch_all(&self.pool)
         .await?;
-        let mut purged = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id: String = row.try_get("id")?;
-            let address: String = row.try_get("address")?;
-            let deleted = sqlx::query(
-                "DELETE FROM spaces WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at <= ?",
-            )
-            .bind(&id)
-            .bind(before)
-            .execute(&mut *transaction)
-            .await?;
-            if deleted.rows_affected() > 0 {
-                purged.push((
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("id")?;
+                Ok((
                     id.parse()
                         .map_err(|_| HostError::Invalid("bad Space id".to_owned()))?,
-                    address,
-                ));
-            }
-        }
-        transaction.commit().await?;
-        Ok(purged)
+                    row.try_get("address")?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Deletes one logically deleted Space row after its directory is gone.
+    /// The address reservation deliberately remains.
+    pub async fn delete_space_row(&self, id: Id) -> Result<(), HostError> {
+        sqlx::query("DELETE FROM spaces WHERE id = ? AND deleted_at IS NOT NULL")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Reserves a Space row before its home is made.
@@ -3790,6 +3795,68 @@ mod tests {
             .reserve_space(neha::id::Id::new(), "two", "Two", account.id, 1, None)
             .await;
         assert!(matches!(second, Err(HostError::Quota)), "{second:?}");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_space_rechecks_its_name_in_the_write_transaction() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", false, 1)
+            .await
+            .expect("an account");
+        let space_id = neha::id::Id::new();
+        store
+            .reserve_space(space_id, "rename-race", "Before", owner.id, 1, None)
+            .await
+            .expect("the Space");
+        store
+            .activate_space(space_id)
+            .await
+            .expect("the active Space");
+        store
+            .rename_space(space_id, "After")
+            .await
+            .expect("the concurrent rename");
+
+        let refused = store
+            .delete_space(
+                space_id,
+                "Before",
+                neha::time::Timestamp::now().as_microseconds(),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(HostError::ConfirmationMismatch)),
+            "{refused:?}"
+        );
+        let space = store
+            .space(space_id)
+            .await
+            .expect("the Space")
+            .expect("the retained Space");
+        assert_eq!(space.name, "After");
+        assert_eq!(space.status, "active");
+        assert_eq!(space.deleted_at, None);
+        assert!(
+            !store
+                .sealed_address("rename-race")
+                .await
+                .expect("the address")
+        );
+
+        let deleted = store
+            .delete_space(
+                space_id,
+                "After",
+                neha::time::Timestamp::now().as_microseconds(),
+            )
+            .await
+            .expect("the current name confirms the deletion");
+        assert_eq!(deleted.status, "deleted");
+        assert!(deleted.deleted_at.is_some());
     }
 
     #[tokio::test]

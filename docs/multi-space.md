@@ -235,9 +235,9 @@ name; the deployment then stops serving it, removes it from every directory,
 and releases the Owner's Space quota at once. Its address stays sealed, so a
 new Space cannot reuse it.
 
-The data stays in cold retention for seven days for Operator-assisted
-recovery, then the deployment removes it. This first step has no self-service
-restore and no Operator command to release a sealed address yet.
+The data stays on disk for seven days and is then removed. There is no
+restore yet, self-service or Operator-assisted, and no Operator command to
+release a sealed address.
 
 ## Operator administration
 
@@ -276,7 +276,8 @@ The commands are also available as `neha operator accounts`,
   seven days.
 - A deleted Space's address stays sealed; an Operator cannot release it yet.
 - Self-service restore during the seven-day retention is not here yet.
-- Deleting a Space and restoring one from backup arrive with later Slices.
+- Restoring a deleted Space during the seven-day retention and restoring one
+  from backup arrive with later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and
   per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.
