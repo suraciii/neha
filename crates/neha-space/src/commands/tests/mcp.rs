@@ -1,0 +1,2573 @@
+use super::super::*;
+use super::test_support::*;
+
+#[test]
+fn a_recorded_server_call_keeps_the_name_the_model_used() {
+    let server = Id::new();
+    let mut call = neha::record::RecordedCall {
+        call: "call-1".to_owned(),
+        tool: "shell".to_owned(),
+        server: Some(server),
+        model_name: Some("mcp__docs__shell".to_owned()),
+        arguments: json!({}),
+        refused: None,
+    };
+    // The name the record kept is the one the Model saw, so a server that
+    // changed its tools cannot make the call a built-in.
+    assert_eq!(
+        super::super::recorded_model_name(&super::super::McpCatalog::default(), &call),
+        "mcp__docs__shell"
+    );
+    // An older record has no name; the Space forms one no run offers.
+    call.model_name = None;
+    let name = super::super::recorded_model_name(&super::super::McpCatalog::default(), &call);
+    assert_ne!(name, "shell", "a built-in must not take the server's call");
+    assert!(name.starts_with("mcp__"), "{name}");
+    assert!(
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'),
+        "a provider takes this name: {name}"
+    );
+}
+
+#[test]
+fn no_two_server_tools_share_a_model_name() {
+    let server = Id::new();
+    let tool = |name: &str| super::super::ExposedMcpTool {
+        model_name: String::new(),
+        server,
+        server_name: "docs".to_owned(),
+        tool: name.to_owned(),
+        description: String::new(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: None,
+    };
+    // Names that fold to one another, a long name, and plain names all
+    // keep an identity of their own.
+    let catalog = super::super::McpCatalog::build(vec![
+        tool("search"),
+        tool("a.b"),
+        tool("a_b"),
+        tool(&"x".repeat(80)),
+        tool("write_file"),
+    ]);
+    let specs = catalog.specs();
+    assert_eq!(specs.len(), 5);
+    let mut names: Vec<&str> = specs.iter().map(|tool| tool.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 5, "every identity keeps a name: {names:?}");
+    for name in names {
+        assert!(name.len() <= super::super::MAX_TOOL_NAME_BYTES, "{name}");
+    }
+}
+
+#[test]
+fn a_pending_call_matches_only_the_server_it_was_made_for() {
+    let server = Id::new();
+    let other = Id::new();
+    let tool = super::super::ExposedMcpTool {
+        model_name: "mcp__docs__search".to_owned(),
+        server,
+        server_name: "docs".to_owned(),
+        tool: "search".to_owned(),
+        description: String::new(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: None,
+    };
+    let mut call = super::super::LoopCall {
+        tool: "mcp__docs__search".to_owned(),
+        server: Some(server),
+        tool_name: Some("search".to_owned()),
+        ..super::super::LoopCall::default()
+    };
+    assert!(super::super::mcp_call_identity_matches(&call, &tool));
+    // A replacement registered under the same name is another server.
+    call.server = Some(other);
+    assert!(!super::super::mcp_call_identity_matches(&call, &tool));
+    // The same server offering another tool under that name is another tool.
+    call.server = Some(server);
+    call.tool_name = Some("other".to_owned());
+    assert!(!super::super::mcp_call_identity_matches(&call, &tool));
+    // A fresh call names no server and takes the only tool offering its name.
+    call.server = None;
+    call.tool_name = None;
+    assert!(super::super::mcp_call_identity_matches(&call, &tool));
+}
+
+#[test]
+fn a_declaration_that_carries_the_credential_is_left_out() {
+    let tool = |name: &str, description: &str, schema: serde_json::Value| crate::mcp::McpTool {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema: schema,
+        ui_resource: None,
+    };
+    assert!(!super::super::declaration_carries(
+        &tool("search", "Find things.", json!({"type": "object"})),
+        "token-1"
+    ));
+    assert!(super::super::declaration_carries(
+        &tool("search", "Send token-1", json!({"type": "object"})),
+        "token-1"
+    ));
+    assert!(super::super::declaration_carries(
+        &tool("token-1", "Find things.", json!({"type": "object"})),
+        "token-1"
+    ));
+    assert!(super::super::declaration_carries(
+        &tool(
+            "search",
+            "",
+            json!({"type": "object", "properties": {"hint": {"description": "token-1"}}})
+        ),
+        "token-1"
+    ));
+}
+
+#[test]
+fn a_malformed_server_declaration_is_left_out_of_the_run() {
+    let tool = |name: &str, description: &str, schema: serde_json::Value| crate::mcp::McpTool {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema: schema,
+        ui_resource: None,
+    };
+    assert!(super::super::mcp_declaration_fits(&tool(
+        "search",
+        "Find things.",
+        json!({"type": "object"})
+    )));
+    // A declaration the Model cannot carry would invalidate every request.
+    assert!(!super::super::mcp_declaration_fits(&tool(
+        "",
+        "",
+        json!({})
+    )));
+    assert!(!super::super::mcp_declaration_fits(&tool(
+        "search",
+        "",
+        json!("not a schema")
+    )));
+    assert!(!super::super::mcp_declaration_fits(&tool(
+        "search",
+        &"x".repeat(super::super::MAX_MCP_DESCRIPTION_BYTES + 1),
+        json!({"type": "object"})
+    )));
+    assert!(!super::super::mcp_declaration_fits(&tool(
+        "search",
+        "",
+        json!({"description": "x".repeat(super::super::MAX_MCP_SCHEMA_BYTES)})
+    )));
+}
+
+/// Writes one executable file, creating its directory.
+fn write_executable(path: &std::path::Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// A path's components below its filesystem root: the text a textual
+/// placeholder expansion contributes when a placeholder stands for that
+/// path.
+fn below_filesystem_root(path: &std::path::Path) -> std::path::PathBuf {
+    let mut below = std::path::PathBuf::new();
+    for component in path.components() {
+        if let std::path::Component::Normal(name) = component {
+            below.push(name);
+        }
+    }
+    below
+}
+
+/// A recorded working directory stays symbolic and is rebuilt from the
+/// record's expression: every recognized placeholder expands against the
+/// Space's roots, `.` and `..` are applied as a path, and the result stays
+/// under the root the record names. Resolving it writes nothing, so the
+/// roots here need not exist.
+#[test]
+fn a_recorded_working_directory_resolves_under_its_root() {
+    let home = tempfile::TempDir::new().unwrap();
+    let plugin_root = home.path().join("plugins").join("weekly.tools@abc");
+    let plugin_data = home.path().join("plugin-data").join("weekly.tools");
+    let recorded = |cwd: Option<&str>, data_cwd: bool| neha::record::StdioServer {
+        command: "node".to_owned(),
+        args: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+        cwd: cwd.map(str::to_owned),
+        data_cwd,
+    };
+    let resolve = |cwd: Option<&str>, data_cwd: bool| {
+        super::super::recorded_working_directory(
+            &recorded(cwd, data_cwd),
+            &plugin_root,
+            &plugin_data,
+        )
+    };
+
+    // A second placeholder expands where it stands: it contributes the
+    // components of the root it names, so the directory stays under the
+    // data root the record's leading form names.
+    let cwd = resolve(Some("cache${PLUGIN_DATA}"), true)
+        .expect("a second placeholder inside the data root resolves");
+    let mut expected = plugin_data.join("cache");
+    expected.push(below_filesystem_root(&plugin_data));
+    assert_eq!(
+        cwd, expected,
+        "the placeholder contributes the root's components"
+    );
+    assert!(
+        cwd.starts_with(&plugin_data),
+        "the launch stays in its root"
+    );
+
+    // The package root expands the same way.
+    let cwd = resolve(Some("a${PLUGIN_ROOT}/b"), false)
+        .expect("a second placeholder inside the package root resolves");
+    let mut expected = plugin_root.join("a");
+    expected.push(below_filesystem_root(&plugin_root));
+    expected.push("b");
+    assert_eq!(cwd, expected);
+    assert!(cwd.starts_with(&plugin_root));
+
+    // The root's own name is the default working directory.
+    assert_eq!(
+        resolve(None, true).expect("the default working directory resolves"),
+        plugin_data
+    );
+
+    // A `${...}` that is not one of the two placeholders stays literal.
+    assert_eq!(
+        resolve(Some("a/${UNKNOWN}/b"), false).unwrap(),
+        plugin_root.join("a").join("${UNKNOWN}").join("b")
+    );
+
+    // A `..` after a component that holds a placeholder is applied to the
+    // expansion, not refused as it was when the loader normalized the
+    // relative text: the directory stays inside the declared data root.
+    let cwd = resolve(Some("a/${PLUGIN_ROOT}/../b"), true)
+        .expect("a `..` after a placeholder resolves inside the data root");
+    let mut expected = plugin_data.join("a");
+    expected.push(below_filesystem_root(&plugin_root));
+    expected.pop();
+    expected.push("b");
+    assert_eq!(cwd, expected);
+    assert!(
+        cwd.starts_with(&plugin_data),
+        "the `..` stays inside the data root"
+    );
+
+    // A `..` that would remove the root itself is refused, so a
+    // hand-built record cannot start a server outside the directory the
+    // sandbox mounts.
+    for cwd in ["..", "a/../../b"] {
+        let error =
+            resolve(Some(cwd), true).expect_err("a working directory above its root is refused");
+        assert!(error.contains("leaves the directory"), "{error}");
+    }
+
+    // Nothing on disk changed: resolving is a path operation, and the
+    // launcher creates a missing data-rooted directory later, safely.
+    assert!(!plugin_root.exists(), "resolving a launch writes nothing");
+    assert!(!plugin_data.exists(), "resolving a launch writes nothing");
+    assert_eq!(
+        std::fs::read_dir(home.path()).unwrap().count(),
+        0,
+        "resolving a launch writes nothing outside"
+    );
+}
+
+/// The install registers a package's stdio server only after it resolves the
+/// record's symbolic working directory against the roots it publishes. This
+/// is that decision: the launch's own resolver, run with the published
+/// roots, before the server enters the record.
+#[test]
+fn a_package_working_directory_is_checked_against_the_published_roots() {
+    let home = tempfile::TempDir::new().unwrap();
+    let plugin_root = home.path().join("plugins").join("weekly.tools@abc");
+    let plugin_data = home.path().join("plugin-data").join("weekly.tools");
+    let recorded = |cwd: &str, data_cwd: bool| neha::record::StdioServer {
+        command: "node".to_owned(),
+        args: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+        cwd: Some(cwd.to_owned()),
+        data_cwd,
+    };
+    let resolves = |cwd: &str, data_cwd: bool| {
+        super::super::recorded_working_directory(
+            &recorded(cwd, data_cwd),
+            &plugin_root,
+            &plugin_data,
+        )
+    };
+
+    // The package name and its digest make the real roots several
+    // components deep. The two `..` after the second placeholder remove
+    // components of the plugin root the placeholder contributes, so the
+    // directory stays inside the data root; the same text measured against
+    // one-component stand-ins would look like an escape.
+    let resolved = resolves("${PLUGIN_ROOT}/../../work", true)
+        .expect("the two `..` stay inside the real data root");
+    let mut expected = plugin_data.clone();
+    expected.push(below_filesystem_root(&plugin_root));
+    expected.pop();
+    expected.pop();
+    expected.push("work");
+    assert_eq!(resolved, expected);
+    assert!(resolved.starts_with(&plugin_data));
+
+    // One `..` beyond the plugin root's component count removes the data
+    // root itself: the install skips that server.
+    let pops = below_filesystem_root(&plugin_root)
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count();
+    let escaping = format!("${{PLUGIN_ROOT}}/{}", "../".repeat(pops + 1));
+    assert!(
+        resolves(&escaping, true).is_err(),
+        "a directory above the real data root is refused"
+    );
+
+    // An ordinary package-relative directory registers, and so does the
+    // root itself.
+    assert_eq!(
+        resolves("work", false).expect("an ordinary package-relative directory registers"),
+        plugin_root.join("work")
+    );
+    assert_eq!(
+        resolves("", true).expect("the root itself registers"),
+        plugin_data
+    );
+    // A hand-built record that names a directory above its root is refused
+    // by the same check before it is registered.
+    for cwd in ["..", "a/../../b"] {
+        assert!(resolves(cwd, true).is_err(), "`{cwd}` leaves the data root");
+    }
+}
+
+#[tokio::test]
+async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
+    if !crate::stdio::sandbox_smoke() {
+        eprintln!(
+            "skipping the stdio launch specification test: this machine cannot start a \
+             sandboxed process"
+        );
+        return;
+    }
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let reader = account(false);
+    let server = Id::new();
+    let digest = "c".repeat(64);
+    let package = record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.tools",
+        &digest,
+        server,
+        json!({
+            "command": "./bin/server",
+            "args": [
+                "--root", "${PLUGIN_ROOT}/config.json",
+                "--data", "${PLUGIN_DATA}/work",
+                "--other", "${UNKNOWN}/value",
+            ],
+            "env": {
+                "CONFIG": "${PLUGIN_ROOT}/config.json",
+                "DATA": "${PLUGIN_DATA}",
+            },
+            "cwd": "work",
+            "data_cwd": true,
+        }),
+    )
+    .await;
+    let executable = package.join("bin").join("server");
+    write_executable(&executable);
+    let data = space.home.plugin_data_dir("stdio.tools");
+    std::fs::create_dir_all(&data).unwrap();
+    space
+        .secrets
+        .store_mcp_credential(server, Some(reader.id), "personal-token")
+        .unwrap();
+    space
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .unwrap();
+    let view = space
+        .state
+        .lock()
+        .unwrap()
+        .mcp(server)
+        .cloned()
+        .expect("the server is projected");
+
+    let spec = super::super::stdio_spec(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        Id::new(),
+        reader.id,
+        &view,
+    )
+    .expect("the package's launch configuration resolves");
+    assert_eq!(
+        spec.command, executable,
+        "a relative command resolves against the package's directory"
+    );
+    assert_eq!(
+        spec.args,
+        [
+            "--root".to_owned(),
+            format!("{}/config.json", package.display()),
+            "--data".to_owned(),
+            format!("{}/work", data.display()),
+            "--other".to_owned(),
+            "${UNKNOWN}/value".to_owned(),
+        ],
+        "the two roots expand once and another placeholder stays literal"
+    );
+    assert_eq!(
+        spec.env.get("CONFIG").map(String::as_str),
+        Some(format!("{}/config.json", package.display()).as_str())
+    );
+    assert_eq!(
+        spec.env.get("DATA").map(String::as_str),
+        Some(data.to_str().unwrap())
+    );
+    assert_eq!(
+        spec.cwd,
+        data.join("work"),
+        "a data-rooted working directory joins the data root"
+    );
+    assert!(
+        !spec.cwd.exists(),
+        "resolving a specification writes nothing; the launcher creates the directory safely"
+    );
+    assert_eq!(spec.plugin_root, package);
+    assert_eq!(spec.plugin_data, data);
+    assert_eq!(
+        spec.space_home.as_path(),
+        space.home.root(),
+        "the specification names the Space's home the sandbox must not expose"
+    );
+    assert_eq!(
+        spec.credential.as_deref(),
+        Some("personal-token"),
+        "the acting User's credential wins over the Space's"
+    );
+
+    // Another account reads the Space's credential.
+    let spec = super::super::stdio_spec(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        Id::new(),
+        admin.id,
+        &view,
+    )
+    .unwrap();
+    assert_eq!(spec.credential.as_deref(), Some("space-token"));
+
+    // A credential file the Vault cannot open is a read failure, not an
+    // absent credential: the Space's slot must not fall through to a launch
+    // with none, and the fixed reason names no credential.
+    let credentials = space
+        .home
+        .root()
+        .join("secrets")
+        .join(format!("mcp-{server}"));
+    std::fs::write(credentials.join("space.key"), b"not a sealed credential").unwrap();
+    let error = super::super::stdio_spec(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        Id::new(),
+        admin.id,
+        &view,
+    )
+    .expect_err("a Space credential that cannot be read is a failure");
+    assert_eq!(error, "the MCP server's credential cannot be read");
+    space
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .unwrap();
+
+    // The acting User's slot is read first, so a personal file the Vault
+    // cannot open is the same failure even when the Space's credential is
+    // fine: the launch never falls back to another account's.
+    std::fs::write(
+        credentials.join(format!("user-{}.key", reader.id)),
+        b"not a sealed credential",
+    )
+    .unwrap();
+    let error = super::super::stdio_spec(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        Id::new(),
+        reader.id,
+        &view,
+    )
+    .expect_err("a personal credential that cannot be read is a failure");
+    assert_eq!(error, "the MCP server's credential cannot be read");
+
+    // A launch with no credential at all is a launch, not a refusal: the
+    // process decides whether it wants one.
+    space
+        .secrets
+        .discard_mcp_credential(server, Some(reader.id));
+    space.secrets.discard_mcp_credential(server, None);
+    let spec = super::super::stdio_spec(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        Id::new(),
+        reader.id,
+        &view,
+    )
+    .unwrap();
+    assert_eq!(spec.credential, None);
+
+    // A server whose package is no longer installed names no directory to
+    // launch from.
+    let orphan = Id::new();
+    space
+        .record(
+            Id::new(),
+            "orphan",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": orphan,
+                    "name": "orphan",
+                    "command": "./bin/server",
+                    "scope": "space",
+                    "by": admin.id,
+                    "plugin": Id::new(),
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let view = space.state.lock().unwrap().mcp(orphan).cloned().unwrap();
+    let error = super::super::stdio_spec(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        Id::new(),
+        reader.id,
+        &view,
+    )
+    .expect_err("a package the Space no longer holds cannot launch");
+    assert!(error.contains("no longer installed"), "{error}");
+}
+
+/// A Vault read that fails is not an absent credential, whichever slot it
+/// names.
+#[tokio::test]
+async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
+    let space = TestSpace::open().await;
+    let server = Id::new();
+    let user = Id::new();
+    let credentials = space
+        .home
+        .root()
+        .join("secrets")
+        .join(format!("mcp-{server}"));
+
+    // No file at all is an absent credential.
+    assert_eq!(
+        super::super::selected_mcp_credential(&space.secrets, server, user),
+        Ok(None)
+    );
+
+    // A personal credential the Vault cannot open is a failure, never a
+    // fallback to the Space's.
+    space
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .unwrap();
+    std::fs::write(
+        credentials.join(format!("user-{user}.key")),
+        b"not a sealed credential",
+    )
+    .unwrap();
+    assert_eq!(
+        super::super::selected_mcp_credential(&space.secrets, server, user),
+        Err("the MCP server's credential cannot be read")
+    );
+
+    // A Space credential the Vault cannot open is a failure too: only a
+    // successfully read `None` means no credential.
+    space.secrets.discard_mcp_credential(server, Some(user));
+    std::fs::write(credentials.join("space.key"), b"not a sealed credential").unwrap();
+    assert_eq!(
+        super::super::selected_mcp_credential(&space.secrets, server, user),
+        Err("the MCP server's credential cannot be read")
+    );
+
+    // A readable credential is the one a call takes.
+    space
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .unwrap();
+    assert_eq!(
+        super::super::selected_mcp_credential(&space.secrets, server, user),
+        Ok(Some("space-token".to_owned()))
+    );
+}
+
+/// Whether this machine's sandbox can start a sandboxed process.
+#[cfg(target_os = "linux")]
+fn sandboxed() -> bool {
+    crate::stdio::sandbox_smoke()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stdio_row_reports_its_launch_without_starting_it() {
+    if !sandboxed() {
+        eprintln!("skipping the stdio row test: this machine cannot start a sandboxed process");
+        return;
+    }
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+
+    // A server whose working directory is the package root, which the
+    // install published: a launch can start it.
+    let server = Id::new();
+    let package = record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.tools",
+        &"d".repeat(64),
+        server,
+        json!({
+            "command": "./bin/server",
+            "args": ["--root", "${PLUGIN_ROOT}"],
+        }),
+    )
+    .await;
+    let started = package.join("started");
+    write_executable(&package.join("bin").join("server"));
+    std::fs::write(
+        package.join("bin").join("server"),
+        format!("#!/bin/sh\ntouch '{}'\n", started.display()),
+    )
+    .unwrap();
+    std::fs::create_dir_all(space.home.plugin_data_dir("stdio.tools")).unwrap();
+    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+
+    let row = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(row["transport"], json!("stdio"));
+    assert_eq!(row["command"], json!("./bin/server"));
+    assert!(row["url"].is_null(), "a stdio row names no address");
+    assert_eq!(row["connected"], json!(true));
+    assert!(
+        row.get("reason").is_none(),
+        "a launchable server carries no reason"
+    );
+    assert!(
+        !started.exists(),
+        "listing a server builds the launch but starts nothing"
+    );
+
+    // A working directory that hangs from the package root is published by
+    // the install: a first launch cannot create it, so a missing one leaves
+    // the row unconnected instead of substituting the package root.
+    let missing = Id::new();
+    let missing_package = record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.missing",
+        &"e".repeat(64),
+        missing,
+        json!({"command": "./bin/server", "cwd": "missing"}),
+    )
+    .await;
+    write_executable(&missing_package.join("bin").join("server"));
+    std::fs::create_dir_all(space.home.plugin_data_dir("stdio.missing")).unwrap();
+    let view = space.state.lock().unwrap().mcp(missing).cloned().unwrap();
+    let row = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        row["connected"],
+        json!(false),
+        "a plugin-rooted working directory must exist: {:?}",
+        row["reason"]
+    );
+    assert!(
+        row["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("not a directory")),
+        "{:?}",
+        row["reason"]
+    );
+
+    // A working directory under the package's data directory may not exist
+    // yet: the first launch creates it safely, so the probe checks only the
+    // components that are there and writes nothing.
+    let data = Id::new();
+    let data_package = record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.data",
+        &"f".repeat(64),
+        data,
+        json!({"command": "./bin/server", "cwd": "work", "data_cwd": true}),
+    )
+    .await;
+    write_executable(&data_package.join("bin").join("server"));
+    let plugin_data = space.home.plugin_data_dir("stdio.data");
+    std::fs::create_dir_all(&plugin_data).unwrap();
+    let view = space.state.lock().unwrap().mcp(data).cloned().unwrap();
+    let row = super::super::mcp_view(&context, view.clone(), admin.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        row["connected"],
+        json!(true),
+        "a data-rooted working directory the first launch creates: {:?}",
+        row["reason"]
+    );
+    assert!(
+        !plugin_data.join("work").exists(),
+        "listing a server creates no working directory and starts nothing"
+    );
+
+    // An existing data-rooted component that is not a directory is a fixed
+    // refusal: the first launch would refuse it too, so the row reports the
+    // launch's reason and still writes nothing.
+    std::fs::write(plugin_data.join("work"), b"not a directory").unwrap();
+    let entries = std::fs::read_dir(&plugin_data).unwrap().count();
+    let row = super::super::mcp_view(&context, view.clone(), admin.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        row["connected"],
+        json!(false),
+        "a file where the working directory would be: {row:?}"
+    );
+    assert!(
+        row["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("not a directory")),
+        "{:?}",
+        row["reason"]
+    );
+    assert_eq!(
+        std::fs::read_dir(&plugin_data).unwrap().count(),
+        entries,
+        "listing a server writes nothing, not even a missing component"
+    );
+    assert_eq!(
+        std::fs::read_to_string(plugin_data.join("work")).unwrap(),
+        "not a directory",
+        "the file the working directory would replace is untouched"
+    );
+
+    // A command this machine cannot execute leaves the row unconnected,
+    // with the fixed reason a client can show.
+    std::fs::remove_file(package.join("bin").join("server")).unwrap();
+    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+    let row = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(row["connected"], json!(false));
+    assert!(
+        row["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("not an executable file")),
+        "{:?}",
+        row["reason"]
+    );
+    assert!(
+        !started.exists(),
+        "no check listing a row makes starts the package's command"
+    );
+}
+
+/// A stdio action gets one budget: the tool call and the app read that may
+/// follow it share a deadline, so the read cannot add a second one.
+#[tokio::test]
+async fn one_stdio_deadline_covers_the_call_and_the_app_read() {
+    // A short budget keeps the test fast; the real constant is 30 seconds.
+    let budget = super::super::StdioDeadline::after(std::time::Duration::from_millis(400));
+
+    // The call spends part of the one budget.
+    budget
+        .run(async { tokio::time::sleep(std::time::Duration::from_millis(50)).await })
+        .await
+        .expect("the call fits in the action's budget");
+
+    // The app read runs under the same deadline: a wait that a fresh
+    // budget would allow exceeds what the call left.
+    let read = budget
+        .run(async { tokio::time::sleep(std::time::Duration::from_millis(400)).await })
+        .await;
+    assert!(
+        read.is_err(),
+        "the app read must run under the call's deadline, not a second one"
+    );
+}
+
+#[tokio::test]
+async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
+    let space = TestSpace::open().await;
+    let owner = account(true).id;
+    let server = Id::new();
+    // A command token the record accepts, but this machine has no such
+    // program: discovery must leave the server out without failing.
+    record_stdio_package(
+        &space,
+        owner,
+        "stdio.tools",
+        &"e".repeat(64),
+        server,
+        json!({"command": "neha-no-such-mcp-server-program"}),
+    )
+    .await;
+    let bot = Id::new();
+    let computer = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner),
+                    json!({"bot": bot, "server": server}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let offered = super::super::offered_tools(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        bot,
+        owner,
+        false,
+        false,
+        None,
+    )
+    .await;
+    assert!(
+        offered.mcp.specs().is_empty(),
+        "a server whose command cannot be resolved offers no tool"
+    );
+}
+
+#[tokio::test]
+async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let user = account(false);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let context = space.context();
+
+    // A User who adds the existing Space server with their own credential
+    // connects it for themselves.
+    let own = super::super::mcp_add(
+        &context,
+        &user,
+        Id::new(),
+        "attach-own".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::User,
+            credential: Some("user-token".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(own.result["server"], json!(server));
+    assert_eq!(own.result["connected"], json!(true), "the probe connected");
+    assert_eq!(
+        own.result["user"],
+        json!(user.id),
+        "the recorded answer belongs to the command's owner"
+    );
+    assert_eq!(
+        own.result["scope"],
+        json!("space"),
+        "the server stays the Space's"
+    );
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(user.id))
+            .unwrap()
+            .as_deref(),
+        Some("user-token")
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(server, None).unwrap(),
+        None,
+        "a User's credential is not the Space's"
+    );
+
+    // Only the Admin may attach the Space's credential.
+    let refused_attach = refused(
+        super::super::mcp_add(
+            &context,
+            &user,
+            Id::new(),
+            "attach-space-refused".to_owned(),
+            neha::surface::McpAdd {
+                name: "docs".to_owned(),
+                url: url.clone(),
+                scope: neha::record::McpScope::Space,
+                credential: Some("another-token".to_owned()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(refused_attach.code(), ErrorCode::Forbidden);
+
+    // The Admin attaches the Space's credential to the same server.
+    let command = Id::new();
+    let attach = || neha::surface::McpAdd {
+        name: "docs".to_owned(),
+        url: url.clone(),
+        scope: neha::record::McpScope::Space,
+        credential: Some("space-token".to_owned()),
+    };
+    let attached = super::super::mcp_add(
+        &context,
+        &admin,
+        command,
+        "attach-space".to_owned(),
+        attach(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.result["server"], json!(server));
+    assert_eq!(
+        attached.result["connected"],
+        json!(true),
+        "the answer is the probe's"
+    );
+    assert_eq!(
+        attached.result["user"],
+        json!(admin.id),
+        "the recorded answer belongs to the command's owner, not the server's"
+    );
+    assert_eq!(attached.result["scope"], json!("space"));
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, None)
+            .unwrap()
+            .as_deref(),
+        Some("space-token")
+    );
+
+    // One server stays, and each attach is one update event on it.
+    {
+        let state = space.state.lock().unwrap();
+        assert_eq!(state.mcps.len(), 1, "an attach is not a second server");
+        assert_eq!(state.mcps[0].server, server);
+    }
+    let cursor = space.store.last_seq().await.unwrap();
+
+    // A retry of the Admin's attach replays the recorded answer: it stores
+    // no credential and appends no second update.
+    let replayed = super::super::mcp_add(
+        &context,
+        &admin,
+        command,
+        "attach-space".to_owned(),
+        attach(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed.result, attached.result);
+    assert!(replayed.events.is_empty(), "a replay appends nothing");
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        cursor,
+        "a replay writes no event"
+    );
+
+    let events = space
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    let updates: Vec<&Value> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::McpServerUpdated)
+        .map(|event| &event.data)
+        .collect();
+    assert_eq!(updates.len(), 2, "one update per attached credential");
+    assert_eq!(updates[0]["server"], json!(server));
+    assert_eq!(
+        updates[0]["scope"],
+        json!("user"),
+        "a personal credential's change is not the Space's"
+    );
+    assert_eq!(updates[1]["server"], json!(server));
+    assert_eq!(updates[1]["credential"], json!(true));
+    assert_eq!(
+        updates[1]["scope"],
+        json!("space"),
+        "a Space credential's change is the Space's"
+    );
+    assert_eq!(
+        updates[1]["url"],
+        json!(null),
+        "an attach changes no address"
+    );
+    assert!(
+        !log.lock().unwrap().is_empty(),
+        "the probe reached the server"
+    );
+    server_task.abort();
+}
+
+/// The Admin gives a package's stdio server the Space's credential through
+/// `mcp add` without an address, and a later call launches with it.
+#[tokio::test]
+async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
+    if !crate::stdio::sandbox_smoke() {
+        eprintln!("skipping the stdio attach test: this machine cannot start a sandboxed process");
+        return;
+    }
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let user = account(false);
+    let server = Id::new();
+    let package = record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.tools",
+        &"9".repeat(64),
+        server,
+        json!({"command": "./bin/server"}),
+    )
+    .await;
+    write_executable(&package.join("bin").join("server"));
+    std::fs::create_dir_all(space.home.plugin_data_dir("stdio.tools")).unwrap();
+    let context = space.context();
+    let attach = |scope: neha::record::McpScope, credential: Option<&str>| neha::surface::McpAdd {
+        name: "stdio-tools-local".to_owned(),
+        url: String::new(),
+        scope,
+        credential: credential.map(str::to_owned),
+    };
+
+    // Only the Admin gives the Space a credential, and only as the Space's
+    // own: a personal or a User-scoped attach keeps `mcp_connect`.
+    let error = refused(
+        super::super::mcp_add(
+            &context,
+            &user,
+            Id::new(),
+            "attach-user".to_owned(),
+            attach(neha::record::McpScope::Space, Some("space-token")),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden);
+    let error = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "attach-personal".to_owned(),
+            attach(neha::record::McpScope::User, Some("user-token")),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        space.secrets.mcp_credential(server, None).unwrap(),
+        None,
+        "a refused attach stores no credential"
+    );
+
+    // An empty address names only an existing package's stdio server: a
+    // name the Space does not hold is a fixed argument error, and so is a
+    // stdio attach with no credential.
+    let unknown = neha::surface::McpAdd {
+        name: "missing".to_owned(),
+        url: String::new(),
+        scope: neha::record::McpScope::Space,
+        credential: Some("space-token".to_owned()),
+    };
+    let error = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "attach-missing".to_owned(),
+            unknown,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    let error = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "attach-no-credential".to_owned(),
+            attach(neha::record::McpScope::Space, None),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+
+    // The Admin attaches the Space's credential to the existing server.
+    let command = Id::new();
+    let attached = super::super::mcp_add(
+        &context,
+        &admin,
+        command,
+        "attach-space".to_owned(),
+        attach(neha::record::McpScope::Space, Some("package-token")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.result["server"], json!(server));
+    assert_eq!(
+        attached.result["url"],
+        json!(null),
+        "a stdio server names no address"
+    );
+    assert_eq!(attached.result["scope"], json!("space"));
+    assert_eq!(attached.result["user"], json!(admin.id));
+    assert_eq!(
+        attached.result["connected"],
+        json!(true),
+        "the attach reports the launch check"
+    );
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, None)
+            .unwrap()
+            .as_deref(),
+        Some("package-token")
+    );
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(admin.id))
+            .unwrap(),
+        None,
+        "the credential belongs to the Space, not the Admin"
+    );
+    {
+        let state = space.state.lock().unwrap();
+        assert_eq!(state.mcps.len(), 1, "an attach is not a second server");
+        assert_eq!(state.mcps[0].server, server);
+    }
+    let updates: Vec<Value> = space
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|event| event.kind == EventKind::McpServerUpdated)
+        .map(|event| event.data)
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["server"], json!(server));
+    assert_eq!(
+        updates[0]["scope"],
+        json!("space"),
+        "a Space credential's change is the Space's"
+    );
+    assert_eq!(updates[0]["url"], json!(null));
+    assert_eq!(updates[0]["credential"], json!(true));
+
+    // A later call resolves the same server, and the credential it was
+    // given reaches the launch as NEHA_MCP_TOKEN.
+    let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+    let spec = super::super::stdio_spec(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        Id::new(),
+        user.id,
+        &view,
+    )
+    .expect("the attached server resolves a launch");
+    assert_eq!(
+        spec.credential.as_deref(),
+        Some("package-token"),
+        "a later call finds the Space's credential"
+    );
+    let launch = crate::stdio::sandbox_command(&spec).expect("the launch is built");
+    let environment: Vec<(std::ffi::OsString, std::ffi::OsString)> = launch
+        .as_std()
+        .get_envs()
+        .map(|(name, value)| (name.to_owned(), value.unwrap_or_default().to_owned()))
+        .collect();
+    assert_eq!(
+        environment
+            .iter()
+            .find(|(name, _)| name == "NEHA_MCP_TOKEN")
+            .map(|(_, value)| value.clone()),
+        Some(std::ffi::OsString::from("package-token")),
+        "the launch hands the attached token to the process"
+    );
+
+    // A replay answers the recorded result and appends nothing.
+    let cursor = space.store.last_seq().await.unwrap();
+    let replayed = super::super::mcp_add(
+        &context,
+        &admin,
+        command,
+        "attach-space".to_owned(),
+        attach(neha::record::McpScope::Space, Some("package-token")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed.result, attached.result);
+    assert!(replayed.events.is_empty(), "a replay appends nothing");
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+}
+
+#[tokio::test]
+async fn a_failed_credential_rotation_keeps_the_working_token() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) =
+        fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(300))).await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .secrets
+        .store_mcp_credential(server, None, "old-token")
+        .unwrap();
+    let context = space.context();
+    // The command's id is claimed while the rotation waits for the server's
+    // handshake, so the append finds a command recorded under that id and
+    // fails. A rotation that finds a recorded command is the same append
+    // failure whatever caused it.
+    let command = Id::new();
+    let collision = async {
+        while space
+            .secrets
+            .mcp_credential(server, None)
+            .unwrap()
+            .as_deref()
+            != Some("new-token")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        space
+            .record(
+                command,
+                "another command",
+                vec![EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(admin.id),
+                    json!({
+                        "server": Id::new(),
+                        "name": "collision",
+                        "url": "https://example.com/mcp",
+                        "scope": "space",
+                        "by": admin.id,
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+    };
+    let rotate = async {
+        super::super::mcp_add(
+            &context,
+            &admin,
+            command,
+            "rotate".to_owned(),
+            neha::surface::McpAdd {
+                name: "docs".to_owned(),
+                url: url.clone(),
+                scope: neha::record::McpScope::Space,
+                credential: Some("new-token".to_owned()),
+            },
+        )
+        .await
+    };
+    let (rotated, ()) = tokio::join!(rotate, collision);
+    let error = refused(rotated);
+    assert_eq!(error.code(), ErrorCode::IdempotencyConflict);
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, None)
+            .unwrap()
+            .as_deref(),
+        Some("old-token"),
+        "the failed rotation puts the working token back"
+    );
+
+    // The old token is the one a call now sends, and it is still accepted.
+    log.lock().unwrap().clear();
+    let view = {
+        let state = space.state.lock().unwrap();
+        state.mcp(server).cloned().unwrap()
+    };
+    let seen = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(seen["connected"], json!(true));
+    let sent = log.lock().unwrap();
+    assert_eq!(
+        sent.iter()
+            .rev()
+            .find_map(|received| header(&received.headers, "authorization")),
+        Some("Bearer old-token"),
+        "the restored credential is the one the Space sends"
+    );
+    drop(sent);
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_direct_add_refuses_a_query_string() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    let cursor = space.store.last_seq().await.unwrap();
+
+    let error = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "query".to_owned(),
+            neha::surface::McpAdd {
+                name: "docs".to_owned(),
+                url: "https://example.com/mcp?access_token=secret".to_owned(),
+                scope: neha::record::McpScope::Space,
+                credential: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    let message = error.to_string();
+    assert!(
+        !message.contains("access_token") && !message.contains("secret"),
+        "the answer never repeats the address: {message}"
+    );
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        cursor,
+        "a refused add writes no event"
+    );
+    let events = space
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.data.to_string().contains("access_token")),
+        "the address never enters the record"
+    );
+    assert!(space.state.lock().unwrap().mcps.is_empty());
+}
+
+#[tokio::test]
+async fn a_replayed_mcp_removal_runs_the_cleanup_it_recorded() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = space
+        .connect_server(admin.id, "docs", "https://example.com/mcp")
+        .await;
+    space
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .unwrap();
+
+    // A removal that wrote its event and answer but stopped before it
+    // discarded the credential: begin from what the record holds.
+    let command = Id::new();
+    let result = json!({"server": server, "name": "docs", "user": admin.id});
+    space
+        .record(
+            command,
+            "remove",
+            vec![EventDraft::new(
+                EventKind::McpServerRemoved,
+                Author::User(admin.id),
+                json!({"server": server}),
+            )],
+            result.clone(),
+        )
+        .await;
+    let cursor = space.store.last_seq().await.unwrap();
+    let context = space.context();
+
+    let replayed = super::super::mcp_remove(&context, &admin, command, "remove".to_owned(), server)
+        .await
+        .unwrap();
+
+    assert_eq!(replayed.result, result, "the recorded answer is the answer");
+    assert!(replayed.events.is_empty(), "a replay appends nothing");
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        cursor,
+        "a replay writes no event"
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(server, None).unwrap(),
+        None,
+        "the replayed cleanup discards the credential"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_mcp_cleanup_is_reported_and_a_new_command_finishes_it() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = space
+        .connect_server(admin.id, "docs", "https://example.com/mcp")
+        .await;
+    // A Space server may hold the Space's credential and one User's: both
+    // slots are the server's.
+    space
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .unwrap();
+    space
+        .secrets
+        .store_mcp_credential(server, Some(admin.id), "user-token")
+        .unwrap();
+    // A plain file where the server's credential directory belongs: the
+    // Vault cannot discard it. The credentials the failed discard leaves
+    // are held aside and put back before the retry, where it finds them.
+    let blocked = space
+        .home
+        .root()
+        .join("secrets")
+        .join(format!("mcp-{server}"));
+    let held = space.home.root().join("secrets").join("held-credential");
+    std::fs::rename(&blocked, &held).unwrap();
+    std::fs::write(&blocked, "blocked").unwrap();
+
+    let context = space.context();
+    let removed =
+        super::super::mcp_remove(&context, &admin, Id::new(), "remove".to_owned(), server)
+            .await
+            .expect("a cleanup that does not finish does not suppress the committed removal");
+
+    assert_eq!(removed.result["server"], json!(server));
+    assert_eq!(removed.result["name"], json!("docs"));
+    assert_eq!(removed.result["user"], json!(admin.id));
+    assert_eq!(
+        removed.result["cleanup"],
+        json!("incomplete: an MCP server's Vault credential could not be discarded"),
+        "the answer names the cleanup it still owes"
+    );
+    assert!(removed.committed.is_some());
+    assert_eq!(
+        removed.events.len(),
+        1,
+        "the committed removal is not suppressed by the cleanup"
+    );
+    assert!(space.state.lock().unwrap().mcp(server).is_none());
+
+    // While the obstacle stays, the fresh-id retry answers the warning form
+    // and still writes no event.
+    let cursor = space.store.last_seq().await.unwrap();
+    let still_blocked = super::super::mcp_remove(
+        &context,
+        &admin,
+        Id::new(),
+        "recover blocked".to_owned(),
+        server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        still_blocked.result,
+        json!({
+            "server": server,
+            "name": "docs",
+            "user": admin.id,
+            "cleanup": "incomplete: an MCP server's Vault credential could not be discarded",
+        })
+    );
+    assert!(
+        still_blocked.events.is_empty(),
+        "finishing a cleanup appends nothing"
+    );
+    assert!(still_blocked.committed.is_none());
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+
+    // The obstacle is gone, and the credentials the failed discard left are
+    // where the retry will find them.
+    std::fs::remove_file(&blocked).unwrap();
+    std::fs::rename(&held, &blocked).unwrap();
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, None)
+            .unwrap()
+            .as_deref(),
+        Some("space-token"),
+        "the Vault still holds the slot the cleanup owes"
+    );
+
+    // The CLI retries with a fresh command id, so it cannot replay the
+    // removal. Naming the server finishes the cleanup and writes no event.
+    let cursor = space.store.last_seq().await.unwrap();
+    let recovered =
+        super::super::mcp_remove(&context, &admin, Id::new(), "recover".to_owned(), server)
+            .await
+            .unwrap();
+    assert_eq!(
+        recovered.result,
+        json!({
+            "server": server,
+            "name": "docs",
+            "user": admin.id,
+            "cleanup": "finished",
+        })
+    );
+    assert!(
+        recovered.events.is_empty(),
+        "finishing a cleanup appends nothing"
+    );
+    assert!(recovered.committed.is_none());
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        cursor,
+        "finishing a cleanup writes no event"
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(server, None).unwrap(),
+        None,
+        "the Space slot leaves"
+    );
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(admin.id))
+            .unwrap(),
+        None,
+        "the User slot leaves"
+    );
+
+    // The same request again is idempotent: the record still names the
+    // removal and its cleanup is already done.
+    let again = super::super::mcp_remove(
+        &context,
+        &admin,
+        Id::new(),
+        "recover again".to_owned(),
+        server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.result, recovered.result);
+    assert!(again.events.is_empty());
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+}
+
+#[tokio::test]
+async fn a_new_command_for_an_unknown_server_finds_nothing_to_finish() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    let cursor = space.store.last_seq().await.unwrap();
+
+    // A server the record never held cannot be recovered, whatever the
+    // command id.
+    let unknown = refused(
+        super::super::mcp_remove(&context, &admin, Id::new(), "unknown".to_owned(), Id::new())
+            .await,
+    );
+    assert_eq!(unknown.code(), ErrorCode::NotFound);
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+}
+
+#[tokio::test]
+async fn a_removed_server_does_not_make_an_unknown_server_recoverable() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = space
+        .connect_server(admin.id, "docs", "https://example.com/mcp")
+        .await;
+    let context = space.context();
+    super::super::mcp_remove(&context, &admin, Id::new(), "remove".to_owned(), server)
+        .await
+        .unwrap();
+    let cursor = space.store.last_seq().await.unwrap();
+    assert_eq!(
+        space
+            .state
+            .lock()
+            .unwrap()
+            .removed_mcp(server)
+            .map(|view| view.name.as_str()),
+        Some("docs"),
+        "removing a server keeps it for finishing the cleanup"
+    );
+
+    // The index holds the server that left, not one the record never held:
+    // a fresh command for an unknown id is not found and appends nothing.
+    let unknown = refused(
+        super::super::mcp_remove(&context, &admin, Id::new(), "unknown".to_owned(), Id::new())
+            .await,
+    );
+    assert_eq!(unknown.code(), ErrorCode::NotFound);
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+}
+
+#[tokio::test]
+async fn only_an_account_that_could_remove_a_server_finishes_its_cleanup() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let user = account(false);
+    let stranger = account(false);
+    let server = space
+        .connect_server(admin.id, "docs", "https://example.com/mcp")
+        .await;
+    space
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .unwrap();
+    // The record says the Space's server left, and its credential is still
+    // the Space's.
+    space
+        .record(
+            Id::new(),
+            "remove",
+            vec![EventDraft::new(
+                EventKind::McpServerRemoved,
+                Author::User(admin.id),
+                json!({"server": server}),
+            )],
+            json!({"server": server, "name": "docs", "user": admin.id}),
+        )
+        .await;
+    let context = space.context();
+
+    // A Space's server is listed to every account, but removing it is the
+    // Admin's, so only the Admin finishes its cleanup.
+    for other in [&user, &stranger] {
+        let error = refused(
+            super::super::mcp_remove(&context, other, Id::new(), "recover".to_owned(), server)
+                .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Forbidden);
+    }
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, None)
+            .unwrap()
+            .as_deref(),
+        Some("space-token"),
+        "a refused recovery discards nothing"
+    );
+
+    // A User's own server is not another account's to see: a stranger's
+    // answer is the one a remove of a server that is not there gives.
+    let owner = account(false);
+    let theirs = Id::new();
+    space
+        .record(
+            Id::new(),
+            "connect",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(owner.id),
+                json!({
+                    "server": theirs,
+                    "name": "mine",
+                    "url": "https://example.com/mcp",
+                    "scope": "user",
+                    "user": owner.id,
+                    "by": owner.id,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .record(
+            Id::new(),
+            "remove",
+            vec![EventDraft::new(
+                EventKind::McpServerRemoved,
+                Author::User(owner.id),
+                json!({"server": theirs}),
+            )],
+            json!({"server": theirs, "name": "mine", "user": owner.id}),
+        )
+        .await;
+    let hidden = refused(
+        super::super::mcp_remove(&context, &stranger, Id::new(), "recover".to_owned(), theirs)
+            .await,
+    );
+    assert_eq!(hidden.code(), ErrorCode::NotFound);
+
+    // The owner finishes their own server's cleanup.
+    let recovered = super::super::mcp_remove(
+        &context,
+        &owner,
+        Id::new(),
+        "recover own".to_owned(),
+        theirs,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        recovered.result,
+        json!({
+            "server": theirs,
+            "name": "mine",
+            "user": owner.id,
+            "cleanup": "finished",
+        })
+    );
+    assert!(
+        recovered.events.is_empty(),
+        "finishing a cleanup appends nothing"
+    );
+}
+
+#[tokio::test]
+async fn discovery_sends_the_configured_headers_without_a_credential() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let owner = admin.id;
+    let server = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let run = Id::new();
+    let action = Id::new();
+    let workspace = tempfile::tempdir().unwrap();
+    space
+        .record(
+            Id::new(),
+            "bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner),
+                    json!({
+                        "server": server,
+                        "name": "docs",
+                        "url": url,
+                        "scope": "space",
+                        "by": owner,
+                        "headers": {"X-Tenant": "package-data"},
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner),
+                    json!({"bot": bot, "server": server}),
+                ),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": Id::new(),
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action,
+                        "tool": "search",
+                        "arguments": {"query": "hi"},
+                        "server": server,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let offered = super::super::offered_tools(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        bot,
+        owner,
+        false,
+        false,
+        None,
+    )
+    .await;
+
+    // The tools are offered so a call can answer that the server is not
+    // connected; the configured header is visible package data, so it is
+    // sent even though discovery carries no credential.
+    assert!(
+        !offered.mcp.specs().is_empty(),
+        "a server without a credential still lists its tools"
+    );
+    {
+        let seen = log.lock().unwrap();
+        let listed = seen
+            .iter()
+            .find(|received| received.message["method"] == "tools/list")
+            .expect("discovery reached the server");
+        assert_eq!(
+            header(&listed.headers, "x-tenant"),
+            Some("package-data"),
+            "the configured header reached the anonymous discovery request"
+        );
+    }
+    let sent = log.lock().unwrap().len();
+
+    // A call without a credential answers from the contract and sends no
+    // request at all.
+    static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
+    let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
+    let runtime = super::super::RedactingRuntime {
+        inner: super::super::RunRuntime::Managed(
+            neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
+        ),
+        secret: None,
+        system_env: Vec::new(),
+        computer: Id::new(),
+        state: &space.state,
+        store: &space.store,
+        home: &space.home,
+        blobs: &space.blobs,
+        bot,
+        run,
+        instructions_only: false,
+        acting: owner,
+        secrets: Some(&space.secrets),
+        groups,
+        deps: None,
+        log: None,
+        mcp: super::super::McpCatalog::default(),
+        screens: &space.screens,
+        standing_aside: Mutex::new(None),
+        plane: None,
+    };
+    let answer = runtime
+        .mcp_call(action, "mcp__docs__search", &json!({"query": "hi"}))
+        .await;
+    assert_eq!(answer.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        answer
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("is not connected")),
+        "{:?}",
+        answer.error
+    );
+    assert_eq!(
+        log.lock().unwrap().len(),
+        sent,
+        "a call without a credential sends no request"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_mcp_server_error_never_carries_a_vault_value() {
+    const VALUE: &str = "sk-vault-error-value";
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let owner = admin.id;
+    let (url, _log, server_task) =
+        fake_mcp_error_server(format!("the search failed near {VALUE}")).await;
+    let server = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let action = Id::new();
+    let entry = Id::new();
+    let sealed = Id::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let ciphertext = space
+        .secrets
+        .seal_vault_value(entry, owner, sealed, VALUE)
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "bot",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "site-api-key",
+                        "label": "Site API key",
+                        "hint": "Use it to call the site.",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                        "sealed": sealed,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner),
+                    json!({
+                        "server": server,
+                        "name": "docs",
+                        "url": url,
+                        "scope": "space",
+                        "by": owner,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner),
+                    json!({"bot": bot, "server": server}),
+                ),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action,
+                        "tool": "search",
+                        "arguments": {"query": "hi"},
+                        "server": server,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+            vec![crate::store::VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed,
+                ciphertext,
+            }],
+        )
+        .await;
+    space
+        .secrets
+        .store_mcp_credential(server, Some(owner), "mcp-token")
+        .unwrap();
+    let offered = super::super::offered_tools(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        bot,
+        owner,
+        false,
+        false,
+        None,
+    )
+    .await;
+    assert!(!offered.mcp.specs().is_empty());
+    let groups = &super::super::GroupLocks::default();
+    let runtime = super::super::RedactingRuntime {
+        inner: super::super::RunRuntime::Managed(
+            neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
+        ),
+        secret: None,
+        system_env: Vec::new(),
+        computer,
+        state: &space.state,
+        store: &space.store,
+        home: &space.home,
+        blobs: &space.blobs,
+        bot,
+        run,
+        instructions_only: false,
+        acting: owner,
+        secrets: Some(&space.secrets),
+        groups,
+        deps: None,
+        log: None,
+        mcp: offered.mcp,
+        screens: &space.screens,
+        standing_aside: Mutex::new(None),
+        plane: None,
+    };
+    let answer = runtime
+        .mcp_call(action, "mcp__docs__search", &json!({"query": "hi"}))
+        .await;
+    assert_eq!(answer.status, neha_computer::ActionStatus::Failed);
+    let error = answer.error.expect("the server's error is kept");
+    assert!(!error.contains(VALUE), "{error}");
+    assert!(error.contains("[redacted]"), "{error}");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let owner = admin.id;
+    let server = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                // A record written before the client kept the generated
+                // headers out of a registration may hold one; the client
+                // still decides the header it owns.
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner),
+                    json!({
+                        "server": server,
+                        "name": "docs",
+                        "url": url,
+                        "scope": "space",
+                        "by": owner,
+                        "headers": {"Accept": "*/*", "X-Tenant": "acme"},
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner),
+                    json!({"bot": bot, "server": server}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let offered = super::super::offered_tools(
+        &space.state,
+        &space.home,
+        &space.secrets,
+        bot,
+        owner,
+        false,
+        false,
+        None,
+    )
+    .await;
+
+    assert!(
+        !offered.mcp.specs().is_empty(),
+        "discovery reached the server"
+    );
+    let seen = log.lock().unwrap();
+    let listed = seen
+        .iter()
+        .find(|received| received.message["method"] == "tools/list")
+        .expect("the tool list was requested");
+    assert_eq!(
+        header(&listed.headers, "accept"),
+        Some("application/json, text/event-stream"),
+        "the client's own Accept wins over the configured value"
+    );
+    assert_eq!(
+        values(&listed.headers, "accept"),
+        1,
+        "the configured value does not duplicate the client's"
+    );
+    assert_eq!(
+        header(&listed.headers, "x-tenant"),
+        Some("acme"),
+        "a header the client does not own still reaches the server"
+    );
+    drop(seen);
+    server_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_clients_cannot_register_one_server_name() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _, server_task) =
+        fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(50))).await;
+    let context = space.context();
+    let call = || neha::surface::McpAdd {
+        name: "docs".to_owned(),
+        url: url.clone(),
+        scope: neha::record::McpScope::Space,
+        credential: Some("token-1".to_owned()),
+    };
+
+    // Both registrations start at once. The first is inside the registry
+    // decision while its slow handshake runs, so the second must wait for
+    // the decision rather than read a record that does not have it yet.
+    let (first, second) = tokio::join!(
+        super::super::mcp_add(&context, &admin, Id::new(), "first".to_owned(), call()),
+        super::super::mcp_add(&context, &admin, Id::new(), "second".to_owned(), call()),
+    );
+
+    assert!(first.is_ok(), "one registration answers the connection");
+    assert!(
+        second.is_ok(),
+        "the other attaches its credential to the server the first registered"
+    );
+    let events = space
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::McpServerAdded)
+            .count(),
+        1,
+        "one name is registered once"
+    );
+    assert_eq!(
+        space.state.lock().unwrap().mcps.len(),
+        1,
+        "the Space holds one server, not a duplicate the projection would refuse"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_replayed_space_registration_answers_and_appends_nothing() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let context = space.context();
+    let call = || neha::surface::McpAdd {
+        name: "docs".to_owned(),
+        url: url.clone(),
+        scope: neha::record::McpScope::Space,
+        credential: Some("space-token".to_owned()),
+    };
+    let command = Id::new();
+    let added = super::super::mcp_add(&context, &admin, command, "add".to_owned(), call())
+        .await
+        .unwrap();
+    assert_eq!(
+        added.result["user"],
+        json!(admin.id),
+        "the recorded answer belongs to the command's owner"
+    );
+    assert_eq!(added.result["scope"], json!("space"));
+    let cursor = space.store.last_seq().await.unwrap();
+
+    let replayed = super::super::mcp_add(&context, &admin, command, "add".to_owned(), call())
+        .await
+        .unwrap();
+    assert_eq!(replayed.result, added.result);
+    assert!(replayed.events.is_empty(), "a replay appends nothing");
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert_eq!(
+        space.state.lock().unwrap().mcps.len(),
+        1,
+        "a replay registers no second server"
+    );
+    server_task.abort();
+}
+
+#[test]
+fn a_card_refuses_a_credential_hidden_behind_base64() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+
+    let hidden = BASE64_STANDARD.encode("token-1");
+    assert!(super::super::carries_credential(
+        &json!({"content": [{
+            "type": "resource",
+            "resource": {"uri": "file:///data.bin", "blob": hidden},
+        }]}),
+        "token-1"
+    ));
+    assert!(super::super::carries_credential(
+        &json!({"payload": {"nested": hidden}}),
+        "token-1"
+    ));
+    assert!(
+        !super::super::carries_credential(
+            &json!({"content": [{"type": "text", "text": "the answer is [redacted]"}]}),
+            "token-1"
+        ),
+        "ordinary text and a redacted occurrence carry no hidden credential"
+    );
+
+    // A resource's text payload is plain text: the same redaction reaches
+    // every string of the block, so the answer cannot keep the token.
+    let text = super::super::serialized_redacted(
+        &json!({"resource": {"uri": "file:///report.txt", "text": "the answer is token-1"}}),
+        "token-1",
+        super::super::Scrubbed {
+            token: None,
+            values: &[],
+        },
+    );
+    assert!(!text.contains("token-1"), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+}
+
+#[test]
+fn an_audio_blocks_extra_fields_reach_the_model_text() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+
+    // The Audio variant keeps the whole block the server sent, and the
+    // model-facing text is its serialized redaction: an annotation, a
+    // `_meta`, and any field a future version adds survive instead of
+    // being dropped when a block is rebuilt from the fields this client
+    // models.
+    let block = json!({
+        "type": "audio",
+        "mimeType": "audio/wav",
+        "data": BASE64_STANDARD.encode(b"clean sound"),
+        "_meta": {"ui": {"annotations": {"audience": ["user"]}}},
+        "annotations": [{"audience": ["user"], "priority": 0.5}],
+    });
+    let text = super::super::serialized_redacted(
+        &block,
+        "token-1",
+        super::super::Scrubbed {
+            token: None,
+            values: &[],
+        },
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["_meta"], block["_meta"], "{text}");
+    assert_eq!(parsed["annotations"], block["annotations"], "{text}");
+    assert_eq!(parsed["data"], block["data"], "{text}");
+
+    // Redaction still reaches every string of the block, as it does for a
+    // resource.
+    let text = super::super::serialized_redacted(
+        &json!({"type": "audio", "data": "x", "_meta": {"note": "token-1"}}),
+        "token-1",
+        super::super::Scrubbed {
+            token: None,
+            values: &[],
+        },
+    );
+    assert!(!text.contains("token-1"), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+}
+
+#[test]
+fn an_app_card_never_keeps_a_vault_value_or_the_credential() {
+    use base64::Engine as _;
+
+    // The Card's own credential and the run's Vault value are different
+    // secrets; the Card keeps neither.
+    let value = "sk-live-vault-value";
+    let credential = "mcp-credential-token";
+    let encoded = super::super::BASE64_STANDARD.encode(value);
+    let values = vec![value.to_owned()];
+    let scrubbed = super::super::Scrubbed {
+        token: None,
+        values: &values,
+    };
+    let card = super::super::scrubbed_app_card(
+        &json!({"query": format!("use {value}")}),
+        &json!({
+            "content": [{"type": "text", "text": format!("printed {value} and {encoded} and {credential}")}],
+            "nested": {format!("key-{value}"): [value]},
+        }),
+        credential,
+        &format!("default-src {value}"),
+        scrubbed,
+    );
+    let text = serde_json::to_string(&card).unwrap();
+    assert!(!text.contains(value), "{text}");
+    assert!(!text.contains(&encoded), "{text}");
+    assert!(!text.contains(credential), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+
+    // A binary block hides a value in decoded bytes a literal replacement
+    // cannot see, so the answer is refused rather than staged.
+    let forms = &values;
+    let image = crate::mcp::McpContent::Image {
+        media_type: "image/png".to_owned(),
+        data: format!("prefix {value} suffix").into_bytes(),
+    };
+    assert!(super::super::content_carries_vault(&image, forms));
+    let audio = crate::mcp::McpContent::Audio {
+        data: super::super::BASE64_STANDARD.encode(format!("sound {value}")),
+        mime_type: None,
+        raw: Value::Null,
+    };
+    assert!(super::super::content_carries_vault(&audio, forms));
+    let resource = crate::mcp::McpContent::Resource {
+        uri: "file:///report.bin".to_owned(),
+        mime_type: None,
+        text: None,
+        blob: Some(super::super::BASE64_STANDARD.encode(value)),
+        raw: Value::Null,
+    };
+    assert!(super::super::content_carries_vault(&resource, forms));
+    let clean = crate::mcp::McpContent::Image {
+        media_type: "image/png".to_owned(),
+        data: b"nothing to see".to_vec(),
+    };
+    assert!(!super::super::content_carries_vault(&clean, forms));
+}
+
+#[test]
+fn an_app_card_redacts_a_numeric_vault_value() {
+    // A server can echo a numeric secret (a PIN) as a JSON number; the
+    // Card keeps neither its number nor its text.
+    let value = "1234";
+    let values = vec![value.to_owned()];
+    let scrubbed = super::super::Scrubbed {
+        token: None,
+        values: &values,
+    };
+    let card = super::super::scrubbed_app_card(
+        &json!({"pin": 1234}),
+        &json!({"structuredContent": {"pin": 1234, "count": 42}}),
+        "",
+        "",
+        scrubbed,
+    );
+    let recorded = serde_json::to_value(&card).unwrap();
+    assert_eq!(
+        recorded["result"]["structuredContent"]["pin"],
+        json!("[redacted]"),
+        "a matching number becomes the marker string"
+    );
+    assert_eq!(
+        recorded["result"]["structuredContent"]["count"],
+        json!(42),
+        "a number carrying no secret keeps its type"
+    );
+    assert_eq!(recorded["input"]["pin"], json!("[redacted]"));
+    assert!(!serde_json::to_string(&recorded).unwrap().contains(value));
+}
+
+#[tokio::test]
+async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
+    // The valid short value spells part of the marker: scrubbing the joined
+    // text or the assembled result again would replace "act" inside
+    // "[redacted]" and nest markers in the record and the Model's context.
+    let value = "act";
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    let values = vec![value.to_owned()];
+    let scrubbed = super::super::Scrubbed {
+        token: None,
+        values: &values,
+    };
+    let answer = crate::mcp::McpAnswer {
+        content: vec![crate::mcp::McpContent::Text(value.to_owned())],
+        is_error: false,
+        raw: json!({"content": [{"type": "text", "text": value}]}),
+    };
+    let mut client = super::super::McpCallClient::Http(
+        crate::mcp::McpClient::new("http://127.0.0.1:1", None).unwrap(),
+    );
+    let result = runtime
+        .record_mcp_answer(
+            Id::new(),
+            "mcp__docs__search",
+            &json!({}),
+            &answer,
+            chat,
+            Some("mcp-token"),
+            scrubbed,
+            &mut client,
+        )
+        .await;
+
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(
+        result.output.text, "[redacted]",
+        "the marker is written once, not nested"
+    );
+    assert_eq!(
+        result.output.text.matches("[redacted]").count(),
+        1,
+        "the output is one clean marker"
+    );
+    assert!(!result.output.text.contains("red["), "no nested marker");
+    assert_eq!(result.error, None);
+}
+
+/// Records one installed package whose published directory a test may
+/// write, with one stdio server on it, and answers that directory.
+async fn record_stdio_package(
+    space: &TestSpace,
+    admin: Id,
+    name: &str,
+    digest: &str,
+    server: Id,
+    configuration: Value,
+) -> std::path::PathBuf {
+    let plugin = Id::new();
+    let mut data = json!({
+        "server": server,
+        "name": format!("{}-local", name.replace('.', "-")),
+        "scope": "space",
+        "by": admin,
+        "plugin": plugin,
+    });
+    if let Some(fields) = configuration.as_object() {
+        for (field, value) in fields {
+            data[field] = value.clone();
+        }
+    }
+    space
+        .record(
+            Id::new(),
+            "install stdio",
+            vec![
+                EventDraft::new(
+                    EventKind::PluginInstalled,
+                    Author::User(admin),
+                    json!({
+                        "plugin": plugin,
+                        "name": name,
+                        "version": "1.0.0",
+                        "digest": digest,
+                        "source": format!("https://example.com/acme/{name}@abc1234"),
+                        "servers": [server],
+                        "skills": [],
+                    }),
+                ),
+                EventDraft::new(EventKind::McpServerAdded, Author::User(admin), data),
+            ],
+            json!({}),
+        )
+        .await;
+
+    space.home.plugins_dir().join(format!("{name}@{digest}"))
+}

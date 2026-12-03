@@ -1,0 +1,3396 @@
+use super::super::*;
+use super::test_support::*;
+use crate::store::Projection as _;
+
+#[test]
+fn silent_recovery_uses_the_runs_recorded_permission() {
+    let mut run = run_view(None);
+    run.allow_silent = true;
+    assert!(super::super::allows_silent(&State::default(), &run));
+    run.allow_silent = false;
+    assert!(!super::super::allows_silent(&State::default(), &run));
+}
+
+#[test]
+fn a_run_without_a_pinned_access_resumes_granted() {
+    // A record written before the access event existed cannot restore what
+    // it once had; the run continues with the conservative granted access.
+    assert_eq!(
+        pinned_access(&run_view(None)),
+        AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            cwd_writable: false,
+        }
+    );
+    assert_eq!(
+        pinned_access(&run_view(Some(AccessView {
+            full_access: true,
+            grants: vec!["/data/shared".to_owned()],
+            cwd_writable: true,
+        }))),
+        AccessView {
+            full_access: true,
+            grants: vec!["/data/shared".to_owned()],
+            cwd_writable: true,
+        },
+        "a pinned access is never replaced by the fallback"
+    );
+}
+
+#[test]
+fn a_restored_run_needs_its_directory_marked_writable() {
+    let bot = bot_view();
+
+    // A queued run from before the marker named a directory, but the
+    // record never said it was a write root: starting it now would widen
+    // what the old record authorized.
+    let mut legacy = run_view(None);
+    legacy.started = None;
+    legacy.cwd = Some("/var/tmp/logs ".to_owned());
+    legacy.cwd_writable = false;
+    let refused = resumed_access(&legacy, &bot).expect_err("an unmarked directory is not a root");
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(refused.to_string().contains("send the message again"));
+
+    // A run recorded by this build named it for the run, so it keeps its
+    // directory as a write root.
+    let mut fresh = run_view(None);
+    fresh.started = None;
+    fresh.cwd = Some("/var/tmp/logs ".to_owned());
+    fresh.cwd_writable = true;
+    assert_eq!(
+        resumed_access(&fresh, &bot).unwrap(),
+        AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            cwd_writable: true,
+        }
+    );
+
+    // A started run keeps the access it pinned, and a started run with no
+    // pinned access but no directory continues conservatively.
+    let mut pinned = run_view(Some(AccessView {
+        full_access: false,
+        grants: vec!["/data/shared".to_owned()],
+        cwd_writable: true,
+    }));
+    pinned.cwd = Some("/var/tmp/logs ".to_owned());
+    assert_eq!(
+        resumed_access(&pinned, &bot).unwrap(),
+        AccessView {
+            full_access: false,
+            grants: vec!["/data/shared".to_owned()],
+            cwd_writable: true,
+        }
+    );
+    assert_eq!(
+        resumed_access(&run_view(None), &bot).unwrap(),
+        AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            cwd_writable: false,
+        }
+    );
+}
+
+#[test]
+fn only_a_storable_folder_can_become_a_lasting_grant() {
+    assert!(persistable_grant("/data/shared"));
+    assert!(persistable_grant("/data/logs /x"));
+    assert!(
+        persistable_grant("/var/tmp/logs "),
+        "a recorded name that ends in a space keeps it"
+    );
+    for unsafe_folder in ["/data/../etc", "relative/dir", "/data\u{0}notes"] {
+        assert!(
+            !persistable_grant(unsafe_folder),
+            "{unsafe_folder:?} must not become a lasting grant"
+        );
+    }
+}
+
+#[test]
+fn a_stored_grant_keeps_its_component_names_when_compared() {
+    assert_eq!(
+        normalized_grants(&[
+            "/var//tmp/./logs ".to_owned(),
+            "/var/tmp/logs".to_owned(),
+            "/data/../legacy".to_owned(),
+        ]),
+        vec![
+            "/data/../legacy".to_owned(),
+            "/var/tmp/logs".to_owned(),
+            "/var/tmp/logs ".to_owned(),
+        ],
+        "the two folders stay distinct and an unusable value stays recorded"
+    );
+}
+
+#[test]
+fn a_lasting_grant_that_cannot_be_validated_is_refused() {
+    for folder in ["/data/../etc", "relative/dir", "/data\u{0}notes"] {
+        let error = grants_with(&["/data/one".to_owned()], folder)
+            .expect_err("an invalid folder must not be recorded");
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    }
+    assert_eq!(
+        grants_with(&["/data/one".to_owned()], "/data/two").unwrap(),
+        vec!["/data/one".to_owned(), "/data/two".to_owned()]
+    );
+    assert_eq!(
+        grants_with(&["/data/one".to_owned()], "/data/one").unwrap(),
+        vec!["/data/one".to_owned()],
+        "a folder already granted is not recorded twice"
+    );
+}
+
+#[test]
+fn a_rule_written_before_script_rules_names_matches_no_script() {
+    // A parent-format record could hold a rule for the whole tool. It
+    // still projects, but it grants no script authority: the identity is
+    // what a script rule is.
+    let skill = Id::new();
+    let script = resolved_script(skill, "collect.sh");
+    let legacy = ask(neha_loop::tools::RUN_SKILL_SCRIPT, None, None);
+    assert!(!super::super::rule_matches_at(
+        &legacy,
+        &call(
+            neha_loop::tools::RUN_SKILL_SCRIPT,
+            serde_json::json!({
+                "skill": "weekly-report",
+                "script": "collect.sh",
+                "arguments": [],
+            }),
+        ),
+        None,
+        Some(&script),
+    ));
+}
+
+#[test]
+fn a_path_prefix_matches_on_a_segment_boundary() {
+    assert!(path_matches("dir/file", "dir"));
+    assert!(path_matches("dir", "dir"));
+    assert!(!path_matches("dirfile", "dir"));
+    assert!(!path_matches("dir2/file", "dir"));
+    assert!(path_matches("/etc/passwd", "/"));
+    assert!(!path_matches("etc/passwd", "/"));
+}
+
+#[test]
+fn the_workspace_root_prefix_covers_relative_paths() {
+    assert!(path_matches("notes.txt", "."));
+    assert!(path_matches("./notes.txt", "."));
+    assert!(path_matches("dir/notes.txt", "."));
+    assert!(path_matches(".", "."));
+    assert!(!path_matches("/etc/passwd", "."));
+    assert!(path_covers(".", "notes.txt"));
+    assert!(path_covers(".", "dir/file"));
+    assert!(!path_covers(".", "/etc/passwd"));
+}
+
+#[test]
+fn a_revoked_users_run_can_still_be_stopped() {
+    use super::super::may_stop_run;
+
+    let owner = Id::new();
+    let member = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            None,
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            None,
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": Id::new(),
+            }),
+            2,
+        ))
+        .unwrap();
+    let sharing = |access: serde_json::Value, seq| {
+        event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            None,
+            json!({"bot": bot, "access": access}),
+            seq,
+        )
+    };
+    state
+        .apply(&sharing(json!({"kind": "everyone"}), 3))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(member),
+            None,
+            json!({"chat": chat, "owner": member, "bot": bot}),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            Some(member),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            5,
+        ))
+        .unwrap();
+    let queued = state.runs[&run].clone();
+    // While the member may use the Bot, the Run is theirs to stop and not
+    // the owner's.
+    assert!(may_stop_run(&state, &queued, member).is_ok());
+    assert!(may_stop_run(&state, &queued, owner).is_err());
+
+    // Taking the access away still leaves both able to end the work: the
+    // member stops their own Run, and the owner stops one their revoke
+    // left on their machine.
+    state
+        .apply(&sharing(json!({"kind": "owner_only"}), 6))
+        .unwrap();
+    assert!(may_stop_run(&state, &queued, member).is_ok());
+    assert!(may_stop_run(&state, &queued, owner).is_ok());
+}
+
+#[test]
+fn a_compaction_waits_for_a_bot_reply_after_the_previous_summary() {
+    use super::super::compaction_span;
+
+    let owner = Id::new();
+    let bot = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let mut state = State::default();
+    let user = Author::User(owner);
+    let bot_message = |text: String| {
+        json!({
+            "message": Id::new(),
+            "chat": chat,
+            "text": text,
+        })
+    };
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            user,
+            None,
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            user,
+            None,
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            user,
+            None,
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            user,
+            None,
+            json!({"message": Id::new(), "chat": chat, "text": "a".repeat(10)}),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            Some(owner),
+            bot_message("b".repeat(10)),
+            5,
+        ))
+        .unwrap();
+    // The previous summary is written after the Bot's reply at cursor 5,
+    // so that reply is not a new answer to summarize.
+    let boundary = Seq::from_i64(4).unwrap();
+    state
+        .apply(&event(
+            EventKind::ChatCompacted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "chat": chat,
+                "bot": bot,
+                "up_to_seq": boundary,
+                "summary": "earlier",
+            }),
+            6,
+        ))
+        .unwrap();
+    let cutoff = Seq::from_i64(100).unwrap();
+
+    // The Bot has not replied since the previous summary, so a second
+    // summary would cover no new answer.
+    for (seq, text) in [(7, "short"), (8, "also short")] {
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                user,
+                None,
+                json!({"message": Id::new(), "chat": chat, "text": text}),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            user,
+            None,
+            json!({"message": Id::new(), "chat": chat, "text": "c".repeat(100)}),
+            9,
+        ))
+        .unwrap();
+    assert!(compaction_span(&state, chat, bot, cutoff, None).is_none());
+
+    // A Bot reply since the previous summary makes the Chat compactable
+    // again, and the boundary advances past the previous one.
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            Some(owner),
+            bot_message("d".repeat(100)),
+            10,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            Some(owner),
+            bot_message("e".repeat(10)),
+            11,
+        ))
+        .unwrap();
+    let span = compaction_span(&state, chat, bot, cutoff, None).expect("a span to summarize");
+    assert!(span.up_to_seq > boundary);
+}
+
+/// Applies a run whose second call waits for an approval.
+fn waiting_state(
+    calls: serde_json::Value,
+    index: u32,
+    tool: &str,
+    arguments: serde_json::Value,
+    completed: &[(Id, &str, serde_json::Value)],
+) -> (State, crate::state::RunView, Id) {
+    waiting_state_with(calls, index, tool, arguments, completed, None)
+}
+
+/// Applies the same run, with the last completed action naming a picture.
+fn waiting_state_with(
+    calls: serde_json::Value,
+    index: u32,
+    tool: &str,
+    arguments: serde_json::Value,
+    completed: &[(Id, &str, serde_json::Value)],
+    image: Option<&str>,
+) -> (State, crate::state::RunView, Id) {
+    let user = Id::new();
+    let bot = Id::new();
+    let run = Id::new();
+    let chat = Id::new();
+    let approval = Id::new();
+    let approved_action = Id::new();
+    let mut state = State::default();
+    let bot_author = Author::Bot(bot);
+    let computer = Id::new();
+    let mut events = vec![
+        event(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            None,
+            json!({
+                "computer": computer,
+                "owner": user,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(user),
+            None,
+            json!({
+                "bot": bot,
+                "owner": user,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            2,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(user),
+            None,
+            json!({"chat": chat, "owner": user, "bot": bot}),
+            3,
+        ),
+        event(
+            EventKind::RunQueued,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            4,
+        ),
+        event(
+            EventKind::RunStarted,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            5,
+        ),
+        event(
+            EventKind::RunReply,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": calls,
+                "usage": null,
+            }),
+            6,
+        ),
+    ];
+    let mut seq = 7;
+    for (position, (action, tool, arguments)) in completed.iter().enumerate() {
+        events.push(event(
+            EventKind::ActionStarted,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": tool,
+                "arguments": arguments,
+            }),
+            seq,
+        ));
+        seq += 1;
+        // Only the last completed action names a picture, so a test can
+        // tell the one that replayed from the one that never did.
+        let image = (position + 1 == completed.len()).then_some(image).flatten();
+        events.push(event(
+            EventKind::ActionFinished,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": tool,
+                "status": "succeeded",
+                "output": "ok",
+                "image": image,
+            }),
+            seq,
+        ));
+        seq += 1;
+    }
+    events.push(event(
+        EventKind::ApprovalRequested,
+        bot_author,
+        Some(user),
+        json!({
+            "approval": approval,
+            "run": run,
+            "bot": bot,
+            "computer": computer,
+            "chat": chat,
+            "acting": user,
+            "action": approved_action,
+            "index": index,
+            "step": 1,
+            "call": "call-1",
+            "tool": tool,
+            "arguments": arguments,
+            "summary": "shell: b",
+            "reason": "rule",
+            "rule": null,
+            "lasting_scope": null,
+            "cautions": ["not_undoable"],
+        }),
+        seq,
+    ));
+    seq += 1;
+    events.push(event(
+        EventKind::ApprovalDecided,
+        Author::User(user),
+        Some(user),
+        json!({
+            "approval": approval,
+            "run": run,
+            "allow": true,
+            "lasting": false,
+            "user": user,
+        }),
+        seq,
+    ));
+    for event in &events {
+        state.apply(event).expect("the fabricated record applies");
+    }
+    let run = state.runs.get(&run).expect("the run").clone();
+    let approved_action = state.approvals.last().expect("the approval").action;
+
+    (state, run, approved_action)
+}
+
+/// Applies one memory answer to a recovering record.
+fn answer(
+    state: &mut State,
+    run: &crate::state::RunView,
+    step: u32,
+    call: &str,
+    answer: &str,
+    seq: i64,
+) {
+    state
+        .apply(&event(
+            EventKind::MemoryAnswered,
+            Author::Bot(run.bot),
+            Some(run.acting),
+            json!({"run": run.id, "step": step, "call": call, "answer": answer}),
+            seq,
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_resume_starts_at_the_approved_index() {
+    let (state, run, _approved_action) = waiting_state(
+        json!([
+            {"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+            {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]),
+        1,
+        "shell",
+        json!({"command": "b"}),
+        &[(Id::new(), "shell", json!({"command": "a"}))],
+    );
+    let (messages, resume, _usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record resumes");
+
+    assert_eq!(resume.step, 1);
+    assert_eq!(resume.from, 1);
+    assert_eq!(resume.calls.len(), 2);
+    assert_eq!(resume.calls[1].arguments, json!({"command": "b"}));
+    assert_eq!(
+        messages.len(),
+        1,
+        "the one completed call's result ends the history"
+    );
+}
+
+#[test]
+fn a_resume_after_a_memory_call_replays_its_recorded_answer() {
+    // The step asked to remember something, then to run a shell command.
+    // The memory call leaves no action but the record keeps its answer,
+    // so the resumed step reads the answer instead of running the call
+    // again.
+    let (mut state, run, approved_action) = waiting_state(
+        json!([
+            {"call": "call-1", "tool": "remember",
+             "arguments": {"kind": "note", "scope": "owner", "text": "n"}, "refused": null},
+            {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]),
+        1,
+        "shell",
+        json!({"command": "b"}),
+        &[],
+    );
+    let recorded = "{\"memory\":\"recorded\"}";
+    answer(&mut state, &run, 1, "call-1", recorded, 100);
+    let (messages, resume, _usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record resumes");
+
+    assert_eq!(resume.from, 1);
+    assert_eq!(resume.calls.len(), 2);
+    assert_eq!(resume.approved_action, Some(approved_action));
+    assert_eq!(messages.len(), 1, "the memory answer ends the history");
+    assert_eq!(messages[0].content.as_deref(), Some(recorded));
+}
+
+#[test]
+fn a_resume_after_a_plan_call_replays_its_recorded_list() {
+    // The step wrote its plan, then asked for a shell command. The plan
+    // write leaves no action but the record keeps the list, so the resumed
+    // step reads the answer instead of writing the plan again.
+    let (mut state, run, approved_action) = waiting_state(
+        json!([
+            {"call": "call-1", "tool": "plan",
+             "arguments": {"entries": [
+                 {"title": "Read the receipts", "state": "done"},
+                 {"title": "Buy the pass", "state": "doing"},
+             ]}, "refused": null},
+            {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]),
+        1,
+        "shell",
+        json!({"command": "b"}),
+        &[],
+    );
+    push_plan(
+        &mut state,
+        run.bot,
+        run.id,
+        run.acting,
+        1,
+        "call-1",
+        json!([
+            {"title": "Read the receipts", "state": "done"},
+            {"title": "Buy the pass", "state": "doing"},
+        ]),
+        100,
+    );
+    let (messages, resume, _usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record resumes");
+
+    assert_eq!(resume.from, 1);
+    assert_eq!(resume.approved_action, Some(approved_action));
+    assert_eq!(messages.len(), 1, "the plan answer ends the history");
+    assert_eq!(
+        messages[0].content.as_deref(),
+        Some("Plan updated: 1 of 2 done."),
+        "the replay reads the answer the list gives"
+    );
+}
+
+#[test]
+fn a_restart_reads_the_skips_a_wait_recorded() {
+    // A reply after a handoff asked for a click and then a takeover
+    // request: the click is skipped and the request waits. A restart
+    // rebuilds the skip list from the wait, and the resume reads the skip
+    // at the click's position instead of failing on a missing result.
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let takeover_action = Id::new();
+    let request = Id::new();
+    let bot_author = Author::Bot(bot);
+    let arguments = json!({"reason": "Sign in to the bank, then tell me."});
+    let skip_text = "The screen was handed to the User, so this input action did not run. Take a screenshot first, then decide again.";
+    let events = vec![
+        event(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            None,
+            json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+            1,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(user),
+            None,
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+            2,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(user),
+            None,
+            json!({"chat": chat, "owner": user, "bot": bot}),
+            3,
+        ),
+        event(
+            EventKind::RunQueued,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            4,
+        ),
+        event(
+            EventKind::RunStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            5,
+        ),
+        event(
+            EventKind::RunReply,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [
+                    {"call": "call-1", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+                    {"call": "call-2", "tool": "request_takeover", "arguments": arguments, "refused": null},
+                ],
+                "usage": null,
+            }),
+            6,
+        ),
+        event(
+            EventKind::ActionStarted,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": takeover_action,
+                "tool": "request_takeover",
+                "arguments": arguments,
+            }),
+            7,
+        ),
+        event(
+            EventKind::ActionFinished,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": takeover_action,
+                "tool": "request_takeover",
+                "status": "succeeded",
+                "output": "I asked the User to take control of the screen.",
+                "image": null,
+            }),
+            8,
+        ),
+        event(
+            EventKind::RunWaiting,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Sign in to the bank, then tell me.",
+                "request": request,
+                "skipped": [{"call": "call-1", "text": skip_text}],
+            }),
+            9,
+        ),
+        event(
+            EventKind::RunWaiting,
+            Author::User(user),
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Sign in to the bank, then tell me.",
+                "answer": "not_now",
+                "request": request,
+            }),
+            10,
+        ),
+        event(
+            EventKind::RunResumed,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "takeover_declined",
+                "instruction": "The User could not take over; continue another way.",
+            }),
+            11,
+        ),
+    ];
+    let mut state = State::default();
+    for event in &events {
+        state.apply(event).expect("the fabricated record applies");
+    }
+    assert_eq!(
+        state.wait_skips.get(&run).map(Vec::len),
+        Some(1),
+        "the wait's skip list survives the projection"
+    );
+    let view = state.runs.get(&run).expect("the run").clone();
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &view,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(resume.from, 2, "the click and the request are replayed");
+    assert_eq!(resume.skipped.len(), 1);
+    assert_eq!(resume.skipped[0].call, "call-1");
+    assert_eq!(plan.history.len(), 2, "one result per call");
+    assert_eq!(
+        plan.history[0].content.as_deref(),
+        Some(skip_text),
+        "the click's result is its refusal"
+    );
+}
+
+/// The events that bring one run to a controlled step: a handoff, then
+/// the Model's reply and the actions the reply ran before a restart.
+fn resumed_after_handoff_events(
+    calls: serde_json::Value,
+    reply_seq: i64,
+    actions: &[(Id, &str, bool)],
+) -> (State, crate::state::RunView) {
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let bot_author = Author::Bot(bot);
+    let mut events = vec![
+        event(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            None,
+            json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+            1,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(user),
+            None,
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+            2,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(user),
+            None,
+            json!({"chat": chat, "owner": user, "bot": bot}),
+            3,
+        ),
+        event(
+            EventKind::RunQueued,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            4,
+        ),
+        event(
+            EventKind::RunStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            5,
+        ),
+        event(
+            EventKind::RunWaiting,
+            bot_author,
+            Some(user),
+            json!({"run": run, "reason": "control"}),
+            6,
+        ),
+        event(
+            EventKind::RunResumed,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "control",
+                "instruction": "The User is done with the screen; take a fresh screenshot.",
+            }),
+            7,
+        ),
+        event(
+            EventKind::RunReply,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": calls,
+                "usage": null,
+            }),
+            reply_seq,
+        ),
+    ];
+    let mut seq = reply_seq + 1;
+    for (action, tool, finished) in actions {
+        events.push(event(
+            EventKind::ActionStarted,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": tool,
+                "arguments": {},
+            }),
+            seq,
+        ));
+        seq += 1;
+        if !finished {
+            continue;
+        }
+        let mut data = json!({
+            "run": run,
+            "step": 1,
+            "action": action,
+            "tool": tool,
+            "status": "succeeded",
+            "output": "ok",
+        });
+        if *tool == "screenshot" {
+            data["image"] = json!("digest");
+        }
+        events.push(event(
+            EventKind::ActionFinished,
+            bot_author,
+            Some(user),
+            data,
+            seq,
+        ));
+        seq += 1;
+    }
+    let mut state = State::default();
+    for event in &events {
+        state.apply(event).expect("the fabricated record applies");
+    }
+    let view = state.runs.get(&run).expect("the run").clone();
+
+    (state, view)
+}
+
+#[test]
+fn a_restart_after_a_screenshot_keeps_the_handoff_guard_on() {
+    // The run resumed after a handoff and the Model answered with a
+    // screenshot and a click made without its picture. The screenshot
+    // finished before the restart; the step did not. The recovery must
+    // keep refusing the click, and the Model decides again after it.
+    let screenshot = Id::new();
+    let (state, view) = resumed_after_handoff_events(
+        json!([
+            {"call": "same", "tool": "screenshot", "arguments": {}, "refused": null},
+            {"call": "same", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+        ]),
+        8,
+        &[(screenshot, "screenshot", true)],
+    );
+    assert!(state.is_handoff_resume(view.id));
+    assert!(
+        !state.is_pre_handoff_reply(view.id, 1),
+        "the reply was made after the handoff"
+    );
+    let state = std::sync::Mutex::new(state);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &state,
+        &view,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(resume.from, 1, "only the screenshot has its result");
+    assert!(
+        !resume.handoff,
+        "the reply is the Model's post-handoff decision: the observation guard decides"
+    );
+    assert!(
+        resume.observation_recorded,
+        "the picture finished after the handoff resume, so it is the look the guard needs"
+    );
+    assert_eq!(plan.history.len(), 1, "the screenshot's result");
+    assert_eq!(
+        plan.history[0].tool_call_id.as_deref(),
+        Some("same"),
+        "the click is not replayed as if it ran"
+    );
+}
+
+#[test]
+fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
+    // The reply took its picture and then asked the User to take over.
+    // The User changed the screen and gave it back, so the picture the
+    // replay carries is from before the handoff: the recovery keeps the
+    // observation guard on and the Model must look again.
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let screenshot = Id::new();
+    let takeover = Id::new();
+    let request = Id::new();
+    let bot_author = Author::Bot(bot);
+    let takeover_text = "Sign in to the bank, then tell me.";
+    let events = vec![
+        event(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            None,
+            json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+            1,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(user),
+            None,
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+            2,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(user),
+            None,
+            json!({"chat": chat, "owner": user, "bot": bot}),
+            3,
+        ),
+        event(
+            EventKind::RunQueued,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            4,
+        ),
+        event(
+            EventKind::RunStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            5,
+        ),
+        event(
+            EventKind::RunReply,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [
+                    {"call": "call-1", "tool": "screenshot", "arguments": {}, "refused": null},
+                    {"call": "call-2", "tool": "request_takeover",
+                     "arguments": {"reason": takeover_text}, "refused": null},
+                ],
+                "usage": null,
+            }),
+            6,
+        ),
+        event(
+            EventKind::ActionStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "step": 1, "action": screenshot, "tool": "screenshot", "arguments": {}}),
+            7,
+        ),
+        event(
+            EventKind::ActionFinished,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": screenshot,
+                "tool": "screenshot",
+                "status": "succeeded",
+                "output": "the picture taken before the takeover",
+                "image": "digest",
+            }),
+            8,
+        ),
+        event(
+            EventKind::ActionStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "step": 1, "action": takeover, "tool": "request_takeover",
+                   "arguments": {"reason": takeover_text}}),
+            9,
+        ),
+        event(
+            EventKind::ActionFinished,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": takeover,
+                "tool": "request_takeover",
+                "status": "succeeded",
+                "output": "I asked the User to take control of the screen.",
+            }),
+            10,
+        ),
+        event(
+            EventKind::RunWaiting,
+            bot_author,
+            Some(user),
+            json!({"run": run, "reason": "takeover", "text": takeover_text, "request": request}),
+            11,
+        ),
+        event(
+            EventKind::RunWaiting,
+            Author::User(user),
+            Some(user),
+            json!({"run": run, "reason": "control", "answer": "take_control", "request": request}),
+            12,
+        ),
+        event(
+            EventKind::RunResumed,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "takeover_accepted",
+                "instruction": "The User is done with the screen; take a fresh screenshot.",
+            }),
+            13,
+        ),
+    ];
+    let mut state = State::default();
+    for event in &events {
+        state.apply(event).expect("the fabricated record applies");
+    }
+    assert!(state.is_handoff_resume(run));
+    assert!(state.is_pre_handoff_reply(run, 1));
+    assert!(
+        !state.observed_after_handoff(run),
+        "the picture finished before the handoff resume"
+    );
+    let view = state.runs.get(&run).expect("the run").clone();
+    let state = std::sync::Mutex::new(state);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &state,
+        &view,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(resume.from, 2, "both calls are replayed");
+    assert!(resume.recovered, "every call has a result");
+    assert!(
+        resume.handoff,
+        "the reply was made before the handoff: its Computer calls no longer run"
+    );
+    assert!(
+        !resume.observation_recorded,
+        "the replayed picture predates the handoff resume"
+    );
+    assert_eq!(plan.history.len(), 2, "one result per replayed call");
+    assert_eq!(
+        plan.history[0].content.as_deref(),
+        Some("the picture taken before the takeover"),
+        "the old picture is the result the Model reads"
+    );
+}
+
+#[test]
+fn a_restart_after_the_skipped_step_does_not_resume_the_approval() {
+    // The User allowed the shell card while holding the screen, so the
+    // run yielded and the wait recorded the approved call as skipped.
+    // The release resumed it, the step completed with the skip in its own
+    // record, and then the Space stopped. A restart reads the completed
+    // step, so the stale answer never selects the approval path and the
+    // old shell command is not dispatched: the run continues at step 2.
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let approval = Id::new();
+    let approved = Id::new();
+    let skip_text = "The screen was handed to the User before this action ran, so it did not run. Take a fresh screenshot before you decide again.";
+    let bot_author = Author::Bot(bot);
+    let events = vec![
+        event(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            None,
+            json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+            1,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(user),
+            None,
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+            2,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(user),
+            None,
+            json!({"chat": chat, "owner": user, "bot": bot}),
+            3,
+        ),
+        event(
+            EventKind::RunQueued,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            4,
+        ),
+        event(
+            EventKind::RunStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            5,
+        ),
+        event(
+            EventKind::RunReply,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null}],
+                "usage": null,
+            }),
+            6,
+        ),
+        event(
+            EventKind::ApprovalRequested,
+            bot_author,
+            Some(user),
+            json!({
+                "approval": approval,
+                "run": run,
+                "bot": bot,
+                "computer": computer,
+                "chat": chat,
+                "acting": user,
+                "action": approved,
+                "index": 0,
+                "step": 1,
+                "call": "call-1",
+                "tool": "shell",
+                "arguments": {"command": "a"},
+                "summary": "shell: a",
+                "reason": "rule",
+                "rule": null,
+                "lasting_scope": null,
+                "undoable": "no",
+            }),
+            7,
+        ),
+        event(
+            EventKind::ApprovalDecided,
+            Author::User(user),
+            Some(user),
+            json!({"approval": approval, "run": run, "allow": true, "lasting": false, "user": user}),
+            8,
+        ),
+        event(
+            EventKind::RunWaiting,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "control",
+                "skipped": [{"call": "call-1", "text": skip_text, "index": 0}],
+            }),
+            9,
+        ),
+        event(
+            EventKind::RunResumed,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "control",
+                "instruction": "The User is done with the screen; take a fresh screenshot.",
+            }),
+            10,
+        ),
+        event(
+            EventKind::RunStep,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "usage": null,
+                "tool_calls": 1,
+                "skipped": [{"call": "call-1", "text": skip_text, "index": 0}],
+            }),
+            11,
+        ),
+    ];
+    let mut state = State::default();
+    for event in &events {
+        state.apply(event).expect("the fabricated record applies");
+    }
+    let view = state.runs.get(&run).expect("the run").clone();
+    assert!(view.actions.is_empty(), "the approved action never started");
+    assert!(
+        state.wait_skips.is_empty(),
+        "the completed step's own record replaced the interim skip list"
+    );
+    assert!(
+        !state.is_resumable(&view),
+        "the step's record keeps the answer consumed past the restart"
+    );
+    let state = std::sync::Mutex::new(state);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &state,
+        &view,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    assert_eq!(plan.next_step, 2, "the completed step does not run again");
+    assert!(
+        plan.resume.is_none(),
+        "no approved action waits: the stale answer selects no resume"
+    );
+    assert_eq!(plan.history.len(), 2, "the reply and its skipped result");
+    assert_eq!(
+        plan.history[1].content.as_deref(),
+        Some(skip_text),
+        "the Model reads the approved call as not run"
+    );
+}
+
+#[test]
+fn a_restart_after_a_later_action_reads_the_skip_the_action_started_with() {
+    // The reply asked for a click and then a screenshot the run's consent
+    // covers. The click neither ran nor waited: its refusal is checkpointed
+    // with the screenshot's start, so the restart reads both results at
+    // their positions even though the Model gave the calls one identifier.
+    let (mut state, view) = resumed_after_handoff_events(
+        json!([
+            {"call": "same", "tool": "left_click", "arguments": {"x": 1, "y": 2}, "refused": null},
+            {"call": "same", "tool": "screenshot", "arguments": {}, "refused": null},
+        ]),
+        8,
+        &[],
+    );
+    let screenshot = Id::new();
+    state
+        .apply(&event(
+            EventKind::ActionStarted,
+            Author::Bot(view.bot),
+            Some(view.acting),
+            json!({
+                "run": view.id,
+                "step": 1,
+                "action": screenshot,
+                "tool": "screenshot",
+                "arguments": {},
+                "skipped": [{
+                    "call": "same",
+                    "text": "the click did not run",
+                    "index": 0,
+                }],
+            }),
+            9,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ActionFinished,
+            Author::Bot(view.bot),
+            Some(view.acting),
+            json!({
+                "run": view.id,
+                "step": 1,
+                "action": screenshot,
+                "tool": "screenshot",
+                "status": "succeeded",
+                "output": "ok",
+                "image": "digest",
+            }),
+            10,
+        ))
+        .unwrap();
+    let view = state.runs.get(&view.id).expect("the run").clone();
+    let state = std::sync::Mutex::new(state);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &state,
+        &view,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(resume.from, 2, "the click and the screenshot are replayed");
+    assert!(resume.recovered, "every call has a result");
+    assert_eq!(resume.skipped.len(), 1);
+    assert_eq!(resume.skipped[0].index, Some(0));
+    assert_eq!(plan.history.len(), 2, "one result per call");
+    assert_eq!(
+        plan.history[0].content.as_deref(),
+        Some("the click did not run"),
+        "the click's result is its skip at call zero"
+    );
+    assert_eq!(
+        plan.history[1].tool_call_id.as_deref(),
+        Some("same"),
+        "the screenshot's result answers the duplicate identifier"
+    );
+}
+
+#[test]
+fn a_restart_reads_a_consumed_approval_through_the_handoff() {
+    // The User allowed the shell card, then claimed the screen: the run
+    // yielded before the approved call started, and the wait recorded it
+    // as skipped. The release resumes through the handoff, so the stale
+    // call never runs and the answer no longer selects the approval path.
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let approval = Id::new();
+    let approved = Id::new();
+    let skip_text = "The screen was handed to the User before this action ran, so it did not run. Take a fresh screenshot before you decide again.";
+    let bot_author = Author::Bot(bot);
+    let events = vec![
+        event(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            None,
+            json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+            1,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(user),
+            None,
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+            2,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(user),
+            None,
+            json!({"chat": chat, "owner": user, "bot": bot}),
+            3,
+        ),
+        event(
+            EventKind::RunQueued,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            4,
+        ),
+        event(
+            EventKind::RunStarted,
+            bot_author,
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            5,
+        ),
+        event(
+            EventKind::RunReply,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [
+                    {"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+                    {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+                ],
+                "usage": null,
+            }),
+            6,
+        ),
+        event(
+            EventKind::ApprovalRequested,
+            bot_author,
+            Some(user),
+            json!({
+                "approval": approval,
+                "run": run,
+                "bot": bot,
+                "computer": computer,
+                "chat": chat,
+                "acting": user,
+                "action": approved,
+                "index": 0,
+                "step": 1,
+                "call": "call-1",
+                "tool": "shell",
+                "arguments": {"command": "a"},
+                "summary": "shell: a",
+                "reason": "rule",
+                "rule": null,
+                "lasting_scope": null,
+                "undoable": "no",
+            }),
+            7,
+        ),
+        event(
+            EventKind::ApprovalDecided,
+            Author::User(user),
+            Some(user),
+            json!({
+                "approval": approval,
+                "run": run,
+                "allow": true,
+                "lasting": false,
+                "user": user,
+            }),
+            8,
+        ),
+        event(
+            EventKind::RunWaiting,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "control",
+                "skipped": [{"call": "call-1", "text": skip_text, "index": 0}],
+            }),
+            9,
+        ),
+        event(
+            EventKind::RunResumed,
+            bot_author,
+            Some(user),
+            json!({
+                "run": run,
+                "reason": "control",
+                "instruction": "The User is done with the screen; take a fresh screenshot.",
+            }),
+            10,
+        ),
+    ];
+    let mut state = State::default();
+    for event in &events {
+        state.apply(event).expect("the fabricated record applies");
+    }
+    let view = state.runs.get(&run).expect("the run").clone();
+    assert!(
+        !state.is_resumable(&view),
+        "the wait consumed the answer the run stood aside under"
+    );
+    assert!(state.is_recovering(&view));
+    let state = std::sync::Mutex::new(state);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &state,
+        &view,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert!(
+        resume.handoff,
+        "the reply was made before the handoff, so its Computer calls no longer run"
+    );
+    assert_eq!(resume.from, 1);
+    assert!(resume.approved_action.is_none());
+    assert_eq!(plan.history.len(), 1, "the skipped call's result");
+    assert_eq!(
+        plan.history[0].content.as_deref(),
+        Some(skip_text),
+        "the approved call is recorded as not run"
+    );
+}
+
+#[test]
+fn a_resume_after_a_refused_plan_call_replays_the_refusal() {
+    let refusal = "a plan entry needs a title";
+    let (state, run, _approved_action) = waiting_state(
+        json!([
+            {"call": "call-1", "tool": "plan",
+             "arguments": {"entries": [{"title": "", "state": "done"}]},
+             "refused": refusal},
+            {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]),
+        1,
+        "shell",
+        json!({"command": "b"}),
+        &[],
+    );
+    // A refused plan call wrote no plan; the reply keeps the refusal.
+    let state = std::sync::Mutex::new(state);
+    let (messages, resume, _usage) = prepare_resume(
+        &state,
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record resumes");
+    assert_eq!(resume.from, 1);
+    assert_eq!(messages[0].content.as_deref(), Some(refusal));
+
+    // A recovery of the same step treats the refusal as finished.
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &state,
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    assert_eq!(plan.next_step, 1);
+    assert_eq!(
+        plan.resume.expect("the step resumes").from,
+        1,
+        "the refused call is not run again"
+    );
+}
+
+#[test]
+fn a_resume_after_a_memory_call_without_an_answer_uses_the_stand_in() {
+    // A record written before the answer event existed keeps no memory
+    // result; the resumed step reads a stand-in instead of running the
+    // call again.
+    let (state, run, _approved_action) = waiting_state(
+        json!([
+            {"call": "call-1", "tool": "remember",
+             "arguments": {"kind": "note", "scope": "owner", "text": "n"}, "refused": null},
+            {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]),
+        1,
+        "shell",
+        json!({"command": "b"}),
+        &[],
+    );
+    let (messages, resume, _usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record resumes");
+
+    assert_eq!(resume.from, 1);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(
+        messages[0].content.as_deref(),
+        Some(REPLAYED_MEMORY_RESULT),
+        "an old record falls back to the stand-in"
+    );
+}
+
+#[test]
+fn a_resume_uses_the_ordinal_not_a_repeated_call_id() {
+    // Two calls answer under one identifier (a forged or old record). The
+    // ordinal picks the second call; matching by identifier would run the
+    // first call again under the second call's approval.
+    let (state, run, approved_action) = waiting_state(
+        json!([
+            {"call": "same", "tool": "shell", "arguments": {"command": "first"}, "refused": null},
+            {"call": "same", "tool": "shell", "arguments": {"command": "second"}, "refused": null},
+        ]),
+        1,
+        "shell",
+        json!({"command": "second"}),
+        &[(Id::new(), "shell", json!({"command": "first"}))],
+    );
+    let expected = approved_action;
+    let (_, resume, _usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record resumes");
+
+    assert_eq!(resume.from, 1);
+    assert_eq!(resume.calls[1].arguments, json!({"command": "second"}));
+    assert_eq!(resume.approved_action, Some(expected));
+}
+
+#[test]
+fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
+    let model = |reads_images| ModelView {
+        id: Id::new(),
+        provider: Id::new(),
+        name: "test-model".to_owned(),
+        context_limit: 128_000,
+        max_output: 8_192,
+        reads_images,
+        thinks: false,
+        tools: true,
+        thinking: None,
+        thinking_levels: Vec::new(),
+        is_default: false,
+    };
+    let computer = |kind: &str| ComputerView {
+        id: Id::new(),
+        owner: Id::new(),
+        kind: kind.to_owned(),
+        online: true,
+        workspace: "/tmp/workspace".to_owned(),
+        name: "Computer".to_owned(),
+        sharing: neha::record::ComputerSharing::Shared,
+        space: true,
+        screen: false,
+        asleep: false,
+        starting: false,
+        supports_grants: false,
+        supports_full_access: false,
+        sandboxed: None,
+    };
+
+    let workers = ComputerLinks::with_hosted_workers();
+    let process_local = ComputerLinks::new();
+    assert!(
+        screens_offered_in(&model(true), &computer("hosted"), &workers),
+        "a worker-backed Hosted Computer with a reading Model has a screen"
+    );
+    assert!(
+        !screens_offered_in(&model(true), &computer("hosted"), &process_local),
+        "a process-local Hosted Computer has no desktop to work"
+    );
+    assert!(
+        !screens_offered_in(&model(false), &computer("hosted"), &workers),
+        "a screenshot needs a Model that reads images"
+    );
+    assert!(
+        !screens_offered_in(&model(true), &computer("local"), &workers),
+        "a Local Computer has no screen"
+    );
+}
+
+/// One real JPEG, as a Computer sends it.
+fn test_jpeg() -> Vec<u8> {
+    neha_computer::encode_picture(&[0u8; 12], 2, 2)
+        .expect("a JPEG")
+        .bytes
+}
+
+/// The run one replay test resumes: a screenshot, then a shell that waits.
+fn screenshot_waiting_state(image: Option<&str>) -> (State, crate::state::RunView, Id) {
+    waiting_state_with(
+        json!([
+            {"call": "call-1", "tool": "screenshot", "arguments": {}, "refused": null},
+            {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]),
+        1,
+        "shell",
+        json!({"command": "b"}),
+        &[(Id::new(), "screenshot", json!({}))],
+        image,
+    )
+}
+
+#[tokio::test]
+async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
+    let space = TestSpace::open().await;
+    let bytes = test_jpeg();
+    let digest = space.blobs.put(&bytes).await.unwrap();
+    let (state, run, approved_action) = screenshot_waiting_state(Some(&digest));
+
+    let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
+    let (messages, resume, _usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &pictures,
+    )
+    .expect("the record resumes");
+
+    assert_eq!(
+        resume.from, 1,
+        "the recorded screenshot replays instead of running again"
+    );
+    assert_eq!(resume.approved_action, Some(approved_action));
+    assert_eq!(
+        messages.len(),
+        1,
+        "the screenshot's result ends the history"
+    );
+    let picture = messages[0]
+        .picture
+        .as_ref()
+        .expect("the replayed result carries the picture the record names");
+    assert_eq!(picture.bytes, bytes);
+    assert_eq!(
+        messages[0].content.as_deref(),
+        Some("ok"),
+        "the picture travels beside the result's text"
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
+    let space = TestSpace::open().await;
+    // The bytes are stored under their own digest, so the recorded digest
+    // matches: only the decode can tell they are no picture.
+    let bytes = b"not a JPEG".to_vec();
+    let digest = space.blobs.put(&bytes).await.unwrap();
+    let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
+
+    let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
+    assert!(
+        pictures.is_empty(),
+        "bytes that do not decode are no picture"
+    );
+    let (messages, _resume, _usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &pictures,
+    )
+    .expect("the record resumes");
+    assert!(messages[0].picture.is_none(), "no image reaches the Model");
+    assert_eq!(
+        messages[0].content.as_deref(),
+        Some("ok"),
+        "the action's text still replays"
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
+    let space = TestSpace::open().await;
+    // The record names a real JPEG's digest, but the store answers with
+    // other bytes: a corrupted store must not put them in front of the
+    // Model as the recorded picture.
+    let recorded = test_jpeg();
+    let digest = crate::blobs::digest(&recorded);
+    space
+        .blobs
+        .put_unchecked(&digest, &test_jpeg_other())
+        .await
+        .unwrap();
+    let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
+
+    let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
+    assert!(
+        pictures.is_empty(),
+        "bytes that do not hash to the recorded digest are no picture"
+    );
+    let (messages, _resume, _usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &pictures,
+    )
+    .expect("the record resumes");
+    assert!(messages[0].picture.is_none(), "no image reaches the Model");
+}
+
+/// Another real JPEG, different from [`test_jpeg`].
+fn test_jpeg_other() -> Vec<u8> {
+    neha_computer::encode_picture(&[0xff; 12], 2, 2)
+        .expect("a JPEG")
+        .bytes
+}
+
+#[test]
+fn a_recovery_continues_at_the_step_after_the_completed_one() {
+    let action = Id::new();
+    let (state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(action, "write_file", json!({"path": "a", "content": "a"}))],
+        None,
+    );
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    assert_eq!(plan.next_step, 2);
+    assert_eq!(
+        plan.history.len(),
+        3,
+        "the user message and the completed step replay"
+    );
+    assert!(
+        plan.resume.is_none(),
+        "the next Model call starts a fresh step"
+    );
+    assert!(plan.unknown.is_none());
+}
+
+#[test]
+fn a_recovery_replays_a_completed_step_with_a_memory_call() {
+    // A completed step asked to remember something and then wrote a File.
+    // The memory call's recorded answer and the action's result replay.
+    let (mut state, run) = recovering_state(
+        json!([
+            {"call": "call-1", "tool": "remember",
+             "arguments": {"kind": "note", "scope": "owner", "text": "n"}, "refused": null},
+            {"call": "call-2", "tool": "write_file",
+             "arguments": {"path": "a", "content": "a"}, "refused": null},
+        ]),
+        &[(
+            Id::new(),
+            "write_file",
+            json!({"path": "a", "content": "a"}),
+        )],
+        None,
+    );
+    let recorded = "{\"memory\":\"recorded\"}";
+    answer(&mut state, &run, 1, "call-1", recorded, 100);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    assert_eq!(plan.next_step, 2);
+    assert_eq!(
+        plan.history.len(),
+        4,
+        "the user Message, the assistant Message, and two results"
+    );
+    assert_eq!(
+        plan.history[2].content.as_deref(),
+        Some(recorded),
+        "the recorded answer replays, not a stand-in"
+    );
+    assert!(plan.resume.is_none());
+}
+
+#[test]
+fn a_recovery_resumes_after_a_memory_call_before_a_recorded_action() {
+    // The step asked to remember something, then wrote a File, and the
+    // Space stopped before recording the step. The memory call's answer
+    // replays and the write's result replays.
+    let (mut state, run) = recovering_state(
+        json!([
+            {"call": "call-1", "tool": "write_file",
+             "arguments": {"path": "a", "content": "a"}, "refused": null},
+        ]),
+        &[(
+            Id::new(),
+            "write_file",
+            json!({"path": "a", "content": "a"}),
+        )],
+        Some((
+            json!([
+                {"call": "call-2", "tool": "remember",
+                 "arguments": {"kind": "note", "scope": "owner", "text": "n"}, "refused": null},
+                {"call": "call-3", "tool": "write_file",
+                 "arguments": {"path": "b", "content": "b"}, "refused": null},
+            ]),
+            vec![(
+                Id::new(),
+                "write_file",
+                json!({"path": "b", "content": "b"}),
+                true,
+            )],
+        )),
+    );
+    let recorded = "{\"memory\":\"recorded\"}";
+    answer(&mut state, &run, 2, "call-2", recorded, 200);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(resume.from, 2);
+    assert!(resume.recovered, "every call already has its evidence");
+    assert_eq!(
+        plan.history.len(),
+        5,
+        "the first step replays, then the memory answer and the write's result"
+    );
+    assert_eq!(
+        plan.history[3].content.as_deref(),
+        Some(recorded),
+        "the memory answer replays from the record"
+    );
+}
+
+#[test]
+fn a_recovery_restarts_at_a_memory_call_that_never_ran() {
+    // The reply was recorded, then the Space stopped before the first
+    // call ran: the scan stops at the memory call and the resumed step
+    // runs it, so its entry is written once and its answer is real.
+    let (state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(
+            Id::new(),
+            "write_file",
+            json!({"path": "a", "content": "a"}),
+        )],
+        Some((
+            json!([
+                {"call": "call-2", "tool": "remember",
+                 "arguments": {"kind": "note", "scope": "owner", "text": "A"}, "refused": null},
+                {"call": "call-3", "tool": "write_file",
+                 "arguments": {"path": "b", "content": "b"}, "refused": null},
+            ]),
+            Vec::new(),
+        )),
+    );
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(resume.from, 0);
+    assert!(!resume.recovered, "the step runs its calls again");
+    assert_eq!(resume.calls[0].tool, "remember");
+    assert_eq!(resume.calls[1].tool, "write_file");
+    assert_eq!(
+        plan.history.len(),
+        3,
+        "the first step replays and no result stands in for the memory call"
+    );
+    assert!(
+        !plan.history.iter().any(|message| message
+            .content
+            .as_deref()
+            .is_some_and(|text| text == REPLAYED_MEMORY_RESULT)),
+        "the resumed step does not read a stand-in"
+    );
+}
+
+#[test]
+fn a_recovery_resumes_after_a_recorded_memory_answer() {
+    // The memory call answered, then the Space stopped before the shell
+    // call ran: the scan stops at the shell call, and the memory answer
+    // replays from the record instead of running the call again.
+    let (mut state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(
+            Id::new(),
+            "write_file",
+            json!({"path": "a", "content": "a"}),
+        )],
+        Some((
+            json!([
+                {"call": "call-2", "tool": "remember",
+                 "arguments": {"kind": "note", "scope": "owner", "text": "A"}, "refused": null},
+                {"call": "call-3", "tool": "shell",
+                 "arguments": {"command": "true"}, "refused": null},
+            ]),
+            Vec::new(),
+        )),
+    );
+    let recorded = "{\"memory\":\"recorded\"}";
+    answer(&mut state, &run, 2, "call-2", recorded, 200);
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(resume.from, 1);
+    assert!(!resume.recovered);
+    assert_eq!(resume.calls[1].tool, "shell");
+    assert_eq!(
+        plan.history
+            .last()
+            .and_then(|message| message.content.as_deref()),
+        Some(recorded),
+        "the history ends with the recorded memory answer"
+    );
+}
+
+#[test]
+fn a_recovery_replays_a_step_whose_actions_all_finished() {
+    let (first, second) = (Id::new(), Id::new());
+    let (state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(first, "write_file", json!({"path": "a", "content": "a"}))],
+        Some((
+            json!([{"call": "call-2", "tool": "write_file", "arguments": {"path": "b", "content": "b"}, "refused": null}]),
+            vec![(
+                second,
+                "write_file",
+                json!({"path": "b", "content": "b"}),
+                true,
+            )],
+        )),
+    );
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    assert_eq!(plan.next_step, 2);
+    assert_eq!(
+        plan.history.len(),
+        4,
+        "the resumed history ends after the recorded results"
+    );
+    let resume = plan.resume.expect("the recorded reply resumes the step");
+    assert_eq!(resume.step, 2);
+    assert_eq!(resume.from, 1);
+    assert!(resume.recovered, "every call already has its result");
+    assert!(resume.approved_action.is_none());
+    assert!(plan.unknown.is_none());
+}
+
+#[test]
+fn a_servers_write_is_not_verified_from_the_computers_disk() {
+    let action = |tool: &str, server: Option<Id>| crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: tool.to_owned(),
+        arguments: json!({"path": "note.txt", "content": "asked"}),
+        server,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: false,
+        status: neha::record::ActionStatus::Unknown,
+        output: String::new(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    };
+    assert!(super::super::a_write_can_be_verified(&action(
+        "write_file",
+        None
+    )));
+    assert!(!super::super::a_write_can_be_verified(&action(
+        "write_file",
+        Some(Id::new())
+    )));
+    assert!(!super::super::a_write_can_be_verified(&action(
+        "shell", None
+    )));
+}
+
+#[test]
+fn a_replayed_step_names_the_tool_as_the_model_did() {
+    let server = Id::new();
+    let arguments = json!({"query": "x"});
+    let reply = neha::record::RunReply {
+        run: Id::new(),
+        step: 1,
+        consumed_steers: Vec::new(),
+        content: Some("checking".to_owned()),
+        calls: vec![neha::record::RecordedCall {
+            call: "call-1".to_owned(),
+            tool: "search".to_owned(),
+            server: Some(server),
+            model_name: Some("mcp__docs__search".to_owned()),
+            arguments: arguments.clone(),
+            refused: None,
+        }],
+        usage: None,
+        decision: None,
+    };
+    let action = crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "search".to_owned(),
+        arguments,
+        server: Some(server),
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status: neha::record::ActionStatus::Succeeded,
+        output: "found".to_owned(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    };
+    let mut history = Vec::new();
+    super::super::append_replay(
+        &State::default(),
+        Id::new(),
+        &mut history,
+        1,
+        &reply,
+        &[&action],
+        &[],
+        &super::super::McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("a step whose server changed still replays");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].tool_calls[0].name, "mcp__docs__search");
+    assert_eq!(history[1].tool_call_id.as_deref(), Some("call-1"));
+}
+
+#[test]
+fn a_servers_tool_is_never_a_record_operation() {
+    let call = |tool: &str, server: Option<Id>| neha::record::RecordedCall {
+        call: "call-1".to_owned(),
+        tool: tool.to_owned(),
+        server,
+        model_name: server.map(|_| format!("mcp__docs__{tool}")),
+        arguments: json!({}),
+        refused: None,
+    };
+    // The loop's own tools are record operations only under their own
+    // names; a server's tool that shares a name is an action.
+    assert!(super::super::is_plan_call(&call("plan", None)));
+    assert!(!super::super::is_plan_call(&call("plan", Some(Id::new()))));
+    assert!(super::super::is_memory_call(&call("remember", None)));
+    assert!(!super::super::is_memory_call(&call(
+        "remember",
+        Some(Id::new())
+    )));
+    assert!(!super::super::is_plan_call(&call("shell", None)));
+    assert!(!super::super::is_memory_call(&call("plan", None)));
+}
+
+#[test]
+fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
+    // A server may offer a tool named `plan`; the record keeps the
+    // server's identity, and the replay reads its recorded action instead
+    // of a plan write that never existed.
+    let server = Id::new();
+    let reply = neha::record::RunReply {
+        run: Id::new(),
+        step: 1,
+        consumed_steers: Vec::new(),
+        content: Some("checking".to_owned()),
+        calls: vec![neha::record::RecordedCall {
+            call: "call-1".to_owned(),
+            tool: "plan".to_owned(),
+            server: Some(server),
+            model_name: Some("mcp__docs__plan".to_owned()),
+            arguments: json!({"query": "x"}),
+            refused: None,
+        }],
+        usage: None,
+        decision: None,
+    };
+    let action = crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "plan".to_owned(),
+        arguments: json!({"query": "x"}),
+        server: Some(server),
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status: neha::record::ActionStatus::Succeeded,
+        output: "planned".to_owned(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    };
+    let mut history = Vec::new();
+    super::super::append_replay(
+        &State::default(),
+        Id::new(),
+        &mut history,
+        1,
+        &reply,
+        &[&action],
+        &[],
+        &super::super::McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("a server's plan tool replays as its action");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].tool_calls[0].name, "mcp__docs__plan");
+    assert_eq!(
+        history[1].content.as_deref(),
+        Some("planned"),
+        "the action's result answers the call"
+    );
+}
+
+#[test]
+fn a_completed_step_replays_the_calls_it_did_not_run() {
+    // A step resumed after a handoff records a result for the calls it no
+    // longer ran, with the text the Model read. The replay puts each
+    // result at its call's position and invents no action for them.
+    let run = Id::new();
+    let recorded_call =
+        |call: &str, tool: &str, arguments: serde_json::Value| neha::record::RecordedCall {
+            call: call.to_owned(),
+            tool: tool.to_owned(),
+            server: None,
+            model_name: None,
+            arguments,
+            refused: None,
+        };
+    let reply = neha::record::RunReply {
+        run,
+        step: 1,
+        consumed_steers: Vec::new(),
+        content: Some("I will look, then click and type".to_owned()),
+        calls: vec![
+            recorded_call("call-1", "screenshot", json!({})),
+            recorded_call("call-2", "left_click", json!({"x": 1, "y": 2})),
+            recorded_call("call-3", "type", json!({"text": "hi"})),
+        ],
+        usage: None,
+        decision: None,
+    };
+    let screenshot = crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "screenshot".to_owned(),
+        arguments: json!({}),
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status: neha::record::ActionStatus::Succeeded,
+        output: "a picture".to_owned(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    };
+    let skipped = vec![
+        neha::record::SkippedCall {
+            call: "call-2".to_owned(),
+            text: "the click did not run".to_owned(),
+            index: Some(1),
+        },
+        neha::record::SkippedCall {
+            call: "call-3".to_owned(),
+            text: "the typing did not run".to_owned(),
+            index: Some(2),
+        },
+    ];
+    let mut history = Vec::new();
+    super::super::append_replay(
+        &State::default(),
+        run,
+        &mut history,
+        1,
+        &reply,
+        &[&screenshot],
+        &skipped,
+        &super::super::McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("a step with skipped calls replays");
+
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[0].tool_calls.len(), 3);
+    assert_eq!(
+        history[1..]
+            .iter()
+            .map(|message| message.content.clone().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        vec![
+            "a picture".to_owned(),
+            "the click did not run".to_owned(),
+            "the typing did not run".to_owned(),
+        ]
+    );
+    assert_eq!(
+        history[2].tool_call_id.as_deref(),
+        Some("call-2"),
+        "each result answers its own call"
+    );
+}
+
+#[test]
+fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
+    // A record written before the plan tool existed keeps a Model call to
+    // the unknown tool as a refused call and the failed action the loop
+    // started for it. The replay consumes that action and answers with the
+    // recorded failure, so the step's results still line up.
+    let reply = neha::record::RunReply {
+        run: Id::new(),
+        step: 1,
+        consumed_steers: Vec::new(),
+        content: Some("checking".to_owned()),
+        calls: vec![neha::record::RecordedCall {
+            call: "call-1".to_owned(),
+            tool: "plan".to_owned(),
+            server: None,
+            model_name: None,
+            arguments: json!({"entries": []}),
+            refused: Some("the tool \"plan\" is not offered".to_owned()),
+        }],
+        usage: None,
+        decision: None,
+    };
+    let action = crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "plan".to_owned(),
+        arguments: json!({"entries": []}),
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status: neha::record::ActionStatus::Failed,
+        output: String::new(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: Some("the tool \"plan\" is not offered".to_owned()),
+        image: None,
+    };
+    let mut history = Vec::new();
+    super::super::append_replay(
+        &State::default(),
+        Id::new(),
+        &mut history,
+        1,
+        &reply,
+        &[&action],
+        &[],
+        &super::super::McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("a plan call from before the tool replays as its failure");
+    assert_eq!(history.len(), 2);
+    assert!(
+        history[1]
+            .content
+            .as_deref()
+            .is_some_and(|content| content.contains("the tool \"plan\" is not offered")),
+        "the Model reads the failure the record kept: {:?}",
+        history[1].content
+    );
+}
+
+#[test]
+fn a_recovery_replays_a_plan_call_from_before_the_tool_existed() {
+    // The Space stopped after the failed action, before the step finished.
+    let user = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let action = Id::new();
+    let mut state = State::default();
+    for event in [
+        event(
+            EventKind::UserJoined,
+            Author::User(user),
+            None,
+            json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        ),
+        event(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            None,
+            json!({"computer": computer, "owner": user, "kind": "hosted", "workspace": "/tmp/workspace"}),
+            2,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(user),
+            None,
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+            3,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(user),
+            None,
+            json!({"chat": chat, "owner": user, "bot": bot}),
+            4,
+        ),
+        event(
+            EventKind::MessageAdded,
+            Author::User(user),
+            Some(user),
+            json!({"message": message, "chat": chat, "text": "go", "run": run}),
+            5,
+        ),
+        event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": command, "message": message}),
+            6,
+        ),
+        event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            Some(user),
+            json!({"run": run, "chat": chat, "bot": bot, "command": command, "message": message}),
+            7,
+        ),
+        event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "call-1",
+                    "tool": "plan",
+                    "arguments": {"entries": []},
+                    "refused": "the tool \"plan\" is not offered",
+                }],
+                "usage": null,
+            }),
+            8,
+        ),
+        event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            Some(user),
+            json!({"run": run, "step": 1, "action": action, "tool": "plan", "arguments": {"entries": []}}),
+            9,
+        ),
+        event(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            Some(user),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": "plan",
+                "status": "failed",
+                "error": "the tool \"plan\" is not offered",
+                "output": "",
+            }),
+            10,
+        ),
+    ] {
+        state.apply(&event).expect("the fabricated record applies");
+    }
+    let view = state.runs.get(&run).expect("the run").clone();
+    let plan = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &view,
+        &super::super::McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the historical plan call recovers");
+    let RecoveryPlan::Continue(plan) = plan else {
+        panic!("expected the step to continue")
+    };
+    assert_eq!(plan.next_step, 1);
+    let resume = plan.resume.expect("the steps resume");
+    assert_eq!(
+        resume.from, 1,
+        "the recorded call replays instead of running again"
+    );
+    assert!(
+        plan.history
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .any(|content| content.contains("the tool \"plan\" is not offered")),
+        "the failure the record kept is the result: {:?}",
+        plan.history
+    );
+}
+
+#[test]
+fn a_recovery_finishes_from_a_recorded_final_step() {
+    let (state, run) = recovering_state(json!([]), &[], None);
+    let RecoveryPlan::Final {
+        text,
+        succeeded,
+        usage,
+        record_step,
+        ..
+    } = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("a final step finishes from the record")
+    else {
+        panic!("expected a final answer");
+    };
+    assert_eq!(text, "first");
+    assert!(succeeded);
+    assert_eq!(record_step, None);
+    assert_eq!(usage.budgeted(), 0);
+}
+
+#[test]
+fn a_recovery_records_a_final_reply_whose_step_was_not_recorded() {
+    let action = Id::new();
+    let (state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(action, "write_file", json!({"path": "a", "content": "a"}))],
+        Some((json!([]), Vec::new())),
+    );
+    let RecoveryPlan::Final {
+        text,
+        record_step,
+        succeeded,
+        ..
+    } = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("a final reply finishes from the record")
+    else {
+        panic!("expected a final answer");
+    };
+    assert_eq!(text, "second");
+    assert!(succeeded);
+    assert_eq!(record_step, Some(2));
+}
+
+#[test]
+fn a_recovery_does_not_rerun_a_write_that_may_have_happened() {
+    let (first, unknown) = (Id::new(), Id::new());
+    let (state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(first, "write_file", json!({"path": "a", "content": "a"}))],
+        Some((
+            json!([{"call": "call-2", "tool": "write_file", "arguments": {"path": "b", "content": "b"}, "refused": null}]),
+            vec![(
+                unknown,
+                "write_file",
+                json!({"path": "b", "content": "b"}),
+                false,
+            )],
+        )),
+    );
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("a write can be verified") else {
+        panic!("expected an action to verify");
+    };
+    let action = plan.unknown.expect("the write waits to be verified");
+    assert_eq!(action.id, unknown);
+    assert_eq!(action.tool, "write_file");
+}
+
+#[test]
+fn a_recovery_does_not_turn_a_recorded_unknown_result_into_success() {
+    let (first, unknown) = (Id::new(), Id::new());
+    let (state, mut run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(first, "write_file", json!({"path": "a", "content": "a"}))],
+        Some((
+            json!([{"call": "call-2", "tool": "write_file", "arguments": {"path": "b", "content": "b"}, "refused": null}]),
+            vec![(
+                unknown,
+                "write_file",
+                json!({"path": "b", "content": "b"}),
+                false,
+            )],
+        )),
+    );
+    // The Computer answered Unknown before the Space stopped: that result
+    // is terminal and must not be re-verified as a success.
+    let action = run
+        .actions
+        .iter_mut()
+        .find(|action| action.id == unknown)
+        .unwrap();
+    action.finished = true;
+    action.status = neha::record::ActionStatus::Unknown;
+    let error = match prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("a recorded unknown result must not be recovered"),
+    };
+    assert!(error.contains("returned an unknown result"), "{error}");
+}
+
+#[test]
+fn a_recovery_refuses_an_unverifiable_action() {
+    let (first, unknown) = (Id::new(), Id::new());
+    let (state, run) = recovering_state(
+        json!([{"call": "call-1", "tool": "write_file", "arguments": {"path": "a", "content": "a"}, "refused": null}]),
+        &[(first, "write_file", json!({"path": "a", "content": "a"}))],
+        Some((
+            json!([{"call": "call-2", "tool": "shell", "arguments": {"command": "true"}, "refused": null}]),
+            vec![(unknown, "shell", json!({"command": "true"}), false)],
+        )),
+    );
+    let error = match prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("a shell has no verifiable effect"),
+    };
+    assert!(error.contains("cannot be verified"), "{error}");
+}
+
+#[test]
+fn a_misaligned_resume_is_refused() {
+    // The approval names a tool and arguments the call at its index does
+    // not have.
+    let (state, run, _approved_action) = waiting_state(
+        json!([
+            {"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+        ]),
+        0,
+        "shell",
+        json!({"command": "b"}),
+        &[],
+    );
+    assert!(
+        prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .is_err()
+    );
+
+    // A completed action the approval's index does not expect.
+    let (state, run, _approved_action) = waiting_state(
+        json!([
+            {"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+            {"call": "call-2", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]),
+        0,
+        "shell",
+        json!({"command": "b"}),
+        &[(Id::new(), "shell", json!({"command": "b"}))],
+    );
+    assert!(
+        prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn the_lasting_path_scope_is_computed_once() {
+    use super::super::{ApprovalScope, lasting_rule_path, lasting_scope};
+
+    // The helper is the only implementation: the card's scope and the
+    // rule's scope come from it.
+    let cases = [
+        ("logs/x", Some("logs")),
+        (" logs/x", Some("logs")),
+        ("logs /x", Some("logs ")),
+        ("./logs/x", Some("logs")),
+        ("logs/   /x", None),
+        ("logs/../x", None),
+        ("   ", None),
+        ("", None),
+    ];
+    for (path, expected) in cases {
+        assert_eq!(
+            lasting_rule_path(&json!({"path": path})).as_deref(),
+            expected,
+            "{path}"
+        );
+    }
+    let card = lasting_scope(&call(
+        neha_loop::tools::READ_FILE,
+        json!({"path": " logs/x"}),
+    ));
+    assert_eq!(
+        card,
+        Some(ApprovalScope::Files {
+            path: "logs".to_owned()
+        }),
+        "the card names the same scope the rule derives"
+    );
+    assert_eq!(
+        lasting_scope(&call(
+            neha_loop::tools::READ_FILE,
+            json!({"path": "logs/../x"}),
+        )),
+        None,
+        "an unusable path marks no scope on the card"
+    );
+}
+
+#[test]
+fn a_path_is_normalized_before_it_is_compared() {
+    // One directory, several spellings.
+    for spelling in ["logs/x", "./logs/x", "logs//x", "logs/./x", "  logs/x  "] {
+        assert!(path_matches(spelling, "logs"), "{spelling} is under logs");
+    }
+    assert!(
+        !path_matches("/logs/x", "logs"),
+        "an absolute path is another scope"
+    );
+    assert!(!path_matches("logsx/y", "logs"));
+
+    // `.` is the workspace root and covers relative paths only.
+    for relative in ["a.txt", "./a.txt", "a//./b.txt", " a.txt "] {
+        assert!(path_matches(relative, "."), "{relative} is relative");
+    }
+    assert!(
+        !path_matches("/a.txt", "."),
+        "an absolute path is not under the root"
+    );
+    assert!(path_matches("/a.txt", "/"));
+    assert!(path_covers(".", "./logs"));
+    assert!(path_covers(".", "logs/"));
+    assert!(!path_covers(".", "/logs"));
+
+    // Parents are computed after normalization, so a bare relative file
+    // names the workspace root.
+    assert_eq!(path_parent("./a.txt"), ".");
+    assert_eq!(path_parent("logs//x"), "logs");
+    assert_eq!(path_parent("/a.txt"), "/");
+
+    // `..` still defeats prefix judgement, and absolute/relative forms
+    // must agree with the rule.
+    let ask = ask("read_file", None, Some("logs"));
+    assert!(ambiguous_path("../x", std::slice::from_ref(&ask)));
+    assert!(!ambiguous_path("./logs/x", std::slice::from_ref(&ask)));
+    assert!(
+        ambiguous_path("/logs/x", &[ask]),
+        "an absolute path against a relative rule is ambiguous"
+    );
+}
+
+#[test]
+fn paths_that_differ_by_a_space_are_different_directories() {
+    // `logs ` and `logs` are two directories, in both directions.
+    assert!(path_matches("logs /x", "logs "));
+    assert!(!path_matches("logs/x", "logs "));
+    assert!(!path_matches("logs /x", "logs"));
+    assert!(path_matches("logs/x", "logs"));
+    assert!(path_covers("logs ", "logs "));
+    assert!(!path_covers("logs ", "logs"));
+    assert!(!path_covers("logs", "logs "));
+
+    // Derivation keeps the space and never trims a derived component
+    // again; only the raw end of the action path is trimmed.
+    assert_eq!(path_parent("logs /report.txt"), "logs ");
+    assert_eq!(path_parent("logs/report.txt"), "logs");
+    assert_eq!(path_parent("./logs/report.txt  "), "logs");
+
+    // A leading blank is not part of the directory: the card, matching,
+    // and derivation all see the executed path.
+    assert!(path_matches(" logs/report.txt", "logs"));
+    assert_eq!(path_parent(" logs/report.txt"), "logs");
+    let broad = ask("read_file", None, None);
+    assert!(ambiguous_path(
+        " logs/../secret",
+        std::slice::from_ref(&broad)
+    ));
+
+    // A path or component made only of whitespace is not judgeable: it is
+    // never the Workspace root and it always asks when rules exist.
+    assert!(!path_matches("   ", "."));
+    assert!(!path_matches("   ", "/"));
+    let root = ask("read_file", None, Some("."));
+    assert!(ambiguous_path("   ", std::slice::from_ref(&root)));
+    assert_ne!(path_parent("   "), ".");
+    let tool_wide = ask("read_file", None, None);
+    assert!(ambiguous_path(
+        "logs/   /x",
+        std::slice::from_ref(&tool_wide)
+    ));
+    assert!(!ambiguous_path("logs /x", std::slice::from_ref(&tool_wide)));
+}
+
+#[test]
+fn an_explicit_directory_binds_relative_paths_to_it() {
+    assert_eq!(
+        resolve_action_path("notes.txt", Some("/data/work")),
+        Some("/data/work/notes.txt".to_owned())
+    );
+    assert_eq!(
+        resolve_action_path("notes.txt", None),
+        Some("notes.txt".to_owned())
+    );
+    assert!(path_matches_at(
+        "notes.txt",
+        "/data/work",
+        Some("/data/work")
+    ));
+    assert!(!path_matches_at("notes.txt", ".", Some("/data/work")));
+    // A rule relative to the Workspace cannot judge a path in a named
+    // directory, so the action asks instead of running on the rule.
+    let ask = ask("write_file", None, Some("."));
+    assert!(ambiguous_path_at(
+        "notes.txt",
+        std::slice::from_ref(&ask),
+        Some("/data/work")
+    ));
+    assert_eq!(
+        lasting_rule_path_at(&json!({"path": "notes.txt"}), Some("/data/work")),
+        Some("/data/work".to_owned())
+    );
+}
+
+#[test]
+fn a_runs_directory_is_a_write_root_for_that_run_alone() {
+    // The grants come first and the run's directory last; the run's own
+    // folder is the Computer's to write, not the Space's to name.
+    assert_eq!(
+        run_access(&access(false, &["/data/shared"]), Some("/data/work")),
+        neha_computer::channel::AccessFrame {
+            full_access: false,
+            write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
+        }
+    );
+    // A run without a named directory carries only the grants.
+    assert_eq!(
+        run_access(&access(false, &["/data/shared"]), None),
+        neha_computer::channel::AccessFrame {
+            full_access: false,
+            write_roots: vec!["/data/shared".to_owned()],
+        }
+    );
+    // Full access adds no directory; the Computer ignores the roots a
+    // full-access frame still carries.
+    assert_eq!(
+        run_access(&access(true, &["/data/shared"]), Some("/data/work")),
+        neha_computer::channel::AccessFrame {
+            full_access: true,
+            write_roots: vec!["/data/shared".to_owned()],
+        }
+    );
+}
+
+#[test]
+fn a_write_inside_the_runs_directory_asks_for_no_folder() {
+    let granted = access(false, &[]);
+    let write = |path: &str| {
+        grant_folder(
+            &granted,
+            Some("/data/work"),
+            &call("write_file", json!({"path": path, "content": "x"})),
+        )
+    };
+    // A relative path lands in the run's directory, which is this run's
+    // write root, and an absolute path inside it is the same.
+    assert_eq!(write("notes.txt"), None);
+    assert_eq!(write("/data/work/logs/out.txt"), None);
+    // Outside it, the parent folder is what an answer would grant.
+    assert_eq!(
+        write("/data/elsewhere/out.txt"),
+        Some(("/data/elsewhere".to_owned(), "writes".to_owned()))
+    );
+    // A path that climbs out with `..` is judged by the same lexical
+    // containment as a grant: the Space shows no card and the Computer's
+    // fence decides what the path may write.
+    assert_eq!(write("../elsewhere/out.txt"), None);
+    // A granted folder asks for nothing either, directory or not.
+    let granted = access(false, &["/data/shared"]);
+    assert_eq!(
+        grant_folder(
+            &granted,
+            Some("/data/work"),
+            &call(
+                "write_file",
+                json!({"path": "/data/shared/out.txt", "content": "x"})
+            )
+        ),
+        None
+    );
+    assert_eq!(
+        grant_folder(
+            &granted,
+            None,
+            &call(
+                "write_file",
+                json!({"path": "/data/shared/out.txt", "content": "x"})
+            )
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_write_without_a_named_directory_is_left_to_the_fence() {
+    let granted = access(false, &[]);
+    // The Space cannot judge the Workspace a relative path lands in, so it
+    // names no folder to ask for and the daemon's fence decides.
+    assert_eq!(
+        grant_folder(
+            &granted,
+            None,
+            &call("write_file", json!({"path": "notes.txt", "content": "x"}))
+        ),
+        None
+    );
+    // An absolute path outside the grants still asks.
+    assert_eq!(
+        grant_folder(
+            &granted,
+            None,
+            &call(
+                "write_file",
+                json!({"path": "/tmp/out.txt", "content": "x"})
+            )
+        ),
+        Some(("/tmp".to_owned(), "writes".to_owned()))
+    );
+}
+
+#[test]
+fn a_shell_and_full_access_ask_for_no_folder() {
+    let granted = access(false, &[]);
+    let shell = |command: &str| {
+        grant_folder(
+            &granted,
+            Some("/data/work"),
+            &call("shell", json!({"command": command})),
+        )
+    };
+    // A shell names no folder the Space could ask for: with a directory
+    // that directory is already a write root, and the daemon's fence
+    // decides what the command writes outside it.
+    assert_eq!(shell("echo hi > out.txt"), None);
+    assert_eq!(shell("pwd"), None);
+    // Full access asks for nothing whatever the action writes.
+    let full = access(true, &[]);
+    assert_eq!(
+        grant_folder(
+            &full,
+            None,
+            &call(
+                "write_file",
+                json!({"path": "/tmp/out.txt", "content": "x"})
+            )
+        ),
+        None
+    );
+    assert_eq!(
+        grant_folder(
+            &full,
+            Some("/data/work"),
+            &call("shell", json!({"command": "echo hi > /tmp/out.txt"}))
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_root_covers_itself_and_what_is_under_it() {
+    assert!(under_root("/data/work", "/data/work"));
+    assert!(under_root("/data/work/notes.txt", "/data/work"));
+    assert!(under_root("/anything/at/all", "/"));
+    assert!(!under_root("/data/workshop", "/data/work"));
+    assert!(!under_root("/data", "/data/work"));
+    assert!(
+        !under_root("data/work", "/data/work"),
+        "a relative path is not under an absolute root"
+    );
+}
+
+#[test]
+fn a_rule_matches_its_own_tool_and_prefix() {
+    assert!(rule_matches(
+        &ask("shell", Some("git"), None),
+        &call("shell", json!({"command": "git status"}))
+    ));
+    assert!(
+        rule_matches(
+            &ask("shell", Some("git"), None),
+            &call("shell", json!({"command": "  git status"}))
+        ),
+        "a shell rule ignores leading whitespace"
+    );
+    assert!(!rule_matches(
+        &ask("shell", Some("git"), None),
+        &call("shell", json!({"command": "pwd"}))
+    ));
+    assert!(!rule_matches(
+        &ask("shell", Some("git"), None),
+        &call("read_file", json!({"path": "git"}))
+    ));
+    assert!(rule_matches(
+        &ask("write_file", None, Some(".")),
+        &call("write_file", json!({"path": "notes.txt"}))
+    ));
+    assert!(!rule_matches(
+        &ask("write_file", None, Some(".")),
+        &call("write_file", json!({"path": "/abs/notes.txt"}))
+    ));
+    assert!(rule_matches(
+        &ask("shell", None, None),
+        &call("shell", json!({"command": "anything"}))
+    ));
+}
+
+#[tokio::test]
+async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
+    use neha_loop::Recorder as _;
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let user = Author::User(owner);
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    {
+        let mut state = space.state.lock().unwrap();
+        let recorded = [
+            (
+                EventKind::ComputerCreated,
+                user,
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            (
+                EventKind::BotCreated,
+                user,
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            (
+                EventKind::ChatCreated,
+                user,
+                None,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            (
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                Some(owner),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+            ),
+            (
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                Some(owner),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+            ),
+        ];
+        for (index, (kind, author, acting, data)) in recorded.into_iter().enumerate() {
+            let seq = i64::try_from(index).unwrap() + 1;
+            state
+                .apply(&event(kind, author, acting, data, seq))
+                .unwrap();
+        }
+    }
+    let log = super::super::RunLog {
+        store: &space.store,
+        state: &space.state,
+        events: &space.events,
+        runs: &space.runs,
+        links: &space.links,
+        blobs: &space.blobs,
+        approvals: &space.approvals,
+        expiry: space.expiry.clone(),
+        standing: &space.standing,
+        bot,
+        acting: owner,
+        run,
+        chat,
+        cwd: None,
+        access: AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            cwd_writable: false,
+        },
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        parts: super::super::PromptParts {
+            bot_name: "Scout".to_owned(),
+            bot,
+            chat,
+            run,
+            acting: owner,
+            skills: String::new(),
+        },
+    };
+    let model = super::super::ModelClient::new().unwrap();
+    let mut recorder = super::super::RunRecorder {
+        log,
+        calls: HashMap::new(),
+        mcp: McpCatalog::default(),
+        identities: HashMap::new(),
+        pending_takeover: None,
+        recorded_takeover_wait: false,
+        compactor: super::super::Compactor {
+            client: &model,
+            base_url: "http://127.0.0.1:1/v1".to_owned(),
+            api_key: String::new(),
+            model: "test-model".to_owned(),
+            provider: "test-provider".to_owned(),
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            thinking: None,
+            model_max_output: 100,
+            budget: None,
+        },
+    };
+    let action = Id::new();
+    recorder
+        .action_started(
+            1,
+            action,
+            "shell".to_owned(),
+            json!({"command": "true"}),
+            &neha_loop::Dispatched::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    let picture = neha_computer::Picture {
+        media_type: "image/jpeg",
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        width: 1280,
+        height: 800,
+        display_width: 2560,
+        display_height: 1600,
+    };
+    recorder
+        .action_finished(
+            1,
+            action,
+            "shell".to_owned(),
+            neha_computer::ActionStatus::Succeeded,
+            neha_computer::ToolOutput::full("screenshot 1280x800 (4 bytes)"),
+            None,
+            Some(picture.clone()),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // The bytes are in the Blob store under the digest the record names.
+    let digest = crate::blobs::digest(&picture.bytes);
+    assert_eq!(space.blobs.get(&digest).await.unwrap(), picture.bytes);
+    let state = space.state.lock().unwrap();
+    let view = state.runs.get(&run).unwrap();
+    assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
+}

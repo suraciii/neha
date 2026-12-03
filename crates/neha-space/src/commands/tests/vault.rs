@@ -1,0 +1,4188 @@
+use super::super::*;
+use super::test_support::*;
+use crate::store::Projection as _;
+use neha::surface::{VaultSet, VaultUpdate};
+use sqlx::Connection as _;
+
+/// Records one Space with an owner, a Bot on a Hosted Computer, its Chat,
+/// and one queued run in a command of its own.
+///
+/// The run names the command it started, so a decline can confirm it.
+async fn vault_space() -> (TestSpace, Account, Id, Id, Id, Id) {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    space
+        .record(
+            command,
+            "vault-space",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner.id),
+                    json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    (space, owner, bot, chat, run, command)
+}
+
+/// Records one credential request of a run, and returns it.
+async fn vault_request(
+    space: &TestSpace,
+    owner: Account,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    name: &str,
+    replace: Option<Id>,
+) -> Id {
+    let request = Id::new();
+    space
+        .record(
+            Id::new(),
+            "vault-request",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "request": request,
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner.id,
+                        "step": 1,
+                        "index": 0,
+                        "call": "call-1",
+                        "kind": "secret",
+                        "name": name,
+                        "label": "Site API key",
+                        "purpose": "Use it to call the site.",
+                        "replace": replace,
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    request
+}
+
+fn secret_set(value: &str) -> VaultSet {
+    secret_named("site-api-key", value)
+}
+
+fn secret_named(name: &str, value: &str) -> VaultSet {
+    VaultSet {
+        kind: VaultKind::Secret,
+        name: name.to_owned(),
+        label: "Site API key".to_owned(),
+        hint: "Use it to call the site.".to_owned(),
+        value: value.to_owned().into(),
+    }
+}
+
+/// Answers one Vault listing the way the command handler does: the
+/// record-backed part under the state lock, then the readable probes with
+/// the lock released.
+async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
+    let listing = super::super::vault_listing(&space.state.lock().unwrap(), viewer, chat);
+
+    super::super::vault_list_json(listing, &space.store, &space.secrets, &space.state).await
+}
+
+/// Opens one Vault entry's value through the generation its projection
+/// names, the way delivery does.
+async fn vault_value(space: &TestSpace, entry: Id) -> Option<String> {
+    let (owner, sealed) = {
+        let state = space.state.lock().unwrap();
+        let view = state.vault_entry(entry)?;
+        (view.owner, view.sealed?)
+    };
+    let rows = space.store.vault_values_for(&[entry]).await.ok()?;
+    let row = rows.get(&entry)?.clone();
+    space
+        .secrets
+        .open_vault_value(entry, owner, sealed, &row.ciphertext)
+        .ok()
+}
+
+/// The number of stored rows for one entry.
+async fn vault_row_count(space: &TestSpace, entry: Id) -> usize {
+    space.store.vault_values_for(&[entry]).await.unwrap().len()
+}
+
+/// Damages the stored bytes of the generation the projection names.
+async fn corrupt_vault_value(space: &TestSpace, entry: Id) {
+    let mut connection =
+        sqlx::SqliteConnection::connect(space.home.db_path().to_string_lossy().as_ref())
+            .await
+            .unwrap();
+    sqlx::query("UPDATE vault_values SET ciphertext = ? WHERE entry = ?")
+        .bind(b"not a sealed value".to_vec())
+        .bind(entry.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+}
+
+/// The sealed generation the projection names for one entry.
+fn vault_sealed(space: &TestSpace, entry: Id) -> Option<Id> {
+    space
+        .state
+        .lock()
+        .unwrap()
+        .vault_entry(entry)
+        .and_then(|entry| entry.sealed)
+}
+
+/// The entry one command's answer names.
+/// Records one `neha.vault.used` event for an entry, the way an action
+/// that delivered it does.
+async fn record_vault_use(space: &TestSpace, owner: Id, bot: Id, entry: Id) {
+    let computer = space
+        .state
+        .lock()
+        .unwrap()
+        .bots
+        .get(&bot)
+        .map(|bot| bot.computer)
+        .expect("the using Bot exists");
+    space
+        .record(
+            Id::new(),
+            "vault-used",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultUsed,
+                    Author::Bot(bot),
+                    json!({"entry": entry, "bot": bot, "computer": computer}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+}
+
+fn answered_entry(outcome: &super::super::Outcome) -> Id {
+    outcome.result["entry"]
+        .as_str()
+        .expect("an entry id")
+        .parse()
+        .expect("an entry id")
+}
+
+#[tokio::test]
+async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let stranger = account(false);
+    // The stranger acts in no Chat, so no event names them; only their
+    // own saves are theirs to see and remove.
+    let command = Id::new();
+    let fingerprint = "set".to_owned();
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        command,
+        fingerprint.clone(),
+        secret_set("sk-live-value"),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    assert_eq!(saved.result["user"], json!(owner.id));
+    assert!(saved.committed.is_some());
+    assert_eq!(
+        vault_value(&space, entry).await.as_deref(),
+        Some("sk-live-value")
+    );
+    assert!(
+        !serde_json::to_string(&saved.events)
+            .unwrap()
+            .contains("sk-live-value"),
+        "the value is never in the record"
+    );
+    {
+        let state = space.state.lock().unwrap();
+        let view = state.vault_entry(entry).expect("the saved entry");
+        assert_eq!(view.owner, owner.id);
+        assert_eq!(view.kind, VaultKind::Secret);
+        assert_eq!(view.bots, VaultBots::All);
+        assert_eq!(state.vault_count(owner.id), 1);
+    }
+
+    // A retry of the same command replays its answer and saves nothing.
+    let replay =
+        super::super::vault_set(&context, &owner, command, fingerprint, secret_set("other"))
+            .await
+            .unwrap();
+    assert_eq!(replay.result, saved.result);
+    assert!(replay.events.is_empty());
+    assert_eq!(space.state.lock().unwrap().vault_count(owner.id), 1);
+
+    // The same name twice is refused, and so is a bad value; neither
+    // writes anything and neither answer carries the value.
+    let duplicate = refused(
+        super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-again".to_owned(),
+            secret_set("sk-live-value"),
+        )
+        .await,
+    );
+    assert_eq!(duplicate.code(), ErrorCode::InvalidArgument);
+    let bad_value = refused(
+        super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "bad-value".to_owned(),
+            secret_set("two\nlines-hunter2"),
+        )
+        .await,
+    );
+    assert_eq!(bad_value.code(), ErrorCode::InvalidArgument);
+    assert!(
+        !bad_value.to_string().contains("hunter2"),
+        "a refusal never carries the value"
+    );
+    let unusable_kind = refused(
+        super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "unusable-kind".to_owned(),
+            VaultSet {
+                kind: VaultKind::Login,
+                ..secret_set("sk-live-value")
+            },
+        )
+        .await,
+    );
+    assert_eq!(unusable_kind.code(), ErrorCode::InvalidArgument);
+    assert_eq!(space.state.lock().unwrap().vault_count(owner.id), 1);
+
+    // The stranger's Vault is empty, and the owner's entry is not theirs.
+    let stranger_list = list(&space, stranger.id, None).await;
+    assert_eq!(stranger_list["entries"], json!([]));
+    assert_eq!(stranger_list["requests"], json!([]));
+    let error = refused(
+        super::super::vault_remove(&context, &stranger, Id::new(), "remove".to_owned(), entry)
+            .await,
+    );
+    assert_eq!(error.code(), ErrorCode::NotFound);
+
+    // The owner's list carries the entry's metadata and no value.
+    let listed = list(&space, owner.id, None).await;
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["entries"][0]["entry"], json!(entry));
+    assert_eq!(listed["entries"][0]["name"], json!("site-api-key"));
+    assert_eq!(listed["entries"][0]["owner"], json!(owner.id));
+    assert_eq!(listed["entries"][0]["bots"], json!("all"));
+    assert!(listed["entries"][0].get("value").is_none());
+    assert_eq!(listed["requests"], json!([]));
+
+    // The owner removes the entry: the record and the sealed value go.
+    let removed =
+        super::super::vault_remove(&context, &owner, Id::new(), "remove".to_owned(), entry)
+            .await
+            .unwrap();
+    assert_eq!(removed.result["entry"], json!(entry));
+    assert!(removed.committed.is_some());
+    assert_eq!(vault_value(&space, entry).await, None);
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.vault.is_empty());
+        assert_eq!(state.vault_count(owner.id), 0);
+    }
+    // A removed entry answers as absent.
+    let error = refused(
+        super::super::vault_remove(&context, &owner, Id::new(), "remove".to_owned(), entry).await,
+    );
+    assert_eq!(error.code(), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "web".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+    };
+    let set = secret_set("sk-live-value");
+    let unkeyed = super::super::fingerprint(&CommandCall::VaultSet(set.clone())).unwrap();
+    let command = Id::new();
+    let saved = super::super::execute(
+        &context,
+        &owner,
+        &session,
+        command,
+        CommandCall::VaultSet(set.clone()),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    let stored = space
+        .store
+        .command(command)
+        .await
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+    assert_ne!(
+        stored, unkeyed,
+        "a Vault command's fingerprint is not the unkeyed digest"
+    );
+    assert!(stored.starts_with("v2:"), "{stored}");
+
+    // A second Space has another master key, so the same command stores
+    // another fingerprint: a stolen command table confirms no value.
+    let (other, other_owner, _other_bot, _other_chat, _other_run, _other_command) =
+        vault_space().await;
+    let other_context = other.context();
+    let other_command = Id::new();
+    super::super::execute(
+        &other_context,
+        &other_owner,
+        &session,
+        other_command,
+        CommandCall::VaultSet(set),
+    )
+    .await
+    .unwrap();
+    let other_stored = other
+        .store
+        .command(other_command)
+        .await
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+    assert_ne!(
+        stored, other_stored,
+        "two Spaces key their Vault fingerprints differently"
+    );
+
+    // A submit is keyed the same way.
+    let request = vault_request(&space, owner.clone(), bot, chat, run, "other-key", None).await;
+    let submit = CommandCall::VaultSubmit {
+        request,
+        value: "sk-live-value".to_owned().into(),
+    };
+    let unkeyed_submit = super::super::fingerprint(&submit).unwrap();
+    let submit_command = Id::new();
+    super::super::execute(&context, &owner, &session, submit_command, submit)
+        .await
+        .unwrap();
+    let stored_submit = space
+        .store
+        .command(submit_command)
+        .await
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+    assert_ne!(stored_submit, unkeyed_submit);
+    assert!(stored_submit.starts_with("v2:"), "{stored_submit}");
+
+    // A replace hides its value the same way.
+    let replace = CommandCall::VaultReplace {
+        entry,
+        value: "sk-replaced-value".to_owned().into(),
+    };
+    let unkeyed_replace = super::super::fingerprint(&replace).unwrap();
+    let replace_command = Id::new();
+    super::super::execute(&context, &owner, &session, replace_command, replace)
+        .await
+        .unwrap();
+    let stored_replace = space
+        .store
+        .command(replace_command)
+        .await
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+    assert_ne!(stored_replace, unkeyed_replace);
+    assert!(stored_replace.starts_with("v2:"), "{stored_replace}");
+}
+
+#[tokio::test]
+async fn a_vault_submit_saves_the_entry_for_the_request_and_resumes_the_run() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+    let context = space.context();
+    let stranger = account(false);
+
+    // The card is listed for the acting User, without a value.
+    let listed = list(&space, owner.id, None).await;
+    assert_eq!(listed["entries"], json!([]));
+    assert_eq!(listed["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["requests"][0]["request"], json!(request));
+    assert_eq!(listed["requests"][0]["run"], json!(run));
+    assert_eq!(
+        listed["requests"][0]["purpose"],
+        json!("Use it to call the site.")
+    );
+    assert_eq!(listed["requests"][0]["replace"], json!(null));
+    assert!(listed["requests"][0].get("value").is_none());
+
+    // Only the acting User answers.
+    let forbidden = refused(
+        super::super::vault_submit(
+            &context,
+            &stranger,
+            Id::new(),
+            "submit".to_owned(),
+            request,
+            "sk-live-value".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(forbidden.code(), ErrorCode::Forbidden);
+    assert_eq!(list(&space, owner.id, None).await["entries"], json!([]));
+
+    // The acting User's answer saves the request's entry and resumes the
+    // run, and no answer carries the value.
+    let submit_command = Id::new();
+    let submitted = super::super::vault_submit(
+        &context,
+        &owner,
+        submit_command,
+        "submit".to_owned(),
+        request,
+        "sk-live-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(submitted.result["request"], json!(request));
+    assert_eq!(submitted.result["entry"], json!(request));
+    assert_eq!(submitted.result["run"], json!(run));
+    assert_eq!(submitted.queued, vec![bot]);
+    assert_eq!(
+        vault_value(&space, request).await.as_deref(),
+        Some("sk-live-value")
+    );
+    assert!(
+        !serde_json::to_string(&submitted.events)
+            .unwrap()
+            .contains("sk-live-value"),
+        "the save event carries metadata only"
+    );
+    {
+        let state = space.state.lock().unwrap();
+        let view = state
+            .vault_entry(request)
+            .expect("the request is the entry");
+        assert_eq!(view.owner, owner.id);
+        assert_eq!(view.name, "site-api-key");
+        assert_eq!(view.label, "Site API key");
+        assert_eq!(view.hint, "Use it to call the site.");
+        assert_eq!(view.bots, VaultBots::Chosen(vec![bot]));
+        let request_view = &state.vault_requests[&request];
+        assert!(request_view.saved);
+        assert!(!request_view.pending());
+        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Running);
+        assert_eq!(state.runs[&run].vault_request, Some(request));
+        assert!(state.saved_vault_request(run).is_some());
+        assert!(state.vault_requests_for(owner.id).is_empty());
+    }
+
+    // A second answer conflicts.
+    let conflict = refused(
+        super::super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "submit-again".to_owned(),
+            request,
+            "sk-live-value".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(conflict.code(), ErrorCode::Conflict);
+
+    // A retry of the first answer replays it and saves nothing more.
+    let replay = super::super::vault_submit(
+        &context,
+        &owner,
+        submit_command,
+        "submit".to_owned(),
+        request,
+        "sk-live-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, submitted.result);
+    assert!(replay.events.is_empty());
+}
+
+#[tokio::test]
+async fn a_card_replacement_swaps_rows_and_replay_keeps_a_later_replacement() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let old = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-card-old-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let request = vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "site-api-key",
+        Some(old),
+    )
+    .await;
+    let command = Id::new();
+    let submitted = super::super::vault_submit(
+        &context,
+        &owner,
+        command,
+        "submit".to_owned(),
+        request,
+        "sk-card-new-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(submitted.result["entry"], json!(request));
+    assert_eq!(
+        vault_row_count(&space, old).await,
+        0,
+        "the replaced row is gone"
+    );
+    assert_eq!(vault_row_count(&space, request).await, 1);
+    assert_eq!(
+        vault_value(&space, request).await.as_deref(),
+        Some("sk-card-new-value")
+    );
+
+    super::super::vault_replace(
+        &context,
+        &owner,
+        Id::new(),
+        "later-replace".to_owned(),
+        request,
+        "sk-card-latest-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    let replay = super::super::vault_submit(
+        &context,
+        &owner,
+        command,
+        "submit".to_owned(),
+        request,
+        "sk-card-new-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, submitted.result);
+    assert_eq!(
+        vault_value(&space, request).await.as_deref(),
+        Some("sk-card-latest-value"),
+        "replaying the card does not overwrite the later replacement"
+    );
+}
+
+#[tokio::test]
+async fn a_selection_revoked_before_the_read_is_unavailable() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-revoked-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let selected = {
+        let state = space.state.lock().unwrap();
+        state
+            .usable_vault_entries(owner.id, bot)
+            .into_iter()
+            .find(|view| view.entry == entry)
+            .map(|view| super::super::VaultValueRef {
+                entry: view.entry,
+                owner: view.owner,
+                sealed: view.sealed,
+                strict: None,
+            })
+            .unwrap()
+    };
+    let mut values = space.store.vault_values_for(&[entry]).await.unwrap();
+    space
+        .state
+        .lock()
+        .unwrap()
+        .vault
+        .iter_mut()
+        .find(|view| view.entry == entry)
+        .expect("the entry")
+        .bots = VaultBots::Chosen(vec![Id::new()]);
+
+    let read = super::super::read_selected_vault_value(
+        &space.store,
+        &space.state,
+        &space.secrets,
+        owner.id,
+        bot,
+        selected,
+        &mut values,
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(read, super::super::VaultRead::Unavailable));
+}
+
+#[tokio::test]
+async fn a_historical_batch_query_failure_withholds_the_output() {
+    let (space, owner, bot, _chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    save_runtime_entry(&space, owner, entry, "site-api-key", "sk-history-value").await;
+    record_vault_use(&space, owner, bot, entry).await;
+    let mut connection =
+        sqlx::SqliteConnection::connect(space.home.db_path().to_string_lossy().as_ref())
+            .await
+            .unwrap();
+    sqlx::query("DROP TABLE vault_values")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let runtime = vault_runtime(&space, (owner, bot, _chat, run), workspace.path());
+
+    let result = runtime
+        .finalize_result(
+            neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full("output")),
+            &super::super::VaultSelection::default(),
+        )
+        .await;
+
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(
+        result.output.text,
+        "the action ran, but its output was withheld"
+    );
+}
+
+#[tokio::test]
+async fn historical_erasure_skips_deleted_and_foreign_entries() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let deleted = Id::new();
+    save_runtime_entry(&space, owner, deleted, "site-api-key", "sk-deleted-value").await;
+    record_vault_use(&space, owner, bot, deleted).await;
+    space
+        .record(
+            Id::new(),
+            "delete-history",
+            vec![EventDraft::new(
+                EventKind::VaultRemoved,
+                Author::User(owner),
+                json!({"entry": deleted}),
+            )],
+            json!({}),
+        )
+        .await;
+    let foreign = Id::new();
+    space.state.lock().unwrap().vault.push(VaultView {
+        entry: foreign,
+        owner: Id::new(),
+        kind: VaultKind::Secret,
+        name: "foreign-key".to_owned(),
+        label: "Foreign key".to_owned(),
+        hint: "Not ours.".to_owned(),
+        bots: VaultBots::All,
+        sealed: Some(Id::new()),
+        seq: Seq::ZERO,
+    });
+    record_vault_use(&space, owner, bot, foreign).await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+    let result = runtime
+        .finalize_result(
+            neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full("safe output")),
+            &super::super::VaultSelection::default(),
+        )
+        .await;
+
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(result.output.text, "safe output");
+}
+
+#[tokio::test]
+async fn a_replaced_unreadable_historical_value_withholds_the_output() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    save_runtime_entry(&space, owner, entry, "site-api-key", "sk-old-value").await;
+    record_vault_use(&space, owner, bot, entry).await;
+    let old_sealed = vault_sealed(&space, entry).expect("the old generation");
+    let new_sealed = Id::new();
+    let ciphertext = space
+        .secrets
+        .seal_vault_value(entry, owner, new_sealed, "sk-new-value")
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "replace-history",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultUpdated,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "label": "Site API key",
+                        "hint": "Use it to call the site.",
+                        "bots": "all",
+                        "value_replaced": true,
+                        "sealed": new_sealed,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+            vec![crate::store::VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed: new_sealed,
+                ciphertext,
+            }],
+        )
+        .await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    let selection = super::super::VaultSelection {
+        unreadable: vec![super::super::UnreadableSecret {
+            entry,
+            name: "site-api-key".to_owned(),
+            sealed: Some(old_sealed),
+        }],
+        ..super::super::VaultSelection::default()
+    };
+
+    let result = runtime
+        .finalize_result(
+            neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                "the workspace still holds sk-old-value",
+            )),
+            &selection,
+        )
+        .await;
+
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(
+        result.output.text,
+        "the action ran, but its output was withheld"
+    );
+}
+
+#[tokio::test]
+async fn a_historical_value_whose_generation_changed_while_read_withholds() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    save_runtime_entry(&space, owner, entry, "site-api-key", "sk-old-value").await;
+    let old_sealed = vault_sealed(&space, entry).expect("the old generation");
+    let new_sealed = Id::new();
+    let ciphertext = space
+        .secrets
+        .seal_vault_value(entry, owner, new_sealed, "sk-new-value")
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "replace-during-history",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultUpdated,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "label": "Site API key",
+                        "hint": "Use it to call the site.",
+                        "bots": "all",
+                        "value_replaced": true,
+                        "sealed": new_sealed,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+            vec![crate::store::VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed: new_sealed,
+                ciphertext,
+            }],
+        )
+        .await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+    // This is the historical entry as the projection named it when the
+    // action selected it; the stored row now names a different generation.
+    let historical = super::super::VaultValueRef {
+        entry,
+        owner,
+        sealed: Some(old_sealed),
+        strict: Some(Some(old_sealed)),
+    };
+    assert!(
+        runtime
+            .historical_values(&space.secrets, vec![historical])
+            .await
+            .is_none(),
+        "a changed generation must not be scrubbed as the old value"
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_strict_historical_entry_is_skipped() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    // The selection named a generation, then the entry was deleted before
+    // the historical query; a deleted entry is skipped, not withheld.
+    let historical = super::super::VaultValueRef {
+        entry: Id::new(),
+        owner,
+        sealed: Some(Id::new()),
+        strict: Some(Some(Id::new())),
+    };
+
+    assert_eq!(
+        runtime
+            .historical_values(&space.secrets, vec![historical])
+            .await,
+        Some(Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_value_carries_the_generation_it_could_not_open() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-corrupt-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let sealed = vault_sealed(&space, entry).expect("the saved generation");
+    corrupt_vault_value(&space, entry).await;
+    let mut values = space.store.vault_values_for(&[entry]).await.unwrap();
+    let selected = super::super::VaultValueRef {
+        entry,
+        owner: owner.id,
+        sealed: Some(sealed),
+        strict: None,
+    };
+
+    let read = super::super::read_selected_vault_value(
+        &space.store,
+        &space.state,
+        &space.secrets,
+        owner.id,
+        _bot,
+        selected,
+        &mut values,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(read, super::super::VaultRead::Unreadable(Some(found)) if found == sealed),
+        "the unreadable result carries the generation it could not open"
+    );
+}
+
+#[tokio::test]
+async fn a_final_replacement_does_not_hide_the_unreadable_generation() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-old-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let old_sealed = vault_sealed(&space, entry).expect("the old generation");
+    super::super::vault_replace(
+        &context,
+        &owner,
+        Id::new(),
+        "replace".to_owned(),
+        entry,
+        "sk-new-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    let mut values = space.store.vault_values_for(&[entry]).await.unwrap();
+    let selected = super::super::VaultValueRef {
+        entry,
+        owner: owner.id,
+        sealed: Some(old_sealed),
+        strict: None,
+    };
+
+    // One attempt: the old generation is opened, the projection names the
+    // healthy new one, and the retry budget ends. The result must name the
+    // old generation, so a historical scrub cannot treat the new value as
+    // the one the Computer already holds.
+    let read = super::super::read_selected_vault_value_bounded(
+        &space.store,
+        &space.state,
+        &space.secrets,
+        owner.id,
+        bot,
+        selected,
+        &mut values,
+        1,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(read, super::super::VaultRead::Unreadable(Some(found)) if found == old_sealed),
+        "the exhausted retry names the generation it last tried"
+    );
+}
+
+#[tokio::test]
+async fn a_vault_submit_refuses_a_bad_value_before_it_seals_anything() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+    let context = space.context();
+    let last = space.store.last_seq().await.unwrap();
+
+    let error = refused(
+        super::super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "submit-bad".to_owned(),
+            request,
+            "two\nlines".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        !error.to_string().contains("two"),
+        "a refusal never carries the value"
+    );
+    assert_eq!(vault_value(&space, request).await, None);
+    assert_eq!(space.store.last_seq().await.unwrap(), last);
+    assert!(
+        space
+            .state
+            .lock()
+            .unwrap()
+            .vault_requests
+            .get(&request)
+            .unwrap()
+            .pending(),
+        "the card stays"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_request_fails_the_run_and_the_queue_continues() {
+    let (space, owner, bot, chat, run, command) = vault_space().await;
+    let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+    let context = space.context();
+    let stranger = account(false);
+
+    let forbidden = refused(
+        super::super::vault_decline(
+            &context,
+            &stranger,
+            Id::new(),
+            "decline".to_owned(),
+            request,
+        )
+        .await,
+    );
+    assert_eq!(forbidden.code(), ErrorCode::Forbidden);
+
+    let declined =
+        super::super::vault_decline(&context, &owner, Id::new(), "decline".to_owned(), request)
+            .await
+            .unwrap();
+    assert_eq!(declined.result["request"], json!(request));
+    assert_eq!(declined.result["run"], json!(run));
+    assert_eq!(declined.queued, vec![bot]);
+    let kinds: Vec<_> = declined.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::VaultDeclined,
+            EventKind::MessageAdded,
+            EventKind::RunFinished,
+        ]
+    );
+    let message = &declined.events[1].data;
+    assert_eq!(
+        message["text"],
+        json!("I asked you for a credential and you declined, so I stopped.")
+    );
+    assert_eq!(
+        declined.events[2].data["status"],
+        json!("failed"),
+        "the run that waited fails"
+    );
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.vault_requests[&request].declined);
+        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Failed);
+        assert_eq!(state.runs[&run].vault_request, None);
+        assert!(state.vault.is_empty());
+    }
+    // The command the run started answers the failed end.
+    let recorded = space.store.command(command).await.unwrap().unwrap();
+    assert_eq!(recorded.result.unwrap()["status"], json!("failed"));
+    // A second answer conflicts, and a saved entry never appears.
+    let conflict = refused(
+        super::super::vault_decline(
+            &context,
+            &owner,
+            Id::new(),
+            "decline-again".to_owned(),
+            request,
+        )
+        .await,
+    );
+    assert_eq!(conflict.code(), ErrorCode::Conflict);
+    assert_eq!(vault_value(&space, request).await, None);
+}
+
+#[tokio::test]
+async fn a_vault_listing_for_one_chat_keeps_the_answered_requests() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    // One card is saved, and another is declined: neither waits any more.
+    let saved = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+    super::super::vault_submit(
+        &context,
+        &owner,
+        Id::new(),
+        "submit".to_owned(),
+        saved,
+        "sk-live-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    let declined = vault_request(&space, owner.clone(), bot, chat, run, "other-key", None).await;
+    super::super::vault_decline(&context, &owner, Id::new(), "decline".to_owned(), declined)
+        .await
+        .unwrap();
+
+    // Without a Chat the list holds only what still waits: nothing here.
+    let pending_list = list(&space, owner.id, None).await;
+    assert_eq!(pending_list["requests"], json!([]));
+    assert_eq!(pending_list["entries"].as_array().unwrap().len(), 1);
+
+    // The Chat keeps both Cards and reads what became of each, oldest
+    // first.
+    let listed = list(&space, owner.id, Some(chat)).await;
+    assert_eq!(
+        listed["entries"].as_array().unwrap().len(),
+        1,
+        "the entries stay in both answers"
+    );
+    let requests = listed["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["request"], json!(saved));
+    assert_eq!(requests[0]["saved"], json!(true));
+    assert_eq!(requests[0]["declined"], json!(false));
+    assert_eq!(requests[1]["request"], json!(declined));
+    assert_eq!(requests[1]["saved"], json!(false));
+    assert_eq!(requests[1]["declined"], json!(true));
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.get("value").is_none()),
+        "a listing never carries a value"
+    );
+
+    // Another User reads no card of a Chat they do not act in.
+    let stranger = account(false);
+    let listed = list(&space, stranger.id, Some(chat)).await;
+    assert_eq!(listed["requests"], json!([]));
+    assert_eq!(listed["entries"], json!([]));
+}
+
+#[tokio::test]
+async fn a_vault_listing_flags_entries_whose_value_does_not_open() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let readable = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-readable-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let missing = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_named("gone-key", "sk-gone-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let corrupt = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_named("bad-key", "sk-corrupt-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    delete_vault_value(&space, missing).await;
+    corrupt_vault_value(&space, corrupt).await;
+    // A record written before generations existed names no generation and
+    // has no imported SQLite row.
+    let legacy = Id::new();
+    space.state.lock().unwrap().vault.push(VaultView {
+        entry: legacy,
+        owner: owner.id,
+        kind: VaultKind::Secret,
+        name: "legacy-key".to_owned(),
+        label: "Legacy key".to_owned(),
+        hint: "Use it.".to_owned(),
+        bots: VaultBots::All,
+        sealed: None,
+        seq: Seq::ZERO,
+    });
+
+    let listed = list(&space, owner.id, None).await;
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "every entry is listed, readable or not");
+    let flag = |entry: Id| {
+        entries
+            .iter()
+            .find(|listed| listed["entry"] == json!(entry))
+            .expect("the entry is listed")["readable"]
+            .clone()
+    };
+    assert_eq!(flag(readable), json!(true));
+    assert_eq!(flag(missing), json!(false));
+    assert_eq!(flag(corrupt), json!(false));
+    assert_eq!(flag(legacy), json!(false));
+    let answer = serde_json::to_string(&listed).unwrap();
+    assert!(
+        !answer.contains("sk-readable-value")
+            && !answer.contains("sk-gone-value")
+            && !answer.contains("sk-corrupt-value"),
+        "a listing never carries a value: {answer}"
+    );
+    assert!(
+        !answer.contains("readable_reason") && !answer.contains("\"reason\""),
+        "the flag is the whole signal: {answer}"
+    );
+}
+
+#[tokio::test]
+async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("sk-old-value"),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    let captured = vault_sealed(&space, entry).expect("the saved generation");
+    // The listing captures the entry, then a replacement commits before
+    // the batch query and the probe. The probe must re-read the projection
+    // instead of accepting or rejecting the first row it happens to see.
+    let listing = super::super::vault_listing(&space.state.lock().unwrap(), owner.id, None);
+    let listed_entry = &listing.entries[0];
+    super::super::vault_replace(
+        &context,
+        &owner,
+        Id::new(),
+        "replace".to_owned(),
+        entry,
+        "sk-new-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_ne!(vault_sealed(&space, entry), Some(captured));
+    let mut values = space
+        .store
+        .vault_values_for(&[listed_entry.entry])
+        .await
+        .unwrap();
+    let readable = super::super::vault_entry_readable(
+        &space.store,
+        &space.secrets,
+        &space.state,
+        listed_entry.entry,
+        listed_entry.owner,
+        listed_entry.sealed,
+        &mut values,
+    )
+    .await;
+    assert!(
+        readable,
+        "the listing reports the generation the record names now"
+    );
+}
+
+#[tokio::test]
+async fn a_vault_listing_reports_the_last_use() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-used-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let bot_name = space.state.lock().unwrap().bots[&bot].name.clone();
+
+    // A fresh entry was never used.
+    let listed = list(&space, owner.id, None).await;
+    assert_eq!(listed["entries"][0]["last_used"], Value::Null);
+
+    record_vault_use(&space, owner.id, bot, entry).await;
+    let used_at = {
+        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        page.events
+            .iter()
+            .find(|event| event.kind == EventKind::VaultUsed)
+            .expect("the use is recorded")
+            .at
+    };
+    let listed = list(&space, owner.id, None).await;
+    let last_used = &listed["entries"][0]["last_used"];
+    assert_eq!(last_used["at"], json!(used_at), "the event's timestamp");
+    assert_eq!(last_used["bot"], json!(bot));
+    assert_eq!(last_used["bot_name"], json!(bot_name));
+    assert_eq!(
+        last_used.as_object().map(|used| used.len()),
+        Some(3),
+        "a use shows its time, Bot, and Bot name only: {last_used}"
+    );
+
+    // The listing still carries no value, generation, or Computer.
+    let entry_json = &listed["entries"][0];
+    assert!(entry_json.get("sealed").is_none());
+    assert!(entry_json.get("generation").is_none());
+    assert!(entry_json.get("computer").is_none());
+    let answer = serde_json::to_string(&listed).unwrap();
+    assert!(!answer.contains("sk-used-value"), "{answer}");
+    assert!(!answer.contains("sealed"), "{answer}");
+    assert!(!answer.contains("generation"), "{answer}");
+    assert!(!answer.contains("computer"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_vault_listing_names_a_bot_only_while_it_exists() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-used-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let bot_name = space.state.lock().unwrap().bots[&bot].name.clone();
+    record_vault_use(&space, owner.id, bot, entry).await;
+    assert_eq!(
+        list(&space, owner.id, None).await["entries"][0]["last_used"]["bot_name"],
+        json!(bot_name)
+    );
+
+    // A Bot the projection no longer holds leaves the name null; the use
+    // still names the Bot it was.
+    space.state.lock().unwrap().bots.remove(&bot);
+    let last_used = list(&space, owner.id, None).await["entries"][0]["last_used"].clone();
+    assert_eq!(last_used["bot"], json!(bot));
+    assert_eq!(last_used["bot_name"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_vault_last_use_survives_a_replay() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-used-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    record_vault_use(&space, owner.id, bot, entry).await;
+    let expected = {
+        let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let used = page
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::VaultUsed)
+            .expect("the use is recorded");
+        (used.at, bot)
+    };
+
+    // A replay derives the same state from the record: the use is not a
+    // record event of its own, the projection rebuilds it.
+    let mut replayed = State::default();
+    space.store.replay(&mut replayed).await.unwrap();
+
+    assert_eq!(replayed.vault_last_use(entry), Some(expected));
+}
+
+#[tokio::test]
+async fn a_vault_at_its_entry_limit_refuses_another_one() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    {
+        let mut state = space.state.lock().unwrap();
+        for index in 0..MAX_VAULT_ENTRIES {
+            state.vault.push(VaultView {
+                entry: Id::new(),
+                owner: owner.id,
+                kind: VaultKind::Secret,
+                name: format!("entry-{index}"),
+                label: "Entry".to_owned(),
+                hint: "A hint.".to_owned(),
+                bots: VaultBots::All,
+                sealed: None,
+                seq: Seq::from_i64(1).unwrap(),
+            });
+        }
+    }
+    let context = space.context();
+    let error = refused(
+        super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk"),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(
+        space.state.lock().unwrap().vault_count(owner.id),
+        MAX_VAULT_ENTRIES
+    );
+}
+
+#[tokio::test]
+async fn a_vault_submit_at_the_entry_limit_creates_nothing() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+    // The owner's Vault fills while the card waits. The save counts the
+    // entries under the write lock, so it is refused before anything is
+    // sealed, and the card stays for the User to answer again.
+    let last = space.store.last_seq().await.unwrap();
+    {
+        let mut state = space.state.lock().unwrap();
+        for index in 0..MAX_VAULT_ENTRIES {
+            state.vault.push(VaultView {
+                entry: Id::new(),
+                owner: owner.id,
+                kind: VaultKind::Secret,
+                name: format!("entry-{index}"),
+                label: "Entry".to_owned(),
+                hint: "A hint.".to_owned(),
+                bots: VaultBots::All,
+                sealed: None,
+                seq: Seq::from_i64(1).unwrap(),
+            });
+        }
+    }
+    let context = space.context();
+    let error = refused(
+        super::super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "submit-at-limit".to_owned(),
+            request,
+            "sk-live-value".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(vault_value(&space, request).await, None);
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        last,
+        "a refused save writes nothing"
+    );
+    let state = space.state.lock().unwrap();
+    assert!(state.vault_requests[&request].pending(), "the card stays");
+    assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
+    assert_eq!(state.vault_count(owner.id), MAX_VAULT_ENTRIES);
+}
+
+#[tokio::test]
+async fn a_second_request_for_a_held_name_replaces_it() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    // The owner saves an entry directly, then a Bot asks for the same name
+    // and names the entry it replaces.
+    let first = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("first-value"),
+    )
+    .await
+    .unwrap();
+    let first_entry = answered_entry(&first);
+    let request = vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "site-api-key",
+        Some(first_entry),
+    )
+    .await;
+    assert_eq!(
+        space.state.lock().unwrap().vault_requests[&request].replace,
+        Some(first_entry)
+    );
+    let submitted = super::super::vault_submit(
+        &context,
+        &owner,
+        Id::new(),
+        "submit".to_owned(),
+        request,
+        "second-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(submitted.result["entry"], json!(request));
+    {
+        let state = space.state.lock().unwrap();
+        assert!(
+            state.vault_entry(first_entry).is_none(),
+            "the entry it replaced is gone"
+        );
+        assert!(state.vault_entry(request).is_some());
+        assert_eq!(state.vault_count(owner.id), 1);
+    }
+    assert_eq!(
+        vault_value(&space, first_entry).await,
+        None,
+        "the replaced entry's sealed value is left for a cleanup, not read"
+    );
+}
+
+#[tokio::test]
+async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_save() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let first = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("first-value"),
+    )
+    .await
+    .unwrap();
+    let first_entry = answered_entry(&first);
+    let request = vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "site-api-key",
+        Some(first_entry),
+    )
+    .await;
+    // The User removes the entry the card names before answering.
+    super::super::vault_remove(
+        &context,
+        &owner,
+        Id::new(),
+        "remove".to_owned(),
+        first_entry,
+    )
+    .await
+    .unwrap();
+    let cursor = space.store.last_seq().await.unwrap();
+    let error = refused(
+        super::super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "submit".to_owned(),
+            request,
+            "second-value".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        cursor,
+        "a refused save writes nothing"
+    );
+    assert_eq!(vault_value(&space, request).await, None);
+    assert!(space.state.lock().unwrap().vault_requests[&request].pending());
+
+    // A run that stopped waiting takes no entry from the card either.
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
+    space
+        .record(
+            Id::new(),
+            "run-finished",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": run, "status": "failed", "error": "stopped"}),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let context = space.context();
+    let error = refused(
+        super::super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "submit".to_owned(),
+            request,
+            "sk-live-value".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(vault_value(&space, request).await, None);
+    assert!(space.state.lock().unwrap().vault.is_empty());
+}
+
+#[tokio::test]
+async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("sk-live-value"),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+
+    // One field at a time: the others keep what the entry recorded.
+    let command = Id::new();
+    let fingerprint = "update".to_owned();
+    let updated = super::super::vault_update(
+        &context,
+        &owner,
+        command,
+        fingerprint.clone(),
+        VaultUpdate {
+            entry,
+            label: Some("Production key".to_owned()),
+            hint: None,
+            bots: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.result["entry"], json!(entry));
+    assert_eq!(updated.result["user"], json!(owner.id));
+    assert_eq!(updated.events.len(), 1);
+    assert_eq!(updated.events[0].kind, EventKind::VaultUpdated);
+    assert_eq!(updated.events[0].author, Author::User(owner.id));
+    assert_eq!(updated.events[0].acting, None);
+    assert_eq!(updated.events[0].data["value_replaced"], json!(false));
+    assert_eq!(
+        updated.events[0].data["hint"],
+        json!("Use it to call the site."),
+        "an absent hint keeps the recorded one"
+    );
+    {
+        let state = space.state.lock().unwrap();
+        let view = state.vault_entry(entry).expect("the edited entry");
+        assert_eq!(view.label, "Production key");
+        assert_eq!(view.hint, "Use it to call the site.");
+        assert_eq!(view.name, "site-api-key", "the name never changes");
+        assert_eq!(view.kind, VaultKind::Secret, "the kind never changes");
+        assert_eq!(view.bots, VaultBots::All);
+        assert_eq!(view.owner, owner.id);
+        assert_eq!(view.seq, updated.events[0].seq);
+    }
+    // The list the Settings page reads carries the new text.
+    let listed = list(&space, owner.id, None).await;
+    assert_eq!(listed["entries"][0]["label"], json!("Production key"));
+    assert_eq!(
+        listed["entries"][0]["hint"],
+        json!("Use it to call the site.")
+    );
+
+    // A retry replays the recorded answer and changes nothing.
+    let replay = super::super::vault_update(
+        &context,
+        &owner,
+        command,
+        fingerprint,
+        VaultUpdate {
+            entry,
+            label: Some("Production key".to_owned()),
+            hint: None,
+            bots: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, updated.result);
+    assert!(replay.events.is_empty());
+
+    // The hint and the Bots change the same way; the label stays.
+    let hint_and_bots = super::super::vault_update(
+        &context,
+        &owner,
+        Id::new(),
+        "update-bots".to_owned(),
+        VaultUpdate {
+            entry,
+            label: None,
+            hint: Some("Use it for deploys.".to_owned()),
+            bots: Some(VaultBots::Chosen(vec![bot])),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hint_and_bots.events[0].data["label"],
+        json!("Production key"),
+        "an absent label keeps the recorded one"
+    );
+    assert_eq!(
+        hint_and_bots.events[0].data["bots"],
+        json!({"chosen": [bot]})
+    );
+    {
+        let state = space.state.lock().unwrap();
+        let view = state.vault_entry(entry).expect("the edited entry");
+        assert_eq!(view.label, "Production key");
+        assert_eq!(view.hint, "Use it for deploys.");
+        assert_eq!(
+            state.usable_vault_entries(owner.id, bot).len(),
+            1,
+            "the next action reads the new Bots"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("sk-live-value"),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    let stranger = account(false);
+    let cursor = space.store.last_seq().await.unwrap();
+
+    // Neither an entry that does not exist nor another User's entry is
+    // the caller's to edit: both answer as absent.
+    let unknown = refused(
+        super::super::vault_update(
+            &context,
+            &owner,
+            Id::new(),
+            "update".to_owned(),
+            VaultUpdate {
+                entry: Id::new(),
+                label: Some("Nowhere".to_owned()),
+                hint: None,
+                bots: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(unknown.code(), ErrorCode::NotFound);
+    let not_owned = refused(
+        super::super::vault_update(
+            &context,
+            &stranger,
+            Id::new(),
+            "update".to_owned(),
+            VaultUpdate {
+                entry,
+                label: Some("Stolen".to_owned()),
+                hint: None,
+                bots: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(not_owned.code(), ErrorCode::NotFound);
+
+    // An update that names no field is refused, not recorded as a no-op.
+    let empty = refused(
+        super::super::vault_update(
+            &context,
+            &owner,
+            Id::new(),
+            "update".to_owned(),
+            VaultUpdate {
+                entry,
+                label: None,
+                hint: None,
+                bots: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(empty.code(), ErrorCode::InvalidArgument);
+    assert_eq!(empty.to_string(), "update a label, a hint, or the Bots");
+
+    // A list of Bots must name Bot the Space has, and its refusal names
+    // the id so the caller can fix it.
+    let missing = Id::new();
+    let no_such_bot = refused(
+        super::super::vault_update(
+            &context,
+            &owner,
+            Id::new(),
+            "update".to_owned(),
+            VaultUpdate {
+                entry,
+                label: None,
+                hint: None,
+                bots: Some(VaultBots::Chosen(vec![missing])),
+            },
+        )
+        .await,
+    );
+    assert_eq!(no_such_bot.code(), ErrorCode::InvalidArgument);
+    assert!(
+        no_such_bot.to_string().contains(&missing.to_string()),
+        "the refusal names the Bot: {no_such_bot}"
+    );
+
+    // The label and the hint keep their own shape rule.
+    let bad_label = refused(
+        super::super::vault_update(
+            &context,
+            &owner,
+            Id::new(),
+            "update".to_owned(),
+            VaultUpdate {
+                entry,
+                label: Some("   ".to_owned()),
+                hint: None,
+                bots: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(bad_label.code(), ErrorCode::InvalidArgument);
+
+    // Nothing was written and the entry kept what it read.
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    let state = space.state.lock().unwrap();
+    let view = state.vault_entry(entry).expect("the unchanged entry");
+    assert_eq!(view.label, "Site API key");
+    assert_eq!(view.hint, "Use it to call the site.");
+    assert_eq!(view.bots, VaultBots::All);
+}
+
+#[tokio::test]
+async fn a_vault_replace_seals_a_new_value_and_records_only_that_it_changed() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("sk-old-value"),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    let previous = vault_sealed(&space, entry).expect("the saved generation");
+    let command = Id::new();
+    let fingerprint = "replace".to_owned();
+
+    let replaced = super::super::vault_replace(
+        &context,
+        &owner,
+        command,
+        fingerprint.clone(),
+        entry,
+        "sk-new-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replaced.result["entry"], json!(entry));
+    assert_eq!(replaced.result["user"], json!(owner.id));
+    assert!(replaced.queued.is_empty());
+    assert_eq!(
+        vault_value(&space, entry).await.as_deref(),
+        Some("sk-new-value"),
+        "the new value is sealed"
+    );
+    assert_eq!(replaced.events.len(), 1);
+    assert_eq!(replaced.events[0].kind, EventKind::VaultUpdated);
+    assert_eq!(replaced.events[0].author, Author::User(owner.id));
+    assert_eq!(replaced.events[0].data["value_replaced"], json!(true));
+    assert_eq!(
+        replaced.events[0].data["label"],
+        json!("Site API key"),
+        "the event keeps the metadata the entry reads"
+    );
+    assert_eq!(replaced.events[0].data["bots"], json!("all"));
+    let sealed = vault_sealed(&space, entry).expect("the replacement generation");
+    assert_ne!(
+        sealed, previous,
+        "the replacement activates a new generation"
+    );
+    assert_eq!(replaced.events[0].data["sealed"], json!(sealed));
+    assert_eq!(
+        vault_row_count(&space, entry).await,
+        1,
+        "the replacement keeps exactly one current row"
+    );
+    let event_json = serde_json::to_string(&replaced.events).unwrap();
+    assert!(
+        !event_json.contains("sk-new-value") && !event_json.contains("sk-old-value"),
+        "no Vault event carries a value"
+    );
+    assert!(
+        !serde_json::to_string(&replaced.result)
+            .unwrap()
+            .contains("sk-new-value"),
+        "no command result carries the value"
+    );
+    {
+        let state = space.state.lock().unwrap();
+        assert_eq!(
+            state.vault_entry(entry).expect("the entry").seq,
+            replaced.events[0].seq,
+            "the replacement moves the entry's cursor"
+        );
+    }
+
+    // A retry replays the recorded answer and seals nothing again.
+    let replay = super::super::vault_replace(
+        &context,
+        &owner,
+        command,
+        fingerprint,
+        entry,
+        "sk-new-value".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, replaced.result);
+    assert!(replay.events.is_empty());
+    assert_eq!(
+        vault_value(&space, entry).await.as_deref(),
+        Some("sk-new-value")
+    );
+
+    // Only the owner replaces, and only with a value of the accepted
+    // shape; neither refusal reads or writes the value.
+    let stranger = account(false);
+    let not_owned = refused(
+        super::super::vault_replace(
+            &context,
+            &stranger,
+            Id::new(),
+            "replace".to_owned(),
+            entry,
+            "sk-other-value".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(not_owned.code(), ErrorCode::NotFound);
+    let bad_value = refused(
+        super::super::vault_replace(
+            &context,
+            &owner,
+            Id::new(),
+            "replace".to_owned(),
+            entry,
+            "two\nlines".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(bad_value.code(), ErrorCode::InvalidArgument);
+    assert!(
+        !bad_value.to_string().contains("two"),
+        "a refusal never carries the value"
+    );
+    let unknown = refused(
+        super::super::vault_replace(
+            &context,
+            &owner,
+            Id::new(),
+            "replace".to_owned(),
+            Id::new(),
+            "sk-other-value".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(unknown.code(), ErrorCode::NotFound);
+    assert_eq!(
+        vault_value(&space, entry).await.as_deref(),
+        Some("sk-new-value")
+    );
+}
+
+#[tokio::test]
+async fn a_metadata_edit_keeps_the_sealed_generation() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("sk-old-value"),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    let sealed = vault_sealed(&space, entry).expect("the saved generation");
+
+    super::super::vault_update(
+        &context,
+        &owner,
+        Id::new(),
+        "update".to_owned(),
+        VaultUpdate {
+            entry,
+            label: Some("Production key".to_owned()),
+            hint: None,
+            bots: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        vault_sealed(&space, entry),
+        Some(sealed),
+        "an edit of the metadata names no bytes and keeps the active one"
+    );
+    assert_eq!(
+        vault_value(&space, entry).await.as_deref(),
+        Some("sk-old-value"),
+        "the value is still delivered through the same generation"
+    );
+    assert_eq!(vault_row_count(&space, entry).await, 1);
+}
+
+#[tokio::test]
+async fn an_unreadable_value_is_left_out_of_the_delivery() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    // One healthy entry, one whose named generation is missing (a crash
+    // before the write became durable, or damage), and one whose sealed
+    // bytes do not open: only the healthy one is delivered.
+    let healthy = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_set("sk-healthy-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let missing = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_named("gone-key", "sk-gone-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    let corrupt = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            secret_named("bad-key", "sk-corrupt-value"),
+        )
+        .await
+        .unwrap(),
+    );
+    delete_vault_value(&space, missing).await;
+    corrupt_vault_value(&space, corrupt).await;
+
+    let (environment, unreadable) =
+        super::super::secret_environment(&space.store, &space.state, &space.secrets, owner.id, bot)
+            .await
+            .unwrap();
+
+    assert_eq!(environment.len(), 1, "only the readable entry is delivered");
+    assert_eq!(environment[0].entry, healthy);
+    assert_eq!(environment[0].variable, "SITE_API_KEY");
+    assert_eq!(environment[0].value, "sk-healthy-value");
+    let mut named: Vec<Id> = unreadable.iter().map(|secret| secret.entry).collect();
+    named.sort();
+    let mut expected = vec![missing, corrupt];
+    expected.sort();
+    assert_eq!(named, expected, "the unreadable entries are listed");
+    let names: Vec<&str> = unreadable
+        .iter()
+        .map(|secret| secret.name.as_str())
+        .collect();
+    assert!(names.contains(&"gone-key") && names.contains(&"bad-key"));
+    assert!(
+        !names.iter().any(|name| name.contains("sk-")),
+        "only metadata names, never values: {names:?}"
+    );
+}
+
+/// Asserts one Model-facing text carries no Vault diagnosis.
+///
+/// The withheld note is neutral by contract: a Bot must not learn that a
+/// Vault entry exists, what it is named, or why its output went missing.
+fn assert_no_vault_diagnosis(text: &str, entry_name: &str, value: &str) {
+    let lowered = text.to_lowercase();
+    assert!(!text.contains(value), "the value is in {text:?}");
+    assert!(!text.contains(entry_name), "the entry name is in {text:?}");
+    assert!(
+        !lowered.contains("vault"),
+        "a Vault diagnosis is in {text:?}"
+    );
+    assert!(
+        !lowered.contains("could not be read"),
+        "a read diagnosis is in {text:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_caller_cannot_tell_a_recorded_vault_value_from_a_guess() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "web".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+    };
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        secret_set("sk-live-value"),
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    let recorded_value = "sk-recorded-replacement";
+    let command = Id::new();
+    let recorded = super::super::execute(
+        &context,
+        &owner,
+        &session,
+        command,
+        CommandCall::VaultReplace {
+            entry,
+            value: recorded_value.to_owned().into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorded.result["entry"], json!(entry));
+    assert_eq!(
+        vault_value(&space, entry).await.as_deref(),
+        Some(recorded_value)
+    );
+
+    // A second User of the Space reuses the recorded command id. Whether
+    // their payload matches the recorded value or guesses wrong, the keyed
+    // fingerprint differs from the owner's and the answer is the same.
+    let foreign = Account {
+        id: Id::new(),
+        display_name: "Eve".to_owned(),
+        is_admin: false,
+        role: neha::role::Role::Member,
+    };
+    space
+        .record(
+            Id::new(),
+            "joined",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(foreign.id),
+                json!({"display_name": "Eve", "is_admin": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    let matching = refused(
+        super::super::execute(
+            &context,
+            &foreign,
+            &session,
+            command,
+            CommandCall::VaultReplace {
+                entry,
+                value: recorded_value.to_owned().into(),
+            },
+        )
+        .await,
+    );
+    let guessing = refused(
+        super::super::execute(
+            &context,
+            &foreign,
+            &session,
+            command,
+            CommandCall::VaultReplace {
+                entry,
+                value: "sk-a-wrong-guess".to_owned().into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(matching.code(), ErrorCode::IdempotencyConflict);
+    assert_eq!(
+        matching.code(),
+        guessing.code(),
+        "a foreign caller cannot tell a matching payload from a guess"
+    );
+    assert_eq!(
+        matching.to_string(),
+        guessing.to_string(),
+        "the two refusals read the same"
+    );
+
+    // The owner's retry replays what it recorded, and the value stays.
+    let replay = super::super::execute(
+        &context,
+        &owner,
+        &session,
+        command,
+        CommandCall::VaultReplace {
+            entry,
+            value: recorded_value.to_owned().into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, recorded.result);
+    assert!(replay.events.is_empty());
+    assert_eq!(
+        vault_value(&space, entry).await.as_deref(),
+        Some(recorded_value)
+    );
+}
+
+// ---- Vault credentials ----
+
+async fn delete_vault_value(space: &TestSpace, entry: Id) {
+    let mut connection =
+        sqlx::SqliteConnection::connect(space.home.db_path().to_string_lossy().as_ref())
+            .await
+            .unwrap();
+    sqlx::query("DELETE FROM vault_values WHERE entry = ?")
+        .bind(entry.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+}
+
+/// Applies one User and one saved Vault entry of kind secret.
+fn save_vault_entry(
+    state: &mut State,
+    seq: i64,
+    entry: Id,
+    owner: Id,
+    name: &str,
+    bots: serde_json::Value,
+) {
+    state
+        .apply(&event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            Some(owner),
+            json!({
+                "entry": entry,
+                "owner": owner,
+                "kind": "secret",
+                "name": name,
+                "label": "Deploy key",
+                "hint": "Push the release",
+                "bots": bots,
+                "request": null,
+                "replaced": null,
+            }),
+            seq,
+        ))
+        .expect("the fabricated Vault entry applies");
+}
+
+/// Applies a run whose first step listed the Vault and then asked for a
+/// credential the acting User saved.
+fn vault_resume_state(
+    requested_call: &str,
+    requested_index: u32,
+    saved: bool,
+) -> (State, crate::state::RunView, Id) {
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let request = Id::new();
+    let bot_author = Author::Bot(bot);
+    let calls = json!([
+        {"call": "call-1", "tool": "list_vault", "arguments": {}, "refused": null},
+        {"call": "call-2", "tool": "request_credential",
+         "arguments": {
+             "label": "Deploy key",
+             "purpose": "Push the release",
+             "kind": "secret",
+             "name": "site-api-key",
+         },
+         "refused": null},
+    ]);
+    let mut events = vec![
+        event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            None,
+            json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        ),
+        event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            None,
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            2,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            None,
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            3,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            None,
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+            4,
+        ),
+        event(
+            EventKind::RunQueued,
+            bot_author,
+            Some(owner),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            5,
+        ),
+        event(
+            EventKind::RunStarted,
+            bot_author,
+            Some(owner),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            6,
+        ),
+        event(
+            EventKind::RunReply,
+            bot_author,
+            Some(owner),
+            json!({"run": run, "step": 1, "content": null, "calls": calls, "usage": null}),
+            7,
+        ),
+        event(
+            EventKind::VaultAnswered,
+            bot_author,
+            Some(owner),
+            json!({
+                "run": run,
+                "step": 1,
+                "call": "call-1",
+                "answer": "The Vault holds no entry you may use.",
+            }),
+            8,
+        ),
+        event(
+            EventKind::VaultRequested,
+            bot_author,
+            Some(owner),
+            json!({
+                "request": request,
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": requested_index,
+                "call": requested_call,
+                "kind": "secret",
+                "name": "site-api-key",
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "replace": null,
+            }),
+            9,
+        ),
+    ];
+    if saved {
+        events.push(event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            Some(owner),
+            json!({
+                "entry": request,
+                "owner": owner,
+                "kind": "secret",
+                "name": "site-api-key",
+                "label": "Deploy key",
+                "hint": "Push the release",
+                "bots": "all",
+                "request": request,
+                "replaced": null,
+            }),
+            10,
+        ));
+    }
+    let mut state = State::default();
+    for event in &events {
+        state.apply(event).expect("the fabricated record applies");
+    }
+    let run = state.runs.get(&run).expect("the run").clone();
+
+    (state, run, request)
+}
+
+#[test]
+fn a_resume_after_a_saved_credential_request_starts_at_the_vault_call() {
+    let (state, run, _request) = vault_resume_state("call-2", 1, true);
+    let (messages, resume, usage) = prepare_resume(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the saved request resumes");
+
+    assert_eq!(resume.step, 1);
+    assert_eq!(resume.from, 1);
+    assert_eq!(
+        resume.approved_action, None,
+        "a credential request approves no action"
+    );
+    assert_eq!(resume.calls.len(), 2);
+    assert_eq!(resume.calls[1].tool, "request_credential");
+    assert_eq!(usage, neha::usage::Usage::default());
+    assert_eq!(messages.len(), 1, "the listed answer ends the history");
+    assert_eq!(
+        messages[0].content.as_deref(),
+        Some("The Vault holds no entry you may use.")
+    );
+}
+
+#[test]
+fn a_credential_request_that_names_another_call_cannot_resume() {
+    // The request's index points at the list call, and its call does not
+    // name the request tool: either mismatch refuses the resume.
+    for (call, index) in [("call-2", 0), ("call-1", 1)] {
+        let (state, run, _request) = vault_resume_state(call, index, true);
+        let error = prepare_resume(
+            &std::sync::Mutex::new(state),
+            &run,
+            &McpCatalog::default(),
+            &std::collections::HashMap::new(),
+        )
+        .expect_err("a request that does not name its call cannot resume");
+        assert_eq!(error.code(), ErrorCode::Internal, "{call} {index}");
+    }
+}
+
+#[test]
+fn a_recovery_after_a_vault_answer_continues_past_it() {
+    let first_calls = json!([
+        {"call": "call-0", "tool": "read_file", "arguments": {"path": "a"}, "refused": null},
+    ]);
+    let first_actions = [(Id::new(), "read_file", json!({"path": "a"}))];
+    let calls = json!([
+        {"call": "call-1", "tool": "list_vault", "arguments": {}, "refused": null},
+        {"call": "call-2", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+    ]);
+    // Without an answer the step continues at the Vault call.
+    let (state, run) = recovering_state(
+        first_calls.clone(),
+        &first_actions,
+        Some((calls.clone(), Vec::new())),
+    );
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    assert_eq!(plan.resume.expect("the step resumes").from, 0);
+
+    // The recorded answer proves the call finished; the step continues at
+    // the call after it.
+    let (mut state, run) = recovering_state(first_calls, &first_actions, Some((calls, Vec::new())));
+    state
+        .apply(&event(
+            EventKind::VaultAnswered,
+            Author::Bot(run.bot),
+            Some(run.acting),
+            json!({
+                "run": run.id,
+                "step": 2,
+                "call": "call-1",
+                "answer": "The Vault holds no entry you may use.",
+            }),
+            100,
+        ))
+        .expect("the fabricated answer applies");
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record recovers") else {
+        panic!("expected a continuation");
+    };
+    assert_eq!(plan.resume.expect("the step resumes").from, 1);
+}
+
+#[test]
+fn an_old_refused_vault_call_replays_its_failed_action() {
+    let first_calls = json!([
+        {"call": "call-1", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+    ]);
+    let first_actions = [(Id::new(), "shell", json!({"command": "a"}))];
+    // Before the Vault tools existed the Model's call was unknown, so the
+    // record keeps the refusal and the failed Action the loop ran for it.
+    // The next step must consume that Action and replay its result.
+    let action = Id::new();
+    let calls = json!([
+        {"call": "call-2", "tool": "request_credential", "arguments": {"name": "site-api-key"}, "refused": "the tool is not offered"},
+        {"call": "call-3", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+    ]);
+    let (state, run) = recovering_state(
+        first_calls,
+        &first_actions,
+        Some((
+            calls,
+            vec![
+                (
+                    action,
+                    "request_credential",
+                    json!({"name": "site-api-key"}),
+                    true,
+                ),
+                (Id::new(), "shell", json!({"command": "b"}), true),
+            ],
+        )),
+    );
+
+    let RecoveryPlan::Continue(plan) = prepare_recovery(
+        &std::sync::Mutex::new(state),
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the refused call replays its failed action") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan.resume.expect("the step resumes");
+    assert_eq!(
+        resume.from, 2,
+        "both calls have a recorded result, so the step is done"
+    );
+    assert!(resume.recovered);
+    // The step's two prefix results end the history: the historical
+    // failure the Model reads, then the shell action's own result.
+    let results = &plan.history[plan.history.len() - 2..];
+    assert!(
+        results[0]
+            .content
+            .as_deref()
+            .is_some_and(|content| content.contains("not offered")),
+        "{:?}",
+        results[0].content
+    );
+    assert_eq!(results[1].content.as_deref(), Some("ok"));
+}
+
+#[test]
+fn a_credential_request_is_checked_against_the_vault() {
+    let owner = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            None,
+            json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        ))
+        .expect("the User applies");
+    let entry = Id::new();
+    save_vault_entry(&mut state, 2, entry, owner, "site-api-key", json!("all"));
+
+    let request = |kind: VaultKind, name: &str, replace: bool| {
+        super::super::plan_credential_request(
+            &state,
+            owner,
+            kind,
+            name,
+            "Deploy key",
+            "Push the release",
+            replace,
+        )
+    };
+    assert_eq!(request(VaultKind::Secret, "new-name", false), Ok(None));
+    let refusal = request(VaultKind::Secret, "site-api-key", false)
+        .expect_err("an existing name needs a replace");
+    assert!(refusal.contains("replace"), "{refusal}");
+    assert_eq!(
+        request(VaultKind::Secret, "site-api-key", true),
+        Ok(Some(entry)),
+        "a replace names the entry it replaces"
+    );
+    assert!(
+        request(VaultKind::Secret, "Bad Name", false).is_err(),
+        "the name alphabet is checked"
+    );
+    assert!(
+        request(VaultKind::Secret, "path", false).is_err(),
+        "a name that derives a reserved variable cannot be delivered"
+    );
+    assert!(
+        request(VaultKind::Login, "other-name", false).is_err(),
+        "only a usable kind can be asked for"
+    );
+}
+
+/// Runs the run's own redaction rule over one text, without a run token.
+fn scrubbed_values(text: &str, values: &[String]) -> String {
+    super::super::Scrubbed {
+        token: None,
+        values,
+    }
+    .text(text)
+}
+
+#[test]
+fn the_scrubber_replaces_every_form_of_a_vault_value() {
+    use base64::Engine as _;
+
+    let value = "sk-live-abcd/ef+gh";
+    assert_eq!(
+        scrubbed_values(&format!("output {value} end"), &[value.to_owned()]),
+        "output [redacted] end"
+    );
+    for form in [
+        super::super::BASE64_STANDARD.encode(value),
+        super::super::BASE64_STANDARD_NO_PAD.encode(value),
+        super::super::BASE64_URL_SAFE.encode(value),
+        super::super::BASE64_URL_SAFE_NO_PAD.encode(value),
+        super::super::percent_encoded(value),
+    ] {
+        let text = format!("output {form} end");
+        assert_eq!(
+            scrubbed_values(&text, &[value.to_owned()]),
+            "output [redacted] end",
+            "the encoded form {form} is redacted"
+        );
+    }
+
+    // A short value is redacted plainly but never searched for in an
+    // encoding: a few bytes of base64 are ordinary text.
+    let short = "abc";
+    assert_eq!(scrubbed_values("abc", &[short.to_owned()]), "[redacted]");
+    let encoded = super::super::BASE64_STANDARD.encode(short);
+    assert_eq!(scrubbed_values(&encoded, &[short.to_owned()]), encoded);
+}
+
+#[test]
+fn the_scrubber_merges_overlapping_matches_in_one_pass() {
+    let value = "sk-live-value";
+    // The same value listed twice still yields one marker per occurrence,
+    // and nothing of the value survives.
+    let text = format!("{value} {value} and {value}");
+    let output = scrubbed_values(&text, &[value.to_owned(), value.to_owned()]);
+    assert_eq!(output, "[redacted] [redacted] and [redacted]");
+    assert!(!output.contains("sk-live"), "{output}");
+
+    // A shorter value nested in a longer one is absorbed by it: the whole
+    // secret is replaced once, not the inner spelling alone.
+    let output = scrubbed_values(value, &["sk-live".to_owned(), value.to_owned()]);
+    assert_eq!(output, "[redacted]");
+    assert!(!output.contains("value"), "{output}");
+
+    // A short value spelled inside the marker is not replaced again: the
+    // output is bounded and the marker is not fed back into the search.
+    let short = "act";
+    let output = scrubbed_values("act", &[short.to_owned(), short.to_owned()]);
+    assert_eq!(output, "[redacted]");
+    let output = scrubbed_values("[redacted] act", &[short.to_owned()]);
+    assert_eq!(
+        output, "[red[redacted]ed] [redacted]",
+        "the original is scanned once, so the marker cannot grow"
+    );
+    assert!(output.len() < 64);
+
+    // The same short value attached to many entries is one form, one span:
+    // the work does not multiply with the number of entries.
+    let many = vec![short.to_owned(); 1024];
+    assert_eq!(super::super::distinct_forms(&many), vec![short.to_owned()]);
+    assert_eq!(super::super::redaction_spans("act", &many).len(), 1);
+    assert_eq!(scrubbed_values("act", &many), "[redacted]");
+}
+
+#[test]
+fn the_scrubber_merges_interleaved_matches_in_linear_time() {
+    // Two values whose matches alternate. Merging that shifts a tail per
+    // match would be quadratic on a legal (8 MiB) MCP answer; one linear
+    // sweep keeps it fast.
+    let first = "sk-live-value-a";
+    let second = "sk-live-value-b";
+    let pair = format!("{first}|{second}|");
+    let repetitions = 100_000;
+    let text = pair.repeat(repetitions);
+    let values = vec![first.to_owned(), second.to_owned()];
+
+    let started = std::time::Instant::now();
+    let output = scrubbed_values(&text, &values);
+    let elapsed = started.elapsed();
+
+    assert_eq!(output, "[redacted]|[redacted]|".repeat(repetitions));
+    assert!(!output.contains("sk-live"), "nothing leaks");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "interleaved matches merged in {elapsed:?}"
+    );
+}
+
+#[test]
+fn an_action_result_never_keeps_a_vault_value() {
+    use base64::Engine as _;
+
+    let value = "sk-live-value";
+    let encoded = super::super::BASE64_STANDARD.encode(value);
+    let mut result = neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+        format!("plain {value} and {encoded}"),
+    ));
+    result.error = Some(format!("the shell printed {value}"));
+    let result = super::super::redacted_result(
+        result,
+        super::super::Scrubbed {
+            token: Some("run-token"),
+            values: std::slice::from_ref(&value.to_owned()),
+        },
+    );
+
+    assert!(!result.output.text.contains(value), "{:?}", result.output);
+    assert!(
+        !result.output.text.contains(&encoded),
+        "{:?}",
+        result.output
+    );
+    assert!(
+        !result.error.as_deref().unwrap().contains(value),
+        "{:?}",
+        result.error
+    );
+    assert_eq!(
+        result.output.text, "plain [redacted] and [redacted]",
+        "each form has its own marker"
+    );
+}
+
+#[test]
+fn shell_stdout_is_redacted_before_its_fingerprint_is_recorded() {
+    let secret = "sk-live-secret";
+    let raw = format!("prefix {secret} suffix");
+    let make = || neha_computer::ActionResult {
+        status: neha_computer::ActionStatus::Succeeded,
+        output: neha_computer::ToolOutput {
+            text: raw.clone(),
+            truncated: false,
+            omitted_bytes: 0,
+            shell: Some(Box::new(neha_computer::ShellOutput {
+                exit_code: Some(0),
+                stdout_sha256: "raw-digest-must-not-survive".to_owned(),
+                stdout: raw.clone(),
+                stdout_truncated: false,
+                stdout_complete: true,
+            })),
+        },
+        error: None,
+    };
+    let scrubbed = super::super::Scrubbed {
+        token: None,
+        values: &[secret.to_owned()],
+    };
+    let first = super::super::redacted_result(make(), scrubbed);
+    let second = super::super::redacted_result(make(), scrubbed);
+    let shell = first.output.shell.as_ref().unwrap();
+    assert!(!shell.stdout.contains(secret));
+    assert!(!first.output.text.contains(secret));
+    assert_eq!(shell.stdout, "prefix [redacted] suffix");
+    assert_eq!(
+        shell.stdout_sha256,
+        second.output.shell.as_ref().unwrap().stdout_sha256
+    );
+    assert_ne!(shell.stdout_sha256, "raw-digest-must-not-survive");
+
+    let mut incomplete = make();
+    incomplete.output.shell.as_mut().unwrap().stdout_complete = false;
+    assert!(
+        super::super::redacted_result(incomplete, scrubbed)
+            .output
+            .shell
+            .is_none()
+    );
+}
+
+/// Saves one Vault entry as a record written before generations existed.
+///
+/// The record names no generation and has no imported SQLite value, so the
+/// entry is deliberately unreadable until it is replaced.
+async fn save_legacy_runtime_entry(space: &TestSpace, owner: Id, entry: Id, name: &str) {
+    space
+        .record(
+            Id::new(),
+            "vault-legacy-saved",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": name,
+                        "label": "Site API key",
+                        "hint": "Use it to call the site.",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_removed_vault_entry_stops_reaching_the_next_action() {
+    use neha_computer::ComputerRuntime;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    let value = "sk-live-value";
+    save_runtime_entry(&space, owner, entry, "site-api-key", value).await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+    // The first action reads the delivered value; the result keeps the
+    // marker, and the use is audited.
+    let result = runtime
+        .execute(neha_computer::Action::Shell {
+            command: "printf '%s' \"$SITE_API_KEY\"".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        result.output.text.contains("[redacted]"),
+        "{:?}",
+        result.output.text
+    );
+    assert!(
+        !result.output.text.contains(value),
+        "{:?}",
+        result.output.text
+    );
+
+    // The User removes the entry while the run works.
+    space
+        .record(
+            Id::new(),
+            "vault-runtime-removed",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultRemoved,
+                    Author::User(owner),
+                    json!({"entry": entry}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // The next action gets no variable for it, and its result is not
+    // scrubbed for a value the run no longer carries.
+    let result = runtime
+        .execute(neha_computer::Action::Shell {
+            command: format!("printf '%s|%s' \"${{SITE_API_KEY:-unset}}\" \"{value}\""),
+        })
+        .await;
+    assert!(
+        result.output.text.contains(&format!("unset|{value}")),
+        "the removed entry's variable and value are gone: {:?}",
+        result.output.text
+    );
+
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let uses = page
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed)
+        .count();
+    assert_eq!(
+        uses, 1,
+        "only the action that carried the entry records a use"
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_value_is_left_out_of_only_its_action() {
+    use neha_computer::ComputerRuntime;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let healthy = Id::new();
+    let bad = Id::new();
+    save_runtime_entry(&space, owner, healthy, "site-api-key", "sk-live-value").await;
+    save_runtime_entry(&space, owner, bad, "other-key", "sk-bad-value").await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+    // The sealed value goes bad after the run started: the next action
+    // runs with the readable entry, and the bad entry's variable is absent.
+    corrupt_vault_value(&space, bad).await;
+    let result = runtime
+        .execute(neha_computer::Action::Shell {
+            command: "printf '%s|%s' \"$SITE_API_KEY\" \"${OTHER_KEY:-unset}\"".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        result.output.text.contains("[redacted]|unset"),
+        "the readable entry arrives and the bad one is absent: {:?}",
+        result.output.text
+    );
+    assert!(
+        !result.output.text.contains("sk-live-value")
+            && !result.output.text.contains("sk-bad-value"),
+        "no value reaches the result: {:?}",
+        result.output.text
+    );
+    assert_eq!(
+        space.state.lock().unwrap().runs[&run].status,
+        crate::state::RunStatus::Running,
+        "an unreadable entry does not end the run"
+    );
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let uses: Vec<_> = page
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed)
+        .collect();
+    assert_eq!(uses.len(), 1, "only the delivered entry records a use");
+    assert_eq!(uses[0].data["entry"], json!(healthy));
+}
+
+#[tokio::test]
+async fn an_action_keeps_its_output_when_no_unreadable_entry_was_delivered() {
+    use neha_computer::ComputerRuntime;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let bad = Id::new();
+    save_runtime_entry(&space, owner, bad, "site-api-key", "sk-bad-value").await;
+    corrupt_vault_value(&space, bad).await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+    // This Computer never received the entry, so no output can repeat its
+    // value: with no prior use the action's own output stands. The command
+    // prints ordinary text and never the fixture's plaintext as a literal.
+    let result = runtime
+        .execute(neha_computer::Action::Shell {
+            command: "printf '%s' 'ordinary output'".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        result.output.text.contains("ordinary output"),
+        "the action's own output stands: {:?}",
+        result.output.text
+    );
+    assert_ne!(result.output.text, super::super::VAULT_WITHHELD_SUCCESS);
+}
+
+#[tokio::test]
+async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() {
+    use neha_computer::ComputerRuntime;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let bad = Id::new();
+    let healthy = Id::new();
+    let value = "sk-live-value";
+    save_runtime_entry(&space, owner, bad, "site-api-key", value).await;
+    save_runtime_entry(&space, owner, healthy, "other-key", "sk-other-value").await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+    // The first action receives both entries and leaves the first value in
+    // a file of its workspace; each delivered entry records a use for this
+    // Computer.
+    let result = runtime
+        .execute(neha_computer::Action::Shell {
+            command: "printf '%s' \"$SITE_API_KEY\" > note.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let computer = space.state.lock().unwrap().bots[&bot].computer;
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.vault_use_seen(bad, computer));
+        assert!(state.vault_use_seen(healthy, computer));
+    }
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let uses = page
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed)
+        .count();
+    assert_eq!(uses, 2, "each delivered entry records a use");
+
+    // The first entry goes bad, so the Space cannot name its value any
+    // more. The file the earlier action wrote still holds it: the result is
+    // withheld whole rather than scrubbed, and the run continues.
+    corrupt_vault_value(&space, bad).await;
+    let cursor = space.store.last_seq().await.unwrap();
+    let result = runtime
+        .execute(neha_computer::Action::Shell {
+            command: "cat note.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(
+        result.output.text, "the action ran, but its output was withheld",
+        "the withheld note is fixed and neutral"
+    );
+    assert_eq!(result.error, None);
+    assert_no_vault_diagnosis(&result.output.text, "site-api-key", value);
+
+    // A failing action after the same prior exposure records the neutral
+    // failure too: neither its output nor its error text survives.
+    let result = runtime
+        .execute(neha_computer::Action::Shell {
+            command: "cat note.txt; false".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+    assert_eq!(
+        result.output.text,
+        "the action failed, and its output was withheld"
+    );
+    assert_eq!(
+        result.error.as_deref(),
+        Some("the action failed, and its output was withheld"),
+        "the failure text is fixed and neutral"
+    );
+    assert_no_vault_diagnosis(&result.output.text, "site-api-key", value);
+    assert_no_vault_diagnosis(
+        result.error.as_deref().expect("the failure text"),
+        "site-api-key",
+        value,
+    );
+
+    // Neither the events the action wrote nor the projection carries the
+    // value or a Vault diagnosis.
+    let page = space.store.events_from(cursor, 100).await.unwrap();
+    let recorded = serde_json::to_string(&page.events).unwrap();
+    assert!(
+        !recorded.contains(value),
+        "the value appears nowhere in the record"
+    );
+    assert!(
+        !recorded.contains("site-api-key"),
+        "no entry name reaches the record: {recorded}"
+    );
+    assert!(
+        !recorded.contains("could not be read") && !recorded.contains("Vault value"),
+        "no Vault diagnosis reaches the record: {recorded}"
+    );
+    assert!(
+        !format!("{:?}", *space.state.lock().unwrap()).contains(value),
+        "the projection never holds a value"
+    );
+}
+
+#[tokio::test]
+async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
+    use neha_computer::ComputerRuntime;
+
+    let (space, owner, bot_a, chat_a, run_a) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let (bot_b, chat_b, run_b) = add_bot_to_fixture_computer(&space, owner).await;
+    let a_entry = Id::new();
+    let a_value = "sk-live-value";
+    save_runtime_entry(&space, owner, a_entry, "site-api-key", a_value).await;
+    // Bot B has entries of its own: one it delivers in the same result as
+    // the historical value, and one first delivered while the Space is
+    // already degraded by the history.
+    let b_entry = Id::new();
+    let b_value = "sk-other-value";
+    save_runtime_entry(&space, owner, b_entry, "other-key", b_value).await;
+    let fresh_entry = Id::new();
+    let fresh_value = "sk-fresh-value";
+    save_runtime_entry(&space, owner, fresh_entry, "fresh-key", fresh_value).await;
+    // Bot A alone may use the first entry; Bot B alone may use its own. The
+    // two Bots share the Computer but not their entitlements.
+    {
+        let mut state = space.state.lock().unwrap();
+        let mut allow = |entry: Id, bots: VaultBots| {
+            state
+                .vault
+                .iter_mut()
+                .find(|view| view.entry == entry)
+                .expect("the saved entry")
+                .bots = bots;
+        };
+        allow(a_entry, VaultBots::Chosen(vec![bot_a]));
+        // Neither of Bot B's entries is available to any Bot yet.
+        allow(b_entry, VaultBots::Chosen(Vec::new()));
+        allow(fresh_entry, VaultBots::Chosen(Vec::new()));
+    }
+    let computer = {
+        let state = space.state.lock().unwrap();
+        assert_eq!(
+            state.bots[&bot_a].computer, state.bots[&bot_b].computer,
+            "the two Bots share one Computer"
+        );
+        state.bots[&bot_a].computer
+    };
+
+    // Bot A receives its chosen-only value and leaves it in the shared
+    // workspace between ordinary text.
+    let runtime_a = vault_runtime(&space, (owner, bot_a, chat_a, run_a), workspace.path());
+    let result = runtime_a
+        .execute(neha_computer::Action::Shell {
+            command: "printf 'before %s after' \"$SITE_API_KEY\" > note.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.vault_use_seen(a_entry, computer));
+        assert_eq!(state.vault_uses_on(computer), vec![a_entry]);
+    }
+
+    // Bot B never selects the entry, but its action can read the shared
+    // file: the historical value is redacted out of the result and the
+    // surrounding text stays. The value is a scrubber input only, so no
+    // use is recorded and no value enters the result.
+    let runtime_b = vault_runtime(&space, (owner, bot_b, chat_b, run_b), workspace.path());
+    assert!(
+        runtime_b
+            .vault_selection()
+            .await
+            .expect("the selection")
+            .unreadable
+            .is_empty(),
+        "Bot B never selects the entry"
+    );
+    let cursor = space.store.last_seq().await.unwrap();
+    let result = runtime_b
+        .execute(neha_computer::Action::Shell {
+            command: "cat note.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        result.output.text.contains("before [redacted] after"),
+        "the surrounding text stays and the historical value is redacted: {:?}",
+        result.output.text
+    );
+    assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
+    let page = space.store.events_from(cursor, 100).await.unwrap();
+    let recorded = serde_json::to_string(&page.events).unwrap();
+    assert!(
+        !recorded.contains(a_value),
+        "the historical value appears nowhere in the record"
+    );
+    {
+        let state = space.state.lock().unwrap();
+        assert!(
+            !state.vault_use_seen(b_entry, computer)
+                && !state.vault_use_seen(fresh_entry, computer),
+            "Bot B has not delivered either of its own entries yet"
+        );
+    }
+
+    // One result carries both kinds of scrubber input: the value Bot B
+    // delivers now and the value Bot A delivered earlier.
+    {
+        let mut state = space.state.lock().unwrap();
+        state
+            .vault
+            .iter_mut()
+            .find(|view| view.entry == b_entry)
+            .expect("the saved entry")
+            .bots = VaultBots::Chosen(vec![bot_b]);
+    }
+    let result = runtime_b
+        .execute(neha_computer::Action::Shell {
+            command: "printf '%s|%s' \"$OTHER_KEY\" \"$(cat note.txt)\"".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        result
+            .output
+            .text
+            .contains("[redacted]|before [redacted] after"),
+        "both the delivered and the historical value are scrubbed: {:?}",
+        result.output.text
+    );
+    assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
+    assert_no_vault_diagnosis(&result.output.text, "other-key", b_value);
+
+    // The entry goes bad after Bot A received it. Bot B can still read the
+    // shared file, so the Computer-wide guard withholds its output even
+    // though Bot B never selected the entry.
+    corrupt_vault_value(&space, a_entry).await;
+    let cursor = space.store.last_seq().await.unwrap();
+    let result = runtime_b
+        .execute(neha_computer::Action::Shell {
+            command: "cat note.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(
+        result.output.text, "the action ran, but its output was withheld",
+        "the withheld note is fixed and neutral"
+    );
+    assert_eq!(result.error, None);
+    assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
+    let page = space.store.events_from(cursor, 100).await.unwrap();
+    let recorded = serde_json::to_string(&page.events).unwrap();
+    assert!(
+        !recorded.contains(a_value),
+        "the secret appears nowhere in the record"
+    );
+    assert!(
+        !recorded.contains("site-api-key"),
+        "no entry name reaches the record: {recorded}"
+    );
+
+    // A degraded action that also delivers a fresh entry stays withheld:
+    // the unknown historical value cannot be scrubbed even though the
+    // action's own selection is healthy.
+    {
+        let mut state = space.state.lock().unwrap();
+        state
+            .vault
+            .iter_mut()
+            .find(|view| view.entry == fresh_entry)
+            .expect("the saved entry")
+            .bots = VaultBots::Chosen(vec![bot_b]);
+    }
+    assert!(
+        !space
+            .state
+            .lock()
+            .unwrap()
+            .vault_use_seen(fresh_entry, computer),
+        "the fresh entry was never delivered to this Computer"
+    );
+    let cursor = space.store.last_seq().await.unwrap();
+    let result = runtime_b
+        .execute(neha_computer::Action::Shell {
+            command: "printf '%s|%s' \"$FRESH_KEY\" \"$(cat note.txt)\"".to_owned(),
+        })
+        .await;
+    assert_eq!(
+        result.output.text, "the action ran, but its output was withheld",
+        "the unknown historical value still withholds the result"
+    );
+    assert_no_vault_diagnosis(&result.output.text, "fresh-key", fresh_value);
+    {
+        let state = space.state.lock().unwrap();
+        assert!(
+            state.vault_use_seen(fresh_entry, computer),
+            "the fresh delivery is still audited"
+        );
+    }
+    let page = space.store.events_from(cursor, 100).await.unwrap();
+    let recorded = serde_json::to_string(&page.events).unwrap();
+    assert!(
+        !recorded.contains(a_value) && !recorded.contains(fresh_value),
+        "no value enters the record: {recorded}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_call_fails_before_the_server_when_a_vault_entry_cannot_be_read() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    let value = "sk-live-value";
+    save_runtime_entry(&space, owner, entry, "site-api-key", value).await;
+    // The selected entry's sealed value goes bad before the call starts.
+    corrupt_vault_value(&space, entry).await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    let cursor = space.store.last_seq().await.unwrap();
+
+    // A partially selected scrubber would leave the other values exposed,
+    // so the call fails value-free before it contacts the server.
+    let answer = runtime
+        .mcp_call(Id::new(), "mcp__docs__search", &json!({"query": "hi"}))
+        .await;
+    assert_eq!(answer.status, neha_computer::ActionStatus::Failed);
+    assert_eq!(
+        answer.error.as_deref(),
+        Some("I could not read the Vault entry \"site-api-key\"."),
+        "the unreadable selection fails the call first"
+    );
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        cursor,
+        "nothing is recorded for a call that never ran"
+    );
+}
+
+#[tokio::test]
+async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_be_read() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    let value = "sk-live-value";
+    save_runtime_entry(&space, owner, entry, "site-api-key", value).await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    // The readable selection is what the recovered output is scrubbed with.
+    assert_eq!(
+        runtime.recovered_action_values().await,
+        Ok(vec![value.to_owned()])
+    );
+
+    let action = crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "write_file".to_owned(),
+        arguments: json!({"path": "note.txt", "content": value}),
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: false,
+        status: neha::record::ActionStatus::Unknown,
+        output: String::new(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    };
+    space
+        .record(
+            Id::new(),
+            "recovered-action-start",
+            vec![
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action.id,
+                        "tool": "write_file",
+                        "arguments": action.arguments.clone(),
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let mut request = {
+        let state = space.state.lock().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    request.run = run;
+
+    // The value goes bad: the recovered output cannot be scrubbed, so the
+    // action records a failure without it instead of the plain text.
+    corrupt_vault_value(&space, entry).await;
+    let refusal = runtime
+        .recovered_action_values()
+        .await
+        .expect_err("an unreadable entry cannot be scrubbed");
+    assert_eq!(
+        refusal,
+        "I could not read the Vault entry \"site-api-key\"."
+    );
+    super::super::record_recovered_action(
+        &space.store,
+        &space.state,
+        &space.events,
+        &request,
+        &action,
+        String::new(),
+        Some(refusal),
+        neha::record::ActionStatus::Failed,
+        runtime.scrubbed(&[]),
+    )
+    .await
+    .unwrap();
+
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let finished = page
+        .events
+        .iter()
+        .rev()
+        .find(|event| event.kind == EventKind::ActionFinished)
+        .expect("the recovered action is recorded");
+    assert_eq!(finished.data["status"], json!("failed"));
+    assert_eq!(finished.data["output"], json!(""));
+    assert_eq!(
+        finished.data["error"],
+        json!("I could not read the Vault entry \"site-api-key\".")
+    );
+    assert!(
+        !serde_json::to_string(&finished.data)
+            .unwrap()
+            .contains(value),
+        "the value-free failure records no output"
+    );
+}
+
+/// A Computer runtime whose file read fails with the text a Computer's
+/// answer carried.
+struct FailingReadRuntime {
+    error: String,
+}
+
+impl neha_computer::ComputerRuntime for FailingReadRuntime {
+    #[allow(clippy::manual_async_fn)]
+    fn execute(
+        &self,
+        _action: neha_computer::Action,
+    ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
+        async { neha_computer::ActionResult::failed("unused") }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn read_bytes(
+        &self,
+        _path: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, neha_computer::ByteError>> + Send {
+        let error = self.error.clone();
+        async move { Err(neha_computer::ByteError::Failed(error)) }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn write_bytes(
+        &self,
+        _path: &str,
+        _bytes: Vec<u8>,
+    ) -> impl std::future::Future<Output = Result<(), neha_computer::ByteError>> + Send {
+        async { Ok(()) }
+    }
+}
+
+#[tokio::test]
+async fn a_recovered_read_error_never_enters_the_recorded_failure() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    let value = "sk-live-value";
+    save_runtime_entry(&space, owner, entry, "site-api-key", value).await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    // The entry is unreadable, and the Computer's own read error echoes the
+    // value: that answer text is remote and untrusted.
+    corrupt_vault_value(&space, entry).await;
+    let action = crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "write_file".to_owned(),
+        arguments: json!({"path": "note.txt", "content": "asked"}),
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: false,
+        status: neha::record::ActionStatus::Unknown,
+        output: String::new(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    };
+    let start_command = Id::new();
+    space
+        .record(
+            start_command,
+            "recovered-read-error-start",
+            vec![
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action.id,
+                        "tool": "write_file",
+                        "arguments": action.arguments.clone(),
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let mut request = {
+        let state = space.state.lock().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    request.run = run;
+    // The Space confirms the command that started the run; this fixture's
+    // recorded command stands in for it.
+    request.command = start_command;
+
+    // The Computer's ByteError is replaced by a fixed value-free sentence.
+    let failing = FailingReadRuntime {
+        error: format!("cannot read /home/scout/note.txt: the bytes {value} could not be copied"),
+    };
+    let detail = super::super::verify_recovered_action(&failing, &action)
+        .await
+        .expect_err("a read failure cannot be verified");
+    assert_eq!(detail, "the file cannot be read");
+    assert!(
+        !detail.contains(value),
+        "the Computer's text is never interpolated"
+    );
+
+    // The unreadable selection records a value-free failure for the action.
+    let refusal = runtime
+        .recovered_action_values()
+        .await
+        .expect_err("an unreadable entry cannot be scrubbed");
+    assert!(
+        !refusal.contains(value),
+        "the refusal is value-free: {refusal}"
+    );
+    super::super::record_recovered_action(
+        &space.store,
+        &space.state,
+        &space.events,
+        &request,
+        &action,
+        String::new(),
+        Some(refusal),
+        neha::record::ActionStatus::Failed,
+        runtime.scrubbed(&[]),
+    )
+    .await
+    .unwrap();
+
+    // The run ends with the fixed sentence, and the reply is value-free.
+    let reply = super::super::unrecoverable_action_reply(&detail);
+    assert!(!reply.contains(value));
+    super::super::finish_completion(
+        &space.store,
+        &space.state,
+        &request,
+        super::super::RunOutcome::Reply {
+            text: reply.clone(),
+            usage: neha::usage::Usage::default(),
+            succeeded: false,
+        },
+        &space.runs,
+    )
+    .await
+    .unwrap();
+
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let recorded = serde_json::to_string(&page.events).unwrap();
+    assert!(
+        !recorded.contains(value),
+        "the value appears nowhere in the record"
+    );
+    assert!(
+        recorded.contains("the file cannot be read"),
+        "the fixed message is recorded"
+    );
+    assert!(
+        !format!("{:?}", *space.state.lock().unwrap()).contains(value),
+        "the value appears nowhere in the projection"
+    );
+}
+
+#[tokio::test]
+async fn only_a_usable_vault_secret_reaches_the_actions_environment() {
+    let (space, owner, bot, _chat, _run) = vault_recorder_space().await;
+    let delivered = Id::new();
+    let hidden = Id::new();
+    let missing = Id::new();
+    save_runtime_entry(&space, owner, delivered, "site-api-key", "sk-live-value").await;
+    save_runtime_entry(&space, owner, hidden, "private-key", "sk-hidden-value").await;
+    save_legacy_runtime_entry(&space, owner, missing, "gone").await;
+    {
+        let mut state = space.state.lock().unwrap();
+        state
+            .vault
+            .iter_mut()
+            .find(|view| view.entry == hidden)
+            .expect("the hidden entry")
+            .bots = VaultBots::Chosen(vec![Id::new()]);
+    }
+
+    let (environment, unreadable) =
+        super::super::secret_environment(&space.store, &space.state, &space.secrets, owner, bot)
+            .await
+            .unwrap();
+
+    assert_eq!(
+        environment.len(),
+        1,
+        "only the Bot's own readable entry is delivered"
+    );
+    assert_eq!(environment[0].entry, delivered);
+    assert_eq!(environment[0].variable, "SITE_API_KEY");
+    assert_eq!(environment[0].value, "sk-live-value");
+    assert_eq!(
+        unreadable.len(),
+        1,
+        "an entry the Bot cannot use is unavailable, not unreadable"
+    );
+    assert_eq!(unreadable[0].entry, missing);
+    assert_eq!(unreadable[0].name, "gone");
+}
+
+#[tokio::test]
+async fn a_corrupt_stored_value_is_unreadable_not_fatal() {
+    let (space, owner, bot, _chat, _run) = vault_recorder_space().await;
+    let healthy = Id::new();
+    let corrupt = Id::new();
+    save_runtime_entry(&space, owner, healthy, "site-api-key", "sk-live-value").await;
+    save_runtime_entry(&space, owner, corrupt, "damaged-key", "sk-damaged-value").await;
+    corrupt_vault_value(&space, corrupt).await;
+
+    let (environment, unreadable) =
+        super::super::secret_environment(&space.store, &space.state, &space.secrets, owner, bot)
+            .await
+            .unwrap();
+
+    assert_eq!(environment.len(), 1);
+    assert_eq!(environment[0].value, "sk-live-value");
+    assert_eq!(unreadable.len(), 1);
+    assert_eq!(unreadable[0].entry, corrupt);
+    assert_eq!(unreadable[0].name, "damaged-key");
+}
+
+#[tokio::test]
+async fn a_legacy_entry_with_a_missing_file_is_unreadable_for_strict_callers() {
+    use neha_computer::ComputerRuntime;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    // A record written before generations existed has no imported value:
+    // the Space cannot read the value the User expects.
+    save_legacy_runtime_entry(&space, owner, entry, "site-api-key").await;
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+
+    // An ordinary action runs; the entry's variable is simply absent.
+    let result = runtime
+        .execute(neha_computer::Action::Shell {
+            command: "printf '%s' \"${SITE_API_KEY:-unset}\"".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        result.output.text.contains("unset"),
+        "the entry is left out of the delivery: {:?}",
+        result.output.text
+    );
+
+    // A recovered output cannot be scrubbed for a value the Space cannot
+    // read, so the recovered path refuses value-free.
+    let refusal = runtime
+        .recovered_action_values()
+        .await
+        .expect_err("a legacy-missing entry cannot be scrubbed");
+    assert_eq!(
+        refusal,
+        "I could not read the Vault entry \"site-api-key\"."
+    );
+    assert!(
+        !refusal.contains("sk-"),
+        "the refusal names no value: {refusal}"
+    );
+
+    // An MCP call fails value-free before the server is contacted.
+    let answer = runtime
+        .mcp_call(Id::new(), "mcp__docs__search", &json!({"query": "hi"}))
+        .await;
+    assert_eq!(answer.status, neha_computer::ActionStatus::Failed);
+    assert_eq!(
+        answer.error.as_deref(),
+        Some("I could not read the Vault entry \"site-api-key\".")
+    );
+
+    // The listing shows the entry as needing attention, with no reason.
+    let listed = list(&space, owner, None).await;
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["entry"], json!(entry));
+    assert_eq!(entries[0]["readable"], json!(false));
+    assert!(entries[0].get("reason").is_none());
+}
+
+/// Adds a second Bot to the fixture's Computer, with its own Chat and a
+/// started run, the way `vault_recorder_space` records the first.
+async fn add_bot_to_fixture_computer(space: &TestSpace, owner: Id) -> (Id, Id, Id) {
+    let computer = {
+        let state = space.state.lock().unwrap();
+        state
+            .bots
+            .values()
+            .next()
+            .expect("the fixture Bot")
+            .computer
+    };
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "vault-recorder-second-bot",
+            vec![
+                // The fixture's Hosted Computer was created exclusive; the
+                // shared-Computer case needs it open to a second Bot.
+                EventDraft::new(
+                    EventKind::ComputerUpdated,
+                    Author::User(owner),
+                    json!({"computer": computer, "sharing": "shared"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout Two",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    (bot, chat, run)
+}
+
+/// Builds the recorder one Vault call of the fixture run writes through.
+fn vault_recorder<'a>(
+    space: &'a TestSpace,
+    model: &'a crate::model::ModelClient,
+    (owner, bot, chat, run): (Id, Id, Id, Id),
+    calls: Vec<LoopCall>,
+) -> super::super::RunRecorder<'a> {
+    let request = {
+        let state = space.state.lock().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    let log = super::super::RunLog {
+        store: &space.store,
+        state: &space.state,
+        events: &space.events,
+        runs: &space.runs,
+        links: &space.links,
+        blobs: &space.blobs,
+        approvals: &space.approvals,
+        expiry: space.expiry.clone(),
+        standing: &space.standing,
+        bot,
+        acting: owner,
+        run,
+        chat,
+        cwd: None,
+        access: request.access.clone(),
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        parts: super::super::PromptParts {
+            bot_name: request.bot.name.clone(),
+            bot,
+            chat,
+            run,
+            acting: owner,
+            skills: String::new(),
+        },
+    };
+    let mut calls_by_step = HashMap::new();
+    calls_by_step.insert(1, calls);
+    super::super::RunRecorder {
+        log,
+        calls: calls_by_step,
+        mcp: McpCatalog::default(),
+        identities: HashMap::new(),
+        pending_takeover: None,
+        recorded_takeover_wait: false,
+        compactor: super::super::Compactor::new(
+            model,
+            &request,
+            super::super::provider_protocol(&request.provider).unwrap(),
+        ),
+    }
+}
+
+#[tokio::test]
+async fn a_credential_request_waits_and_answers_after_the_user_saves() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let arguments = json!({
+        "label": "Deploy key",
+        "purpose": "Push the release",
+        "kind": "secret",
+        "name": "site-api-key",
+    });
+    let call = LoopCall {
+        call: "call-1".to_owned(),
+        tool: "request_credential".to_owned(),
+        arguments: arguments.clone(),
+        ..LoopCall::default()
+    };
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
+
+    // The first call records the request and leaves the run waiting.
+    assert_eq!(recorder.vault(1, &call).await.unwrap(), VaultAnswer::Wait);
+    let request = {
+        let state = space.state.lock().unwrap();
+        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
+        assert_eq!(
+            state.runs[&run].vault_request,
+            state.vault_requests.keys().next().copied()
+        );
+        state.vault_requests.values().next().unwrap().clone()
+    };
+    assert_eq!(request.step, 1);
+    assert_eq!(request.index, 0);
+    assert_eq!(request.call, "call-1");
+    assert_eq!(request.name, "site-api-key");
+    assert_eq!(request.label, "Deploy key");
+    assert_eq!(request.purpose, "Push the release");
+    assert_eq!(request.replace, None);
+
+    // The User saves the entry; the next call answers with the saved name.
+    space
+        .record(
+            Id::new(),
+            "vault-save",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": request.request,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "site-api-key",
+                        "label": "Deploy key",
+                        "hint": "Push the release",
+                        "bots": "all",
+                        "request": request.request,
+                        "replaced": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        recorder.vault(1, &call).await.unwrap(),
+        VaultAnswer::Answered(
+            "Saved the Vault entry \"site-api-key\". Its value never enters this conversation."
+                .to_owned()
+        )
+    );
+    {
+        let state = space.state.lock().unwrap();
+        assert!(
+            state.vault_requests[&request.request].saved
+                && state.vault_requests[&request.request].answered
+        );
+        assert_eq!(
+            state.vault_answer(run, 1, "call-1"),
+            Some(
+                "Saved the Vault entry \"site-api-key\". Its value never enters this conversation."
+            )
+        );
+    }
+    // A replay reads the recorded answer and asks nothing again.
+    assert_eq!(
+        recorder.vault(1, &call).await.unwrap(),
+        VaultAnswer::Answered(
+            "Saved the Vault entry \"site-api-key\". Its value never enters this conversation."
+                .to_owned()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let other = Id::new();
+    let usable = Id::new();
+    let hidden = Id::new();
+    space
+        .record(
+            Id::new(),
+            "vault-entries",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": usable,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "site-api-key",
+                        "label": "Deploy key",
+                        "hint": "Push the release",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": hidden,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "private-key",
+                        "label": "Other key",
+                        "hint": "Not for this Bot",
+                        "bots": {"chosen": [other]},
+                        "request": null,
+                        "replaced": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+
+    let list = LoopCall {
+        call: "call-1".to_owned(),
+        tool: "list_vault".to_owned(),
+        arguments: json!({}),
+        ..LoopCall::default()
+    };
+    let answer = recorder.vault(1, &list).await.unwrap();
+    let VaultAnswer::Answered(answer) = answer else {
+        panic!("a listing never waits");
+    };
+    assert_eq!(
+        answer,
+        "The Vault holds these entries you may use:\n\
+         - site-api-key (secret): Push the release",
+        "only the entry this Bot may use is listed"
+    );
+
+    // A name the Bot may not use is not forgotten.
+    let hidden_forget = LoopCall {
+        call: "call-2".to_owned(),
+        tool: "forget_credential".to_owned(),
+        arguments: json!({"name": "private-key"}),
+        ..LoopCall::default()
+    };
+    assert_eq!(
+        recorder.vault(1, &hidden_forget).await.unwrap(),
+        VaultAnswer::Answered(
+            "The Vault holds no entry named \"private-key\" that you may forget.".to_owned()
+        )
+    );
+    assert!(space.state.lock().unwrap().vault_entry(hidden).is_some());
+
+    // A usable entry is removed and its sealed value discarded.
+    let forget = LoopCall {
+        call: "call-3".to_owned(),
+        tool: "forget_credential".to_owned(),
+        arguments: json!({"name": "site-api-key"}),
+        ..LoopCall::default()
+    };
+    assert_eq!(
+        recorder.vault(1, &forget).await.unwrap(),
+        VaultAnswer::Answered("Forgot the Vault entry \"site-api-key\".".to_owned())
+    );
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.vault_entry(usable).is_none());
+        assert_eq!(
+            state.vault_answer(run, 1, "call-3"),
+            Some("Forgot the Vault entry \"site-api-key\".")
+        );
+    }
+    assert_eq!(vault_value(&space, usable).await, None);
+}
+
+/// Saves one Vault entry for the fixture's owner, as the record does.
+///
+/// Returns the sealed generation the record names.
+async fn save_runtime_entry(
+    space: &TestSpace,
+    owner: Id,
+    entry: Id,
+    name: &str,
+    value: &str,
+) -> Id {
+    let sealed = Id::new();
+    let ciphertext = space
+        .secrets
+        .seal_vault_value(entry, owner, sealed, value)
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "vault-runtime-saved",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": name,
+                        "label": "Site API key",
+                        "hint": "Use it to call the site.",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                        "sealed": sealed,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+            vec![crate::store::VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed,
+                ciphertext,
+            }],
+        )
+        .await;
+
+    sealed
+}
