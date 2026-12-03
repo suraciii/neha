@@ -129,4 +129,4 @@ The Space gives each of a Bot's Runs its own credential, which lets the Run act 
 - Changing a forgotten password, or resetting another User's account.
 - Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - Deleting a Space.
-- A multi-Space deployment does not yet admit a second Member to a Space, change an Account's email or password, or recover an Account.
+- A multi-Space deployment does not yet create an Account from a Space invitation, change a Member's role, or remove a Member. It also does not yet change an Account's email or password, or recover an Account.

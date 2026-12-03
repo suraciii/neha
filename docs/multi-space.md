@@ -206,6 +206,11 @@ A Space Owner may invite another Account to a Space. The Owner chooses
 `neha space invite <address>`. The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
 
+The deployment serves this page at its root rather than at the Space subdomain:
+the subdomain redirects a browser without a Space session to the root, so the
+invitation has to be reachable there first. The root page keeps the secret in
+the fragment and hands the browser to the Space only after acceptance.
+
 The invited person opens the link, signs in to the deployment if needed, and
 chooses **Join Space**. The deployment then creates the Membership, consumes
 the invitation, creates the Space's delegated Member, and hands the browser

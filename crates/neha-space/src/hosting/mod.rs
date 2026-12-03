@@ -496,7 +496,7 @@ impl Hosting {
 
     /// Makes a one-time handoff URL for one Space.
     pub async fn enter_space(
-        &self,
+        self: &Arc<Self>,
         account: &HostAccount,
         session: &HostSession,
         id: Id,
@@ -506,14 +506,37 @@ impl Hosting {
             .space(id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.status != "active"
-            || self
-                .store
-                .space_membership(space.id, account.id)
-                .await?
-                .is_none()
-        {
+        let Some(role) = self.store.space_membership(space.id, account.id).await? else {
             return Err(HostingError::NotFound("no such Space"));
+        };
+        if space.status != "active" {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        let runtime = self.space(&space.address).await.map_err(|status| {
+            if status == StatusCode::NOT_FOUND {
+                HostingError::NotFound("no such Space")
+            } else {
+                HostingError::Unavailable("the Space could not be opened".to_owned())
+            }
+        })?;
+        if role == "owner" {
+            runtime
+                .server
+                .provision_delegated_owner(
+                    &self.subject(space.id, account.id),
+                    &account.display_name,
+                )
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+        } else {
+            runtime
+                .server
+                .provision_delegated_member(
+                    &self.subject(space.id, account.id),
+                    &account.display_name,
+                )
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
         }
         let code = store::random_token();
         let hash = store::hash_token(&code);
