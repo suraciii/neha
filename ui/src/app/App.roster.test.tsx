@@ -234,11 +234,14 @@ describe("App roster", () => {
   it("clears the Primary Bot from its row while another Bot's page is open", async () => {
     space.primaryBot = space.bot.id;
     space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.sharedBot];
     const view = await openChat();
-    // Another Bot's details page is open when the owner clears the slot.
-    flush(() => fireEvent.click(rosterRow(view, "Quill")));
-    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
+    // A Bot shared with this User is open when the owner clears the slot; its
+    // read carries no Models, and the shell must keep the Space's list.
+    flush(() => fireEvent.click(rosterRow(view, "Aria")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openBotPanel(view);
+    expect(element(view, ".roster__new")).toBeTruthy();
 
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
     const clear = element<HTMLButtonElement>(view, `[data-primary-action="${space.bot.id}"]`);

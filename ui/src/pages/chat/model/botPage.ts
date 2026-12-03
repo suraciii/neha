@@ -183,7 +183,9 @@ export function createBotPage(deps: BotPageDeps) {
       if (gen !== pageGen) return false;
       const read = await readPage(id);
       if (gen !== pageGen) return false;
-      adopt(read, "shell");
+      // A shared Bot's read carries no Models. The shell keeps the Space's
+      // list, so a switch made from another Bot's row cannot empty it.
+      adopt(read, "owner");
       await refreshBots();
       return true;
     } catch (reason) {
@@ -218,7 +220,9 @@ export function createBotPage(deps: BotPageDeps) {
       if (gen !== pageGen) return false;
       const read = await readPage(known.id);
       if (gen !== pageGen) return false;
-      adopt(read, "shell");
+      // A shared Bot's read carries no Models. The shell keeps the Space's
+      // list, so a switch made from another Bot's row cannot empty it.
+      adopt(read, "owner");
       await refreshBots();
       return true;
     } catch (reason) {
