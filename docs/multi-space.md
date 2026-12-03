@@ -22,6 +22,10 @@ neha serve --port 7337
 `NEHA_DOMAIN` names the base domain; the root domain is
 `https://<domain>` and a Space is `https://<address>.<domain>`.
 
+Behind the TLS proxy, set `NEHA_TRUSTED_PROXIES` to the proxy's address, CIDR,
+or hostname. The deployment then reads `X-Forwarded-For` for sign-in
+throttling; without it every visitor shares the proxy's address.
+
 For local development, an HTTP origin works:
 
 ```bash

@@ -75,6 +75,14 @@ impl HostApiError {
         }
     }
 
+    fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: message.into(),
+        }
+    }
+
     fn not_found(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
@@ -108,6 +116,15 @@ impl From<HostingError> for HostApiError {
             }
             HostingError::Host(super::HostError::AddressTaken) => {
                 Self::forbidden("that Space address is taken")
+            }
+            HostingError::Host(super::HostError::Quota) => {
+                Self::forbidden("this Account has no Space left to create")
+            }
+            HostingError::Host(super::HostError::AlreadyInitialized) => {
+                Self::conflict("this deployment already has an account")
+            }
+            HostingError::Host(super::HostError::Token) => {
+                Self::invalid("the setup token is not valid or has expired")
             }
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
@@ -268,8 +285,9 @@ async fn login(
     Json(request): Json<LoginRequest>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &headers);
     let Some((account, token)) = hosting
-        .login(source.ip(), &request.email, &request.password)
+        .login(source, &request.email, &request.password)
         .await?
     else {
         return Err(HostApiError::unauthorized(
@@ -411,9 +429,10 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
     );
-    response
-        .headers_mut()
-        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    response.headers_mut().insert(
+        "referrer-policy",
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
     response
         .headers_mut()
         .insert("x-frame-options", HeaderValue::from_static("DENY"));

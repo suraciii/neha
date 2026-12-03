@@ -44,6 +44,7 @@ impl SpaceServer {
                     let _ = self.identity.forget_session(authenticated.session.id).await;
                     return Ok(None);
                 }
+                let _ = auth.touch_session(authenticated.session.id).await;
             }
             return Ok(Some(authenticated));
         }
@@ -65,6 +66,7 @@ impl SpaceServer {
         if !active {
             return Ok(None);
         }
+        let _ = auth.touch_session(identity.host_session_id).await;
         let Some(account) = self
             .identity
             .delegated_account(DELEGATED_ISSUER, &identity.subject)
@@ -100,7 +102,18 @@ impl SpaceServer {
         if !exists {
             return Ok(false);
         }
-        self.host_session_active(session).await
+        let active = self.host_session_active(session).await?;
+        if active {
+            self.touch_host_session(session).await;
+        }
+        Ok(active)
+    }
+
+    /// Extends the host session when a Space connection uses it.
+    async fn touch_host_session(&self, session: Id) {
+        if let Some((_, auth)) = self.auth_mode.delegated() {
+            let _ = auth.touch_session(session).await;
+        }
     }
 
     /// Returns whether a session still signs its account in, and marks it seen.
@@ -203,6 +216,13 @@ impl SpaceServer {
         Ok(())
     }
 
+    /// Drops a session the hosting layer ended and tells every long-lived
+    /// reader in this Space to stop.
+    pub(crate) async fn end_delegated_session(&self, session: Id) {
+        let _ = self.identity.forget_session(session).await;
+        let _ = self.revocations.send(session);
+    }
+
     /// Creates the owner Membership a newly hosted Space starts with.
     ///
     /// A retried call answers the Membership the subject already owns, so a
@@ -243,8 +263,18 @@ pub(super) struct HostAuthQuery {
 /// browser then continues at the Space's root with its own host-only cookie.
 pub(super) async fn host_auth(
     State(server): State<std::sync::Arc<SpaceServer>>,
+    headers: axum::http::HeaderMap,
     Query(query): Query<HostAuthQuery>,
 ) -> Response {
+    let Some((space_id, auth)) = server.auth_mode.delegated() else {
+        return Redirect::to("/?auth=failed").into_response();
+    };
+    let Ok(Some(root)) = auth.root_origin(space_id).await else {
+        return Redirect::to("/?auth=failed").into_response();
+    };
+    if !handoff_from_root(&headers, &root) {
+        return Redirect::to("/?auth=failed").into_response();
+    }
     let client = crate::identity::SessionClient::new("browser", "");
     match server.exchange_handoff(&query.code, client).await {
         Ok(sign_in) => {
@@ -258,6 +288,60 @@ pub(super) async fn host_auth(
         }
         Err(_) => Redirect::to("/?auth=failed").into_response(),
     }
+}
+
+/// Serves a Space page, or sends a browser without a Space session back to
+/// the deployment root so it can sign in there.
+pub(super) async fn space_page(
+    State(server): State<std::sync::Arc<SpaceServer>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    if page_asset(uri.path())
+        || super::client::browser_session(&server, &headers)
+            .await
+            .is_some()
+    {
+        return super::client::client_file(State(server), headers, uri).await;
+    }
+    let Some((space_id, auth)) = server.auth_mode.delegated() else {
+        return Redirect::to("/").into_response();
+    };
+    let Ok(Some(root)) = auth.root_origin(space_id).await else {
+        return Redirect::to("/").into_response();
+    };
+    Redirect::to(&root).into_response()
+}
+
+/// Files a page needs before it can check a session.
+fn page_asset(path: &str) -> bool {
+    path.starts_with("/assets/")
+        || path.starts_with("/fonts/")
+        || path.starts_with("/icons/")
+        || path == "/theme-boot.js"
+        || path == "/manifest.webmanifest"
+        || path == "/sw.js"
+        || path.ends_with(".css")
+        || path.ends_with(".js")
+        || path.ends_with(".woff2")
+        || path.ends_with(".png")
+        || path.ends_with(".svg")
+        || path.ends_with(".ico")
+}
+
+/// A handoff is a navigation from the deployment's root page, never a link
+/// pasted from somewhere else.
+fn handoff_from_root(headers: &axum::http::HeaderMap, root: &str) -> bool {
+    let Some(referer) = headers
+        .get(axum::http::header::REFERER)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let Ok(referer) = reqwest::Url::parse(referer) else {
+        return false;
+    };
+    referer.origin().ascii_serialization() == root.trim_end_matches('/')
 }
 
 /// Maps a hosting-layer refusal to the API's internal failure.

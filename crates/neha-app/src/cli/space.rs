@@ -91,9 +91,13 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             .await
             .context("the multi-Space listener cannot bind")?;
         let addr = listener.local_addr()?;
-        let origin = public_url
-            .clone()
-            .unwrap_or_else(|| format!("https://{domain}"));
+        let origin = match std::env::var("NEHA_PUBLIC_URL") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => public_url
+                .clone()
+                .unwrap_or_else(|| format!("https://{domain}")),
+            Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
+        };
         let host = domain.split(':').next().unwrap_or(&domain).to_owned();
         let running = neha_space::hosting::Hosting::start(
             neha_space::hosting::Config {

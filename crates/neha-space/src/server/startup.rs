@@ -251,7 +251,13 @@ impl SpaceServer {
         home.prepare_after_lock()?;
         let delegated = auth_mode.is_delegated();
         let session_cookie = match auth_mode.space_id() {
-            Some(space) if public_url.is_some() => format!("__Host-neha_space_{space}"),
+            Some(space)
+                if public_url
+                    .as_deref()
+                    .is_some_and(|url| url.starts_with("https://")) =>
+            {
+                format!("__Host-neha_space_{space}")
+            }
             Some(space) => format!("neha_space_{space}"),
             None => session_cookie_name(home.root()),
         };
@@ -548,7 +554,9 @@ impl SpaceServer {
                 .route("/api/devices/login", post(device_login_start))
                 .route("/api/devices/login/{device}", post(device_login_poll));
         }
-        let router = if self.ui.is_some() {
+        let router = if self.auth_mode.is_delegated() {
+            router.fallback(get(super::delegated::space_page))
+        } else if self.ui.is_some() {
             router.fallback(get(client_file))
         } else {
             router.route("/invite", get(invite_page))

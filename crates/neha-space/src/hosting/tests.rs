@@ -52,6 +52,9 @@ impl Fixture {
             .client
             .get(format!("{}{path}", self.base))
             .header(reqwest::header::HOST, host);
+        if path.starts_with("/__auth") {
+            request = request.header(reqwest::header::REFERER, ORIGIN);
+        }
         if let Some(cookie) = cookie {
             request = request.header(reqwest::header::COOKIE, cookie);
         }
@@ -131,6 +134,18 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
     assert_eq!(setup.status(), StatusCode::OK);
     let root_cookie = session_cookie(&setup, "__Host-neha_host");
 
+    let cross_site = fixture
+        .client
+        .post(format!("{}/api/host/spaces", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, "https://evil.test")
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .json(&json!({"name": "Cross"}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
     let created = fixture
         .post(
             "/api/host/spaces",
@@ -168,6 +183,23 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         .expect("a code");
     let space_host = format!("{address}.{DOMAIN}");
 
+    let direct = fixture
+        .client
+        .get(format!("{}/__auth?code={code}", fixture.base))
+        .header(reqwest::header::HOST, &space_host)
+        .send()
+        .await
+        .expect("a response");
+    assert!(direct.status().is_redirection());
+    assert!(
+        direct
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .all(|value| !value.to_str().unwrap_or("").contains("neha_space_")),
+        "a handoff without the deployment page must set no Space cookie"
+    );
+
     let auth = fixture
         .get(&format!("/__auth?code={code}"), &space_host, None)
         .await;
@@ -191,6 +223,28 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
     assert_eq!(me.status(), StatusCode::OK);
     let me = me.json::<serde_json::Value>().await.expect("an account");
     assert_eq!(me["display_name"], json!("Owner"));
+
+    let page = fixture.get("/", &space_host, None).await;
+    assert!(page.status().is_redirection());
+    assert_eq!(
+        page.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(ORIGIN)
+    );
+
+    let replay = fixture
+        .get(&format!("/__auth?code={code}"), &space_host, None)
+        .await;
+    assert!(replay.status().is_redirection());
+    assert!(
+        replay
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .all(|value| !value.to_str().unwrap_or("").contains("neha_space_")),
+        "a consumed handoff must set no Space cookie"
+    );
 
     // The Space does not offer a local sign-in.
     let local_login = fixture
@@ -217,6 +271,19 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         .get("/api/me", &format!("home.{DOMAIN}"), Some(&space_cookie))
         .await;
     assert_eq!(second_me.status(), StatusCode::UNAUTHORIZED);
+    let token = space_cookie
+        .split_once('=')
+        .map(|(_, value)| value)
+        .expect("a token");
+    let bearer = fixture
+        .client
+        .get(format!("{}/api/me", fixture.base))
+        .header(reqwest::header::HOST, format!("home.{DOMAIN}"))
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(bearer.status(), StatusCode::UNAUTHORIZED);
 
     // Ending the root session ends the derivative Space session too.
     let logout = fixture

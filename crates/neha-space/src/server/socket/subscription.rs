@@ -42,7 +42,9 @@ pub(super) async fn send_heartbeat(
             .await;
             return Err(());
         }
-        Err(_) => {}
+        // A Space that cannot ask the deployment fails closed: the next
+        // heartbeat or reconnect can admit the Session again.
+        Err(_) => return Err(()),
     }
     let cursor = server
         .store

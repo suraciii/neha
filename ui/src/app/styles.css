@@ -6234,7 +6234,7 @@ html.spaces-page body {
 }
 
 .host__who {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink-2);
 }
 
@@ -6265,12 +6265,12 @@ html.spaces-page body {
 .host__section h1,
 .host__card h2 {
   margin: 0;
-  font-size: clamp(20px, 3vw, 26px);
+  font-size: var(--text-display);
   letter-spacing: -0.02em;
 }
 
 .host__card h2 {
-  font-size: 18px;
+  font-size: var(--text-title);
 }
 
 .host__card form,
@@ -6283,7 +6283,7 @@ html.spaces-page body {
 .host__muted {
   margin: 0;
   color: var(--ink-3);
-  font-size: 14px;
+  font-size: var(--text-md);
   line-height: 1.5;
 }
 
@@ -6294,7 +6294,7 @@ html.spaces-page body {
   border-radius: 10px;
   background: var(--accent-wash);
   color: var(--ink);
-  font-size: 14px;
+  font-size: var(--text-md);
 }
 
 .host__section-head {
@@ -6333,7 +6333,7 @@ html.spaces-page body {
 }
 
 .host__space-main strong {
-  font-size: 15px;
+  font-size: var(--text-base);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6342,7 +6342,7 @@ html.spaces-page body {
 .host__address {
   color: var(--ink-3);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--text-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

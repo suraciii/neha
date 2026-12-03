@@ -200,7 +200,11 @@ fn add_security_headers(response: &mut Response, server: &SpaceServer, host: &st
     {
         headers.insert("content-security-policy", value);
     }
-    if server.public_url.is_some() {
+    if server
+        .public_url
+        .as_deref()
+        .is_some_and(|url| url.starts_with("https://"))
+    {
         headers.insert(
             "strict-transport-security",
             HeaderValue::from_static("max-age=31536000"),
@@ -211,7 +215,10 @@ fn add_security_headers(response: &mut Response, server: &SpaceServer, host: &st
 /// Names the origin the client may load from and talk to.
 fn content_security_policy(server: &SpaceServer, host: &str) -> String {
     let (http, ws) = match &server.public_url {
-        Some(public) => (public.clone(), public.replacen("https://", "wss://", 1)),
+        Some(public) if public.starts_with("https://") => {
+            (public.clone(), public.replacen("https://", "wss://", 1))
+        }
+        Some(public) => (public.clone(), public.replacen("http://", "ws://", 1)),
         None => (format!("http://{host}"), format!("ws://{host}")),
     };
     format!(

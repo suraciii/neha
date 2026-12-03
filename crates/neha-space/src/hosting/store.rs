@@ -39,6 +39,15 @@ pub enum HostError {
     /// The Space address is already used.
     #[error("that Space address is taken")]
     AddressTaken,
+    /// The Account has no Space left to create.
+    #[error("this Account has no Space left to create")]
+    Quota,
+    /// The deployment already has its first Account.
+    #[error("this deployment already has an account")]
+    AlreadyInitialized,
+    /// The setup token is not valid, used, or expired.
+    #[error("the setup token is not valid or has expired")]
+    Token,
     /// A value did not fit.
     #[error("{0}")]
     Invalid(String),
@@ -223,6 +232,87 @@ impl HostStore {
         })
     }
 
+    /// Claims the first Operator in one write transaction.
+    ///
+    /// The "no accounts yet" check, the one-time token, and the insert commit
+    /// together, so two setup requests cannot make two Operators and a bad
+    /// field never spends the token.
+    pub async fn claim_operator(
+        &self,
+        token_hash: &[u8; 32],
+        email: &str,
+        display_name: &str,
+        password_hash: &str,
+        space_quota: u32,
+    ) -> Result<HostAccount, HostError> {
+        let email = normalize_email(email)?;
+        let display_name = display_name.trim();
+        if display_name.is_empty() || display_name.chars().count() > 64 {
+            return Err(HostError::Invalid(
+                "a display name is 1 to 64 characters".to_owned(),
+            ));
+        }
+        let id = Id::new();
+        let created_at = Timestamp::now().as_microseconds();
+        let mut connection = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *connection)
+            .await?;
+        let result = async {
+            let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+                .fetch_one(&mut *connection)
+                .await?;
+            if accounts > 0 {
+                return Err(HostError::AlreadyInitialized);
+            }
+            let claimed = sqlx::query(
+                "UPDATE operator_tokens SET used_at = ? \
+                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            )
+            .bind(created_at)
+            .bind(token_hash.as_slice())
+            .bind(created_at)
+            .execute(&mut *connection)
+            .await?;
+            if claimed.rows_affected() == 0 {
+                return Err(HostError::Token);
+            }
+            sqlx::query(
+                "INSERT INTO accounts \
+                 (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+                 VALUES (?, ?, ?, ?, 1, ?, ?)",
+            )
+            .bind(id.to_string())
+            .bind(&email)
+            .bind(display_name)
+            .bind(password_hash)
+            .bind(i64::from(space_quota))
+            .bind(created_at)
+            .execute(&mut *connection)
+            .await?;
+
+            Ok(HostAccount {
+                id,
+                email: email.clone(),
+                display_name: display_name.to_owned(),
+                is_operator: true,
+                space_quota,
+                created_at,
+            })
+        }
+        .await;
+        match result {
+            Ok(account) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(account)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
     /// Returns the account one email names, with its password hash.
     pub async fn account_by_email(
         &self,
@@ -351,6 +441,18 @@ impl HostStore {
         Ok(())
     }
 
+    /// Records use of one live host session, at most once a minute.
+    pub async fn touch_session(&self, session: Id) -> Result<(), HostError> {
+        let now = Timestamp::now().as_microseconds();
+        sqlx::query("UPDATE sessions SET last_seen = ? WHERE id = ? AND last_seen < ?")
+            .bind(now)
+            .bind(session.to_string())
+            .bind(now.saturating_sub(60_000_000))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Ends every host session of one account.
     pub async fn revoke_all(&self, account: Id) -> Result<(), HostError> {
         sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
@@ -367,7 +469,7 @@ impl HostStore {
     /// Returns the Spaces one account owns, newest first.
     pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
-            "SELECT * FROM spaces WHERE owner_account_id = ? AND status != 'deleted' \
+            "SELECT * FROM spaces WHERE owner_account_id = ? AND status = 'active' \
              ORDER BY created_at DESC",
         )
         .bind(account.to_string())
@@ -479,6 +581,89 @@ impl HostStore {
             status: "creating".to_owned(),
             created_at,
         })
+    }
+
+    /// Reserves a Space row, checking the Account's quota under the write lock.
+    ///
+    /// Two creates that both read the last free slot cannot both insert: the
+    /// quota check and the insert share one immediate transaction.
+    pub async fn reserve_space(
+        &self,
+        id: Id,
+        address: &str,
+        name: &str,
+        owner: Id,
+        quota: u32,
+    ) -> Result<HostSpace, HostError> {
+        let created_at = Timestamp::now().as_microseconds();
+        let mut connection = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *connection)
+            .await?;
+        let result = async {
+            let owned: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM spaces \
+                 WHERE owner_account_id = ? AND status IN ('active', 'creating')",
+            )
+            .bind(owner.to_string())
+            .fetch_one(&mut *connection)
+            .await?;
+            if owned >= i64::from(quota) {
+                return Err(HostError::Quota);
+            }
+            let inserted = sqlx::query(
+                "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
+                 VALUES (?, ?, ?, ?, 'creating', ?)",
+            )
+            .bind(id.to_string())
+            .bind(address)
+            .bind(name)
+            .bind(owner.to_string())
+            .bind(created_at)
+            .execute(&mut *connection)
+            .await;
+            match inserted {
+                Ok(_) => {}
+                Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                    return Err(HostError::AddressTaken);
+                }
+                Err(error) => return Err(error.into()),
+            }
+
+            Ok(HostSpace {
+                id,
+                address: address.to_owned(),
+                name: name.to_owned(),
+                owner_account_id: owner,
+                status: "creating".to_owned(),
+                created_at,
+            })
+        }
+        .await;
+        match result {
+            Ok(space) => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                Ok(space)
+            }
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Returns every session identifier one account signed in.
+    pub async fn session_ids(&self, account: Id) -> Result<Vec<Id>, HostError> {
+        let rows = sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE account_id = ?")
+            .bind(account.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+            })
+            .collect()
     }
 
     /// Marks a reserved Space active.
@@ -646,27 +831,35 @@ impl HostStore {
         token_hash: &[u8; 32],
         expires_at: i64,
     ) -> Result<(), HostError> {
-        sqlx::query("INSERT INTO operator_tokens (token_hash, expires_at) VALUES (?, ?)")
-            .bind(token_hash.as_slice())
-            .bind(expires_at)
-            .execute(&self.pool)
+        let mut transaction = self.pool.begin().await?;
+        // One live setup token at a time: a restart with no Account replaces
+        // the old one instead of leaving several that can each create one.
+        sqlx::query("DELETE FROM operator_tokens WHERE used_at IS NULL")
+            .execute(&mut *transaction)
             .await?;
+        sqlx::query(
+            "INSERT INTO operator_tokens (token_hash, expires_at) VALUES (?, ?) \
+             ON CONFLICT(token_hash) DO UPDATE SET \
+             expires_at = excluded.expires_at, used_at = NULL",
+        )
+        .bind(token_hash.as_slice())
+        .bind(expires_at)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
         Ok(())
     }
 
-    /// Consumes the initialization token, when it is still valid.
-    pub async fn consume_operator_token(&self, token_hash: &[u8; 32]) -> Result<bool, HostError> {
-        let now = Timestamp::now().as_microseconds();
-        let updated = sqlx::query(
-            "UPDATE operator_tokens SET used_at = ? \
-             WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
-        )
-        .bind(now)
-        .bind(token_hash.as_slice())
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(updated.rows_affected() > 0)
+    /// Checks the fields a first Operator supplies before a token is spent.
+    pub fn validate_signup(email: &str, display_name: &str) -> Result<(), HostError> {
+        normalize_email(email)?;
+        let display_name = display_name.trim();
+        if display_name.is_empty() || display_name.chars().count() > 64 {
+            return Err(HostError::Invalid(
+                "a display name is 1 to 64 characters".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Returns whether a Space address is free.
@@ -769,4 +962,29 @@ pub(crate) fn random_token() -> String {
 /// Returns a secret's SHA-256 digest.
 pub(crate) fn hash_token(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HostError, HostStore};
+
+    #[tokio::test]
+    async fn a_reservation_holds_the_last_slot() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let account = store
+            .create_account("owner@example.com", "Owner", "hash", false, 1)
+            .await
+            .expect("an account");
+        store
+            .reserve_space(neha::id::Id::new(), "one", "One", account.id, 1)
+            .await
+            .expect("the first Space");
+        let second = store
+            .reserve_space(neha::id::Id::new(), "two", "Two", account.id, 1)
+            .await;
+        assert!(matches!(second, Err(HostError::Quota)), "{second:?}");
+    }
 }

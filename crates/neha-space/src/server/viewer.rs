@@ -167,7 +167,6 @@ async fn serve_viewer(
     // Subscribing first means a sign-in that ended before this point is
     // still caught, by the record rather than by the broadcast.
     if !server
-        .identity
         .session_is_live(account, login)
         .await
         .unwrap_or(false)
@@ -288,7 +287,6 @@ async fn serve_viewer(
                     Ok(id) => id == login,
                     // A burst can drop a message, so the record answers.
                     Err(broadcast::error::RecvError::Lagged(_)) => !server
-                        .identity
                         .session_is_live(account, login)
                         .await
                         .unwrap_or(false),
@@ -707,7 +705,6 @@ async fn wait_for_link(
                 let removed = match revoked {
                     Ok(id) => id == login,
                     Err(broadcast::error::RecvError::Lagged(_)) => !server
-                        .identity
                         .session_is_live(account, login)
                         .await
                         .unwrap_or(false),

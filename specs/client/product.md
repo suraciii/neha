@@ -694,3 +694,5 @@ A failed command keeps the record the client already shows. The client retries n
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
 - A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
+- A hosted Space's settings still show the local Members, Invitations, Authenticator, and Session controls. It refuses their commands; hiding them and pointing to Your Spaces arrives with memberships.
+- A quota-0 Account that belongs to one Space does not yet open it directly; Slice 1 has one Account per Space.

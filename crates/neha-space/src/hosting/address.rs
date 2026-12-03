@@ -130,3 +130,31 @@ fn suffix() -> String {
         .map(|_| char::from(ALPHABET[rng.random_range(0..ALPHABET.len())]))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{suggest, validate};
+
+    #[test]
+    fn addresses_follow_the_prefix_rule() {
+        assert_eq!(validate("Work"), Ok("work".to_owned()));
+        assert_eq!(validate("team-2"), Ok("team-2".to_owned()));
+        assert!(validate("ab").is_err());
+        assert!(validate("-work").is_err());
+        assert!(validate("work-").is_err());
+        assert!(validate("work--two").is_err());
+        assert!(validate("work space").is_err());
+        assert!(validate("api").is_err());
+    }
+
+    #[test]
+    fn suggestions_are_readable_and_free() {
+        assert_eq!(suggest("Work", |_| false), "work");
+        let generated = suggest("工作", |_| false);
+        assert!(generated.starts_with("space-"), "{generated}");
+        assert!(validate(&generated).is_ok());
+        let taken = suggest("work", |candidate| candidate == "work");
+        assert!(taken.starts_with("work-"), "{taken}");
+        assert!(validate(&taken).is_ok());
+    }
+}

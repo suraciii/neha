@@ -373,7 +373,11 @@ impl SpaceServer {
     }
 
     fn browser_scheme(&self) -> &'static str {
-        if self.public_url.is_some() {
+        if self
+            .public_url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("https://"))
+        {
             "https"
         } else {
             "http"
@@ -382,7 +386,7 @@ impl SpaceServer {
 
     fn clear_session_headers(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        let secure = if self.public_url.is_some() {
+        let secure = if self.browser_scheme() == "https" {
             "; Secure"
         } else {
             ""
@@ -399,7 +403,7 @@ impl SpaceServer {
 
     fn session_headers(&self, token: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        let secure = if self.public_url.is_some() {
+        let secure = if self.browser_scheme() == "https" {
             "; Secure"
         } else {
             ""
