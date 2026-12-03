@@ -857,20 +857,29 @@ pub(super) async fn logout(
     Json(request): Json<LogoutRequest>,
 ) -> Result<Response, ApiError> {
     // A delegated Space ends the host session first: the host is the
-    // authority, and a local row alone would let the next request rebuild it.
+    // authority, and its revocation broadcast already removes the local rows.
+    // Ending them again would ask whether the caller is still live after the
+    // host just ended it and turn a successful sign-out into a 401.
+    let delegated = server.auth_mode.is_delegated();
+    let mut host_ended = false;
     if request.all {
-        if let Some(subject) = server
-            .identity
-            .delegated_subject(account.id)
-            .await
-            .map_err(identity_error)?
+        if delegated
+            && let Some(subject) = server
+                .identity
+                .delegated_subject(account.id)
+                .await
+                .map_err(identity_error)?
         {
             server.revoke_host_subject(&subject).await?;
+            host_ended = true;
         }
-    } else {
+    } else if delegated {
         server.revoke_host_session(session.id).await?;
+        host_ended = true;
     }
-    let revoked = if request.all {
+    let revoked = if host_ended {
+        Vec::new()
+    } else if request.all {
         server
             .identity
             .end_all_sessions(account.id, session.id)

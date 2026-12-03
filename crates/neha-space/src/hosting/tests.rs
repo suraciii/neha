@@ -90,6 +90,79 @@ impl Fixture {
     }
 }
 
+impl Fixture {
+    async fn set_up(&self) -> String {
+        let setup = self
+            .post(
+                "/api/host/setup",
+                DOMAIN,
+                None,
+                json!({
+                    "token": self.token(),
+                    "email": "owner@example.com",
+                    "display_name": "Owner",
+                    "password": "correct horse battery",
+                }),
+            )
+            .await;
+        assert_eq!(setup.status(), StatusCode::OK);
+        session_cookie(&setup, "__Host-neha_host")
+    }
+
+    async fn open_space(&self, root_cookie: &str, name: &str) -> (String, String) {
+        let created = self
+            .post(
+                "/api/host/spaces",
+                DOMAIN,
+                Some(root_cookie),
+                json!({"name": name}),
+            )
+            .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let created = created.json::<serde_json::Value>().await.expect("a Space");
+        let id = created["space"]["id"].as_str().expect("an id").to_owned();
+        let address = created["space"]["address"]
+            .as_str()
+            .expect("an address")
+            .to_owned();
+        let entered = self
+            .post(
+                &format!("/api/host/spaces/{id}/enter"),
+                DOMAIN,
+                Some(root_cookie),
+                json!({}),
+            )
+            .await;
+        assert_eq!(entered.status(), StatusCode::OK);
+        let entered = entered
+            .json::<serde_json::Value>()
+            .await
+            .expect("a handoff");
+        let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+        let code = handoff
+            .query_pairs()
+            .find(|(name, _)| name == "code")
+            .map(|(_, value)| value.into_owned())
+            .expect("a code");
+        let host = format!("{address}.{DOMAIN}");
+        let auth = self.get(&format!("/__auth?code={code}"), &host, None).await;
+        assert!(auth.status().is_redirection());
+        let cookie_name = auth
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find_map(|cookie| {
+                let (name, _) = cookie.split_once('=')?;
+                name.starts_with("__Host-neha_space_")
+                    .then_some(name.to_owned())
+            })
+            .expect("a Space cookie");
+        let cookie = session_cookie(&auth, &cookie_name);
+        (host, cookie)
+    }
+}
+
 fn session_cookie(response: &reqwest::Response, name: &str) -> String {
     response
         .headers()
@@ -294,4 +367,98 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         .get("/api/me", &space_host, Some(&space_cookie))
         .await;
     assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn signing_out_of_one_space_ends_the_others_too() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (first, first_cookie) = fixture.open_space(&root_cookie, "Work").await;
+    let (second, second_cookie) = fixture.open_space(&root_cookie, "Home").await;
+
+    let logout = fixture
+        .client
+        .post(format!("{}/api/logout", fixture.base))
+        .header(reqwest::header::HOST, &first)
+        .header(reqwest::header::ORIGIN, format!("https://{first}"))
+        .header(reqwest::header::COOKIE, &first_cookie)
+        .json(&json!({"all": true}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(logout.status(), StatusCode::OK);
+    assert!(
+        logout
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .any(|value| value.to_str().unwrap_or("").contains("Max-Age=0")),
+        "signing out clears the Space cookie"
+    );
+
+    let other = fixture.get("/api/me", &second, Some(&second_cookie)).await;
+    assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+    let root = fixture
+        .get("/api/host/config", DOMAIN, Some(&root_cookie))
+        .await;
+    let root = root.json::<serde_json::Value>().await.expect("config");
+    assert_eq!(root["account"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_space_session_and_clears_its_cookie() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (host, cookie) = fixture.open_space(&root_cookie, "Work").await;
+
+    let logout = fixture
+        .client
+        .post(format!("{}/api/logout", fixture.base))
+        .header(reqwest::header::HOST, &host)
+        .header(reqwest::header::ORIGIN, format!("https://{host}"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&json!({"all": false}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(logout.status(), StatusCode::OK);
+    let me = fixture.get("/api/me", &host, Some(&cookie)).await;
+    assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_http_origin_is_only_for_a_loopback_development_listener() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let refused = Hosting::start(
+        Config {
+            root: directory.path().to_path_buf(),
+            domain: "neha.test".to_owned(),
+            origin: "http://neha.test".to_owned(),
+            ui: None,
+        },
+        listener,
+    )
+    .await;
+    assert!(refused.is_err(), "a public http origin must be refused");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let running = Hosting::start(
+        Config {
+            root: directory.path().to_path_buf(),
+            domain: "localhost".to_owned(),
+            origin: format!("http://localhost:{port}"),
+            ui: None,
+        },
+        listener,
+    )
+    .await
+    .expect("a loopback http deployment");
+    assert_eq!(running.domain(), "localhost");
+    running.shutdown().await;
 }

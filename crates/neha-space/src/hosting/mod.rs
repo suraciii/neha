@@ -77,6 +77,7 @@ pub struct Hosting {
     opening: tokio::sync::Mutex<Opening>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
+    password_work: tokio::sync::Semaphore,
 }
 
 type OpeningCell = Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
@@ -164,6 +165,23 @@ impl Hosting {
         }
         config.origin = origin.origin().ascii_serialization();
         let addr = listener.local_addr()?;
+        let origin_host = origin.host_str().unwrap_or_default();
+        if !origin_host.eq_ignore_ascii_case(&config.domain) {
+            return Err(HostingError::Message(
+                "the deployment origin's host must be the deployment domain".to_owned(),
+            ));
+        }
+        if origin.scheme() == "http"
+            && (!addr.ip().is_loopback()
+                || !(origin_host.eq_ignore_ascii_case("localhost")
+                    || origin_host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|address| address.is_loopback())))
+        {
+            return Err(HostingError::Message(
+                "an http deployment origin is only for a loopback development listener".to_owned(),
+            ));
+        }
         let store = HostStore::open(&config.root).await?;
         let key = load_or_create_key(&config.root)?;
         let trusted_proxies = TrustedProxies::from_env().map_err(HostingError::Message)?;
@@ -175,6 +193,7 @@ impl Hosting {
             opening: tokio::sync::Mutex::new(HashMap::new()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
+            password_work: tokio::sync::Semaphore::new(4),
         });
         hosting.prepare_operator_token().await?;
         hosting.reconcile_spaces().await?;
@@ -591,10 +610,17 @@ impl Hosting {
         password: &str,
     ) -> Result<(HostAccount, String), HostingError> {
         HostStore::validate_signup(email, display_name)?;
+        let token_hash = store::hash_token(token);
+        self.store.setup_ready(&token_hash).await?;
+        let _permit = self
+            .password_work
+            .acquire()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let hash = crate::identity::hash_password(password)?;
         let account = self
             .store
-            .claim_operator(&store::hash_token(token), email, display_name, &hash, 3)
+            .claim_operator(&token_hash, email, display_name, &hash, 3)
             .await?;
         let _ = std::fs::remove_file(self.config.root.join("host").join(OPERATOR_TOKEN_FILE));
         let token = self.issue_host_session(account.id, "browser", "").await?;
@@ -608,10 +634,12 @@ impl Hosting {
         email: &str,
         password: &str,
     ) -> Result<Option<(HostAccount, String)>, HostingError> {
-        let email = email.trim().to_ascii_lowercase();
+        let email = store::normalize_email(email)?;
         let source_key = format!("ip:{source}");
+        let now = Instant::now();
         // Reserve this attempt before the password work: two requests that
-        // both read the same empty budget cannot both verify.
+        // both read the same empty budget cannot both verify. A successful
+        // attempt gives its own slot back, so only failures accumulate.
         {
             let mut failures = self.login_failures.lock().await;
             prune_failures(&mut failures);
@@ -622,36 +650,35 @@ impl Hosting {
             {
                 return Err(HostingError::RateLimited);
             }
-            failures
-                .entry(email.clone())
-                .or_default()
-                .push(Instant::now());
+            failures.entry(email.clone()).or_default().push(now);
+            failures.entry(source_key.clone()).or_default().push(now);
         }
+        let _permit = self
+            .password_work
+            .acquire()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let account = match self.store.account_by_email(&email).await? {
             Some((account, hash)) if crate::identity::password_matches(&hash, password) => account,
-            Some(_) => {
-                self.record_source_failure(&source_key).await;
-                return Ok(None);
-            }
+            Some(_) => return Ok(None),
             None => {
                 // Check a dummy hash so an unknown email costs the same work
                 // as a wrong password.
                 let _ = crate::identity::password_matches(dummy_hash(), password);
-                self.record_source_failure(&source_key).await;
                 return Ok(None);
             }
         };
-        self.login_failures.lock().await.remove(&email);
+        {
+            let mut failures = self.login_failures.lock().await;
+            failures.remove(&email);
+            if let Some(tries) = failures.get_mut(&source_key)
+                && let Some(index) = tries.iter().position(|at| *at == now)
+            {
+                tries.remove(index);
+            }
+        }
         let token = self.issue_host_session(account.id, "browser", "").await?;
         Ok(Some((account, token)))
-    }
-
-    async fn record_source_failure(&self, source: &str) {
-        let mut failures = self.login_failures.lock().await;
-        let now = Instant::now();
-        let tries = failures.entry(source.to_owned()).or_default();
-        tries.push(now);
-        tries.retain(|at| now.duration_since(*at) < Duration::from_secs(15 * 60));
     }
 
     /// Returns the address a request came from, reading a trusted proxy's
@@ -880,8 +907,7 @@ impl DelegatedAuth for Hosting {
         session: Id,
     ) -> crate::server::BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            self.store
-                .revoke_session(session)
+            Hosting::revoke_session(self, session)
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -954,6 +980,11 @@ fn prune_failures(failures: &mut HashMap<String, Vec<Instant>>) {
         tries.retain(|at| now.duration_since(*at) < Duration::from_secs(15 * 60));
         !tries.is_empty()
     });
+    // An attacker can name unlimited well-formed emails. Keep the limiter's
+    // memory bounded; clearing is safer than growing without limit.
+    if failures.len() > 10_000 {
+        failures.clear();
+    }
 }
 
 /// A hash an unknown email is checked against, so the answer takes the same

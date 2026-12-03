@@ -102,11 +102,7 @@ impl SpaceServer {
         if !exists {
             return Ok(false);
         }
-        let active = self.host_session_active(session).await?;
-        if active {
-            self.touch_host_session(session).await;
-        }
-        Ok(active)
+        self.host_session_active(session).await
     }
 
     /// Extends the host session when a Space connection uses it.
@@ -126,7 +122,11 @@ impl SpaceServer {
         if !live {
             return Ok(false);
         }
-        self.host_session_active(session).await
+        let active = self.host_session_active(session).await?;
+        if active {
+            self.touch_host_session(session).await;
+        }
+        Ok(active)
     }
 
     /// Returns whether the hosting layer still admits this session, dropping

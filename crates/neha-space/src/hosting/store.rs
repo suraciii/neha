@@ -313,6 +313,29 @@ impl HostStore {
         }
     }
 
+    /// Checks, without spending anything, whether setup can run.
+    pub async fn setup_ready(&self, token_hash: &[u8; 32]) -> Result<(), HostError> {
+        let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+            .fetch_one(&self.pool)
+            .await?;
+        if accounts > 0 {
+            return Err(HostError::AlreadyInitialized);
+        }
+        let now = Timestamp::now().as_microseconds();
+        let valid: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM operator_tokens \
+             WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+        )
+        .bind(token_hash.as_slice())
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?;
+        if valid.is_none() {
+            return Err(HostError::Token);
+        }
+        Ok(())
+    }
+
     /// Returns the account one email names, with its password hash.
     pub async fn account_by_email(
         &self,
@@ -936,7 +959,7 @@ fn liveness_cutoffs(now: i64) -> (i64, i64) {
 }
 
 /// Normalizes and checks an email address.
-fn normalize_email(email: &str) -> Result<String, HostError> {
+pub(crate) fn normalize_email(email: &str) -> Result<String, HostError> {
     let email = email.trim().to_ascii_lowercase();
     if email.len() > 254
         || !email.contains('@')
