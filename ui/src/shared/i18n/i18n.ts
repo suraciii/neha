@@ -34,6 +34,9 @@ const en = {
   "settings.account.passkeys.one": "Passkey",
   "settings.account.passkeys.addedAt": "Added {time}",
   "settings.account.passkeys.remove": "Remove",
+  "settings.account.passkeys.remove.confirm": "Remove passkey?",
+  "settings.account.passkeys.remove.hint":
+    "This ends the sessions that signed in with this passkey, which may include this client. Your password still works.",
   "settings.account.passkeys.added": "The passkey is added.",
   "settings.account.passkeys.removed":
     "The passkey is removed, and the sessions it signed in have ended.",
@@ -1221,9 +1224,12 @@ const en = {
   "settings.people.pending": "Pending invitation",
   "settings.people.pending.expires": "Expires {time}",
   "settings.people.revoke": "Revoke",
+  "settings.people.revoke.hint": "This cancels the invitation. The link no longer admits anyone.",
   "settings.people.revoke.armed": "Confirm revoke",
   "settings.people.revoke.done": "Invitation revoked",
   "settings.people.transfer": "Transfer Space",
+  "settings.people.transfer.hint":
+    "This makes {name} the Space Owner. You become an Admin and keep access.",
   "settings.people.transfer.armed": "Transfer to {name}?",
   "settings.people.transfer.done": "Space transferred",
   "settings.people.error.role": "Only the Space Owner can change roles.",
@@ -1239,6 +1245,7 @@ const en = {
   "settings.account.session.signOut.done": "Session signed out",
   "settings.account.signOut.client": "Sign out this client",
   "settings.account.signOut.everywhere": "Sign out everywhere",
+  "settings.account.signOut.everywhere.hint": "This signs out every client, including this one.",
   "settings.account.signOut.everywhere.armed": "Sign out everywhere?",
   "settings.account.sessions.note": "IP addresses aren't recorded.",
   "settings.account.password.title": "Change password",
@@ -1274,6 +1281,8 @@ const en = {
 
   "settings.members.authenticator.on": "Authenticator on",
   "settings.members.authenticator.reset": "Reset Authenticator",
+  "settings.members.authenticator.reset.hint":
+    "This removes {name}'s Authenticator. They can add one again from Account.",
   "settings.members.authenticator.reset.armed": "Confirm reset",
   "settings.members.authenticator.reset.done": "Authenticator reset",
 
@@ -1282,6 +1291,9 @@ const en = {
   "settings.computers.empty.text": "Create a Hosted Computer when a Bot needs its own.",
   "settings.computers.empty.pair": "Pair a Computer when a Bot needs its own machine.",
   "settings.computers.bots.none": "No Bot works here",
+  "settings.computers.reset.confirm": "Reset {name}?",
+  "settings.computers.reset.hint":
+    "This clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and Chats.",
   "settings.computers.reset.done": "Workspace cleared",
   "settings.computers.create.name": "Name",
   "settings.computers.create.sharing": "Sharing",
@@ -1304,8 +1316,10 @@ const en = {
   "settings.computers.admin.hosted": "Hosted Computer",
   "settings.computers.admin.noBots": "No Bots",
   "settings.computers.admin.stop": "Stop",
-  "settings.computers.admin.stopArmed": "Stop worker?",
-  "settings.computers.admin.stop.done": "Desktop worker stopped",
+  "settings.computers.admin.stop.hint":
+    "This stops the Desktop and its running work. Its files and Workspace stay saved.",
+  "settings.computers.admin.stopArmed": "Stop this Desktop?",
+  "settings.computers.admin.stop.done": "Desktop stopped",
   "settings.computers.admin.alwaysOn": "This Space keeps Desktops awake; Stop is off.",
   "settings.computers.openDesktop": "Open {name} desktop",
   "settings.computers.create.hint":
@@ -1318,6 +1332,9 @@ const en = {
     "This Space does not run managed Desktops. Bots run on the Space Computer or a paired Computer.",
   "settings.computers.desktop.wake": "Wake",
   "settings.computers.desktop.stop": "Stop",
+  "settings.computers.desktop.stop.confirm": "Stop {name}?",
+  "settings.computers.desktop.stop.hint":
+    "Stops this Desktop only when no run is active and no one is viewing its screen. Its files and Workspace stay saved.",
   "settings.computers.desktop.delete": "Delete",
   "settings.computers.desktop.delete.armed": "Delete {name}?",
   "settings.computers.desktop.delete.hint": "This removes the Desktop and its files.",
@@ -1334,7 +1351,7 @@ const en = {
   "settings.computers.revoke.armed": "Revoke {name}?",
   "settings.computers.revoke.done": "Access revoked",
   "settings.computers.revoke.hint":
-    "Revoking disconnects the machine's daemon. The Computer stays listed offline, and pairing it again creates a new Computer.",
+    "Revoking deletes this Computer's credential and disconnects it. The record stays offline with its Bots assigned and waiting; pairing again creates a new Computer.",
   "settings.computers.share": "Make shared",
   "settings.computers.share.done": "Computer is shared",
   "settings.computers.access.none": "Only its Workspace",
@@ -1356,6 +1373,9 @@ const en = {
   "settings.vault.readable.text":
     "The value cannot be read, so no Bot receives this entry. Replace the value to repair it.",
   "settings.vault.bots.chosen": "Bots: {names}",
+  "settings.vault.remove.confirm": "Remove entry?",
+  "settings.vault.remove.hint":
+    "This removes the entry and its saved value. Bots can no longer use it.",
   "settings.vault.remove.armed": "Press again to remove",
   "settings.vault.remove.done": "Entry removed",
   "settings.vault.edit": "Edit",
@@ -1485,6 +1505,9 @@ const zh: Record<MessageKey, string> = {
   "settings.account.passkeys.one": "通行密钥",
   "settings.account.passkeys.addedAt": "添加于 {time}",
   "settings.account.passkeys.remove": "移除",
+  "settings.account.passkeys.remove.confirm": "移除通行密钥？",
+  "settings.account.passkeys.remove.hint":
+    "这会结束用此通行密钥登录的会话，其中可能包括当前客户端。你仍然可以用密码登录。",
   "settings.account.passkeys.added": "通行密钥已添加。",
   "settings.account.passkeys.removed": "通行密钥已移除，用它登录的会话也已结束。",
   "settings.account.passkeys.taken": "这个通行密钥已经注册过了。",
@@ -2647,9 +2670,12 @@ const zh: Record<MessageKey, string> = {
   "settings.people.pending": "待处理的邀请",
   "settings.people.pending.expires": "{time} 到期",
   "settings.people.revoke": "撤销",
+  "settings.people.revoke.hint": "这会撤销邀请。此链接将不能再让任何人加入。",
   "settings.people.revoke.armed": "确认撤销",
   "settings.people.revoke.done": "邀请已撤销",
   "settings.people.transfer": "移交 Space",
+  "settings.people.transfer.hint":
+    "这会让 {name} 成为 Space 所有者。你会成为管理员，并保留访问权限。",
   "settings.people.transfer.armed": "移交给 {name}？",
   "settings.people.transfer.done": "Space 已移交",
   "settings.people.error.role": "只有 Space 所有者可以更改角色。",
@@ -2665,6 +2691,7 @@ const zh: Record<MessageKey, string> = {
   "settings.account.session.signOut.done": "会话已结束",
   "settings.account.signOut.client": "结束这个客户端的会话",
   "settings.account.signOut.everywhere": "结束所有会话",
+  "settings.account.signOut.everywhere.hint": "这会结束所有客户端的会话，包括当前客户端。",
   "settings.account.signOut.everywhere.armed": "结束所有会话？",
   "settings.account.sessions.note": "Space 不记录 IP 地址。",
   "settings.account.password.title": "修改密码",
@@ -2697,6 +2724,8 @@ const zh: Record<MessageKey, string> = {
 
   "settings.members.authenticator.on": "已开启验证器",
   "settings.members.authenticator.reset": "重置验证器",
+  "settings.members.authenticator.reset.hint":
+    "这会移除 {name} 的验证器。他们可以在账户中重新添加。",
   "settings.members.authenticator.reset.armed": "确认重置",
   "settings.members.authenticator.reset.done": "验证器已重置",
 
@@ -2705,6 +2734,9 @@ const zh: Record<MessageKey, string> = {
   "settings.computers.empty.text": "有 Bot 需要自己的计算机时，创建一个托管计算机。",
   "settings.computers.empty.pair": "有 Bot 需要自己的机器时，配对一台计算机。",
   "settings.computers.bots.none": "没有 Bot 在这里工作",
+  "settings.computers.reset.confirm": "重置 {name}？",
+  "settings.computers.reset.hint":
+    "这会清空这个计算机的 Workspace 中所有 Bot 的目录。每个 Bot 的记忆和聊天会保留。",
   "settings.computers.reset.done": "Workspace 已清空",
   "settings.computers.create.name": "名称",
   "settings.computers.create.sharing": "共享方式",
@@ -2727,8 +2759,9 @@ const zh: Record<MessageKey, string> = {
   "settings.computers.admin.hosted": "托管计算机",
   "settings.computers.admin.noBots": "无 Bot",
   "settings.computers.admin.stop": "停止",
-  "settings.computers.admin.stopArmed": "停止 worker？",
-  "settings.computers.admin.stop.done": "桌面 worker 已停止",
+  "settings.computers.admin.stop.hint": "这会停止桌面及其正在运行的工作。文件和 Workspace 会保留。",
+  "settings.computers.admin.stopArmed": "停止这个桌面？",
+  "settings.computers.admin.stop.done": "桌面已停止",
   "settings.computers.admin.alwaysOn": "此 Space 会让桌面保持唤醒；Stop 已关闭。",
   "settings.computers.openDesktop": "打开 {name} 的桌面",
   "settings.computers.create.hint":
@@ -2741,6 +2774,9 @@ const zh: Record<MessageKey, string> = {
     "这个 Space 不提供托管桌面。Bot 运行在 Space 计算机或已配对的计算机上。",
   "settings.computers.desktop.wake": "唤醒",
   "settings.computers.desktop.stop": "停止",
+  "settings.computers.desktop.stop.confirm": "停止 {name}？",
+  "settings.computers.desktop.stop.hint":
+    "桌面没有运行中的任务且无人观看屏幕时才能停止。文件和 Workspace 会保留。",
   "settings.computers.desktop.delete": "删除",
   "settings.computers.desktop.delete.armed": "删除 {name}？",
   "settings.computers.desktop.delete.hint": "这会移除桌面及其文件。",
@@ -2757,7 +2793,7 @@ const zh: Record<MessageKey, string> = {
   "settings.computers.revoke.armed": "确认撤销 {name}？",
   "settings.computers.revoke.done": "访问已撤销",
   "settings.computers.revoke.hint":
-    "撤销会断开该机器上的 daemon。计算机会保留并显示为离线，重新配对会创建新的计算机。",
+    "撤销会删除此计算机的凭据并断开连接。记录会保留为离线，已分配的 Bot 会继续等待；再次配对会创建新的计算机。",
   "settings.computers.share": "改为共享",
   "settings.computers.share.done": "计算机已改为共享",
   "settings.computers.access.none": "仅自己的 Workspace",
@@ -2777,6 +2813,8 @@ const zh: Record<MessageKey, string> = {
   "settings.vault.readable.title": "需要处理",
   "settings.vault.readable.text": "无法读取值，没有 Bot 会收到这个条目。更换值就能修复。",
   "settings.vault.bots.chosen": "Bots：{names}",
+  "settings.vault.remove.confirm": "移除条目？",
+  "settings.vault.remove.hint": "这会移除条目及其保存的值。Bot 将无法再使用它。",
   "settings.vault.remove.armed": "再按一次确认移除",
   "settings.vault.remove.done": "条目已移除",
   "settings.vault.edit": "修改",

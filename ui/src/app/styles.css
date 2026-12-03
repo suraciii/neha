@@ -145,6 +145,11 @@
   --screen-line: #3a3a3a;
   --screen-control: #262626;
   --screen-error: #f5f5f5;
+
+  /* A QR code is optical data, not themed chrome: its ground and modules stay
+     fixed so a scanner sees the same contrast in either palette. */
+  --qr-ground: #fff;
+  --qr-modules: #0a0a0a;
 }
 
 /* The dark palette sits behind the same semantic names, so every component
@@ -224,6 +229,9 @@
   --screen-line: #3a3a3a;
   --screen-control: #262626;
   --screen-error: #f5f5f5;
+
+  --qr-ground: #fff;
+  --qr-modules: #0a0a0a;
 }
 
 /* Controls that change their surface on hover ease that change; the same rate
@@ -581,7 +589,7 @@ code,
 .btn--icon-only {
   width: 36px;
   height: 36px;
-  min-height: 36px;
+  min-height: 40px;
   padding: 0;
 }
 .btn--quiet {
@@ -2386,11 +2394,11 @@ button.page-card:active {
 }
 
 .invite__qr-ground {
-  fill: var(--raised);
+  fill: var(--qr-ground);
 }
 
 .invite__qr-modules {
-  fill: var(--ink);
+  fill: var(--qr-modules);
 }
 
 /* One kind of memory on a Bot's page: the entries it holds, and the room it has
@@ -4239,6 +4247,34 @@ textarea.library__script__content {
   margin-top: var(--sp-6);
   padding-top: var(--sp-5);
   border-top: 1px solid var(--line);
+}
+
+.inline-confirm {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  margin-inline: 0;
+  margin-top: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-sm);
+  background: var(--danger-soft);
+}
+
+.inline-confirm__hint {
+  width: 100%;
+  padding: 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.inline-confirm__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
 }
 
 /* The Model section: one screen for the Space's Models. The section's head

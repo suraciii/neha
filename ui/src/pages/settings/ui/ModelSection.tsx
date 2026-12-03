@@ -16,7 +16,9 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
+import InlineConfirm from "./InlineConfirm";
 import CatalogSection from "./settings/CatalogSection";
+import type { createModelSectionState } from "./settings/sectionState";
 
 const USAGE_GUIDE =
   "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits";
@@ -57,6 +59,7 @@ function providerName(provider: Provider, vendors: CatalogVendor[]): string {
 }
 
 export interface ModelSectionProps {
+  state: ReturnType<typeof createModelSectionState>;
   providers: Provider[];
   models: Model[];
   vendors: CatalogVendor[];
@@ -84,6 +87,7 @@ export interface ModelSectionProps {
 }
 
 export default function ModelSection(props: ModelSectionProps) {
+  const { armedRemove, setArmedRemove } = props.state;
   // The Provider whose row is open. One at a time: opening another closes it.
   const [open, setOpen] = createSignal<string | null>(null);
   // Whether the add form is open, and what it holds.
@@ -94,12 +98,11 @@ export default function ModelSection(props: ModelSectionProps) {
   // Escape and a committed choice return focus to the value that opened the
   // chooser. A write disables that value for a moment, so the return waits.
   const [restoreFocus, setRestoreFocus] = createSignal(false);
-  // The Provider whose key is being replaced, the draft key, and the Provider
-  // an Admin armed with a first press. Removing one drops every Model it
-  // offers, so it asks twice.
+  // The Provider whose key is being replaced and the draft key. The Provider an
+  // Admin armed with a first press belongs to the dialog's section state, so a
+  // phone's Back keeps that confirmation beside its row.
   const [replacing, setReplacing] = createSignal<string | null>(null);
   const [replacement, setReplacement] = createSignal("");
-  const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   // What the last accepted action did, so a quiet write still answers.
   const [note, setNote] = createSignal<string | null>(null);
 
@@ -194,16 +197,27 @@ export default function ModelSection(props: ModelSectionProps) {
 
   async function remove(provider: string) {
     if (props.busy) return;
-    if (armedRemove() !== provider) {
-      setArmedRemove(provider);
-      return;
-    }
-    setArmedRemove(null);
     setNote(null);
     if (await props.onRemove(provider)) {
+      setArmedRemove(null);
       setOpen(null);
       setNote(t("settings.providers.removed"));
     }
+  }
+
+  function providerRemoval(provider: Provider) {
+    return (
+      <InlineConfirm
+        armed={armedRemove() === provider.id}
+        label={t("settings.providers.remove")}
+        confirmLabel={t("settings.providers.remove.confirm")}
+        hint={t("settings.providers.remove.hint")}
+        disabled={props.busy}
+        onArm={() => setArmedRemove(provider.id)}
+        onCancel={() => setArmedRemove(null)}
+        onConfirm={() => remove(provider.id)}
+      />
+    );
   }
 
   async function makeDefault(model: string) {
@@ -389,47 +403,18 @@ export default function ModelSection(props: ModelSectionProps) {
                         </span>
                       </Show>
                     </span>
-                    <Show
-                      when={armedRemove() === provider.id}
-                      fallback={
-                        <>
-                          <Show when={props.admin}>
-                            <button
-                              class="row-action"
-                              type="button"
-                              disabled={props.busy}
-                              onClick={() => void remove(provider.id)}
-                            >
-                              {t("settings.providers.remove")}
-                            </button>
-                          </Show>
-                          <button
-                            class="row-action"
-                            type="button"
-                            aria-expanded="false"
-                            onClick={() => {
-                              setNote(null);
-                              setOpen(provider.id);
-                            }}
-                          >
-                            {props.admin ? t("settings.models.edit") : t("settings.models.view")}
-                          </button>
-                        </>
-                      }
-                    >
-                      <span class="provider-line__state">
-                        {t("settings.providers.remove.hint")}
-                      </span>
+                    <Show when={props.admin}>{providerRemoval(provider)}</Show>
+                    <Show when={!props.admin || armedRemove() !== provider.id}>
                       <button
-                        class="row-action row-action--danger"
+                        class="row-action"
                         type="button"
-                        disabled={props.busy}
-                        onClick={() => void remove(provider.id)}
+                        aria-expanded="false"
+                        onClick={() => {
+                          setNote(null);
+                          setOpen(provider.id);
+                        }}
                       >
-                        {t("settings.providers.remove.confirm")}
-                      </button>
-                      <button class="row-action" type="button" onClick={() => setArmedRemove(null)}>
-                        {t("common.cancel")}
+                        {props.admin ? t("settings.models.edit") : t("settings.models.view")}
                       </button>
                     </Show>
                   </div>

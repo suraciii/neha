@@ -194,7 +194,7 @@ describe("notification mutes", () => {
     await waitFor(() => expect(control.getAttribute("aria-pressed")).toBe("false"));
   });
 
-  it("reads the Space mute from the notification list and changes it through the command", async () => {
+  it("shows a stored Space mute as unchecked and changes it through the command", async () => {
     const view = await openChat();
     space.storedNotificationMutes = [{ scope: { kind: "space" }, muted: true }];
     const listed = space.asked.filter((name) => name === "notification_list").length;
@@ -205,13 +205,20 @@ describe("notification mutes", () => {
       ),
     );
     const toggle = element<HTMLInputElement>(view, '[name="space_notifications"]');
+    await waitFor(() => expect(toggle.checked).toBe(false));
+
+    record("neha.notification.muted", {
+      user: "u1",
+      scope: { kind: "space" },
+      muted: false,
+    });
     await waitFor(() => expect(toggle.checked).toBe(true));
 
     flush(() => fireEvent.click(toggle));
     await waitFor(() =>
       expect(space.notificationMutes).toContainEqual({
         scope: { kind: "space" },
-        muted: false,
+        muted: true,
       }),
     );
     await waitFor(() => expect(toggle.checked).toBe(false));
@@ -219,9 +226,34 @@ describe("notification mutes", () => {
     record("neha.notification.muted", {
       user: "u1",
       scope: { kind: "space" },
-      muted: true,
+      muted: false,
     });
     await waitFor(() => expect(toggle.checked).toBe(true));
+  });
+
+  it("rolls back a refused Space unmute and reports the failure", async () => {
+    space.storedNotificationMutes = [{ scope: { kind: "space" }, muted: true }];
+    space.refuse.notification_mute = new Error("the Space said no");
+    const release = space.holdCommand("notification_mute");
+    const view = await openChat();
+    await openSettingsSection(view, "Notifications");
+    const toggle = element<HTMLInputElement>(view, '[name="space_notifications"]');
+    await waitFor(() => expect(toggle.checked).toBe(false));
+
+    flush(() => fireEvent.click(toggle));
+    await waitFor(() => expect(toggle.disabled).toBe(true));
+    expect(toggle.checked).toBe(true);
+
+    release();
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    expect(toggle.checked).toBe(false);
+    expect(space.frames).toContainEqual({
+      name: "notification_mute",
+      args: { scope: { kind: "space" }, muted: false },
+    });
+    expect(element(view, ".settings-section [role='alert']").textContent).toContain(
+      "The notification setting could not be changed.",
+    );
   });
 
   it("shows device push inline and keeps unsupported browsers visible", async () => {

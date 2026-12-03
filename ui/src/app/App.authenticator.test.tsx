@@ -88,6 +88,9 @@ describe("Authenticator settings", () => {
     if (!reset) throw new Error("no Reset Authenticator button");
     flush(() => fireEvent.click(reset));
     expect(panelText(view, "Members")).toContain("Confirm reset");
+    expect(panelText(view, "Members")).toContain(
+      "This removes Grace's Authenticator. They can add one again from Account.",
+    );
     expect(space.frames.filter((frame) => frame.name === "authenticator_reset")).toEqual([]);
     flush(() => fireEvent.click(button(view, "Confirm reset")));
     await waitFor(() =>

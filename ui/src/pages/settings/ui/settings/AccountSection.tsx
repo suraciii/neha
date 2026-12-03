@@ -4,6 +4,7 @@ import { locale, t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import AccountAuthenticator from "../AccountAuthenticator";
 import AccountPasskeys from "../AccountPasskeys";
+import InlineConfirm from "../InlineConfirm";
 import { roleLabel } from "./labels";
 import type { SectionProps } from "./SectionProps";
 import type { createAccountSectionState } from "./sectionState";
@@ -81,13 +82,8 @@ export default function AccountSection(
   // Ending every session is not reversible from this client, so it asks twice.
   async function signOutEverywhere() {
     if (props.busy) return;
-    if (!armedSignOutEverywhere()) {
-      setArmedSignOutEverywhere(true);
-      return;
-    }
-    setArmedSignOutEverywhere(false);
     props.onNote(null);
-    await props.onSignOutEverywhere();
+    if (await props.onSignOutEverywhere()) setArmedSignOutEverywhere(false);
   }
 
   function signOut() {
@@ -127,7 +123,7 @@ export default function AccountSection(
           {props.account.display_name} · {roleLabel(props.account.role)}
         </p>
 
-        <AccountPasskeys />
+        <AccountPasskeys state={props.state} />
 
         <AccountAuthenticator
           userId={props.account.id}
@@ -195,17 +191,16 @@ export default function AccountSection(
             >
               {t("settings.account.signOut.client")}
             </button>
-            <button
-              class={`btn ${armedSignOutEverywhere() ? "btn--danger" : "btn--quiet"}`}
-              type="button"
+            <InlineConfirm
+              armed={armedSignOutEverywhere()}
+              label={t("settings.account.signOut.everywhere")}
+              confirmLabel={t("settings.account.signOut.everywhere.armed")}
+              hint={t("settings.account.signOut.everywhere.hint")}
               disabled={props.busy}
-              onClick={() => void signOutEverywhere()}
-            >
-              <Icon name="alert" size="sm" />
-              {armedSignOutEverywhere()
-                ? t("settings.account.signOut.everywhere.armed")
-                : t("settings.account.signOut.everywhere")}
-            </button>
+              onArm={() => setArmedSignOutEverywhere(true)}
+              onCancel={() => setArmedSignOutEverywhere(false)}
+              onConfirm={signOutEverywhere}
+            />
           </div>
 
           <TerminalLoginSection

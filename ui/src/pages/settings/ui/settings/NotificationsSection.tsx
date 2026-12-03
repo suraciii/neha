@@ -37,7 +37,7 @@ export default function NotificationsSection(props: {
                 type="checkbox"
                 name="space_notifications"
                 aria-label={t("notify.space.label")}
-                checked={props.spaceMuted}
+                checked={!props.spaceMuted}
                 disabled={busy()}
                 onChange={() => void toggleSpaceMute()}
               />

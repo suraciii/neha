@@ -4,7 +4,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { ProtocolError } from "@/shared/api";
+import { api, ProtocolError } from "@/shared/api";
 import { locale } from "@/shared/i18n";
 import {
   PASSWORD,
@@ -121,6 +121,27 @@ describe("Settings Account", () => {
     );
   });
 
+  it("removes a passkey only after confirmation and reads the list again", async () => {
+    vi.spyOn(api, "passkeys")
+      .mockResolvedValueOnce([{ id: "pk1", createdAt: 1_700_000_000_000 }])
+      .mockResolvedValue([]);
+    const removePasskey = vi.spyOn(api, "removePasskey").mockResolvedValue(undefined);
+    const view = await openAccount();
+
+    await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
+    press(view, "Remove");
+    await waitFor(() => expect(button(view, "Remove passkey?")).toBeTruthy());
+    expect(panelText(view, "Account")).toContain("may include this client");
+    expect(removePasskey).not.toHaveBeenCalled();
+
+    press(view, "Remove passkey?");
+    await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
+    await waitFor(() => expect(panelText(view, "Account")).toContain("No passkey yet."));
+    expect(panelText(view, "Account")).toContain(
+      "The passkey is removed, and the sessions it signed in have ended.",
+    );
+  });
+
   it("signs out everywhere after a second press", async () => {
     serveFiles();
     const view = await openAccount();
@@ -128,6 +149,9 @@ describe("Settings Account", () => {
     // The first press arms the sign-out; nothing has reached the Space yet.
     press(view, "Sign out everywhere");
     await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
+    expect(element(view, ".inline-confirm__hint").textContent).toBe(
+      "This signs out every client, including this one.",
+    );
     expect(space.loggedOut).toBeNull();
 
     press(view, "Sign out everywhere?");
