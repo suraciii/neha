@@ -612,15 +612,6 @@ impl Hosting {
                 "a deleted Space could not stop every worker; their cleanup will be retried"
             );
         }
-        if let Err(error) = self.purge_expired_spaces().await {
-            tracing::warn!(
-                target: "neha::hosting",
-                event = "hosting.space.purge_failed",
-                space = %id,
-                error = %error,
-                "expired Spaces could not be purged after a deletion"
-            );
-        }
         Ok(deleted)
     }
 
@@ -1198,6 +1189,12 @@ impl Hosting {
             .get_or_init(|| async {
                 #[cfg(feature = "test-support")]
                 pause_open(space.id).await;
+                let current = self.store.space(space.id).await.ok().flatten();
+                if current.is_none_or(|current| {
+                    current.deleted_at.is_some() || current.status != "active"
+                }) {
+                    return Err("the Space was deleted".to_owned());
+                }
                 self.open_space(&space)
                     .await
                     .map_err(|error| error.to_string())
@@ -1696,14 +1693,16 @@ impl Hosting {
         } else {
             if space.status == "disabled" {
                 self.opening.lock().await.remove(&id);
-                let runtime = self.open_space(&space).await?;
-                let mut spaces = self.spaces.lock().await;
                 if !self.store.set_space_status(id, "active").await? {
-                    drop(spaces);
-                    drop(runtime);
                     return Err(HostingError::NotFound("no such Space"));
                 }
-                spaces.insert(id, runtime);
+                if let Err(error) = self.space(&space.address).await {
+                    let _ = self.store.set_space_status(id, "disabled").await;
+                    return Err(match error {
+                        StatusCode::NOT_FOUND => HostingError::NotFound("no such Space"),
+                        _ => HostingError::Unavailable("the Space could not be opened".to_owned()),
+                    });
+                }
                 space.status = "active".to_owned();
             }
         }
