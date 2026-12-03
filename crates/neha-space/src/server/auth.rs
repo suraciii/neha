@@ -73,7 +73,7 @@ pub trait DelegatedAuth: Send + Sync {
         &'a self,
         subject: &'a str,
         caller: Id,
-    ) -> BoxFuture<'a, Result<Vec<Id>, String>>;
+    ) -> BoxFuture<'a, Result<Option<Vec<Id>>, String>>;
 }
 
 /// The authentication authority one Space runs under.

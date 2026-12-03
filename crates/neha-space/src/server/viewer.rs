@@ -287,11 +287,7 @@ async fn serve_viewer(
     loop {
         tokio::select! {
             _ = liveness.tick() => {
-                if !server
-                    .session_is_live(account, login)
-                    .await
-                    .unwrap_or(false)
-                {
+                if !viewer_session_alive(&server, account, login).await {
                     refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
                     break;
                 }
@@ -401,6 +397,18 @@ async fn serve_viewer(
                             }
                         }
                         Ok(crate::screens::ViewerFrame::Input { event }) => {
+                            // The Session may have reached its absolute end
+                            // since the heartbeat. Check without extending it
+                            // before any input can reach the Computer.
+                            if !viewer_session_alive(&server, account, login).await {
+                                refuse_viewer(
+                                    &mut sink,
+                                    "this session was removed",
+                                    Some("unauthorized"),
+                                )
+                                .await;
+                                break;
+                            }
                             // A viewer without control moves nothing: its
                             // input is dropped silently.
                             if server.screens.controls(&session) {
@@ -528,6 +536,11 @@ async fn serve_viewer(
             },
             () = &mut flush, if flushing => {
                 flushing = false;
+                if !viewer_session_alive(&server, account, login).await {
+                    refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
+                        .await;
+                    break;
+                }
                 let now = std::time::Instant::now();
                 if let Some(position) = pointer.take_due(now) {
                     // The ownership check happens when the frame would leave,
@@ -693,6 +706,11 @@ async fn forward_control(
 }
 
 /// Waits for a Computer's channel, so a watch can wake a sleeping worker.
+/// Reads whether the Session still exists without extending it.
+async fn viewer_session_alive(server: &SpaceServer, account: Id, login: Id) -> bool {
+    server.session_exists(account, login).await.unwrap_or(false)
+}
+
 async fn wait_for_link(
     server: &Arc<SpaceServer>,
     computer: Id,

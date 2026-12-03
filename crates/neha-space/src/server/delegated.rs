@@ -215,11 +215,15 @@ impl SpaceServer {
         let Some((_, auth)) = self.auth_mode.delegated() else {
             return Ok(());
         };
-        auth.revoke_all(subject, caller)
-            .await
-            .map_err(delegated_error)?;
-
-        Ok(())
+        match auth.revoke_all(subject, caller).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthorized,
+                "this session was removed".to_owned(),
+            )),
+            Err(message) => Err(delegated_error(message)),
+        }
     }
 
     /// Drops a session the hosting layer ended and tells every long-lived

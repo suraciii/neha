@@ -495,7 +495,7 @@ impl HostStore {
         &self,
         account: Id,
         caller: Id,
-    ) -> Result<Vec<Id>, HostError> {
+    ) -> Result<Option<Vec<Id>>, HostError> {
         let mut connection = self.pool.acquire().await?;
         sqlx::query("BEGIN IMMEDIATE")
             .execute(&mut *connection)
@@ -514,7 +514,7 @@ impl HostStore {
             .fetch_optional(&mut *connection)
             .await?;
             if live.is_none() {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             let rows = sqlx::query("SELECT id FROM sessions WHERE account_id = ?")
                 .bind(account.to_string())
@@ -536,7 +536,7 @@ impl HostStore {
                 .bind(account.to_string())
                 .execute(&mut *connection)
                 .await?;
-            Ok(revoked)
+            Ok(Some(revoked))
         }
         .await;
         match result {

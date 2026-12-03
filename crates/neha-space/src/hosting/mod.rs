@@ -914,7 +914,7 @@ impl DelegatedAuth for Hosting {
         &'a self,
         subject: &'a str,
         caller: Id,
-    ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+    ) -> crate::server::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
         Box::pin(async move {
             // Slice 1 has one owner per Space; find the account whose subject
             // matches. The host transaction checks the caller and returns the
@@ -936,11 +936,13 @@ impl DelegatedAuth for Hosting {
                         .revoke_all_for_caller(space.owner_account_id, caller)
                         .await
                         .map_err(|error| error.to_string())?;
-                    self.notify_revoked(&revoked).await;
+                    if let Some(ids) = &revoked {
+                        self.notify_revoked(ids).await;
+                    }
                     return Ok(revoked);
                 }
             }
-            Ok(Vec::new())
+            Ok(None)
         })
     }
 }
