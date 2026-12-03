@@ -340,6 +340,14 @@ pub(crate) fn event_for_account(
         return None;
     }
     let mut event = project_event(event, capabilities);
+    if event.kind == EventKind::BoardDeleted
+        && let Some(data) = event.data.as_object_mut()
+    {
+        // The audience travels in the record so the server can filter the
+        // event after the projection removed the Board; it is not client data.
+        data.remove("owner");
+        data.remove("groups");
+    }
     if event.kind == EventKind::BotDeleted
         && let Some(groups) = event.data.get_mut("groups").and_then(Value::as_array_mut)
     {
@@ -814,7 +822,8 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
             // committed. A record from before that audience existed was
             // readable by every account, and a deletion names no new content.
             let Some(owner) = event.data.get("owner").and_then(Value::as_str) else {
-                return true;
+                return view.administers
+                    || matches!(&event.author, neha::record::Author::User(author) if *author == account);
             };
             if owner == account.to_string() || view.administers {
                 return true;

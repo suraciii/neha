@@ -3550,6 +3550,79 @@ async fn a_group_reader_lists_and_shows_its_attached_board() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let created = command(
+        &mut fixture.owner,
+        CommandCall::BoardCreate {
+            name: "First".to_owned(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+        },
+    )
+    .await;
+    let first: Id = serde_json::from_value(created["board"].clone()).unwrap();
+    let created = command(
+        &mut fixture.owner,
+        CommandCall::BoardCreate {
+            name: "Second".to_owned(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+        },
+    )
+    .await;
+    let second: Id = serde_json::from_value(created["board"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupBoardSet {
+            group: fixture.group,
+            board: Some(first),
+        },
+    )
+    .await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupGrantSet {
+            group: fixture.group,
+            principal: neha::record::GroupPrincipal::User {
+                id: fixture.member_id,
+            },
+            role: neha::record::GroupRole::Manage,
+        },
+    )
+    .await;
+
+    let (deleted, attached) = tokio::join!(
+        command(
+            &mut fixture.owner,
+            CommandCall::BoardDelete { board: first },
+        ),
+        command(
+            &mut fixture.member,
+            CommandCall::GroupBoardSet {
+                group: fixture.group,
+                board: Some(second),
+            },
+        ),
+    );
+    assert_eq!(deleted["board"], json!(first));
+    assert_eq!(attached["group"], json!(fixture.group));
+    let shown = command(
+        &mut fixture.owner,
+        CommandCall::GroupShow {
+            group: fixture.group,
+        },
+    )
+    .await;
+    assert_eq!(
+        shown["board_id"],
+        json!(second),
+        "the deletion must not clear the concurrent attach"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout"],

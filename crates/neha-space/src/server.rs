@@ -1074,6 +1074,20 @@ mod tests {
         assert!(super::visible_to(owner, &deleted, &outsider_view));
         assert!(super::visible_to(reader, &deleted, &reader_view));
         assert!(!super::visible_to(outsider, &deleted, &outsider_view));
+        let two_groups = event(
+            EventKind::BoardDeleted,
+            Author::User(owner),
+            None,
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "groups": [group, Id::new()],
+            }),
+        );
+        let projected = super::event_for_account(reader, two_groups, &reader_view, &HashSet::new())
+            .expect("an attached Group reader receives the deletion");
+        assert!(projected.data.get("owner").is_none());
+        assert!(projected.data.get("groups").is_none());
 
         let legacy = event(
             EventKind::BoardDeleted,
@@ -1081,7 +1095,8 @@ mod tests {
             None,
             serde_json::json!({"board": board}),
         );
-        assert!(super::visible_to(outsider, &legacy, &outsider_view));
+        assert!(super::visible_to(owner, &legacy, &outsider_view));
+        assert!(!super::visible_to(outsider, &legacy, &outsider_view));
     }
 
     #[test]
