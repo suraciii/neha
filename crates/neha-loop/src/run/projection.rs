@@ -207,7 +207,7 @@ const PRUNED_TOOL_RESULT: &str = "[tool result removed from context; call ";
 pub(super) fn project(
     messages: &[Message],
     tools: &[ToolSpec],
-    anchor: Option<Anchor>,
+    anchor: Option<&Anchor>,
     context_window: u32,
     max_output: u32,
 ) -> Projection {
@@ -218,7 +218,7 @@ pub(super) fn project(
     // from the current text. The check runs on the candidate, not the raw
     // Messages: a trim can restore the exact placeholder prefix the Provider
     // counted, and then the count still covers it.
-    let mut estimate = estimate_projection(&projection, tools, anchor.as_ref());
+    let mut estimate = estimate_projection(&projection, tools, anchor);
     let Some(budget) = input_budget(context_window, max_output) else {
         return Projection {
             messages: projection,
@@ -256,7 +256,7 @@ pub(super) fn project(
         // A replacement after the anchored prefix keeps the Provider's count;
         // one inside it invalidates the anchor, and the candidate is counted
         // from zero again.
-        estimate = estimate_projection(&projection, tools, anchor.as_ref());
+        estimate = estimate_projection(&projection, tools, anchor);
         if estimate < budget {
             break;
         }
@@ -388,7 +388,7 @@ mod tests {
         // Four characters are appended; the raw prefix keeps the original
         // result, which is not the placeholder the anchored request sent.
         messages.push(Message::assistant("done"));
-        let second = project(&messages, &tools, Some(anchor), window, max_output);
+        let second = project(&messages, &tools, Some(&anchor), window, max_output);
         assert!(
             second.messages[2]
                 .content
@@ -424,7 +424,7 @@ mod tests {
         let mut next = messages;
         next.push(Message::user("more"));
 
-        let second = project(&next, &tools, Some(anchor), 0, 100);
+        let second = project(&next, &tools, Some(&anchor), 0, 100);
 
         assert_eq!(second.estimate, 101, "the anchor covers the prefix");
         assert_ne!(second.estimate, estimate_tokens(&second.messages, &tools));
@@ -450,7 +450,7 @@ mod tests {
         messages.push(Message::tool_result("call-d", "d".repeat(196)));
         // A window of 2,100 tokens with a 100-token output leaves 2,000 for
         // input: the 2,006-token projection trims once and then fits.
-        let projection = project(&messages, &tools, Some(anchor), 2_100, 100);
+        let projection = project(&messages, &tools, Some(&anchor), 2_100, 100);
 
         assert!(
             projection.messages[2]
@@ -494,7 +494,7 @@ mod tests {
             tokens: 5_000,
             prefix: messages.iter().map(fingerprinted).collect(),
         };
-        let projection = project(&messages, &tools, Some(anchor), 6_900, 5_000);
+        let projection = project(&messages, &tools, Some(&anchor), 6_900, 5_000);
 
         assert!(
             projection.messages[2]
@@ -563,7 +563,7 @@ mod tests {
             vec![call("call-e", "shell", json!({}))],
         ));
         next.push(Message::tool_result("call-e", "e".repeat(89)));
-        let second = project(&next, &tools, Some(anchor.clone()), 70_000, 100);
+        let second = project(&next, &tools, Some(&anchor), 70_000, 100);
 
         assert!(
             second.messages[3]
