@@ -335,6 +335,8 @@ pub struct CommandContext<'a> {
     /// away. A Bot that loses `manage_bots` cannot finish a write that started
     /// under the old answer.
     pub management: &'a tokio::sync::Mutex<()>,
+    /// Whether the caller already holds the management lock.
+    pub(crate) management_held: bool,
     /// Whether this Space runs Hosted Computers in worker containers. It
     /// changes how a Hosted Computer is created and how its online state is
     /// reported, not the record.

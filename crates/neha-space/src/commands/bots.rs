@@ -753,6 +753,13 @@ pub(super) async fn bot_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    // Deleting a management-capable Bot waits for a management write that
+    // already passed its check; the tool's own delete holds the lock already.
+    let _management = if context.management_held {
+        None
+    } else {
+        Some(context.management.lock().await)
+    };
     let _library = context.library.lock().await;
     let _decisions = context.approvals.lock().await;
     let groups = {
@@ -977,7 +984,7 @@ pub(super) async fn bot_update(
     // Taking the management capability away waits for a management write that
     // already passed its check, so the two cannot interleave.
     let _management = match update.manage_bots {
-        Some(false) => Some(context.management.lock().await),
+        Some(false) if !context.management_held => Some(context.management.lock().await),
         _ => None,
     };
     // Widening access needs the owner's answer at this rule, not just the

@@ -90,6 +90,7 @@ impl CommandPlane {
             groups: &self.groups,
             computer_assignments: &self.computer_assignments,
             management: &self.management,
+            management_held: false,
             workers: self.worker_runtime.is_some(),
             worker: self.worker_runtime.as_deref(),
             provider_writes: &self.provider_writes,

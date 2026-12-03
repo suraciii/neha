@@ -36,7 +36,9 @@ pub(crate) async fn tool(
     let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
     let fingerprint = tool_fingerprint(&call);
     let account = plane.acting_account(log.acting)?;
-    let context = plane.context(action);
+    let mut context = plane.context(action);
+    // The handler is called under the lock this tool already holds.
+    context.management_held = true;
     let outcome = match call {
         SpaceManagementCall::CreateBot(arguments) => {
             super::bots::bot_create(
@@ -196,7 +198,7 @@ fn check_authority_state(state: &State, log: &RunLog<'_>) -> Result<(), ApiError
 }
 
 /// Returns the digest of one management call, stable across a replay.
-fn tool_fingerprint(call: &SpaceManagementCall) -> String {
+pub(crate) fn tool_fingerprint(call: &SpaceManagementCall) -> String {
     let bytes = serde_json::to_vec(call).unwrap_or_default();
     let digest = Sha256::digest(bytes);
     format!("v1:{}", URL_SAFE_NO_PAD.encode(digest))
@@ -392,24 +394,27 @@ fn list_capabilities(state: &State, log: &RunLog<'_>) -> Value {
 }
 
 /// Returns a member's stable display name for an Approval summary.
-fn member_name(state: &State, member: GroupMemberRef) -> String {
+fn member_name(state: &State, acting: Id, member: GroupMemberRef) -> String {
     match member {
         GroupMemberRef::User { id } => state
             .users
             .get(&id)
             .map_or_else(|| id.to_string(), |user| user.display_name.clone()),
+        // A Bot the acting User cannot use keeps its identifier: the card must
+        // not name an object that User cannot read.
         GroupMemberRef::Bot { id } => state
             .bots
             .get(&id)
+            .filter(|bot| bot.access.allows(bot.owner, acting))
             .map_or_else(|| id.to_string(), |bot| bot.name.clone()),
     }
 }
 
 /// Returns a principal's stable display name for an Approval summary.
-fn principal_name(state: &State, principal: GroupPrincipal) -> String {
+fn principal_name(state: &State, acting: Id, principal: GroupPrincipal) -> String {
     match principal {
-        GroupPrincipal::User { id } => member_name(state, GroupMemberRef::User { id }),
-        GroupPrincipal::Bot { id } => member_name(state, GroupMemberRef::Bot { id }),
+        GroupPrincipal::User { id } => member_name(state, acting, GroupMemberRef::User { id }),
+        GroupPrincipal::Bot { id } => member_name(state, acting, GroupMemberRef::Bot { id }),
         GroupPrincipal::Everyone => "Everyone".to_owned(),
     }
 }
@@ -449,7 +454,10 @@ pub(crate) fn summary_names(
                 .cloned()
                 .and_then(|value| serde_json::from_value(value).ok());
             let name = group.name.clone();
-            (Some(name), member.map(|member| member_name(state, member)))
+            (
+                Some(name),
+                member.map(|member| member_name(state, acting, member)),
+            )
         }
         neha_loop::tools::SPACE_SET_GROUP_GRANT | neha_loop::tools::SPACE_REVOKE_GROUP_GRANT => {
             let group = id("group")
@@ -465,7 +473,7 @@ pub(crate) fn summary_names(
             let name = group.name.clone();
             (
                 Some(name),
-                principal.map(|principal| principal_name(state, principal)),
+                principal.map(|principal| principal_name(state, acting, principal)),
             )
         }
         neha_loop::tools::SPACE_SUBSCRIBE_GROUP_BOT => {
@@ -475,7 +483,9 @@ pub(crate) fn summary_names(
             let Some(group) = group else {
                 return (None, None);
             };
-            let bot = id("bot").and_then(|bot| state.bots.get(&bot));
+            let bot = id("bot")
+                .and_then(|bot| state.bots.get(&bot))
+                .filter(|bot| bot.access.allows(bot.owner, acting));
             let name = group.name.clone();
             (Some(name), bot.map(|bot| bot.name.clone()))
         }

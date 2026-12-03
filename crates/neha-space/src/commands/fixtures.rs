@@ -132,6 +132,7 @@ impl TestSpace {
             groups: &self.groups,
             computer_assignments: &self.computer_assignments,
             management: &self.management,
+            management_held: false,
             provider_writes: &self.provider_writes,
             provider_commit: &self.provider_commit,
             workers: false,

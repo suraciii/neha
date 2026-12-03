@@ -1417,6 +1417,17 @@ async fn record_recovered_management(
         let Some(record) = store.command(command).await? else {
             continue;
         };
+        // The record must be this call's own answer: the fingerprint binds the
+        // id to the tool and its arguments.
+        let Ok(neha_loop::tools::Call::Space(neha_loop::tools::SpaceCall::SpaceManagement(call))) =
+            neha_loop::tools::parse(&action.tool, &action.arguments.to_string())
+        else {
+            continue;
+        };
+        let expected = crate::commands::space_management::tool_fingerprint(&call);
+        if record.fingerprint != expected {
+            continue;
+        }
         let Some(result) = record.result else {
             continue;
         };
