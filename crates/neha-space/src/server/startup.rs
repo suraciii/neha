@@ -159,6 +159,16 @@ impl RunQueue {
     }
 }
 
+/// Returns the `host[:port]` authority of one public origin.
+fn authority_of(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
 impl SpaceServer {
     /// Opens a home and prepares its invitation when it has no account.
     pub async fn open(home: Home) -> Result<Self, ServerError> {
@@ -219,7 +229,8 @@ impl SpaceServer {
         space_id: String,
         auth: Arc<dyn super::DelegatedAuth>,
     ) -> Result<Self, ServerError> {
-        Self::open_with_ui_workers_with_clock(
+        let authority = public_url.as_deref().and_then(authority_of);
+        let server = Self::open_with_ui_workers_with_clock(
             home,
             ui,
             neha_computer::local::DEFAULT_TIMEOUT,
@@ -229,7 +240,22 @@ impl SpaceServer {
             Box::new(crate::presence::SystemClock),
             super::AuthMode::Delegated { space_id, auth },
         )
-        .await
+        .await?;
+        let authority = authority.unwrap_or_else(|| server.browser_host.clone());
+        let state_url = server
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{authority}"));
+        if let Ok(mut state) = server.state.lock() {
+            state.url = Some(state_url);
+        }
+        *server
+            .browser_authority
+            .lock()
+            .expect("browser authority lock") = Some(authority.clone());
+        server.links.set_public_host(Some(authority));
+        recover_interrupted(&server.store, &server.state).await?;
+        Ok(server)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -376,9 +402,15 @@ impl SpaceServer {
             signin_start: tokio::sync::Mutex::new(()),
             oauth: crate::oauth::OAuthClient::new(),
         };
-        server
-            .links
-            .set_public_host(Some(server.browser_host.clone()));
+        if delegated {
+            server
+                .links
+                .set_public_host(Some(server.browser_host.clone()));
+        } else if let Ok(host) = std::env::var("NEHA_BOT_HOST")
+            && !host.trim().is_empty()
+        {
+            server.links.set_public_host(Some(host.trim().to_owned()));
+        }
         Ok(server)
     }
 

@@ -1,7 +1,13 @@
 //! The deployment's root domain and one Space, through the real listener.
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Json;
+use axum::Router;
+use axum::routing::post;
 use reqwest::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{Config, Hosting, RunningHosting};
@@ -18,6 +24,10 @@ struct Fixture {
 
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with(None).await
+    }
+
+    async fn start_with(worker_config: Option<crate::workers::WorkerConfig>) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -30,7 +40,7 @@ impl Fixture {
                 origin: ORIGIN.to_owned(),
                 ui: None,
                 multi_space: false,
-                worker_config: None,
+                worker_config,
             },
             listener,
         )
@@ -467,4 +477,114 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
     .expect("a loopback http deployment");
     assert_eq!(running.domain(), "localhost");
     running.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let recorded = Arc::clone(&calls);
+    let supervisor = Router::new().route(
+        "/v1/workers",
+        post(move |Json(body): Json<Value>| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                recorded.lock().unwrap().push(body);
+                Json(json!({"container": "fake-worker"}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Supervisor listener");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(axum::serve(listener, supervisor).into_future());
+
+    let config = crate::workers::WorkerConfig::for_test(
+        format!("http://{address}"),
+        "supervisor-token",
+        false,
+        Duration::from_millis(100),
+    );
+    let fixture = Fixture::start_with(Some(config)).await;
+    let account = fixture
+        ._running
+        .hosting
+        .store
+        .create_account("worker@example.com", "Worker", "hash", false, 10)
+        .await
+        .expect("an account");
+    let space = fixture
+        ._running
+        .hosting
+        .create_space(&account, "Work", None)
+        .await
+        .expect("a Space");
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space.id)
+        .cloned()
+        .expect("the open Space");
+    let expected_origin = format!("https://{}.{}", space.address, DOMAIN);
+    assert_eq!(
+        runtime
+            .server
+            .state
+            .lock()
+            .expect("state lock")
+            .url
+            .as_deref(),
+        Some(expected_origin.as_str())
+    );
+    assert_eq!(
+        runtime.server.links.public_host().as_deref(),
+        Some(expected_origin.trim_start_matches("https://"))
+    );
+    let computer = neha::id::Id::new();
+    runtime
+        .server
+        .state
+        .lock()
+        .expect("state lock")
+        .computers
+        .insert(
+            computer,
+            crate::state::ComputerView {
+                id: computer,
+                owner: account.id,
+                kind: "hosted".to_owned(),
+                online: false,
+                workspace: format!("workspaces/{computer}"),
+                name: "Worker".to_owned(),
+                sharing: neha::record::ComputerSharing::Exclusive,
+                space: true,
+                screen: false,
+                asleep: true,
+                starting: false,
+                supports_grants: true,
+                supports_full_access: true,
+                sandboxed: None,
+            },
+        );
+
+    for _ in 0..50 {
+        if !calls.lock().expect("calls lock").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let calls = calls.lock().expect("calls lock");
+    let body = calls.first().expect("the worker was created");
+    assert_eq!(body["space_id"], json!(space.id.to_string()));
+    assert_eq!(
+        body["public_host"],
+        json!(format!("{}.{}", space.address, DOMAIN))
+    );
+    assert_eq!(
+        body["workspace"],
+        json!(format!("spaces/{}/workspaces/{computer}", space.id))
+    );
 }

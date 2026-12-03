@@ -40,6 +40,16 @@ pub use store::{HostAccount, HostError, HostSession, HostSpace, HostStore};
 
 use address::validate;
 
+/// Returns the `host[:port]` authority of one public origin.
+fn public_authority(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
 /// Whether this process is a multi-Space deployment.
 ///
 /// A hosting process never runs a tenant's local subprocess MCP server: only
@@ -443,16 +453,18 @@ impl Hosting {
         space: &HostSpace,
     ) -> Result<Arc<SpaceRuntime>, HostingError> {
         let home = Home::resolve(self.space_path(space.id))?;
-        let public_url = Some(self.space_origin(&space.address));
+        let public_url = self.space_origin(&space.address);
+        let public_host = public_authority(&public_url)
+            .unwrap_or_else(|| format!("{}.{}", space.address, self.config.domain));
         let worker_config = self.config.worker_config.clone().map(|config| {
             config
                 .with_space(space.id.to_string())
-                .with_public_host(format!("{}.{}", space.address, self.config.domain))
+                .with_public_host(public_host)
         });
         let server = SpaceServer::open_delegated(
             home,
             self.config.ui.clone(),
-            public_url,
+            Some(public_url),
             worker_config,
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,

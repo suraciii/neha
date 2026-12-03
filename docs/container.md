@@ -70,7 +70,7 @@ Change `deploy/Caddyfile` if the public host is not the `NEHA_DOMAIN` value; the
 Create the data directory and give it to the Space and worker user:
 
 ```bash
-mkdir -p data/workspaces
+mkdir -p data/workspaces data/spaces
 sudo chown -R 10001:10001 data
 ```
 

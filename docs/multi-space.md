@@ -125,7 +125,10 @@ must preserve the public `Host` and send requests to the Space listener.
 Caddy needs a wildcard certificate for `*.<domain>`, which means a DNS
 challenge:
 
-`deploy/Caddyfile.multi` serves the root and every Space:
+`deploy/Caddyfile.multi` serves the root and every Space. A wildcard
+certificate requires a DNS-01 challenge, and the stock `caddy:2.10-alpine`
+image has no DNS provider module. Copy it to a local file (for example
+`./Caddyfile.wildcard`) and add the challenge:
 
 ```caddyfile
 neha.example.com, *.neha.example.com {
@@ -136,21 +139,20 @@ neha.example.com, *.neha.example.com {
 }
 ```
 
-A wildcard certificate requires a DNS-01 challenge. The stock
-`caddy:2.10-alpine` image has no DNS provider module, so either build Caddy
-with the provider (`xcaddy build --with github.com/caddy-dns/cloudflare`) or
-mount an externally issued wildcard certificate and replace the `tls` block
-with its certificate and key. Set `NEHA_CADDYFILE=./Caddyfile.multi` in the
-deployment's `.env`; a single-Space deployment keeps the default
-`deploy/Caddyfile`. Without the wildcard certificate, browsers cannot reach
-individual Spaces.
+Build the Caddy image with that provider
+(`xcaddy build --with github.com/caddy-dns/cloudflare`), or mount an
+externally issued wildcard certificate and replace the `tls` block with its
+certificate and key. Point `NEHA_CADDYFILE` at the local file and inject the
+provider credential through a Compose override. A single-Space deployment
+keeps the default `deploy/Caddyfile`. Without the wildcard certificate,
+browsers cannot reach individual Spaces.
 
 The deployment's `NEHA_MAX_SPACES` caps how many active Spaces the whole
 deployment holds, separately from each Account's Space quota. The Supervisor
 must mount `data/spaces` at `/spaces` read-only and set
 `NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both. The
-Supervisor is trusted deployment infrastructure: it sees the Workspace trees
-read-only and mounts exactly one verified Workspace into a worker.
+Supervisor is trusted deployment infrastructure: its read-only mount can see
+each Space home, and it mounts exactly one verified Workspace into a worker.
 
 ## What is not here yet
 
