@@ -1927,6 +1927,13 @@ impl HostStore {
             if previous.is_some_and(|(left_at, cleaned)| left_at.is_some() && cleaned.is_none()) {
                 return Err(HostError::MembershipCleanupPending);
             }
+            if previous.is_some_and(|(left_at, _)| {
+                left_at.is_some_and(|left_at| invitation.created_at <= left_at)
+            }) {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
             sqlx::query(
                 "INSERT INTO space_members (space_id, account_id, role, created_at) \
                  VALUES (?, ?, 'member', ?) \

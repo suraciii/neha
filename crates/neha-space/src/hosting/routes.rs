@@ -16,6 +16,18 @@ use serde_json::{Value, json};
 
 use super::{HostAccount, HostSession, Hosting, HostingError, SpaceInvitationRegistration};
 
+/// Keeps account, invitation, and Member data out of shared HTTP caches.
+async fn no_store_api(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let api = request.uri().path().starts_with("/api/host/");
+    let mut response = next.run(request).await;
+    if api {
+        response
+            .headers_mut()
+            .insert("cache-control", HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
 pub(super) fn router(hosting: Arc<Hosting>) -> Router {
     Router::new()
         .route("/healthz", get(health))
@@ -80,6 +92,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .fallback(get(static_file))
+        .layer(axum::middleware::from_fn(no_store_api))
         .with_state(hosting)
 }
 

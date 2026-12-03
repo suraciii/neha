@@ -5138,10 +5138,20 @@ async fn an_owner_removes_one_member_without_touching_other_spaces() {
         .expect("the cross-origin removal");
     assert_eq!(wrong_origin.status(), StatusCode::FORBIDDEN);
 
+    let stale_invitation = fixture
+        .create_space_invitation(&root_cookie, first_id)
+        .await;
     let removed = fixture
         .remove_space_member(&root_cookie, first_id, member.id)
         .await;
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        fixture
+            .accept_space_invitation(&member_cookie, &space_invitation_token(&stale_invitation))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
     assert_space_session_revoked(&mut socket).await;
     assert_eq!(
         fixture
