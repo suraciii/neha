@@ -3,15 +3,25 @@ import { t } from "@/shared/i18n";
 import type { GroupAction } from "../GroupActionDialog";
 import GroupActionDialog from "../GroupActionDialog";
 import GroupMembers from "../GroupMembers";
+import GroupThreads from "../GroupThreads";
 import type { ChatViewProps } from "./props";
 
 type ChatOverlaysProps = Pick<
   ChatViewProps,
-  "account" | "users" | "bots" | "group" | "onChangeMember" | "onGroupAction"
+  | "account"
+  | "users"
+  | "bots"
+  | "group"
+  | "commands"
+  | "onChangeMember"
+  | "onChangeGrant"
+  | "onGroupAction"
 > & {
   membersOpen: boolean;
+  threadsOpen: boolean;
   groupAction: GroupAction | null;
   onCloseMembers: () => void;
+  onCloseThreads: () => void;
   onCloseGroupAction: () => void;
 };
 
@@ -47,8 +57,17 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
             users={props.users}
             bots={props.bots ?? []}
             onChange={(member, add) => props.onChangeMember?.(member, add) ?? Promise.resolve(null)}
+            onChangeGrant={(principal, role) =>
+              props.onChangeGrant?.(principal, role) ?? Promise.resolve(null)
+            }
             onClose={props.onCloseMembers}
           />
+        )}
+      </Show>
+
+      <Show when={props.group && props.threadsOpen ? props.group : null}>
+        {(group) => (
+          <GroupThreads group={group()} commands={props.commands} onClose={props.onCloseThreads} />
         )}
       </Show>
     </>

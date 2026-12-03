@@ -17,6 +17,8 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
+  GroupPrincipal,
+  GroupRole,
   InFlightMode,
   McpServer,
   MemoryList,
@@ -3704,6 +3706,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     name: string,
     users: string[],
     bots: string[],
+    isPublic: boolean,
   ): Promise<string | null> {
     updateShell({ error: null });
     try {
@@ -3711,6 +3714,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         name,
         users,
         bots,
+        public: isPublic,
       });
       const group = await commands.command<Group>("group_show", { group: created.group });
       updateChat({
@@ -3719,6 +3723,40 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ),
       });
       await selectGroup(group);
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
+  }
+
+  async function changeGroupGrant(
+    group: Group,
+    principal: GroupPrincipal,
+    role: GroupRole | null,
+  ): Promise<string | null> {
+    updateShell({ error: null });
+    try {
+      await commands.command(role === null ? "group_grant_revoke" : "group_grant_set", {
+        group: group.id,
+        principal,
+        ...(role === null ? {} : { role }),
+      });
+      const shown = await commands.command<Group>("group_show", { group: group.id });
+      updateChat({
+        groups: chatState.groups.map((known) => (known.id === shown.id ? shown : known)),
+        ...(chatState.activeGroup?.id === shown.id ? { activeGroup: shown } : {}),
+      });
+      if (
+        principal.kind === "user" &&
+        principal.id === account()?.id &&
+        !shown.members.some(
+          (known) => known.member.kind === "user" && known.member.id === principal.id,
+        ) &&
+        shown.everyone === undefined
+      ) {
+        forgetGroup(shown.id);
+        if (chatState.activeGroup?.id === shown.id) backToList();
+      }
       return null;
     } catch (reason) {
       return messageFor(reason);
@@ -4301,6 +4339,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     createBot,
     deleteBot,
     createGroup,
+    changeGroupGrant,
     changeGroupMember,
     deleteGroup,
     decideApproval,

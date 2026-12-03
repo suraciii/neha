@@ -18,6 +18,8 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
+  GroupPrincipal,
+  GroupRole,
   IndexEntryView,
   InFlightMode,
   InstalledPackage,
@@ -54,6 +56,7 @@ import type {
   StandingWorkView,
   SubscriptionHandlers,
   ThinkingLevel,
+  ThreadSummary,
   Usage,
   User,
 } from "@/shared/api";
@@ -939,9 +942,12 @@ export const space = {
   groups: [] as Group[],
   groupMessages: [] as Message[],
   groupApprovals: [] as GroupApproval[],
-  groupCreates: [] as { name: string; users?: string[]; bots?: string[] }[],
+  groupCreates: [] as { name: string; users?: string[]; bots?: string[]; public?: boolean }[],
   groupMemberAdds: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
+  groupGrants: [] as { group: string; principal: GroupPrincipal; role: GroupRole }[],
+  groupGrantRevokes: [] as { group: string; principal: GroupPrincipal }[],
+  groupThreads: [] as ThreadSummary[],
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
   notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
@@ -1316,6 +1322,9 @@ export const space = {
     space.groupCreates = [];
     space.groupMemberAdds = [];
     space.groupMemberRemoves = [];
+    space.groupGrants = [];
+    space.groupGrantRevokes = [];
+    space.groupThreads = [];
     space.groupLeaves = [];
     space.groupDeletes = [];
     space.notificationMutes = [];
@@ -1890,10 +1899,12 @@ export class FakeCommands {
       case "group_list":
         return JSON.parse(
           JSON.stringify(
-            space.groups.filter((group) =>
-              group.members.some(
-                (member) => member.member.kind === "user" && member.member.id === account.id,
-              ),
+            space.groups.filter(
+              (group) =>
+                group.everyone !== undefined ||
+                group.members.some(
+                  (member) => member.member.kind === "user" && member.member.id === account.id,
+                ),
             ),
           ),
         ) as T;
@@ -1985,8 +1996,65 @@ export class FakeCommands {
         if (!known) throw refuseCommand("not_found", "no such Group");
         return JSON.parse(JSON.stringify(known)) as T;
       }
+      case "group_grant_set": {
+        const asked = args as { group: string; principal: GroupPrincipal; role: GroupRole };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        if (asked.principal.kind === "user" && asked.principal.id === known.owner) {
+          throw refuseCommand("invalid_argument", "the Group Owner's role is implicit");
+        }
+        if (asked.principal.kind === "bot" && asked.role !== "post") {
+          throw refuseCommand("invalid_argument", "a Bot holds Post");
+        }
+        if (asked.principal.kind === "everyone" && asked.role === "manage") {
+          throw refuseCommand("invalid_argument", "everyone holds Read or Post");
+        }
+        space.groupGrants.push(asked);
+        if (asked.principal.kind === "everyone") {
+          known.everyone = asked.role;
+        } else {
+          const member = known.members.find(
+            (known) =>
+              known.member.kind === asked.principal.kind && known.member.id === asked.principal.id,
+          );
+          if (member) member.role = asked.role;
+          else {
+            known.members.push({
+              member: asked.principal,
+              role: asked.role,
+              ...(asked.principal.kind === "bot" ? { subscription: "mentions" as const } : {}),
+            });
+          }
+        }
+        emit("neha.group.grant_set", { ...asked });
+        return { ...asked, group: known.id, user: account.id } as T;
+      }
+      case "group_grant_revoke": {
+        const asked = args as { group: string; principal: GroupPrincipal };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        space.groupGrantRevokes.push(asked);
+        if (asked.principal.kind === "everyone") delete known.everyone;
+        else {
+          known.members = known.members.filter(
+            (member) =>
+              member.member.kind !== asked.principal.kind ||
+              member.member.id !== asked.principal.id,
+          );
+        }
+        emit("neha.group.grant_revoked", { ...asked });
+        return { group: known.id, principal: asked.principal, user: account.id } as T;
+      }
+      case "group_threads_list": {
+        const asked = args as { group: string };
+        return JSON.parse(
+          JSON.stringify(
+            space.groupThreads.filter((summary) => summary.thread.chat === asked.group),
+          ),
+        ) as T;
+      }
       case "group_create": {
-        const asked = args as { name: string; users?: string[]; bots?: string[] };
+        const asked = args as { name: string; users?: string[]; bots?: string[]; public?: boolean };
         space.groupCreates.push(asked);
         const id = `g${space.groups.length + 1}`;
         const group: Group = {
@@ -1995,15 +2063,19 @@ export class FakeCommands {
           name: asked.name,
           created: "2026-01-01T00:00:00.000Z",
           members: [
-            { member: { kind: "user", id: account.id } },
+            { member: { kind: "user", id: account.id }, role: "manage" },
             ...(asked.users ?? []).map((user) => ({
               member: { kind: "user" as const, id: user },
+              role: "post" as const,
             })),
             ...(asked.bots ?? []).map((bot) => ({
               member: { kind: "bot" as const, id: bot },
               added_by: account.id,
+              role: "post" as const,
+              subscription: "mentions" as const,
             })),
           ],
+          ...(asked.public ? { everyone: "read" as const } : {}),
           status: "idle",
           active_runs: [],
         };
@@ -2031,6 +2103,8 @@ export class FakeCommands {
             {
               member: asked.member,
               ...(asked.member.kind === "bot" ? { added_by: account.id } : {}),
+              role: "post" as const,
+              ...(asked.member.kind === "bot" ? { subscription: "mentions" as const } : {}),
             },
           ];
           emit("neha.group.member_added", {
@@ -3828,9 +3902,6 @@ export class FakeCommands {
           | "computer_add"
           | "conversation_list"
           | "group_bot_subscribe"
-          | "group_grant_revoke"
-          | "group_grant_set"
-          | "group_threads_list"
           | "mcp_sign_in_finish"
           | "plugin_install_pinned"
           | "plugin_preview"

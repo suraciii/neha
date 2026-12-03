@@ -79,6 +79,9 @@ export function GroupRow(props: GroupRowProps) {
       <span class="roster__text">
         <span class="roster__top">
           <span class="roster__name">{props.group.name}</span>
+          <Show when={props.group.everyone}>
+            <span class="roster__badge">{t("group.public")}</span>
+          </Show>
           <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
         </span>
         <Show when={state() !== null} fallback={<span class="roster__preview">{preview()}</span>}>
@@ -93,7 +96,12 @@ interface NewGroupSheetProps {
   account: Account;
   users: User[];
   bots: Bot[];
-  onCreate: (name: string, users: string[], bots: string[]) => Promise<string | null>;
+  onCreate: (
+    name: string,
+    users: string[],
+    bots: string[],
+    isPublic: boolean,
+  ) => Promise<string | null>;
   onClose: () => void;
 }
 
@@ -103,6 +111,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
   const [name, setName] = createSignal("");
   const [users, setUsers] = createSignal<string[]>([]);
   const [bots, setBots] = createSignal<string[]>([]);
+  const [isPublic, setIsPublic] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let panel: HTMLDivElement | undefined;
@@ -124,7 +133,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
     if (busy() || name().trim() === "") return;
     setBusy(true);
     setError(null);
-    const refused = await props.onCreate(name().trim(), users(), bots());
+    const refused = await props.onCreate(name().trim(), users(), bots(), isPublic());
     setBusy(false);
     if (refused === null) props.onClose();
     else setError(refused);
@@ -162,6 +171,14 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
               placeholder={t("group.new.nameHint")}
               onInput={(event) => setName(event.currentTarget.value)}
             />
+          </label>
+          <label class="group-sheet__choice">
+            <input
+              type="checkbox"
+              checked={isPublic()}
+              onChange={(event) => setIsPublic(event.currentTarget.checked)}
+            />
+            <span>{t("group.new.public")}</span>
           </label>
           <fieldset class="group-sheet__members">
             <legend class="group-sheet__legend">{t("group.new.users")}</legend>

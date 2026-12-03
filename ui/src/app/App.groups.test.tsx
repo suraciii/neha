@@ -1,7 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Approval, FileSummary, Group, Message } from "@/shared/api";
+import type { Approval, FileSummary, Group, Message, ThreadSummary } from "@/shared/api";
 import { api } from "@/shared/api";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
@@ -33,10 +33,10 @@ function groupFixture(): Group {
     name: "Launch",
     created: "2026-01-01T00:00:00.000Z",
     members: [
-      { member: { kind: "user", id: "u1" } },
-      { member: { kind: "user", id: "u3" } },
-      { member: { kind: "bot", id: "b1" }, added_by: "u1" },
-      { member: { kind: "bot", id: "b2" }, added_by: "u1" },
+      { member: { kind: "user", id: "u1" }, role: "manage" },
+      { member: { kind: "user", id: "u3" }, role: "read" },
+      { member: { kind: "bot", id: "b1" }, added_by: "u1", role: "post", subscription: "mentions" },
+      { member: { kind: "bot", id: "b2" }, added_by: "u1", role: "post", subscription: "mentions" },
     ],
     status: "idle",
     active_runs: [],
@@ -103,7 +103,7 @@ describe("App Groups", () => {
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("People"),
     );
-    expect(space.groupCreates).toEqual([{ name: "People", users: [], bots: [] }]);
+    expect(space.groupCreates).toEqual([{ name: "People", users: [], bots: [], public: false }]);
   });
 
   it("creates a Group from the sheet and opens it", async () => {
@@ -122,15 +122,24 @@ describe("App Groups", () => {
     const choices = [...sheet.querySelectorAll<HTMLLabelElement>(".group-sheet__choice")];
     const scout = choices.find((choice) => choice.textContent?.includes("Scout"));
     const grace = choices.find((choice) => choice.textContent?.includes("Grace"));
-    if (!scout || !grace) throw new Error("the member picker does not offer Scout and Grace");
+    const publicChoice = choices.find((choice) =>
+      choice.textContent?.includes("Public to Everyone"),
+    );
+    if (!scout || !grace || !publicChoice) {
+      throw new Error("the member picker does not offer Scout, Grace, and Public to Everyone");
+    }
     flush(() => fireEvent.click(scout.querySelector("input")!));
     flush(() => fireEvent.click(grace.querySelector("input")!));
+    flush(() => fireEvent.click(publicChoice.querySelector("input")!));
     fireEvent.submit(sheet.querySelector<HTMLFormElement>("form")!);
 
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
     );
-    expect(space.groupCreates).toEqual([{ name: "Launch crew", users: ["u2"], bots: ["b1"] }]);
+    expect(space.groupCreates).toEqual([
+      { name: "Launch crew", users: ["u2"], bots: ["b1"], public: true },
+    ]);
+    expect(rosterRow(view, "Launch crew").textContent).toContain("Public");
     await waitFor(() => expect(view.container.querySelector(".group-sheet")).toBeNull());
   });
 
@@ -458,9 +467,12 @@ describe("App Groups", () => {
     const users = sheet.querySelector("#group-members-users")?.closest(".group-members__section");
     if (!users) throw new Error("no User members section");
     flush(() =>
-      fireEvent.change(users.querySelector<HTMLSelectElement>("select")!, {
-        target: { value: "u2" },
-      }),
+      fireEvent.change(
+        users.querySelector<HTMLSelectElement>('select[aria-label="Choose a User"]')!,
+        {
+          target: { value: "u2" },
+        },
+      ),
     );
     const addUser = [...users.querySelectorAll<HTMLButtonElement>("button")].find(
       (known) => known.textContent === "Add",
@@ -473,17 +485,17 @@ describe("App Groups", () => {
     await waitFor(() => expect(sheet.querySelectorAll(".group-members__row")).toHaveLength(5));
     await waitFor(() =>
       expect(
-        sheet.querySelector<HTMLButtonElement>('button[aria-label="Remove Quill"]')?.disabled,
+        sheet.querySelector<HTMLButtonElement>('button[aria-label="Revoke Quill"]')?.disabled,
       ).toBe(false),
     );
-    const removeQuill = sheet.querySelector<HTMLButtonElement>(
-      'button[aria-label="Remove Quill"]',
+    const revokeQuill = sheet.querySelector<HTMLButtonElement>(
+      'button[aria-label="Revoke Quill"]',
     )!;
-    flush(() => fireEvent.click(removeQuill));
-    await waitFor(() => expect(space.groupMemberRemoves).toHaveLength(1));
-    expect(space.groupMemberRemoves[0]).toEqual({
+    flush(() => fireEvent.click(revokeQuill));
+    await waitFor(() => expect(space.groupGrantRevokes).toHaveLength(1));
+    expect(space.groupGrantRevokes[0]).toEqual({
       group: "g1",
-      member: { kind: "bot", id: "b2" },
+      principal: { kind: "bot", id: "b2" },
     });
     const close = sheet.querySelector<HTMLButtonElement>(
       'button[aria-label="Close Group members"]',
@@ -491,6 +503,73 @@ describe("App Groups", () => {
     if (!close) throw new Error("no close Group members control");
     flush(() => fireEvent.click(close));
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("renders member roles and keeps Bot and Everyone grants within their roles", async () => {
+    const view = await openGroup([], { ...groupFixture(), everyone: "post" });
+    flush(() => fireEvent.click(element(view, ".chat__name--group")));
+    const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
+    if (!sheet) throw new Error("no Group members sheet");
+    const row = (name: string) =>
+      [...sheet.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>
+        known.textContent?.includes(name),
+      );
+
+    expect(row("Ada")?.textContent).toContain("Manage");
+    const linus = row("Linus")?.querySelector<HTMLSelectElement>("select");
+    expect(linus?.value).toBe("read");
+    expect(row("Scout")?.textContent).toContain("Post");
+    expect(row("Scout")?.textContent).not.toContain("Manage");
+    expect(row("Scout")?.querySelector("select")).toBeNull();
+    const everyone = row("Everyone")?.querySelector<HTMLSelectElement>("select");
+    expect(everyone?.value).toBe("post");
+    expect([...(everyone?.options ?? [])].map((option) => option.value)).toEqual(["read", "post"]);
+
+    if (!linus) throw new Error("no Linus role control");
+    flush(() => fireEvent.change(linus, { target: { value: "manage" } }));
+    await waitFor(() => expect(space.groupGrants).toHaveLength(1));
+    expect(space.groupGrants[0]).toEqual({
+      group: "g1",
+      principal: { kind: "user", id: "u3" },
+      role: "manage",
+    });
+    await waitFor(() =>
+      expect(row("Linus")?.querySelector<HTMLSelectElement>("select")?.value).toBe("manage"),
+    );
+  });
+
+  it("lists Group Threads with their preview, replies, status, and participants", async () => {
+    const threads: ThreadSummary[] = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: { kind: "user", id: "u3" },
+          preview: "Kickoff notes",
+          created: "2026-01-01T09:00:00.000Z",
+          created_seq: "1",
+          reply_count: 3,
+          participants: [
+            { kind: "user", id: "u3" },
+            { kind: "bot", id: "b1" },
+          ],
+          last_activity: "2026-01-01T09:05:00.000Z",
+          last_activity_seq: "4",
+        },
+        status: "working",
+      },
+    ];
+    space.groupThreads = threads;
+    const view = await openGroup();
+    flush(() => fireEvent.click(element(view, ".chat__group-threads")));
+    const sheet = view.container.querySelector<HTMLElement>(".group-threads");
+    if (!sheet) throw new Error("no Group threads sheet");
+
+    await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
+    expect(space.frames).toContainEqual({ name: "group_threads_list", args: { group: "g1" } });
+    expect(sheet.textContent).toContain("3 replies");
+    expect(sheet.textContent).toContain("Working");
+    expect(sheet.textContent).toContain("2 participants");
   });
 
   it("closes the Group members sheet before the Chat on a phone Back", async () => {
