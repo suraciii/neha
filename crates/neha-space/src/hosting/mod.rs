@@ -1076,6 +1076,14 @@ impl Hosting {
         }
         let email = store::normalize_email(email)?;
         let require_code = self.verification_required();
+        if require_code
+            && !self
+                .store
+                .check_email_code("invite", &email, code.unwrap_or_default())
+                .await?
+        {
+            return Err(Self::invalid_email_code());
+        }
         let permit = Arc::clone(&self.password_work)
             .acquire_owned()
             .await
@@ -1193,7 +1201,7 @@ impl Hosting {
             .await?
             .map(|(account, _)| account)
             .ok_or_else(Self::invalid_email_code)?;
-        if !account.email_verified {
+        if !account.email_verified || !self.store.check_email_code("reset", &email, code).await? {
             return Err(Self::invalid_email_code());
         }
         let permit = Arc::clone(&self.password_work)

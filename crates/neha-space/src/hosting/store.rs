@@ -525,6 +525,55 @@ impl HostStore {
         }
     }
 
+    /// Checks a code without consuming it, counting one wrong attempt.
+    pub async fn check_email_code(
+        &self,
+        purpose: &str,
+        email: &str,
+        code: &str,
+    ) -> Result<bool, HostError> {
+        let code_hash = hash_email_code(purpose, email, code);
+        let now = Timestamp::now().as_microseconds();
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let row = sqlx::query(
+            "SELECT id, code_hash, attempts, expires_at FROM email_codes \
+             WHERE purpose = ? AND email = ? AND used_at IS NULL \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(purpose)
+        .bind(email)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let valid = if let Some(row) = row {
+            let attempts: i64 = row.try_get("attempts")?;
+            let expires_at: i64 = row.try_get("expires_at")?;
+            if attempts >= 5 || expires_at <= now {
+                false
+            } else {
+                let id: String = row.try_get("id")?;
+                let stored: Vec<u8> = row.try_get("code_hash")?;
+                use subtle::ConstantTimeEq as _;
+                if bool::from(stored.as_slice().ct_eq(code_hash.as_slice())) {
+                    true
+                } else {
+                    sqlx::query("UPDATE email_codes SET attempts = ? WHERE id = ?")
+                        .bind(attempts + 1)
+                        .bind(id)
+                        .execute(&mut *transaction)
+                        .await?;
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        transaction.commit().await?;
+        Ok(valid)
+    }
+
     /// Sets one Account's password hash, returning whether the Account exists.
     pub async fn set_password_hash(
         &self,
