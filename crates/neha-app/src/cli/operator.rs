@@ -116,6 +116,13 @@ fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         bail!("the invitation link must start with http:// or https://");
     }
+    if url.path() != "/join"
+        || url.query().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!("the invitation link is not a deployment join link");
+    }
     let expected =
         reqwest::Url::parse(deployment).context("the saved deployment URL is not valid")?;
     if url.origin() != expected.origin() {

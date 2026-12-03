@@ -105,7 +105,7 @@ pub struct Hosting {
     opening: tokio::sync::Mutex<Opening>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
-    password_work: tokio::sync::Semaphore,
+    password_work: Arc<tokio::sync::Semaphore>,
     max_spaces: Option<u32>,
 }
 
@@ -241,7 +241,7 @@ impl Hosting {
             opening: tokio::sync::Mutex::new(HashMap::new()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
-            password_work: tokio::sync::Semaphore::new(4),
+            password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             max_spaces,
         });
         hosting.prepare_operator_token().await?;
@@ -750,15 +750,17 @@ impl Hosting {
                 "a password is at least 8 characters".to_owned(),
             ));
         }
-        let _permit = self
-            .password_work
-            .acquire()
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let password = password.to_owned();
-        let hash = tokio::task::spawn_blocking(move || crate::identity::hash_password(&password))
-            .await
-            .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
+        let hash = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::identity::hash_password(&password)
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
         let session_token = store::random_token();
         let session_hash = store::hash_token(&session_token);
         let account = self

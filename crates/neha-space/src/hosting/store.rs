@@ -514,11 +514,11 @@ impl HostStore {
         let display_name = display_name.trim();
         let token_hash = hash_token(token);
         let id = Id::new();
-        let now = Timestamp::now().as_microseconds();
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
+        let now = Timestamp::now().as_microseconds();
         let connection = &mut *transaction;
         let result = async {
             let quota: i64 = sqlx::query_scalar(LIVE_INVITATION_QUOTA_SQL)
@@ -601,11 +601,11 @@ impl HostStore {
         account_id: Id,
     ) -> Result<HostAccount, HostError> {
         let token_hash = hash_token(token);
-        let now = Timestamp::now().as_microseconds();
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
+        let now = Timestamp::now().as_microseconds();
         let connection = &mut *transaction;
         let result = async {
             let quota: i64 = sqlx::query_scalar(LIVE_INVITATION_QUOTA_SQL)
