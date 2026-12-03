@@ -103,8 +103,6 @@ pub struct Hosting {
     key: [u8; 32],
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
-    /// Serializes opening, freezing, and restoring any Space.
-    space_admin: tokio::sync::Mutex<()>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
     password_work: Arc<tokio::sync::Semaphore>,
@@ -241,7 +239,6 @@ impl Hosting {
             key,
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
-            space_admin: tokio::sync::Mutex::new(()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -372,14 +369,16 @@ impl Hosting {
         let existed = path.exists();
         match self.open_space(&space).await {
             Ok(runtime) => {
+                let mut spaces = self.spaces.lock().await;
                 if let Err(error) = self.store.activate_space(id).await {
+                    drop(spaces);
                     let _ = self.store.forget_space(id).await;
                     if !existed {
                         let _ = std::fs::remove_dir_all(&path);
                     }
                     return Err(error.into());
                 }
-                self.spaces.lock().await.insert(id, runtime);
+                spaces.insert(id, runtime);
                 let mut space = space;
                 space.status = "active".to_owned();
                 Ok(space)
@@ -517,7 +516,6 @@ impl Hosting {
 
     /// Returns the running Space for one address, opening it when needed.
     async fn space(self: &Arc<Self>, address: &str) -> Result<Arc<SpaceRuntime>, StatusCode> {
-        let _admin = self.space_admin.lock().await;
         let space = self
             .store
             .space_by_address(address)
@@ -546,19 +544,18 @@ impl Hosting {
             .await;
         match result {
             Ok(runtime) => {
+                let mut spaces = self.spaces.lock().await;
                 let current = self
                     .store
                     .space(space.id)
                     .await
                     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
                 if current.is_none_or(|current| current.status != "active") {
+                    drop(spaces);
                     self.opening.lock().await.remove(&space.id);
                     return Err(StatusCode::NOT_FOUND);
                 }
-                self.spaces
-                    .lock()
-                    .await
-                    .insert(space.id, Arc::clone(runtime));
+                spaces.insert(space.id, Arc::clone(runtime));
                 Ok(Arc::clone(runtime))
             }
             Err(error) => {
@@ -848,7 +845,6 @@ impl Hosting {
         disabled: bool,
     ) -> Result<HostSpace, HostingError> {
         Self::require_operator(operator, "only an Operator can administer Spaces")?;
-        let _admin = self.space_admin.lock().await;
         let mut space = self
             .store
             .space(id)
@@ -862,41 +858,35 @@ impl Hosting {
         if disabled {
             if space.status == "active" {
                 self.opening.lock().await.remove(&id);
-                let runtime = self.spaces.lock().await.remove(&id);
+                let runtime = {
+                    let mut spaces = self.spaces.lock().await;
+                    if !self.store.set_space_status(id, "disabled").await? {
+                        return Err(HostingError::NotFound("no such Space"));
+                    }
+                    spaces.remove(&id)
+                };
                 if let Some(runtime) = runtime {
+                    runtime.server.close();
                     if let Err(error) = Self::park_workers(&runtime).await {
-                        drop(runtime);
-                        return Err(error);
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            space = %id,
+                            error = %error,
+                            "a frozen Space could not stop every worker; retrying is safe"
+                        );
                     }
                     drop(runtime);
-                }
-                if !self.store.set_space_status(id, "disabled").await? {
-                    return Err(HostingError::NotFound("no such Space"));
                 }
                 space.status = "disabled".to_owned();
             }
         } else {
             if space.status == "disabled" {
+                self.opening.lock().await.remove(&id);
+                let runtime = self.open_space(&space).await?;
                 if !self.store.set_space_status(id, "active").await? {
+                    drop(runtime);
                     return Err(HostingError::NotFound("no such Space"));
                 }
-                self.opening.lock().await.remove(&id);
-                let runtime = match self.open_space(&space).await {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        if let Err(restore_error) =
-                            self.store.set_space_status(id, "disabled").await
-                        {
-                            tracing::error!(
-                                target: "neha::hosting",
-                                space = %id,
-                                error = %restore_error,
-                                "a Space could not stay disabled after a failed restore"
-                            );
-                        }
-                        return Err(error);
-                    }
-                };
                 self.spaces.lock().await.insert(id, runtime);
                 space.status = "active".to_owned();
             }

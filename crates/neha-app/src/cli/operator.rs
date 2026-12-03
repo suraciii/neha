@@ -180,15 +180,21 @@ async fn space(command: SpaceCommand) -> Result<()> {
         SpaceCommand::Disable { space } => (space, true),
         SpaceCommand::Resume { space } => (space, false),
     };
-    // An address wins over an identifier: an address may itself be a UUID.
     let spaces = host::admin_spaces(&credential).await?;
-    let id = if let Some(space) = spaces.iter().find(|space| space.address == target) {
-        space.id.clone()
-    } else {
-        target
-            .parse::<Id>()
-            .map(|id| id.to_string())
-            .map_err(|_| anyhow::anyhow!("no Space with address {target}"))?
+    let by_address = spaces
+        .iter()
+        .find(|space| space.address == target)
+        .map(|space| space.id.clone());
+    let by_id = target.parse::<Id>().ok().map(|id| id.to_string());
+    let id = match (by_address, by_id) {
+        (Some(address), Some(id)) if address != id => {
+            bail!(
+                "{target} is both a Space address and another Space's identifier; use the full address or ID explicitly"
+            )
+        }
+        (Some(address), _) => address,
+        (None, Some(id)) => id,
+        (None, None) => bail!("no Space with address or identifier {target}"),
     };
     let space = host::set_space_disabled(&credential, &id, disabled).await?;
     if disabled {

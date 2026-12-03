@@ -6405,6 +6405,15 @@ html.spaces-page body {
   white-space: nowrap;
 }
 
+.host__badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
 .host__space-actions,
 .host__rename {
   display: flex;
