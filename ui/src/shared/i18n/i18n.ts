@@ -1029,7 +1029,8 @@ const en = {
   "bot.model.thinking.hint": "How much the Model reasons before it answers.",
 
   "settings.providers.empty.title": "No Provider yet",
-  "settings.providers.empty.text": "Connect a Provider from the catalog with its API key.",
+  "settings.providers.empty.text":
+    "Connect a Provider from the catalog, or add a custom endpoint with its address, API key, and Model.",
   "settings.providers.refresh": "Refresh Models",
   "settings.providers.refreshing": "Refreshing…",
   "settings.providers.refreshed": "Models refreshed",
@@ -1061,6 +1062,8 @@ const en = {
   "settings.models.default": "Space default",
   "settings.models.default.none": "No default Model",
   "settings.models.default.hint": "Choose a Model to be the Space's default.",
+  "settings.models.default.search": "Search Models and Providers",
+  "settings.models.default.empty": "No Model matches ‘{query}’.",
   "settings.models.usage.note":
     "Model spending and rate limits are configured with the Provider. Neha stores no prices and estimates no amount.",
   "settings.models.usage.link": "Provider costs and limits",
@@ -2359,7 +2362,8 @@ const zh: Record<MessageKey, string> = {
   "bot.model.thinking.hint": "模型回答前进行多少推理。",
 
   "settings.providers.empty.title": "还没有模型提供商",
-  "settings.providers.empty.text": "从模型目录选择一个模型提供商，输入它的 API 密钥。",
+  "settings.providers.empty.text":
+    "从模型目录选择模型提供商，或添加自定义 API 端点并填写地址、API 密钥和模型。",
   "settings.providers.refresh": "刷新模型",
   "settings.providers.refreshing": "刷新中…",
   "settings.providers.refreshed": "模型已刷新",
@@ -2391,6 +2395,8 @@ const zh: Record<MessageKey, string> = {
   "settings.models.default": "Space 默认",
   "settings.models.default.none": "未设置默认模型",
   "settings.models.default.hint": "选择一个模型作为 Space 默认。",
+  "settings.models.default.search": "搜索模型和提供商",
+  "settings.models.default.empty": "没有匹配‘{query}’的模型。",
   "settings.models.usage.note":
     "模型的花费与限流在模型提供商侧配置，Space 不保存价格，也不估算金额。",
   "settings.models.usage.link": "模型提供商花费与限流",

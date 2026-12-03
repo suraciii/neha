@@ -1045,6 +1045,301 @@ describe("App management", () => {
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Provider added."));
   });
 
+  it("adds a custom Provider from Settings and makes its Model the default", async () => {
+    space.vendors = [openaiVendor];
+    const view = await openSettings();
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
+    press(view, "Custom endpoint");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+
+    type(view, "base_url", "https://models.example/v1");
+    choose(view, "protocol", "openai_responses");
+    type(view, "api_key", "sk-settings");
+    type(view, "model", "manual-model");
+    press(view, "Advanced");
+    type(view, "context_limit", "200000");
+    type(view, "max_output", "16000");
+
+    press(view, "Connect Provider");
+    await waitFor(() => expect(space.providerAdds).toHaveLength(1));
+    expect(space.providerAdds[0]).toEqual({
+      protocol: "openai_responses",
+      base_url: "https://models.example/v1",
+      api_key: "sk-settings",
+      models: [
+        {
+          name: "manual-model",
+          context_limit: 200_000,
+          max_output: 16_000,
+          reads_images: false,
+        },
+      ],
+      default_model: "manual-model",
+    });
+    const addedAt = space.asked.indexOf("provider_add");
+    expect(space.asked.slice(addedAt + 1)).toEqual(
+      expect.arrayContaining(["provider_list", "model_list"]),
+    );
+
+    // The new endpoint and its Model are listed, and the named Model becomes
+    // the one default instead of leaving the previous default in place.
+    await waitFor(() =>
+      expect(
+        Array.from(view.container.querySelectorAll(".provider-line__name")).some((known) =>
+          known.textContent?.includes("models.example"),
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(element(view, ".model-default").textContent).toContain("manual-model"),
+    );
+    expect(space.models.find((model) => model.name === "Atlas")?.is_default).toBe(false);
+    expect(space.models.find((model) => model.name === "manual-model")?.is_default).toBe(true);
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Provider added."));
+    openProvider(view, "models.example");
+    await waitFor(() =>
+      expect(element(view, ".model-line__name").textContent).toBe("manual-model"),
+    );
+
+    // The form that held the key is gone, and the key is not part of the row.
+    await waitFor(() => expect(view.container.querySelector(".provider-connect")).toBeNull());
+    expect(view.container.querySelector('[name="api_key"]')).toBeNull();
+    expect(element(view, ".provider-open").textContent).not.toContain("sk-settings");
+  });
+
+  it("closes the custom Provider form on Cancel in Settings", async () => {
+    space.vendors = [openaiVendor];
+    const view = await openSettings();
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    press(view, "Custom endpoint");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    type(view, "base_url", "https://cancelled.example/v1");
+    type(view, "api_key", "sk-cancelled");
+
+    press(view, "Cancel");
+    await waitFor(() => expect(button(view, "Add Provider")).toBeTruthy());
+    expect(view.container.querySelector(".provider-connect")).toBeNull();
+    expect(space.providerAdds).toHaveLength(0);
+    expect(space.connects).toHaveLength(0);
+    expect(view.container.textContent).not.toContain("sk-cancelled");
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(field<HTMLSelectElement>(view, "vendor").value).toBe("");
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+  });
+
+  it("uses the refreshed catalog in an open Add Provider form", async () => {
+    space.vendors = [{ ...openaiVendor, id: "old-vendor", name: "Old Vendor" }];
+    const view = await openSettings();
+    await waitFor(() => expect(space.asked).toContain("catalog_list"));
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(field<HTMLSelectElement>(view, "vendor").options).toHaveLength(2);
+    expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("Old Vendor");
+
+    // The refresh answers with a new directory. The form already on screen
+    // must read that directory rather than keeping the old one it opened on.
+    space.vendors = [openaiVendor];
+    press(view, "Model catalog");
+    flush();
+    press(view, "Refresh catalog");
+    await waitFor(() => expect(space.catalogRefreshes).toBe(1));
+    await waitFor(() =>
+      expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("OpenAI"),
+    );
+    const refreshedAt = space.asked.indexOf("catalog_refresh");
+    expect(space.asked.slice(refreshedAt + 1)).toContain("catalog_list");
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Catalog updated"));
+  });
+
+  it("recovers the catalog directory when an unchanged refresh follows a failed list", async () => {
+    space.vendors = [{ ...openaiVendor, id: "old-vendor", name: "Old Vendor" }];
+    const view = await openSettings();
+    await waitFor(() => expect(space.asked).toContain("catalog_list"));
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("Old Vendor");
+
+    press(view, "Model catalog");
+    flush();
+    space.refuse.catalog_list = new TypeError("The catalog list is unavailable.");
+    press(view, "Refresh catalog");
+    await waitFor(() => expect(space.catalogRefreshes).toBe(1));
+    await waitFor(() =>
+      expect(element(view, ".dialog__error").textContent).toBe(t("error.unreachable")),
+    );
+    expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("Old Vendor");
+    const failedRefreshAt = space.asked.indexOf("catalog_refresh");
+    expect(space.asked.slice(failedRefreshAt + 1)).toContain("catalog_list");
+
+    // The next refresh says the cache is unchanged. It must still read the
+    // directory so a failed earlier list cannot leave the form stale forever.
+    space.refuse.catalog_list = undefined;
+    space.catalogRefreshChanged = false;
+    space.vendors = [openaiVendor];
+    press(view, "Refresh catalog");
+    await waitFor(() => expect(space.catalogRefreshes).toBe(2));
+    await waitFor(() =>
+      expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("OpenAI"),
+    );
+    const unchangedRefreshAt = space.asked.lastIndexOf("catalog_refresh");
+    expect(space.asked.slice(unchangedRefreshAt + 1)).toContain("catalog_list");
+    await waitFor(() => expect(view.container.querySelector(".dialog__error")).toBeNull());
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Catalog updated"));
+  });
+
+  it("drops a catalog key when a refresh removes its vendor or the catalog", async () => {
+    const anthropic = { ...openaiVendor, id: "anthropic", name: "Anthropic" };
+    space.vendors = [openaiVendor, anthropic];
+    const view = await openSettings();
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    choose(view, "vendor", "openai");
+    press(view, "Connect Provider");
+    await waitFor(() => expect(element(view, ".field__error")).toBeTruthy());
+    type(view, "api_key", "sk-openai");
+
+    // Another vendor remains, so the mode stays catalog. The removed vendor's
+    // key and selection must not survive the refreshed directory.
+    space.vendors = [anthropic];
+    press(view, "Model catalog");
+    flush();
+    press(view, "Refresh catalog");
+    await waitFor(() => expect(space.catalogRefreshes).toBe(1));
+    await waitFor(() =>
+      expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("Anthropic"),
+    );
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+    expect(view.container.querySelector(".field__error")).toBeNull();
+
+    // Restoring the old vendor must not resurrect its forgotten selection.
+    space.vendors = [openaiVendor, anthropic];
+    press(view, "Refresh catalog");
+    await waitFor(() => expect(space.catalogRefreshes).toBe(2));
+    await waitFor(() =>
+      expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("OpenAI"),
+    );
+    expect(field<HTMLSelectElement>(view, "vendor").value).toBe("");
+
+    // With no connectable vendor left, the effective mode becomes custom. The
+    // catalog key cannot cross that boundary into the custom endpoint.
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-openai-again");
+    space.vendors = [];
+    press(view, "Refresh catalog");
+    await waitFor(() => expect(space.catalogRefreshes).toBe(3));
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+    expect(space.providerAdds).toHaveLength(0);
+    expect(space.connects).toHaveLength(0);
+  });
+
+  it("falls back to a submittable custom form when an explicit catalog becomes empty", async () => {
+    space.vendors = [openaiVendor];
+    const view = await openSettings();
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    press(view, "Custom endpoint");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    press(view, "Built-in catalog");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-old-catalog");
+
+    space.vendors = [];
+    press(view, "Model catalog");
+    flush();
+    press(view, "Refresh catalog");
+    await waitFor(() => expect(space.catalogRefreshes).toBe(1));
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    expect(view.container.querySelector(".provider-modes")).toBeNull();
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+
+    type(view, "base_url", "https://fallback.example/v1");
+    type(view, "api_key", "sk-custom-fallback");
+    type(view, "model", "fallback-model");
+
+    // The custom draft is now an explicit choice. A later catalog answer must
+    // not take the form back or clear the key typed for this endpoint.
+    space.vendors = [openaiVendor];
+    press(view, "Refresh catalog");
+    await waitFor(() => expect(space.catalogRefreshes).toBe(2));
+    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
+    expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
+    expect(field<HTMLInputElement>(view, "base_url").value).toBe("https://fallback.example/v1");
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-custom-fallback");
+    expect(field<HTMLInputElement>(view, "model").value).toBe("fallback-model");
+
+    press(view, "Connect Provider");
+    await waitFor(() => expect(space.providerAdds).toHaveLength(1));
+    expect(space.providerAdds[0]).toMatchObject({
+      protocol: "chat_completions",
+      base_url: "https://fallback.example/v1",
+      api_key: "sk-custom-fallback",
+      models: [{ name: "fallback-model", context_limit: 128_000, max_output: 8192 }],
+    });
+    expect(space.connects).toHaveLength(0);
+  });
+
+  it("keeps custom endpoints available when the catalog cannot be read", async () => {
+    space.vendors = [];
+    space.refuse.catalog_list = new TypeError("The catalog is unavailable.");
+    const view = await openSettings();
+    await waitFor(() =>
+      expect(element(view, ".dialog__error").textContent).toBe(t("error.unreachable")),
+    );
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    expect(view.container.querySelector('[name="vendor"]')).toBeNull();
+    type(view, "base_url", "http://127.0.0.1:8000/v1");
+    choose(view, "protocol", "anthropic_messages");
+    type(view, "api_key", "sk-offline");
+    type(view, "model", "offline-model");
+    press(view, "Connect Provider");
+
+    await waitFor(() => expect(space.providerAdds).toHaveLength(1));
+    expect(space.providerAdds[0]).toEqual({
+      protocol: "anthropic_messages",
+      base_url: "http://127.0.0.1:8000/v1",
+      api_key: "sk-offline",
+      models: [
+        {
+          name: "offline-model",
+          context_limit: 128_000,
+          max_output: 8_192,
+          reads_images: false,
+        },
+      ],
+      default_model: "offline-model",
+    });
+    await waitFor(() =>
+      expect(element(view, ".model-default").textContent).toContain("offline-model"),
+    );
+    await waitFor(() =>
+      expect(
+        Array.from(view.container.querySelectorAll(".provider-line__name")).some((known) =>
+          known.textContent?.includes("127.0.0.1"),
+        ),
+      ).toBe(true),
+    );
+    openProvider(view, "127.0.0.1");
+    await waitFor(() =>
+      expect(element(view, ".model-line__name").textContent).toBe("offline-model"),
+    );
+    expect(view.container.querySelector(".provider-connect")).toBeNull();
+    await waitFor(() => expect(view.container.querySelector(".dialog__error")).toBeNull());
+  });
+
   it("makes one Model the default every Bot starts from", async () => {
     space.models = [
       thinker,
@@ -2475,14 +2770,38 @@ describe("App management", () => {
     expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
     press(view, "Custom endpoint");
     await waitFor(() => expect(view.container.querySelector('[name="vendor"]')).toBeNull());
+    expect(maybeButton(view, "Cancel")).toBeNull();
+
+    // The custom form says what it needs before it sends a Provider.
+    const emptyForm = view.container.querySelector("form.provider-connect");
+    if (!emptyForm) throw new Error("no custom Provider form");
+    fireEvent.submit(emptyForm);
+    await waitFor(() =>
+      expect(element(view, ".field__error").textContent).toBe(
+        "Enter an address, an API key, and a Model name.",
+      ),
+    );
+    expect(space.frames.some((frame) => frame.name === "provider_add")).toBe(false);
+    press(view, "Built-in catalog");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    press(view, "Custom endpoint");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
 
     // The manual Provider keeps its address, key, and Model name; its Model
     // arrives with no thinking mapping.
-    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    expect(field<HTMLSelectElement>(view, "protocol").value).toBe("chat_completions");
     type(view, "base_url", "http://127.0.0.1:8000/v1");
     type(view, "api_key", "sk-test");
     choose(view, "protocol", "openai_responses");
     type(view, "model", "manual-model");
+
+    // Advanced starts with the same limits the custom form has always sent.
+    expect(view.container.querySelector('[name="context_limit"]')).toBeNull();
+    press(view, "Advanced");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "context_limit")).toBeTruthy());
+    expect(field<HTMLInputElement>(view, "context_limit").value).toBe("128000");
+    expect(field<HTMLInputElement>(view, "max_output").value).toBe("8192");
     await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(false));
     press(view, "Connect Provider");
     await waitFor(() => expect(space.models).toHaveLength(1));
@@ -2492,7 +2811,7 @@ describe("App management", () => {
     expect(added.args).toMatchObject({
       protocol: "openai_responses",
       base_url: "http://127.0.0.1:8000/v1",
-      models: [{ name: "manual-model" }],
+      models: [{ name: "manual-model", context_limit: 128_000, max_output: 8_192 }],
     });
 
     // The same page opens Settings > Models and the Model offers its editor.
@@ -2567,8 +2886,9 @@ describe("App management", () => {
     // A key typed for the catalog never crosses to the other way of connecting.
     choose(view, "vendor", "openai");
     type(view, "api_key", "sk-catalog");
-    press(view, "Custom endpoint");
+    press(view, "Cancel");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
+    expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
     press(view, "Built-in catalog");
     await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
@@ -2711,6 +3031,30 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, ".provider-line__name").textContent).toContain("OpenAI"),
     );
+  });
+
+  it("clears a spent catalog base URL when the connection is refused", async () => {
+    space.providers = [];
+    space.vendors = [openaiVendor];
+    space.refuse.provider_connect = new Error("connection refused");
+    const view = await openSettings();
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    choose(view, "vendor", "openai");
+    type(view, "api_key", "sk-test");
+    press(view, "Advanced");
+    type(view, "connect_base_url", "https://proxy.example/v1");
+    choose(view, "connect_protocol", "anthropic_messages");
+    choose(view, "connect_thinking", "high");
+    press(view, "Connect Provider");
+
+    await waitFor(() => expect(space.asked).toContain("provider_connect"));
+    await waitFor(() => expect(element(view, ".dialog__error")).toBeTruthy());
+    await waitFor(() => expect(field<HTMLInputElement>(view, "api_key").value).toBe(""));
+    await waitFor(() => expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe(""));
+    expect(field<HTMLSelectElement>(view, "connect_protocol").value).toBe("anthropic_messages");
+    expect(field<HTMLSelectElement>(view, "connect_thinking").value).toBe("high");
   });
 
   it("never sends one vendor's base URL with another vendor's key", async () => {

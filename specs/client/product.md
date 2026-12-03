@@ -238,9 +238,7 @@ A User who joins a Space that already has a default Model receives Neha. The cli
 
 The shell remains during first run. On a viewport 900 CSS pixels or narrower, the steps fill the main area.
 
-1. An Admin connects a Provider in the same card used by Settings → Space → Models. The built-in Catalog is the default when it offers a connectable vendor; the custom endpoint remains available in either case.
-
-   A catalog connection takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. A custom connection takes an address, a protocol, an API key, and one Model name, with context and output limits under Advanced. Switching ways clears the API key, and an API key is never displayed again.
+1. An Admin connects a Provider through the same catalog/custom card as [Settings → Space → Models](#models).
 
 When First Bot is on and the Space has a default Model, the Space creates Neha for a User who has none. The client opens Neha's Chat on a wide viewport. The User does not create the first Bot by hand.
 
@@ -651,15 +649,29 @@ The Space Owner or an Admin also pauses or resumes all Standing Work there. Ever
 
 The Models section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, the action that asks it for them again, and Remove.
 
+**Add Provider** and [First run](#first-run) share one connection card with **Built-in catalog** and **Custom endpoint** modes. Built-in catalog is the default when it offers a connectable vendor; Custom endpoint remains available in either case.
+
+Catalog mode takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. Custom mode uses `provider_add` and requires an address, a protocol, an API key, and one Model name; its context and output limits are optional under Advanced. The named Model becomes the Space's default Model.
+
+Switching modes clears the API key, and a saved API key is never displayed again.
+
 For spending and rate limits, the Models section states that Users configure them with the Provider. It links to [Provider costs and limits](../../docs/usage.md#provider-costs-and-limits) and provides no controls for them.
 
 Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request. [Model](../model/product.md#providers) covers connecting one.
 
 A Space with no Provider shows that empty state with the action that connects one. A Space with no default Model says so and asks an Admin to choose one.
 
-The Models section also shows the Catalog's state: the snapshot or the cache in use, its age, and whether it is stale. An Admin refreshes the Catalog there. [Model](../model/product.md#catalog) covers the Catalog.
+The Models section also shows the Catalog's state: the snapshot or the cache in use, its age, and whether it is stale. [Model](../model/product.md#catalog) covers the Catalog.
 
-An Admin sets the Space's default Model in the Models section. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
+An Admin refreshes the Catalog there. After a successful refresh, the section updates that state and the Catalog's connectable Provider choices to match the refreshed Catalog.
+
+An Admin sets the Space's default Model through the Default Model picker in the Models section. The picker groups the connected Providers' Models by Provider and searches both Model and Provider names. A Model that cannot call tools is unavailable for this choice.
+
+When no Model or Provider matches, the picker names the query and stays open.
+
+Opening the picker moves focus to its search field. Up and Down move the active Model, and Enter chooses it and saves the new default.
+
+Closing the picker returns focus to the Default Model control. Escape closes the picker before it closes the Settings dialog. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
 
 An Admin edits the value each thinking level of a manual Provider's Model sends. The Model's row opens a Thinking levels editor; a value left empty sends no reasoning control. A Catalog Provider's Model states its own values and offers no editor.
 

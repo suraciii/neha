@@ -21,6 +21,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Icon from "@/shared/ui/Icon";
+import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsSection } from "../model/settings";
 import type { AdminComputer, DesktopCapability } from "../model/store";
 import ModelSection from "./ModelSection";
@@ -156,6 +157,7 @@ interface SettingsDialogProps {
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
   }) => Promise<boolean>;
+  onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onRemove: (provider: string) => Promise<boolean>;
@@ -388,6 +390,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   admin={props.account.is_admin}
                   busy={props.busy}
                   onConnect={props.onConnect}
+                  onProvider={props.onProvider}
                   onRefresh={props.onRefresh}
                   onReplaceKey={props.onReplaceKey}
                   onRemove={props.onRemove}

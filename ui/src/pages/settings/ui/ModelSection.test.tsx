@@ -1,0 +1,285 @@
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { createSignal, flush, onCleanup } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CatalogVendor, Model, Provider } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import ModelSection, { type ModelSectionProps } from "./ModelSection";
+
+const vendors: CatalogVendor[] = [
+  {
+    id: "openai",
+    name: "OpenAI",
+    npm: "@ai-sdk/openai",
+    protocol: "openai_responses",
+    selectable: true,
+    api: "https://api.openai.com/v1",
+    env: [],
+    doc: null,
+    model_count: 2,
+  },
+];
+
+const providers: Provider[] = [
+  {
+    id: "p1",
+    protocol: "openai_responses",
+    base_url: "https://api.openai.com/v1",
+    vendor: "openai",
+  },
+  {
+    id: "p2",
+    protocol: "anthropic_messages",
+    base_url: "https://api.anthropic.com",
+    vendor: null,
+  },
+];
+
+function model(
+  id: string,
+  name: string,
+  provider: string,
+  options: { tools?: boolean; isDefault?: boolean } = {},
+): Model {
+  return {
+    id,
+    name,
+    provider,
+    context_limit: 128_000,
+    max_output: 8_192,
+    reads_images: false,
+    thinks: false,
+    tools: options.tools ?? true,
+    thinking: null,
+    thinking_levels: [],
+    is_default: options.isDefault ?? false,
+  };
+}
+
+const models = [
+  model("m1", "GPT-4o", "p1", { isDefault: true }),
+  model("m2", "No tools", "p1", { tools: false }),
+  model("m3", "o3", "p1"),
+  model("m4", "Claude Sonnet", "p2"),
+];
+
+function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps {
+  return {
+    providers,
+    models,
+    vendors,
+    catalog: null,
+    admin: true,
+    busy: false,
+    onCatalog: async () => true,
+    onNote: () => {},
+    onConnect: async () => true,
+    onProvider: async () => true,
+    onRefresh: async () => true,
+    onReplaceKey: async () => true,
+    onRemove: async () => true,
+    onDefault: async () => true,
+    onThinking: async () => true,
+    ...overrides,
+  };
+}
+
+function renderSection(overrides: Partial<ModelSectionProps> = {}) {
+  const [busy, setBusy] = createSignal(overrides.busy ?? false);
+  const props = defaults(overrides);
+  const settingsEscape = vi.fn();
+  // The client installs one shortcut listener. This harness keeps that same
+  // dispatch path so the picker's layer is tested against the Settings fallback.
+  const onKeyDown = (event: KeyboardEvent) => {
+    const press = shortcutFor(event);
+    if (press?.id !== "escape" || event.defaultPrevented) return;
+    if (!closeShortcutLayer()) settingsEscape();
+    event.preventDefault();
+  };
+  document.addEventListener("keydown", onKeyDown);
+  const view = render(() => {
+    onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+    return (
+      <>
+        <ModelSection {...props} busy={busy()} />
+        <button class="outside" type="button">
+          Outside
+        </button>
+      </>
+    );
+  });
+  return {
+    ...view,
+    setBusy,
+    settingsEscape,
+    escape: () => fireEvent.keyDown(document, { key: "Escape" }),
+  };
+}
+
+type View = ReturnType<typeof renderSection>;
+
+function openPicker(view: View): HTMLButtonElement {
+  const trigger = view.container.querySelector<HTMLButtonElement>(".model-default");
+  if (!trigger) throw new Error("no default Model trigger");
+  fireEvent.click(trigger);
+  flush();
+  return trigger;
+}
+
+function pickerOf(view: View): HTMLElement {
+  const picker = view.container.querySelector<HTMLElement>(".model-picker");
+  if (!picker) throw new Error("no Model picker");
+  return picker;
+}
+
+function radio(view: View, value: string): HTMLInputElement {
+  const input = view.container.querySelector<HTMLInputElement>(
+    `.model-picker input[type="radio"][value="${value}"]`,
+  );
+  if (!input) throw new Error(`no Model radio ${value}`);
+  return input;
+}
+
+function typeSearch(view: View, value: string) {
+  fireEvent.input(view.getByRole("searchbox"), { target: { value } });
+  flush();
+}
+
+beforeEach(() => setLocale("en-US"));
+
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+});
+
+describe("the default Model picker", () => {
+  it("opens on search and filters Model and Provider names without case or outer space", async () => {
+    const view = renderSection();
+    openPicker(view);
+    const searchBox = view.getByRole("searchbox");
+    await waitFor(() => expect(document.activeElement).toBe(searchBox));
+
+    typeSearch(view, "  gPt-4  ");
+    let picker = within(pickerOf(view));
+    expect(picker.getByText("GPT-4o")).toBeTruthy();
+    expect(picker.getByText("OpenAI")).toBeTruthy();
+    expect(picker.queryByText("o3")).toBeNull();
+    expect(picker.queryByText("Claude Sonnet")).toBeNull();
+    expect(picker.queryByText("api.anthropic.com")).toBeNull();
+
+    typeSearch(view, "  cLaUdE ");
+    picker = within(pickerOf(view));
+    expect(picker.getByText("Claude Sonnet")).toBeTruthy();
+    expect(picker.getByText("api.anthropic.com")).toBeTruthy();
+    expect(picker.queryByText("GPT-4o")).toBeNull();
+
+    typeSearch(view, "  oPeNaI ");
+    picker = within(pickerOf(view));
+    expect(picker.getAllByRole("radio")).toHaveLength(3);
+    expect(picker.queryByText("Claude Sonnet")).toBeNull();
+  });
+
+  it("shows an empty state when no Model or Provider matches", () => {
+    const onDefault = vi.fn(async () => true);
+    const view = renderSection({ onDefault });
+    openPicker(view);
+    typeSearch(view, "  missing  ");
+
+    const picker = pickerOf(view);
+    expect(picker.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(picker.querySelector(".model-picker__empty")?.getAttribute("role")).toBe("status");
+    expect(picker.querySelector(".model-picker__empty")?.textContent).toContain("missing");
+    expect(onDefault).not.toHaveBeenCalled();
+  });
+
+  it("moves only between enabled radios and commits on Space or Enter", async () => {
+    const onDefault = vi.fn(async () => true);
+    const view = renderSection({ onDefault });
+    const trigger = openPicker(view);
+    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+
+    fireEvent.keyDown(view.getByRole("searchbox"), { key: "Enter" });
+    expect(onDefault).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(view.getByRole("searchbox"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(radio(view, "m1"));
+    expect(onDefault).not.toHaveBeenCalled();
+
+    const first = radio(view, "m1");
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(radio(view, "m3"));
+    expect(onDefault).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(radio(view, "m3"), { key: " " });
+    await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
+    expect(view.container.querySelector(".model-picker")).toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector(".dialog__note")?.textContent).toBe(
+        "Default Model saved",
+      ),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+    openPicker(view);
+    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+    fireEvent.keyDown(view.getByRole("searchbox"), { key: "ArrowUp" });
+    expect(document.activeElement).toBe(radio(view, "m4"));
+    expect(onDefault).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(radio(view, "m4"), { key: "Enter" });
+    await waitFor(() => expect(onDefault).toHaveBeenCalledTimes(2));
+    expect(onDefault).toHaveBeenLastCalledWith("m4");
+  });
+
+  it("commits the only search match on Enter from the search field", async () => {
+    const onDefault = vi.fn(async () => true);
+    const view = renderSection({ onDefault });
+    openPicker(view);
+    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+    typeSearch(view, "  o3  ");
+
+    fireEvent.keyDown(view.getByRole("searchbox"), { key: "Enter" });
+    await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
+    expect(view.container.querySelector(".model-picker")).toBeNull();
+  });
+
+  it("closes on the first Escape, returns focus, and leaves the next Escape to Settings", async () => {
+    const view = renderSection();
+    const trigger = openPicker(view);
+    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+
+    view.escape();
+    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(view.settingsEscape).not.toHaveBeenCalled();
+
+    view.escape();
+    expect(view.settingsEscape).toHaveBeenCalledOnce();
+  });
+
+  it("dismisses on an outside press without returning focus to the trigger", async () => {
+    const view = renderSection();
+    const trigger = openPicker(view);
+    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("searchbox")));
+    const outside = view.getByRole("button", { name: "Outside" });
+
+    fireEvent.mouseDown(outside);
+    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeNull());
+    expect(document.activeElement).not.toBe(trigger);
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("waits for a busy trigger before restoring focus after a choice", async () => {
+    const view = renderSection();
+    const trigger = openPicker(view);
+    fireEvent.keyDown(radio(view, "m3"), { key: "Enter" });
+    view.setBusy(true);
+
+    await waitFor(() => expect(view.container.querySelector(".model-picker")).toBeNull());
+    expect(trigger.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(trigger);
+
+    view.setBusy(false);
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+});
