@@ -1411,6 +1411,23 @@ impl HostStore {
 
     /// Returns an invitation's Space, inviter, expiry, and used state without
     /// consuming it or returning its bearer token.
+    /// Returns the Account that consumed one invitation, if any.
+    pub async fn space_invitation_used_by(&self, token: &str) -> Result<Option<Id>, HostError> {
+        let token_hash = hash_token(token);
+        let row: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT used_by FROM space_invitations WHERE token_hash = ? AND used_at IS NOT NULL",
+        )
+        .bind(token_hash.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.flatten()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+            })
+            .transpose()
+    }
+
     pub async fn space_invitation_info(
         &self,
         token: &str,

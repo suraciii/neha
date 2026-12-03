@@ -2296,7 +2296,7 @@ async fn space_invitation_cli_invites_looks_up_and_accepts_without_opening_the_s
                 "path": "/api/host/space-invitations/lookup",
                 "body": {"token": "space-token"},
                 "origin": null,
-                "cookie": null,
+                "cookie": "neha_host=member-token",
             }),
             json!({
                 "method": "POST",
@@ -2319,7 +2319,7 @@ async fn space_invitation_cli_invites_looks_up_and_accepts_without_opening_the_s
                 "path": "/api/host/space-invitations/lookup",
                 "body": {"token": "space-token"},
                 "origin": null,
-                "cookie": null,
+                "cookie": "neha_host=member-token",
             }),
             json!({
                 "method": "POST",
@@ -2357,7 +2357,7 @@ async fn space_invitation_cli_handles_name_conflicts_and_validates_local_names()
                 "path": "/api/host/space-invitations/lookup",
                 "body": {"token": "conflict-token"},
                 "origin": null,
-                "cookie": null,
+                "cookie": "neha_host=member-token",
             }),
             json!({
                 "method": "POST",
@@ -2399,7 +2399,7 @@ async fn space_invitation_cli_handles_name_conflicts_and_validates_local_names()
                     "path": "/api/host/space-invitations/lookup",
                     "body": {"token": "conflict-token"},
                     "origin": null,
-                    "cookie": null,
+                    "cookie": "neha_host=member-token",
                 }),
                 json!({
                     "method": "POST",
@@ -2521,7 +2521,7 @@ async fn space_invitation_cli_rejects_foreign_links_and_preserves_server_errors(
             "path": "/api/host/space-invitations/lookup",
             "body": {"token": "expired-token"},
             "origin": null,
-            "cookie": null,
+            "cookie": "neha_host=member-token",
         })]
     );
 

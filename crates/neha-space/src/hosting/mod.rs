@@ -582,6 +582,7 @@ impl Hosting {
     pub async fn lookup_space_invitation(
         &self,
         token: &str,
+        viewer: Option<Id>,
     ) -> Result<SpaceInvitationInfo, HostingError> {
         if !store::canonical_invitation_token(token) {
             return Err(HostingError::NotFound(
@@ -595,7 +596,9 @@ impl Hosting {
             .ok_or(HostingError::NotFound(
                 "the invitation is not valid or has expired",
             ))?;
-        if used || expires_at <= Timestamp::now().as_microseconds() {
+        if expires_at <= Timestamp::now().as_microseconds()
+            || (used && viewer != self.store.space_invitation_used_by(token).await?)
+        {
             return Err(HostingError::NotFound(
                 "the invitation is not valid or has expired",
             ));

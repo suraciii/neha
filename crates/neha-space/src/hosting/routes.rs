@@ -749,9 +749,16 @@ async fn create_space_invitation(
 
 async fn lookup_space_invitation(
     State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
     Json(request): Json<LookupInvitation>,
 ) -> Result<Json<Value>, HostApiError> {
-    let invitation = hosting.lookup_space_invitation(&request.token).await?;
+    let viewer = hosting
+        .session_from_cookie(&headers)
+        .await
+        .map(|(account, _)| account.id);
+    let invitation = hosting
+        .lookup_space_invitation(&request.token, viewer)
+        .await?;
     Ok(Json(json!(invitation)))
 }
 

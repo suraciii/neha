@@ -549,9 +549,19 @@ pub async fn create_space_invitation(credential: &HostCredential, id: &str) -> R
 }
 
 /// Looks up the public facts behind a Space invitation token.
-pub async fn lookup_space_invitation(deployment: &str, token: &str) -> Result<SpaceInvitationInfo> {
+pub async fn lookup_space_invitation(
+    credential: &HostCredential,
+    token: &str,
+) -> Result<SpaceInvitationInfo> {
     let response = client()
-        .post(format!("{deployment}/api/host/space-invitations/lookup"))
+        .post(format!(
+            "{}/api/host/space-invitations/lookup",
+            credential.url.trim_end_matches('/')
+        ))
+        .header(
+            reqwest::header::COOKIE,
+            cookie_header(&credential.url, &credential.token),
+        )
         .json(&serde_json::json!({"token": token}))
         .send()
         .await

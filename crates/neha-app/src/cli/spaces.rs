@@ -124,7 +124,7 @@ async fn accept(link_or_token: &str, name: Option<&str>) -> Result<()> {
     let name = local_display_name(name)?;
     let credential = HostCredential::load()?;
     let token = invitation_token(link_or_token, &credential.url)?;
-    let invitation = host::lookup_space_invitation(&credential.url, &token).await?;
+    let invitation = host::lookup_space_invitation(&credential, &token).await?;
     println!(
         "Space: {} ({})",
         crate::cli::escape_text(&invitation.space_name),
