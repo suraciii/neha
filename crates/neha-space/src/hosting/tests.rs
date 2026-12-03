@@ -1870,7 +1870,7 @@ async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation(
         assert_eq!(
             refused.json::<Value>().await.expect("the wrong code"),
             json!({
-                "code": "invalid_argument",
+                "code": "invalid_email_code",
                 "message": "the email code is not valid or has expired",
             })
         );
@@ -2586,7 +2586,7 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
     assert_eq!(
         refused.json::<Value>().await.expect("the wrong code"),
         json!({
-            "code": "invalid_argument",
+            "code": "invalid_email_code",
             "message": "the email code is not valid or has expired",
         })
     );
@@ -2677,7 +2677,7 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
     assert_eq!(
         replay.json::<Value>().await.expect("the reused code"),
         json!({
-            "code": "invalid_argument",
+            "code": "invalid_email_code",
             "message": "the email code is not valid or has expired",
         })
     );
@@ -2888,7 +2888,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
             .await
             .expect("the unverified reset"),
         json!({
-            "code": "invalid_argument",
+            "code": "invalid_email_code",
             "message": "the email code is not valid or has expired",
         })
     );
