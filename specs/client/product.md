@@ -48,6 +48,10 @@ A Member sees **Leave Space** on a joined Space. A confirmation says access ends
 
 A `503 cleanup_pending` answer still means the leave succeeded: the client shows “你已离开，清理将在后台完成” and does not restore the row.
 
+A Space Owner sees **Members** for an owned Space: the active roster with each email, display name, and role. The Owner MAY remove a non-Owner Member after a confirmation; the person loses access at once and their personal Space resources are cleaned up.
+
+A removal with unfinished cleanup still succeeds with a background-cleanup notice.
+
 A Space Owner can delete a Space after typing its name. The page says that service stops at once, the quota is released, data stays seven days, and the address is sealed.
 
 A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.

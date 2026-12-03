@@ -89,6 +89,19 @@ pub struct HostSpace {
     pub status: String,
 }
 
+/// One active Member of a Space, as its Owner may read them.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HostSpaceMember {
+    /// The Member's deployment Account.
+    pub account_id: String,
+    /// The address the Member signs in with.
+    pub email: String,
+    /// The name the Member shows.
+    pub display_name: String,
+    /// The Member's role in this Space.
+    pub role: String,
+}
+
 /// The public facts a Space invitation reveals before it is accepted.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceInvitationInfo {
@@ -615,6 +628,68 @@ mod tests {
         );
         server.abort();
     }
+}
+
+/// Lists the active Members of a Space its Owner owns.
+pub async fn space_members(credential: &HostCredential, id: &str) -> Result<Vec<HostSpaceMember>> {
+    let response = client()
+        .get(format!("{}/api/host/spaces/{id}/members", credential.url))
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    let members = body["members"]
+        .as_array()
+        .context("no Members in the answer")?;
+    members
+        .iter()
+        .cloned()
+        .map(|member| serde_json::from_value(member).context("a Member does not fit"))
+        .collect()
+}
+
+/// Removes one active Member from a Space its Owner owns. A pending cleanup
+/// still means the removal committed and the Member lost access.
+pub async fn remove_space_member(
+    credential: &HostCredential,
+    id: &str,
+    account_id: &str,
+) -> Result<bool> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/spaces/{id}/members/{account_id}/remove",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        let body: Value = response
+            .json()
+            .await
+            .context("the deployment did not answer with JSON")?;
+        if body["code"].as_str() == Some("cleanup_pending") {
+            return Ok(true);
+        }
+        anyhow::bail!(
+            "the Member could not be removed: {}",
+            body["message"]
+                .as_str()
+                .unwrap_or("the deployment refused the removal")
+        );
+    }
+    accepted(response).await?;
+    Ok(false)
 }
 
 /// Removes one saved Space credential and clears it when it was selected.

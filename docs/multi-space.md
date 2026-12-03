@@ -237,6 +237,19 @@ Shared Pages move to the Space Owner as read-only, private Pages are deleted,
 and Groups choose an in-Group successor. The Owner cannot leave. Returning
 requires a new invitation.
 
+## Removing a Member
+
+The Space Owner sees every active Member in **Members** and may remove one,
+or run `neha space member remove <address> <email>`. Removal ends that
+person's access and sessions in this Space at once and cleans up their
+personal Space resources the same way leaving does. It does not affect their
+Account or their other Spaces. The Owner cannot be removed. A removed Member
+needs a new invitation to return.
+
+If cleanup cannot finish immediately, the deployment answers
+`cleanup_pending`: the Member is already removed, access is gone, and cleanup
+continues in the background.
+
 ## Deleting a Space
 
 A Space Owner may delete an owned Space from Your Spaces or with
@@ -315,6 +328,8 @@ The commands are also available as `neha operator accounts`,
 - Self-service restore during the seven-day retention is not here yet.
 - Restoring a deleted Space during the seven-day retention and restoring one
   from backup arrive with later Slices.
+- Removing a Member does not yet preview affected Bot and Standing Work counts;
+  notifying other creators of Standing Work on the Member's Bot is still to come.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and
   per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.

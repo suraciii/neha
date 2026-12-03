@@ -188,6 +188,34 @@ pub struct HostSpace {
     pub deleted_at: Option<i64>,
 }
 
+/// One active Member of a Space, with the Account facts its Owner may read.
+#[derive(Clone, Debug, Serialize)]
+pub struct HostSpaceMember {
+    /// The Member's host Account.
+    pub account_id: Id,
+    /// The email the Member signs in with.
+    pub email: String,
+    /// The name the Member shows in this deployment.
+    pub display_name: String,
+    /// The Member's role in this Space.
+    pub role: String,
+    /// When this Membership began.
+    pub joined_at: i64,
+}
+
+impl HostSpaceMember {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+        let account_id: String = row.try_get("account_id")?;
+        Ok(Self {
+            account_id: account_id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            email: row.try_get("email")?,
+            display_name: row.try_get("display_name")?,
+            role: row.try_get("role")?,
+            joined_at: row.try_get("joined_at")?,
+        })
+    }
+}
+
 /// One invitation to join a Space, without its token.
 #[derive(Clone, Debug, Serialize)]
 pub struct HostSpaceInvitation {
@@ -1402,6 +1430,26 @@ impl HostStore {
     /// credential deletion one decision. A concurrent second leave sees the
     /// retained Membership and can finish the same idempotent cleanup.
     pub async fn leave_space(&self, space_id: Id, account_id: Id) -> Result<SpaceLeave, HostError> {
+        self.depart_space_member(space_id, account_id, true).await
+    }
+
+    /// Marks one active non-Owner Membership removed and revokes only this
+    /// Space's credentials. Unlike self-leave, a repeated removal is a miss:
+    /// the retained Membership proves the target already left.
+    pub async fn remove_space_member(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<SpaceLeave, HostError> {
+        self.depart_space_member(space_id, account_id, false).await
+    }
+
+    async fn depart_space_member(
+        &self,
+        space_id: Id,
+        account_id: Id,
+        self_leave: bool,
+    ) -> Result<SpaceLeave, HostError> {
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -1433,6 +1481,9 @@ impl HostStore {
                 return Err(HostError::SpaceNotFound);
             };
             if let Some(generation) = left_at {
+                if !self_leave {
+                    return Err(HostError::SpaceNotFound);
+                }
                 return Ok(SpaceLeave {
                     space,
                     host_sessions: Vec::new(),
@@ -1600,6 +1651,36 @@ impl HostStore {
     ) -> Result<Option<String>, HostError> {
         let mut connection = self.pool.acquire().await?;
         space_membership_in(&mut connection, space_id, account_id).await
+    }
+
+    /// Returns the active Members of one Space, Owner first. The Owner fallback
+    /// keeps Spaces made before explicit Memberships readable.
+    pub async fn space_members(&self, space_id: Id) -> Result<Vec<HostSpaceMember>, HostError> {
+        let rows = sqlx::query(
+            "WITH members AS (\
+                 SELECT m.account_id, m.role, m.created_at AS joined_at, s.owner_account_id \
+                 FROM space_members m JOIN spaces s ON s.id = m.space_id \
+                 WHERE m.space_id = ? AND m.left_at IS NULL \
+                 UNION ALL \
+                 SELECT s.owner_account_id, 'owner', s.created_at, s.owner_account_id \
+                 FROM spaces s \
+                 WHERE s.id = ? AND NOT EXISTS (\
+                       SELECT 1 FROM space_members m \
+                       WHERE m.space_id = s.id AND m.account_id = s.owner_account_id \
+                         AND m.left_at IS NULL)) \
+             SELECT members.account_id, a.email, a.display_name, members.role, members.joined_at \
+             FROM members JOIN accounts a ON a.id = members.account_id \
+             ORDER BY CASE WHEN members.account_id = members.owner_account_id THEN 0 ELSE 1 END, \
+                      members.joined_at, members.account_id",
+        )
+        .bind(space_id.to_string())
+        .bind(space_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(HostSpaceMember::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
     }
 
     /// Returns every Account that belongs to one Space, including the legacy
@@ -1850,7 +1931,8 @@ impl HostStore {
                 "INSERT INTO space_members (space_id, account_id, role, created_at) \
                  VALUES (?, ?, 'member', ?) \
                  ON CONFLICT(space_id, account_id) DO UPDATE SET \
-                     role = 'member', left_at = NULL, cleanup_completed_at = NULL",
+                      role = 'member', created_at = excluded.created_at, \
+                      left_at = NULL, cleanup_completed_at = NULL",
             )
             .bind(invitation.space_id.to_string())
             .bind(account_id.to_string())
