@@ -760,7 +760,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_space_workers_uses_the_batch_endpoint_and_accepts_only_success_or_404() {
+    async fn deleting_space_workers_uses_the_batch_endpoint_and_requires_204() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&calls);
         let status = Arc::new(AtomicU16::new(404));
@@ -793,12 +793,15 @@ mod tests {
         );
         let space = "01a22190-0000-7000-8000-000000000000";
 
+        status.store(204, Ordering::Relaxed);
         stop_space_workers(&config, space).await.unwrap();
+        status.store(404, Ordering::Relaxed);
+        assert!(stop_space_workers(&config, space).await.is_err());
         status.store(502, Ordering::Relaxed);
         assert!(stop_space_workers(&config, space).await.is_err());
 
         let calls = calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 3);
         for (path, authorization) in calls.iter() {
             assert_eq!(path, &format!("/v1/spaces/{space}/workers"));
             assert_eq!(authorization.as_deref(), Some("Bearer secret"));
