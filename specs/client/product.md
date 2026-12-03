@@ -386,7 +386,7 @@ While a Run works, the Chat shows one collapsible activity row for that Run. The
 
 A Run with a [Plan](../bot/product.md#plan) shows its state in the title row, with a progress bar and the count of done lines, such as `3 / 7`. A Run with no Plan shows the state, the step, and the tools in use in its title row, and no progress bar.
 
-Expanding the row shows the Plan's entries with their states, then the tools the Run used.
+Expanding the row shows the Plan's entries with their states, then the tools the Run used. When any [Usage](../../CONTEXT.md) counter is nonzero, the expansion shows all five counters as token counts, not money. The Usage section is absent when all five are zero.
 
 An action appears when it starts and updates with its result when it completes. A failed Run expands the row and shows its reason. The row never shows raw arguments.
 
@@ -422,12 +422,22 @@ A row states its label and its value, or the control that changes it; some rows 
 
 | Tab | What it shows |
 | --- | --- |
-| Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed |
+| Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed; the Bot's Usage totals |
 | Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
 | Info | Who the Bot is: its name and picture, its owner, its Model and thinking level with the Model's limits, who MAY use it, and the skills and MCP servers it has enabled |
 | Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
 | Library | What the Bot made for the reader: its Pages and the Files it delivered, with filters, pins, and time groups |
 | Standing work | The Bot's Standing Work the reader can read: name, `When to run`, next run time, state, recent 20 Firings with `started`, `skipped`, or `checked` outcomes, and the controls the reader MAY use |
+
+The Activity tab shows the Bot's Usage in three groups. Each group shows the five [Usage](../../CONTEXT.md) counters as token counts.
+
+| Group | Runs it covers |
+| --- | --- |
+| All retained Runs | Every Run still in the Space's Record |
+| Last 7 days | Runs that started in the last 7 days |
+| Last 30 days | Runs that started in the last 30 days |
+
+Only Runs still in the Space's Record contribute, and the tab states `Coverage since <time>` from the earliest retained Run. A group with no contributing Run shows zero, and a Bot with no retained Run shows an empty Usage state.
 
 For the creator and the Bot's owner, the Standing work tab directly offers Pause or Resume, Run now, and Delete. For a Watcher, Run now performs one check: no change records `checked`, and a change records `started`. Edit opens the User's Chat with that Bot, where the User asks for the change; the tab provides no create or edit form.
 
@@ -507,6 +517,8 @@ On a viewport 900 CSS pixels or narrower, the full-screen sheet opens a section 
 
 The Model section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, the action that asks it for them again, and Remove.
 
+For spending and rate limits, the Model section states that Users configure them with the Provider. It links to [Provider costs and limits](../../docs/usage.md#provider-costs-and-limits) and provides no controls for them.
+
 Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request. [Model](../model/product.md#providers) covers connecting one.
 
 A Space with no Provider shows that empty state with the action that connects one.
@@ -568,6 +580,8 @@ The Members section lists the Space's Users and each User's role for every signe
 The Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
 The Space Owner or an Admin also sets First Bot there, which decides whether a joining User receives My Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
+
+The Space Owner or an Admin also pauses or resumes all Standing Work there. Every User reads the pause state, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
 
 ### Invitations
 

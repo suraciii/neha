@@ -1,4 +1,19 @@
-import { type Locale, t } from "@/shared/i18n";
+import { type Locale, locale, t } from "@/shared/i18n";
+
+export function tokenCount(value: number, language: Locale = locale()): string {
+  const count = value.toLocaleString(language);
+  return t(value === 1 ? "usage.tokens.one" : "usage.tokens.other", { count }, language);
+}
+
+export function dateTimeLabel(value: string, language: Locale = locale()): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(language, {
+    dateStyle: "medium",
+    timeStyle: "short",
+    hourCycle: "h23",
+  }).format(date);
+}
 
 export function timeOfDay(value: string): string {
   const date = new Date(value);

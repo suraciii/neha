@@ -53,6 +53,7 @@ import type {
   StandingWorkView,
   SubscriptionHandlers,
   ThinkingLevel,
+  Usage,
   User,
 } from "@/shared/api";
 import { createVaultDomain, emptyVaultState, resetVault } from "./fakeSpace/vault";
@@ -152,6 +153,28 @@ function defaultSessions(): Session[] {
 // The bytes each kind of memory one Bot may hold, as the Space counts them. A
 // test may choose the entries, and the room a kind uses follows from them.
 const MEMORY_LIMITS: Record<MemoryKind, number> = { rule: 4 * 1024, note: 16 * 1024 };
+
+export function usageOf(overrides: Partial<Usage> = {}): Usage {
+  return {
+    uncached_input: 0,
+    cache_read: 0,
+    cache_write: 0,
+    output: 0,
+    reasoning: 0,
+    ...overrides,
+  };
+}
+
+export function botUsageOf(overrides: Partial<Bot["usage"]> = {}): Bot["usage"] {
+  return {
+    total: usageOf(),
+    last_7_days: usageOf(),
+    last_30_days: usageOf(),
+    since: null,
+    ...overrides,
+  };
+}
+
 const bot: Bot = {
   id: "b1",
   owner: "u1",
@@ -166,6 +189,8 @@ const bot: Bot = {
   // the Bot either.
   thinking: null as ThinkingLevel | null,
   model: null as string | null,
+  response_mode: "mentions",
+  usage: botUsageOf(),
   // The MCP servers and skills the Bot uses, when the Space lists them.
   mcps: ["s1"],
   skills: ["k1"],
@@ -182,6 +207,8 @@ const otherBot: Bot = {
   grants: [] as string[],
   thinking: null,
   model: null,
+  response_mode: "mentions",
+  usage: botUsageOf(),
   mcps: [] as string[],
   skills: [] as string[],
 };
@@ -197,6 +224,8 @@ const thirdBot: Bot = {
   grants: [] as string[],
   thinking: null,
   model: null,
+  response_mode: "mentions",
+  usage: botUsageOf(),
   mcps: [] as string[],
   skills: [] as string[],
 };
@@ -215,6 +244,8 @@ const sharedBot: Bot = {
   grants: [],
   thinking: null,
   model: null,
+  response_mode: "mentions",
+  usage: botUsageOf(),
   mcps: [],
   skills: [],
 };
@@ -1022,7 +1053,7 @@ export const space = {
       quiet?: boolean;
       position?: number;
       approval?: string;
-      steps?: { index: number; tool_calls: number }[];
+      steps?: { index: number; tool_calls: number; usage?: Usage | null }[];
       actions?: {
         id: string;
         step: number;
@@ -1035,6 +1066,10 @@ export const space = {
       plan?: PlanEntry[];
       // Why the Run failed, when it did before any step or action.
       error?: string | null;
+      // The token counts the Run reported, as run_show answers them.
+      usage?: Usage | null;
+      // The last record event that changed the Run's authoritative total.
+      usage_seq?: string | null;
     }
   >,
   runShows: [] as string[],
@@ -1239,9 +1274,17 @@ export const space = {
     space.bot.grants = [];
     space.bot.thinking = null;
     space.bot.model = null;
+    space.bot.response_mode = "mentions";
+    space.bot.usage = botUsageOf();
     space.bot.access = { kind: "owner_only" };
+    space.otherBot.response_mode = "mentions";
+    space.otherBot.usage = botUsageOf();
     space.otherBot.access = { kind: "owner_only" };
+    space.thirdBot.response_mode = "mentions";
+    space.thirdBot.usage = botUsageOf();
     space.thirdBot.access = { kind: "owner_only" };
+    space.sharedBot.response_mode = "mentions";
+    space.sharedBot.usage = botUsageOf();
     space.sharedBot.access = { kind: "named", users: ["u1"] };
     space.sharedBot.name = "Aria";
     space.asked = [];
@@ -2456,6 +2499,8 @@ export class FakeCommands {
           picture: asked.picture ?? null,
           thinking: null,
           model: null,
+          response_mode: "mentions",
+          usage: botUsageOf(),
           skills: [],
           mcps: [],
         };
@@ -3137,9 +3182,13 @@ export class FakeCommands {
       case "run_show": {
         const requested = (args as { run: string }).run;
         space.runShows.push(requested);
+        const known = space.runs[requested] ?? { status: "succeeded" };
+        const usageSeq =
+          known.usage_seq === null
+            ? null
+            : (known.usage_seq ?? (known.usage == null ? "0" : String(space.seq)));
         const hold = space.runHolds[requested];
         if (hold) await hold.gate;
-        const known = space.runs[requested] ?? { status: "succeeded" };
         return {
           id: requested,
           chat: space.runConversations[requested] ?? space.chat.id,
@@ -3154,7 +3203,8 @@ export class FakeCommands {
           approval: known.status === "waiting" ? (known.approval ?? null) : null,
           reply: null,
           error: known.error ?? null,
-          usage: null,
+          usage: known.usage ?? null,
+          usage_seq: usageSeq,
           steps: known.steps ?? [],
           actions: known.actions ?? [],
           plan: known.plan ?? [],

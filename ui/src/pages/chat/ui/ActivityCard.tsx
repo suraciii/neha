@@ -1,8 +1,10 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { hasUsage } from "@/shared/lib/usage";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import UsageCounts from "@/shared/ui/UsageCounts";
 import { planProgress, runFailure, usedTools } from "../model/runs";
 import FileCard from "./FileCard";
 import "./ActivityCard.css";
@@ -78,6 +80,7 @@ export default function ActivityCard(props: ActivityCardProps) {
   };
   // Why the Run failed: its own reason, else the last action that failed.
   const reason = () => runFailure(props.activity);
+  const usage = () => (hasUsage(props.activity.usage) ? props.activity.usage : null);
 
   return (
     <article
@@ -191,6 +194,14 @@ export default function ActivityCard(props: ActivityCardProps) {
             )}
           </For>
         </ol>
+        <Show when={usage()}>
+          {(usage) => (
+            <section class="activity__usage" aria-label={t("usage.title")}>
+              <p class="activity__label">{t("usage.title")}</p>
+              <UsageCounts usage={usage()} />
+            </section>
+          )}
+        </Show>
         <Show when={props.activity.files.length > 0}>
           <div class="activity__files">
             <For each={props.activity.files}>

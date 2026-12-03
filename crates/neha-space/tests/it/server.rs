@@ -464,6 +464,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 mcps: Vec::new(),
                 picture: None,
                 response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
             },
         );
         state.chats.insert(
@@ -501,9 +502,11 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
+                started_at: None,
                 status: neha::record::RunStatus::Succeeded,
                 reply: Some(reply),
                 usage: None,
+                usage_seq: neha::seq::Seq::ZERO,
                 error: None,
                 approval: None,
                 vault_request: None,
@@ -667,6 +670,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 mcps: Vec::new(),
                 picture: None,
                 response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
             },
         );
         state.chats.insert(
@@ -704,9 +708,11 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
+                started_at: None,
                 status: neha::record::RunStatus::Succeeded,
                 reply: Some(reply),
                 usage: None,
+                usage_seq: neha::seq::Seq::ZERO,
                 error: None,
                 approval: None,
                 vault_request: None,
@@ -872,6 +878,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 mcps: Vec::new(),
                 picture: None,
                 response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
             },
         );
         state.chats.insert(
@@ -909,9 +916,11 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 message: Id::new(),
                 seq: neha::seq::Seq::ZERO,
                 started: None,
+                started_at: None,
                 status: neha::record::RunStatus::Succeeded,
                 reply: Some(reply),
                 usage: None,
+                usage_seq: neha::seq::Seq::ZERO,
                 error: None,
                 approval: None,
                 vault_request: None,
@@ -1197,6 +1206,12 @@ enum ScriptedReply {
         name: String,
         arguments: Value,
     },
+    ToolWithUsage {
+        name: String,
+        arguments: Value,
+        prompt: u64,
+        completion: u64,
+    },
     ToolWithId {
         id: String,
         name: String,
@@ -1365,6 +1380,27 @@ async fn gated_provider(
                             }
                         }]}}]});
                         format!("data: {chunk}\n\ndata: [DONE]\n\n")
+                    }
+                    ScriptedReply::ToolWithUsage {
+                        name,
+                        arguments,
+                        prompt,
+                        completion,
+                    } => {
+                        let chunk = json!({"choices":[{"delta":{"tool_calls":[{
+                            "index": 0,
+                            "id": format!("call-{index}"),
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": serde_json::to_string(&arguments).unwrap(),
+                            }
+                        }]}}]});
+                        let usage = json!({"choices":[],"usage":{
+                            "prompt_tokens": prompt,
+                            "completion_tokens": completion
+                        }});
+                        format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
                     }
                     ScriptedReply::ToolWithId {
                         id,
@@ -19522,6 +19558,7 @@ async fn a_start_without_a_configuration_directory_has_nothing_to_overlap() {
 // ---- Approvals and lasting rules (PR7) ----
 
 mod question_expiry;
+mod run_limits;
 mod standing_work;
 
 /// A Bot on a paired local Computer whose daemon is connected.

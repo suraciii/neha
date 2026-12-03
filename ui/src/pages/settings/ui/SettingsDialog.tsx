@@ -478,7 +478,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onSetRole={props.onSetRole}
                 onTransfer={props.onTransfer}
                 onWelcomeBot={props.onWelcomeBot}
-                onToggleStandingWorkPaused={chooseStandingWorkPaused}
+                onStandingWorkPaused={chooseStandingWorkPaused}
                 onAuthenticatorReset={props.onAuthenticatorReset}
                 onNote={showNote}
               />

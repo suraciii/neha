@@ -45,7 +45,7 @@ A Firing is one due occurrence. Its history shows what happened:
 | `skipped` | No Run started; the row gives the reason |
 | `checked` | A Watcher saved its baseline or found no change; no Bot work, Message, Working or unread state, Notification, Model use, or failure followed |
 
-A Firing is `skipped` for one of four reasons: an earlier Run is still active, the Standing Work is paused, the miss is older than 24 hours, or the Space's concurrency or hourly Firing limit is reached.
+A Firing is `skipped` when an earlier Run is still active, the Standing Work is paused, all Standing Work is paused, the miss is older than 24 hours, or the Space's concurrency or hourly Firing limit is reached.
 
 ## Where results go
 
@@ -65,7 +65,7 @@ A one-time Standing Work becomes `done` after its Run ends. It stays in the list
 
 ## Limits
 
-The default values can be changed by the Space's configuration. The repeating-interval minimum stays at 5 minutes.
+The default values can be changed by the Space's configuration. The repeating-interval minimum stays at 5 minutes. Standing Work uses the same per-Run limits as every other Run, with the tighter defaults below; see [Usage and Run limits](usage.md#run-limits).
 
 | Control | Default |
 | --- | --- |
@@ -81,7 +81,7 @@ A Standing Work never starts a second Run while its earlier Run is active. The l
 
 At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
 
-An Admin can pause all Standing Work in the Space. Due Firings are `skipped` while that pause applies.
+An Admin can pause all Standing Work in Settings. Due Firings are `skipped` with the reason while that pause applies. Resuming schedules future Firings from the resume time and does not replay missed Firings in a burst.
 
 ## Use the CLI
 

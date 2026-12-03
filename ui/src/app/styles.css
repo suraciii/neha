@@ -3578,6 +3578,88 @@ textarea.library__script__content {
   width: 100%;
 }
 
+/* Token Usage keeps one quiet label-value shape in a Run's expanded card and
+   in each of the Bot's retained-Run groups. The numbers are data, so they use
+   tabular figures and the reader's locale grouping. */
+.usage-counts {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+}
+
+.usage-counts__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--sp-3);
+  align-items: baseline;
+  padding: 6px 0;
+  border-top: 1px solid var(--line-soft);
+  font-size: var(--text-sm);
+}
+
+.usage-counts__row:first-child {
+  border-top: 0;
+}
+
+.usage-counts dt {
+  min-width: 0;
+  color: var(--ink-3);
+}
+
+.usage-counts dd {
+  margin: 0;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.activity__usage .usage-counts {
+  padding: 0 12px 10px 40px;
+}
+
+.bot-usage__groups {
+  display: grid;
+  gap: var(--sp-5);
+  min-width: 0;
+}
+
+.bot-usage__group {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.bot-usage__group .bot-section__sub {
+  margin-top: 0;
+}
+
+.bot-usage__group .usage-counts__row:first-child {
+  border-top: 1px solid var(--line);
+}
+
+.settings-models__usage {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.settings-models__usage a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.settings-models__usage a:hover {
+  color: var(--ink);
+}
+
+@media (max-width: 560px) {
+  .activity__usage .usage-counts {
+    padding-right: 0;
+    padding-left: 26px;
+  }
+}
+
 /* The Bot page's Model value: one line that opens the chooser under it. The
    chooser is a raised popover, not a card in the row: the Model list and the
    levels the Model accepts sit side by side, separated by one hairline. */

@@ -375,6 +375,8 @@ An active Standing Work is neither `done` nor deleted.
 | Failure pause | 5 consecutive failed Runs | The Standing Work pauses, and the source Conversation states why |
 | Active Standing Work per Bot | 50 | A create that would exceed the limit changes nothing |
 
+A Standing Work Run uses the same wall-clock and Action limits as every other Run. Its defaults are tighter: 1 hour and 200 Actions, and the Space's `[limits]` configuration can change them.
+
 The Space-wide concurrency, frequency, per-Run bounds, and Admin-wide pause in [Runaway controls](../space/product.md#runaway-controls) also apply.
 
 ### Missed and one-time Standing Work

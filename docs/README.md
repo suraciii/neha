@@ -8,6 +8,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 
 - [Building and verification](building.md) — requirements, commands, and gates.
 - [Quick start: chat with a Bot](quickstart.md) — run a Space, connect a Provider, and talk to a Bot.
+- [Usage and Run limits](usage.md) — read token Usage for a Run or Bot, find Provider costs and limits, and understand Run and Standing Work bounds.
 - [Diagnostics](diagnostics.md) — read the structured logs, raise the level, and find the report a failed start leaves.
 - [Share a Space with other people](users.md) — the Space Owner, Admin, and Member roles, invitations, and who administers the Space.
 - [Chat in a Group](groups.md) — shared history, member management, mentions, replies, parallel Bots, and Group Approvals.

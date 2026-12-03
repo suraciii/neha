@@ -18,7 +18,7 @@ export default function MembersSection(
     onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
     onTransfer: (user: string) => Promise<boolean>;
     onWelcomeBot: (value: boolean) => Promise<boolean>;
-    onToggleStandingWorkPaused: (value: boolean) => Promise<boolean>;
+    onStandingWorkPaused: (value: boolean) => Promise<boolean>;
     onAuthenticatorReset: (user: string) => Promise<boolean>;
   },
 ) {
@@ -105,9 +105,7 @@ export default function MembersSection(
                 name="standing_work_paused"
                 checked={props.standingWorkPaused}
                 disabled={props.busy}
-                onChange={(event) =>
-                  void props.onToggleStandingWorkPaused(event.currentTarget.checked)
-                }
+                onChange={(event) => void props.onStandingWorkPaused(event.currentTarget.checked)}
               />
               <span>{t("settings.people.standingWorkPaused")}</span>
             </label>

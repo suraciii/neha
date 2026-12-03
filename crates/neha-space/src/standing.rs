@@ -1687,6 +1687,7 @@ mod tests {
                 mcps: Vec::new(),
                 picture: None,
                 response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
             },
         );
         state.chats.insert(
@@ -1727,9 +1728,11 @@ mod tests {
             message: Id::new(),
             seq: Seq::from_i64(1).unwrap(),
             started: None,
+            started_at: None,
             status,
             reply: None,
             usage: None,
+            usage_seq: neha::seq::Seq::ZERO,
             error: None,
             approval: None,
             vault_request: None,

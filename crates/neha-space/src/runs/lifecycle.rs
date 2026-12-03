@@ -13,7 +13,8 @@ use neha::surface::ThinkingLevel;
 use neha_loop::Resume;
 use serde_json::json;
 
-use crate::commit::append;
+use crate::commit::{append, append_request};
+use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
 use crate::expiry::Expiry;
 use crate::runs::RunQueue;
@@ -21,7 +22,7 @@ use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::standing::StandingControl;
 use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
-use crate::store::Store;
+use crate::store::{AppendRequest, Store};
 
 /// A run the queue is about to work.
 pub struct PendingRun {
@@ -118,19 +119,29 @@ pub struct ContinuePlan {
     pub unknown: Option<crate::state::ActionView>,
 }
 
-/// Returns the injected-clock deadline recorded when a Standing Work run starts.
-fn standing_deadline(
+/// Returns the injected-clock deadline recorded when a Run starts.
+#[cfg(test)]
+fn run_deadline(
     pending: &PendingRun,
     expiry: &Expiry,
-    standing: &StandingControl,
+    limits: &LimitsConfig,
 ) -> Option<neha::time::Timestamp> {
-    if pending.origin != neha::record::RunOrigin::StandingWork {
-        return None;
-    }
-    let micros = i64::try_from(standing.limits.standing_work_wall_clock.as_micros()).ok()?;
-    neha::time::Timestamp::from_microseconds(
-        expiry.clock().now().as_microseconds().checked_add(micros)?,
-    )
+    run_deadline_at(pending, expiry.clock().now(), limits)
+}
+
+fn run_deadline_at(
+    pending: &PendingRun,
+    now: neha::time::Timestamp,
+    limits: &LimitsConfig,
+) -> Option<neha::time::Timestamp> {
+    let limit = match pending.origin {
+        neha::record::RunOrigin::StandingWork => {
+            limits.standing_work_wall_clock.min(limits.run_wall_clock)
+        }
+        neha::record::RunOrigin::User => limits.run_wall_clock,
+    };
+    let micros = i64::try_from(limit.as_micros()).ok()?;
+    neha::time::Timestamp::from_microseconds(now.as_microseconds().checked_add(micros)?)
 }
 
 /// Records that the Bot starts a queued run and streams the event.
@@ -156,6 +167,7 @@ pub(crate) async fn start_run(
     if !queued {
         return Ok(false);
     }
+    let now = expiry.clock().now();
     let drafts = vec![
         EventDraft::new(
             EventKind::RunStarted,
@@ -166,7 +178,7 @@ pub(crate) async fn start_run(
                 "bot": pending.bot.id,
                 "message": pending.message,
                 "command": pending.command,
-                "budget_deadline": standing_deadline(pending, expiry, standing),
+                "budget_deadline": run_deadline_at(pending, now, &standing.limits),
             }),
         )
         .acting(pending.acting),
@@ -184,14 +196,11 @@ pub(crate) async fn start_run(
         )
         .acting(pending.acting),
     ];
-    let appended = append(
+    let command = Id::new();
+    let appended = append_request(
         store,
         state,
-        Id::new(),
-        format!("run.start:{}", pending.run),
-        drafts,
-        None,
-        None,
+        AppendRequest::new(command, format!("run.start:{}", pending.run), drafts).with_at(now),
     )
     .await?;
     for event in appended.events {
@@ -505,33 +514,7 @@ pub(crate) fn known_usage(state: &Mutex<State>, run: Id) -> neha::usage::Usage {
     let Ok(state) = state.lock() else {
         return neha::usage::Usage::default();
     };
-    let Some(run) = state.runs.get(&run) else {
-        return neha::usage::Usage::default();
-    };
-
-    let completed: std::collections::HashSet<u32> = run
-        .steps
-        .iter()
-        .filter(|step| step.usage.is_some())
-        .map(|step| step.index)
-        .collect();
-    let mut total = run
-        .steps
-        .iter()
-        .filter_map(|step| step.usage)
-        .fold(neha::usage::Usage::default(), |total, usage| total + usage);
-    // A reply whose step never completed (the run waited, or failed before
-    // recording the step) still spent the Model's usage.
-    for reply in state.run_replies(run.id) {
-        if completed.contains(&reply.step) {
-            continue;
-        }
-        if let Some(usage) = reply.usage {
-            total += usage;
-        }
-    }
-
-    total
+    state.run_usage(run)
 }
 
 /// The access one started run's actions carry, fixed when the run started.
@@ -579,4 +562,127 @@ pub(crate) fn resumed_access(
     }
 
     Ok(access)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use neha::id::Id;
+    use neha::record::RunOrigin;
+
+    use super::*;
+    use crate::config::LimitsConfig;
+    use crate::expiry::{Clock, ManualClock};
+    use crate::state::{AccessView, ChatView, ConversationView};
+
+    fn pending(origin: RunOrigin) -> PendingRun {
+        let bot = Id::new();
+        let chat = Id::new();
+        let computer = Id::new();
+        let user = Id::new();
+        PendingRun {
+            run: Id::new(),
+            chat: ConversationView::Chat(ChatView {
+                id: chat,
+                owner: user,
+                bot,
+                status: crate::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+            }),
+            bot: BotView {
+                id: bot,
+                owner: user,
+                access: neha::record::BotAccess::OwnerOnly,
+                name: "Scout".to_owned(),
+                computer,
+                chat,
+                created: neha::time::Timestamp::UNIX_EPOCH,
+                full_access: false,
+                grants: Vec::new(),
+                thinking: None,
+                model: None,
+                model_name: None,
+                skills: Vec::new(),
+                mcps: Vec::new(),
+                picture: None,
+                response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
+            },
+            computer,
+            acting: user,
+            message: Id::new(),
+            command: Id::new(),
+            settles_command: true,
+            allow_silent: false,
+            origin,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            cwd: None,
+            access: AccessView {
+                full_access: false,
+                grants: Vec::new(),
+                cwd_writable: false,
+            },
+            once_grant: None,
+            model: ModelView {
+                id: Id::new(),
+                provider: Id::new(),
+                name: "test".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+                is_default: true,
+            },
+            provider: ProviderView {
+                id: Id::new(),
+                protocol: "openai_chat_completions".to_owned(),
+                base_url: "http://127.0.0.1".to_owned(),
+                vendor: None,
+            },
+            api_key: String::new(),
+            thinking: None,
+            recovery: None,
+        }
+    }
+
+    #[test]
+    fn run_deadline_uses_the_limit_for_each_origin() {
+        let clock = Arc::new(ManualClock::default());
+        let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(30 * 60));
+        let started = clock.now();
+        for (run_limit, standing_limit) in [(2 * 60 * 60, 60 * 60), (60 * 60, 2 * 60 * 60)] {
+            let limits = LimitsConfig {
+                run_wall_clock: Duration::from_secs(run_limit),
+                standing_work_wall_clock: Duration::from_secs(standing_limit),
+                ..LimitsConfig::default()
+            };
+            let ordinary = run_deadline(&pending(RunOrigin::User), &expiry, &limits).unwrap();
+            let standing =
+                run_deadline(&pending(RunOrigin::StandingWork), &expiry, &limits).unwrap();
+
+            assert_eq!(
+                ordinary.as_microseconds() - started.as_microseconds(),
+                i64::try_from(run_limit * 1_000_000).unwrap()
+            );
+            assert_eq!(
+                standing.as_microseconds() - started.as_microseconds(),
+                i64::try_from(run_limit.min(standing_limit) * 1_000_000).unwrap()
+            );
+        }
+    }
 }

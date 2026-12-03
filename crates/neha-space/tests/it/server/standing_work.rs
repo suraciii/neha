@@ -24,7 +24,12 @@ struct Fixture {
 }
 
 async fn fixture(script: Vec<ScriptedReply>) -> Fixture {
+    fixture_with_config("", script).await
+}
+
+async fn fixture_with_config(config: &str, script: Vec<ScriptedReply>) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("config.toml"), config).unwrap();
     let clock = Arc::new(ManualClock::default());
     let running = start_with_clock(test_home(directory.path()), 0, clock.clone())
         .await
@@ -1011,6 +1016,173 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
             event.kind != EventKind::MessageAdded || event.data["run"] != json!(run)
         })
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_quiet_action_settles_before_recovery_checks_the_budget() {
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "finished action",
+                "when": {"kind": "watch", "command": "finish-before-stop", "every_seconds": 300},
+                "prompt": "explain a change"
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    fixture.clock.advance(Duration::from_secs(300));
+    let run = approve_check(&mut fixture, work).await;
+    fixture
+        .running
+        .test_fields()
+        .store
+        .refuse_next_append_matching_for_test("quiet.finish");
+    answer_shell(&mut fixture.local.device, 0, "finished", "").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let finished = fixture
+                .state()
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.actions.first().is_some_and(|action| action.finished));
+            if finished {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Action result is recorded before the terminal append fails");
+
+    let fixture = fixture
+        .restart_after(Duration::from_secs(60 * 60 + 1))
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if fixture
+                .state()
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the finished Action settles successfully after restart");
+    let history = fixture.state().standing_history(work, 20);
+    assert!(history.iter().any(|entry| {
+        entry.run_status == Some(RunStatus::Succeeded)
+            && matches!(entry.outcome, StandingOutcome::Checked { .. })
+    }));
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let finished = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+        .unwrap();
+    assert_eq!(finished.data["status"], json!(RunStatus::Succeeded));
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::MessageAdded || event.data["run"] != json!(run)
+        })
+    );
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_action_rechecks_the_deadline_after_approval() {
+    let mut fixture = fixture_with_config(
+        "[limits]\nrun_wall_clock = \"1m\"\n",
+        vec![
+            tool(
+                "standing_work_create",
+                json!({
+                    "name": "approval deadline",
+                    "when": {"kind": "watch", "command": "never-start", "every_seconds": 300},
+                    "prompt": "explain a change"
+                }),
+            ),
+            text("created"),
+        ],
+    )
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    fixture.clock.advance(Duration::from_secs(300));
+    let (run, approval) = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let found = {
+                let state = fixture.state();
+                state.approvals.iter().find_map(|approval| {
+                    if approval.decided.is_some() || approval.expired {
+                        return None;
+                    }
+                    state
+                        .runs
+                        .get(&approval.run)
+                        .filter(|run| run.quiet && run.standing_work == Some(work))
+                        .map(|run| (run.id, approval.approval))
+                })
+            };
+            if let Some(found) = found {
+                break found;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the quiet check asks for approval");
+
+    fixture.clock.pause();
+    fixture.clock.advance(Duration::from_secs(61));
+    decide_approval(&mut fixture.local.socket, approval, true, false).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if fixture
+                .state()
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Failed)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the approved Action stops at the expired deadline");
+    let (actions_empty, error) = {
+        let state = fixture.state();
+        let run = state.runs.get(&run).unwrap();
+        (run.actions.is_empty(), run.error.clone().unwrap())
+    };
+    assert!(actions_empty);
+    assert!(error.contains("wall-clock limit"), "{error}");
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(events.iter().all(|event| {
+        event.kind != EventKind::ActionStarted || event.data["run"] != json!(run)
+    }));
+
     fixture.shutdown().await;
 }
 

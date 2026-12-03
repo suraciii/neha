@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Bot, BotAccess, Computer, MemoryList, Model, Rule } from "@/shared/api";
+import { botUsageOf } from "@/test/fakeSpace";
 import { type BotPageCommands, type BotPageRead, createBotPage } from "./botPage";
 import { emptyChatState } from "./store";
 
@@ -18,6 +19,7 @@ const bot: Bot = {
   skills: [],
   mcps: [],
   response_mode: "mentions",
+  usage: botUsageOf(),
 };
 
 const computer: Computer = {

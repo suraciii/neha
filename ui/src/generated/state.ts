@@ -234,6 +234,27 @@ bot: string,
 name: string, };
 
 /**
+ * A Bot's Model usage across retained Runs.
+ */
+export type BotUsage = { 
+/**
+ * Usage from every retained Run that has started.
+ */
+total: Usage, 
+/**
+ * Usage from Runs that started in the last seven days.
+ */
+last_7_days: Usage, 
+/**
+ * Usage from Runs that started in the last thirty days.
+ */
+last_30_days: Usage, 
+/**
+ * The earliest retained Run start for this Bot, when it has one.
+ */
+since: string | null, };
+
+/**
  * A Bot.
  */
 export type BotView = { 
@@ -305,7 +326,11 @@ picture?: BotPicture | null,
 /**
  * How it answers unaddressed Group Messages.
  */
-response_mode: BotResponseMode, };
+response_mode: BotResponseMode, 
+/**
+ * Model usage aggregated from the Runs the record still retains.
+ */
+usage: BotUsage, };
 
 /**
  * The live state of a Chat, projected from its runs.
@@ -963,6 +988,10 @@ reply: string | null,
  * The usage the Model reported.
  */
 usage: Usage | null, 
+/**
+ * The last event that changed this Run's authoritative usage total.
+ */
+usage_seq: string, 
 /**
  * The failure, when it failed.
  */

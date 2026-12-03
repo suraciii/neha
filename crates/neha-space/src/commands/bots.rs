@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::computer_link::AccessCapabilities;
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::{BotView, State};
+use crate::state::{BotUsage, BotView, State};
 use crate::store::Store;
 
 use super::computers::{
@@ -74,8 +74,14 @@ async fn replay_owned_bot_create(
 /// The owner reads every field. Another User reads the Bot they may use, and
 /// learns which Chat is theirs; the owner's local file access stays the
 /// owner's.
-fn viewed_bot(state: &State, bot: &BotView, viewer: Id) -> Result<Value, ApiError> {
+fn viewed_bot(
+    state: &State,
+    bot: &BotView,
+    viewer: Id,
+    usage: BotUsage,
+) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(bot).map_err(json_error)?;
+    value["usage"] = serde_json::to_value(usage).map_err(json_error)?;
     value["viewer_chat"] = json!(state.chat_with(bot.id, viewer).map(|chat| chat.id));
     if viewer != bot.owner {
         value["full_access"] = json!(false);
@@ -311,6 +317,7 @@ pub(super) async fn bot_create(
             "model": arguments.model,
             "picture": picture,
             "response_mode": "mentions",
+            "usage": crate::state::BotUsage::default(),
     });
     if let Some(name) = &created_model_name {
         created["model_name"] = json!(name);
@@ -424,6 +431,7 @@ pub async fn welcome_bot(
             "thinking": null,
             "model": null,
             "picture": picture,
+            "usage": crate::state::BotUsage::default(),
         },
         "computer": viewed_computer(&computer, context.links, context.worker),
         "chat": {"id": chat, "owner": account.id, "bot": bot},
@@ -548,6 +556,11 @@ pub(super) async fn bot_move(
     }
 
     let mut moved = bot_view;
+    moved.usage = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .bot_usage(moved.id, context.expiry.clock().now());
     moved.computer = computer;
     let result = json!({
         "bot": moved,
@@ -830,7 +843,12 @@ pub(super) async fn bot_sharing(
             })
             .map(|group| group.id)
             .collect::<Vec<_>>();
-        let mut result = viewed_bot(&state, &bot, account.id)?;
+        let mut result = viewed_bot(
+            &state,
+            &bot,
+            account.id,
+            state.bot_usage(bot.id, context.expiry.clock().now()),
+        )?;
         result["access"] = serde_json::to_value(&access).map_err(json_error)?;
         result["user"] = json!(account.id);
         (result, access, changed, affected_groups)
@@ -1216,6 +1234,7 @@ pub(super) async fn bot_update(
                 }
             }
         }
+        bot.usage = state.bot_usage(bot.id, context.expiry.clock().now());
         let mut result = serde_json::to_value(bot).map_err(json_error)?;
         result["user"] = json!(account.id);
         (renamed, data, result)
@@ -1261,12 +1280,21 @@ pub(super) fn bot_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
+    let now = context.expiry.clock().now();
     read(context.state, |state| {
+        let usages = state.bot_usages(now);
         let bots: Vec<Value> = state
             .bots
             .values()
             .filter(|bot| bot.access.allows(bot.owner, account.id))
-            .map(|bot| viewed_bot(state, bot, account.id))
+            .map(|bot| {
+                viewed_bot(
+                    state,
+                    bot,
+                    account.id,
+                    usages.get(&bot.id).copied().unwrap_or_default(),
+                )
+            })
             .collect::<Result<_, ApiError>>()?;
         Ok(Value::Array(bots))
     })
@@ -1278,6 +1306,7 @@ pub(super) fn bot_show(
     account: &Account,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
+    let now = context.expiry.clock().now();
     read(context.state, |state| {
         let bot = state
             .can_use_bot(bot, account.id)
@@ -1292,7 +1321,7 @@ pub(super) fn bot_show(
             .transpose()
             .map_err(json_error)?;
         Ok(json!({
-            "bot": viewed_bot(state, bot, account.id)?,
+            "bot": viewed_bot(state, bot, account.id, state.bot_usage(bot.id, now))?,
             "computer": viewed_computer_for(
                 computer,
                 context.links,

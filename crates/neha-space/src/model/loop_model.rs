@@ -17,6 +17,7 @@ pub struct SpaceModel<'a> {
     provider: &'a str,
     protocol: ProviderProtocol,
     thinking: Option<Thinking>,
+    budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
 }
 
 impl<'a> SpaceModel<'a> {
@@ -39,7 +40,18 @@ impl<'a> SpaceModel<'a> {
             provider,
             protocol,
             thinking,
+            budget: None,
         }
+    }
+
+    /// Checks the Run budget before every Provider attempt, including retries.
+    #[must_use]
+    pub fn with_budget_guard(
+        mut self,
+        guard: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
+    ) -> Self {
+        self.budget = Some(guard);
+        self
     }
 }
 
@@ -92,29 +104,32 @@ impl neha_loop::Model for SpaceModel<'_> {
                     parameters: tool.parameters,
                 })
                 .collect();
-            let reply = self
-                .client
-                .chat(ChatRequest {
-                    base_url: self.base_url,
-                    api_key: self.api_key,
-                    model: self.model,
-                    provider: self.provider,
-                    messages,
-                    tools,
-                    max_output: request.max_output,
-                    protocol: self.protocol,
-                    thinking: request.thinking,
-                    thinking_map: self.thinking.as_ref(),
-                    continuation: request.continuation,
-                    allow_empty: request.allow_empty,
-                })
-                .await
-                .map_err(|error| neha_loop::ModelFailure {
-                    code: error.code(),
-                    detail: error.to_string(),
-                    usage: error.usage().unwrap_or_default(),
-                    context_too_large: error.context_too_large(),
-                })?;
+            let request = ChatRequest {
+                base_url: self.base_url,
+                api_key: self.api_key,
+                model: self.model,
+                provider: self.provider,
+                messages,
+                tools,
+                max_output: request.max_output,
+                protocol: self.protocol,
+                thinking: request.thinking,
+                thinking_map: self.thinking.as_ref(),
+                continuation: request.continuation,
+                allow_empty: request.allow_empty,
+            };
+            let reply = if let Some(guard) = self.budget {
+                self.client.chat_with_guard(request, guard).await
+            } else {
+                self.client.chat(request).await
+            }
+            .map_err(|error| neha_loop::ModelFailure {
+                code: error.code(),
+                detail: error.to_string(),
+                usage: error.usage().unwrap_or_default(),
+                context_too_large: error.context_too_large(),
+                budget_exceeded: error.is_budget_exceeded(),
+            })?;
 
             Ok(neha_loop::ModelReply {
                 content: if reply.text.is_empty() {

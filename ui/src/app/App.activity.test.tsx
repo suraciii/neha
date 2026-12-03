@@ -3,8 +3,8 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { PlanEntry } from "@/shared/api";
-import { space } from "@/test/fakeSpace";
+import type { PlanEntry, Usage } from "@/shared/api";
+import { space, usageOf } from "@/test/fakeSpace";
 import { drain, element, openChat, record, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -30,7 +30,12 @@ function workingChat() {
 }
 
 // The record ends a Run, with the Bot's failure Message and why it failed.
-function failRun(run: string, reply: { id: string; text: string }, error: string) {
+function failRun(
+  run: string,
+  reply: { id: string; text: string },
+  error: string,
+  usage: Usage | null = null,
+) {
   space.runs[run] = { status: "failed" };
   space.messages.push({
     id: reply.id,
@@ -50,7 +55,7 @@ function failRun(run: string, reply: { id: string; text: string }, error: string
     file: null,
     run,
   });
-  record("neha.run.finished", { run, status: "failed", reply: reply.id, usage: null, error });
+  record("neha.run.finished", { run, status: "failed", reply: reply.id, usage, error });
 }
 
 function cardText(view: View): string {
@@ -60,6 +65,15 @@ function cardText(view: View): string {
 function stepRows(view: View): string[] {
   return Array.from(view.container.querySelectorAll(".activity__step")).map(
     (row) => row.textContent ?? "",
+  );
+}
+
+function usageRows(view: View): { label: string; value: string }[] {
+  return Array.from(view.container.querySelectorAll(".activity__usage .usage-counts__row")).map(
+    (row) => ({
+      label: row.querySelector("dt")?.textContent ?? "",
+      value: row.querySelector("dd")?.textContent ?? "",
+    }),
   );
 }
 
@@ -93,6 +107,359 @@ function planRows(view: View): string[] {
 }
 
 describe("App run activity", () => {
+  it("shows all five Usage counters in contract order with token units", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    space.runs["r1"] = {
+      status: "running",
+      usage: usageOf({
+        uncached_input: 1_234,
+        cache_read: 0,
+        cache_write: 56,
+        output: 7,
+        reasoning: 1,
+      }),
+    };
+    record("neha.run.step", {
+      run: "r1",
+      step: 1,
+      // This is one Model call, not the Run total. The client must refresh the
+      // Space's whole-Run total instead of adding or replacing with it.
+      usage: usageOf({ output: 999 }),
+      tool_calls: [],
+    });
+    await waitFor(() => expect(cardText(view)).toContain("Step 1"));
+
+    openCard(view);
+    await waitFor(() =>
+      expect(usageRows(view)).toEqual([
+        { label: "Uncached input", value: "1,234 tokens" },
+        { label: "Cache read", value: "0 tokens" },
+        { label: "Cache write", value: "56 tokens" },
+        { label: "Output", value: "7 tokens" },
+        { label: "Reasoning", value: "1 token" },
+      ]),
+    );
+
+    flush(() => fireEvent.click(element(view, ".locale-switch--foot")));
+    expect(usageRows(view).map((row) => row.label)).toEqual([
+      "未缓存输入",
+      "缓存读取",
+      "缓存写入",
+      "输出",
+      "推理",
+    ]);
+    expect(usageRows(view).map((row) => row.value)).toEqual([
+      "1,234 token",
+      "0 token",
+      "56 token",
+      "7 token",
+      "1 token",
+    ]);
+  });
+
+  it("refreshes the Space's total after reply and step signals", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    space.runs["r1"] = {
+      status: "running",
+      usage: usageOf({ uncached_input: 1_000, output: 10 }),
+    };
+    record("neha.run.step", {
+      run: "r1",
+      step: 1,
+      usage: usageOf({ uncached_input: 1_000, output: 10 }),
+      tool_calls: [],
+    });
+    openCard(view);
+    await waitFor(() => expect(usageRows(view)[0]?.value).toBe("1,000 tokens"));
+    const second = usageOf({ cache_read: 200, output: 5 });
+    space.runs["r1"].usage = usageOf({ uncached_input: 1_000, cache_read: 200, output: 15 });
+    record("neha.run.reply", {
+      run: "r1",
+      step: 2,
+      content: null,
+      calls: [],
+      usage: second,
+    });
+    record("neha.run.step", { run: "r1", step: 2, usage: second, tool_calls: [] });
+    await waitFor(() => expect(cardText(view)).toContain("Step 2"));
+    await waitFor(() =>
+      expect(usageRows(view).map((row) => row.value)).toEqual([
+        "1,000 tokens",
+        "200 tokens",
+        "0 tokens",
+        "15 tokens",
+        "0 tokens",
+      ]),
+    );
+
+    failRun(
+      "r1",
+      { id: "m2", text: "I could not finish this." },
+      "the Provider is not reachable",
+      usageOf({ uncached_input: 1_500, cache_read: 200, output: 20, reasoning: 2 }),
+    );
+    await waitFor(() => expect(cardText(view)).toContain("Failed"));
+    expect(usageRows(view).map((row) => row.value)).toEqual([
+      "1,500 tokens",
+      "200 tokens",
+      "0 tokens",
+      "20 tokens",
+      "2 tokens",
+    ]);
+  });
+
+  it("uses the backend total when one step has multiple billed replies", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    space.runs["r1"] = { status: "running", usage: usageOf({ output: 30 }) };
+
+    record("neha.run.reply", {
+      run: "r1",
+      step: 1,
+      content: null,
+      calls: [],
+      usage: usageOf({ output: 10 }),
+    });
+    record("neha.run.reply", {
+      run: "r1",
+      step: 1,
+      content: null,
+      calls: [],
+      usage: usageOf({ output: 20 }),
+    });
+
+    openCard(view);
+    await waitFor(() =>
+      expect(usageRows(view).map((row) => row.value)).toEqual([
+        "0 tokens",
+        "0 tokens",
+        "0 tokens",
+        "30 tokens",
+        "0 tokens",
+      ]),
+    );
+  });
+
+  it("ignores an older run_show that arrives after a newer Usage total", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    space.runs["r1"] = {
+      status: "running",
+      usage: usageOf({ output: 30 }),
+      usage_seq: "20",
+    };
+    record("neha.run.step", {
+      run: "r1",
+      step: 1,
+      usage: usageOf({ output: 30 }),
+      tool_calls: [],
+    });
+    openCard(view);
+    await waitFor(() =>
+      expect(usageRows(view).map((row) => row.value)).toEqual([
+        "0 tokens",
+        "0 tokens",
+        "0 tokens",
+        "30 tokens",
+        "0 tokens",
+      ]),
+    );
+
+    // A later full snapshot describes an older ledger. It must not replace the
+    // total already accepted from usage_seq 20.
+    space.runs["r1"] = {
+      status: "running",
+      usage: usageOf({ output: 10 }),
+      usage_seq: "10",
+    };
+    space.holdRunShow("r1");
+    const old = space.runHolds["r1"];
+    if (!old) throw new Error("no held run_show");
+    const before = space.runShows.length;
+    space.resume([]);
+    await waitFor(() => expect(space.runShows.length).toBeGreaterThan(before));
+    old.release();
+    await drain();
+    expect(usageRows(view).map((row) => row.value)).toEqual([
+      "0 tokens",
+      "0 tokens",
+      "0 tokens",
+      "30 tokens",
+      "0 tokens",
+    ]);
+  });
+
+  it("shows a cancelled Run's accepted Usage", async () => {
+    workingChat();
+    space.messages.push({
+      id: "m2",
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "stopped",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: "2",
+      run: "r1",
+      file: null,
+    });
+    space.runs["r1"] = {
+      status: "cancelled",
+      usage: usageOf({ output: 30 }),
+      usage_seq: "42",
+    };
+    space.statuses["h1"] = "failed";
+    space.activeRuns["h1"] = null;
+    const view = await openChat();
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+    await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeTruthy());
+    openCard(view);
+    const values = () => usageRows(view).map((row) => row.value);
+    expect(values()).toEqual(["0 tokens", "0 tokens", "0 tokens", "30 tokens", "0 tokens"]);
+  });
+
+  it("keeps the current Usage when a snapshot omits usage_seq", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    space.runs["r1"] = {
+      status: "running",
+      usage: usageOf({ output: 30 }),
+      usage_seq: "20",
+    };
+    record("neha.run.step", {
+      run: "r1",
+      step: 1,
+      usage: usageOf({ output: 30 }),
+      tool_calls: [],
+    });
+    openCard(view);
+    await waitFor(() =>
+      expect(usageRows(view).map((row) => row.value)).toEqual([
+        "0 tokens",
+        "0 tokens",
+        "0 tokens",
+        "30 tokens",
+        "0 tokens",
+      ]),
+    );
+
+    space.runs["r1"] = {
+      status: "running",
+      usage: usageOf({ output: 10 }),
+      usage_seq: null,
+    };
+    record("neha.run.step", {
+      run: "r1",
+      step: 2,
+      usage: usageOf({ output: 10 }),
+      tool_calls: [],
+    });
+    await waitFor(() => expect(cardText(view)).toContain("Step 2"));
+    await drain();
+    expect(usageRows(view).map((row) => row.value)).toEqual([
+      "0 tokens",
+      "0 tokens",
+      "0 tokens",
+      "30 tokens",
+      "0 tokens",
+    ]);
+  });
+
+  it("coalesces same-tick Usage events into one run_show", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    space.runs["r1"] = {
+      status: "running",
+      usage: usageOf({ output: 30 }),
+      usage_seq: "20",
+    };
+    space.holdRunShow("r1");
+    const before = space.runShows.length;
+    record("neha.run.reply", {
+      run: "r1",
+      step: 1,
+      content: null,
+      calls: [],
+      usage: usageOf({ output: 10 }),
+    });
+    record("neha.run.step", {
+      run: "r1",
+      step: 1,
+      usage: usageOf({ output: 10 }),
+      tool_calls: [],
+    });
+    await drain();
+    expect(space.runShows.length).toBe(before + 1);
+    space.releaseRunShow("r1");
+    await drain();
+  });
+
+  it("queues one follow-up Usage read when an event arrives in flight", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    space.runs["r1"] = {
+      status: "running",
+      usage: usageOf({ output: 30 }),
+      usage_seq: "20",
+    };
+    space.holdRunShow("r1");
+    const before = space.runShows.length;
+    record("neha.run.reply", {
+      run: "r1",
+      step: 1,
+      content: null,
+      calls: [],
+      usage: usageOf({ output: 10 }),
+    });
+    await waitFor(() => expect(space.runShows.length).toBe(before + 1));
+
+    record("neha.run.step", {
+      run: "r1",
+      step: 1,
+      usage: usageOf({ output: 10 }),
+      tool_calls: [],
+    });
+    space.releaseRunShow("r1");
+    await waitFor(() => expect(space.runShows.length).toBe(before + 2));
+  });
+
+  it("omits Usage when all five counters are zero", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.run.step", { run: "r1", step: 1, usage: usageOf(), tool_calls: [] });
+    await waitFor(() => expect(cardText(view)).toContain("Step 1"));
+
+    openCard(view);
+    expect(view.container.querySelector(".activity__usage")).toBeNull();
+  });
+
+  it("omits Usage when the Run reported none", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+
+    openCard(view);
+    expect(view.container.querySelector(".activity__usage")).toBeNull();
+  });
+
   it("names the steps and tools of the Run the page follows", async () => {
     workingChat();
     const view = await openChat();
@@ -427,10 +794,11 @@ describe("App run activity", () => {
     await waitFor(() => expect(stepRows(view)).toEqual(["第 1 步shell成功"]));
   });
 
-  it("shows the steps a Run recorded once its Chat reopens", async () => {
+  it("shows the reopened Run's authoritative total and refreshes it after a step", async () => {
     workingChat();
     space.runs["r1"] = {
       status: "running",
+      usage: usageOf({ uncached_input: 1_000, cache_read: 200, output: 15 }),
       steps: [
         { index: 1, tool_calls: 1 },
         { index: 2, tool_calls: 1 },
@@ -459,6 +827,37 @@ describe("App run activity", () => {
 
     openCard(view);
     expect(stepRows(view)).toEqual(["Step 1shellSucceeded", "Step 2read_fileSucceeded"]);
+    expect(usageRows(view).map((row) => row.value)).toEqual([
+      "1,000 tokens",
+      "200 tokens",
+      "0 tokens",
+      "15 tokens",
+      "0 tokens",
+    ]);
+    // The event is only a refresh signal; the Space's new whole-Run total is
+    // the value shown, never the event's single-call counters.
+    space.runs["r1"].usage = usageOf({
+      uncached_input: 1_000,
+      cache_read: 200,
+      cache_write: 300,
+      output: 22,
+    });
+    record("neha.run.step", {
+      run: "r1",
+      step: 3,
+      usage: usageOf({ cache_write: 300, output: 7 }),
+      tool_calls: [],
+    });
+    await waitFor(() => expect(cardText(view)).toContain("Step 3"));
+    await waitFor(() =>
+      expect(usageRows(view).map((row) => row.value)).toEqual([
+        "1,000 tokens",
+        "200 tokens",
+        "300 tokens",
+        "22 tokens",
+        "0 tokens",
+      ]),
+    );
     expect(cardText(view)).toContain("Step 2");
     // The Run's reply is in the stream beside the card.
     const texts = Array.from(view.container.querySelectorAll(".chat__text")).map(

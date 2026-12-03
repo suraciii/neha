@@ -188,6 +188,11 @@ fn unix_epoch() -> Timestamp {
     Timestamp::UNIX_EPOCH
 }
 
+/// Records written before Run usage carried a cursor read as unchanged.
+const fn seq_zero() -> Seq {
+    Seq::ZERO
+}
+
 impl ModelView {
     /// The thinking levels this Model accepts, cheapest first.
     ///
@@ -267,6 +272,24 @@ pub struct BotView {
     /// How it answers unaddressed Group Messages.
     #[serde(default)]
     pub response_mode: neha::surface::BotResponseMode,
+    /// Model usage aggregated from the Runs the record still retains.
+    #[serde(default)]
+    pub usage: BotUsage,
+}
+
+/// A Bot's Model usage across retained Runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct BotUsage {
+    /// Usage from every retained Run that has started.
+    pub total: Usage,
+    /// Usage from Runs that started in the last seven days.
+    pub last_7_days: Usage,
+    /// Usage from Runs that started in the last thirty days.
+    pub last_30_days: Usage,
+    /// The earliest retained Run start for this Bot, when it has one.
+    #[serde(default)]
+    pub since: Option<Timestamp>,
 }
 
 /// An MCP server a Space or a User connected.
@@ -884,7 +907,7 @@ pub struct RunView {
     /// The creating session's IANA time zone.
     #[serde(skip)]
     pub session_time_zone: Option<String>,
-    /// The Standing Work wall-clock deadline, when it has one.
+    /// The wall-clock deadline chosen for this run's origin.
     #[serde(skip)]
     pub budget_deadline: Option<Timestamp>,
     /// The Message that started it.
@@ -894,12 +917,18 @@ pub struct RunView {
     /// The cursor of the event that started it, when it started.
     #[serde(skip)]
     pub started: Option<Seq>,
+    /// The event time of the start, when it started.
+    #[serde(skip)]
+    pub started_at: Option<Timestamp>,
     /// Its status.
     pub status: RunStatus,
     /// The Bot's reply Message, when it succeeded.
     pub reply: Option<Id>,
     /// The usage the Model reported.
     pub usage: Option<Usage>,
+    /// The last event that changed this Run's authoritative usage total.
+    #[serde(default = "seq_zero")]
+    pub usage_seq: Seq,
     /// The failure, when it failed.
     pub error: Option<String>,
     /// The approval the run waits on, while it is undecided.
@@ -1379,6 +1408,26 @@ pub struct PageRecord {
     pub versions: HashMap<u32, PageVersionView>,
 }
 
+/// The billed Model calls of one Run, without counting a step summary twice.
+#[derive(Debug, Default)]
+struct RunUsage {
+    total: Usage,
+    /// Steps whose billed Model reply is already counted.
+    replies: HashSet<u32>,
+    /// Older steps that have no recorded reply.
+    steps: HashSet<u32>,
+}
+
+fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
+    Usage {
+        uncached_input: total.uncached_input.saturating_sub(recorded.uncached_input),
+        cache_read: total.cache_read.saturating_sub(recorded.cache_read),
+        cache_write: total.cache_write.saturating_sub(recorded.cache_write),
+        output: total.output.saturating_sub(recorded.output),
+        reasoning: total.reasoning.saturating_sub(recorded.reasoning),
+    }
+}
+
 /// The Space's record, projected into memory.
 #[derive(Debug, Default)]
 pub struct State {
@@ -1425,6 +1474,8 @@ pub struct State {
     pub pages: HashMap<Id, PageRecord>,
     /// The runs, by identifier.
     pub runs: HashMap<Id, RunView>,
+    /// The usage each Run's recorded Model calls have billed.
+    run_usage: HashMap<Id, RunUsage>,
     /// The approvals in the order the record asked them.
     pub approvals: Vec<ApprovalView>,
     /// The lasting rules in the order the record added them.
@@ -1737,6 +1788,111 @@ impl State {
         self.bots
             .get(&bot)
             .filter(|bot| bot.access.allows(bot.owner, account))
+    }
+
+    /// Records one billed Model reply. Retries are distinct calls even when
+    /// they share a step number.
+    pub(crate) fn record_run_reply_usage(
+        &mut self,
+        run: Id,
+        step: u32,
+        usage: Option<Usage>,
+    ) -> bool {
+        let Some(usage) = usage else {
+            return false;
+        };
+        let recorded = self.run_usage.entry(run).or_default();
+        recorded.total += usage;
+        recorded.replies.insert(step);
+        true
+    }
+
+    /// Records a legacy RunStep that has no billed reply of its own.
+    pub(crate) fn record_run_step_usage(
+        &mut self,
+        run: Id,
+        step: u32,
+        usage: Option<Usage>,
+    ) -> bool {
+        let Some(usage) = usage else {
+            return false;
+        };
+        let recorded = self.run_usage.entry(run).or_default();
+        if recorded.replies.contains(&step) || !recorded.steps.insert(step) {
+            return false;
+        }
+        recorded.total += usage;
+        true
+    }
+
+    /// Adds usage a terminal event reports for calls with no reply or step event,
+    /// such as a Provider stream that failed before its reply was recorded.
+    pub(crate) fn record_run_finished_usage(&mut self, run: Id, usage: Option<Usage>) -> bool {
+        let total = self.finished_usage(run, usage);
+        let changed = total != self.run_usage(run);
+        self.run_usage.entry(run).or_default().total = total;
+        changed
+    }
+
+    /// Returns the authoritative total a terminal event should report.
+    pub(crate) fn finished_usage(&self, run: Id, terminal: Option<Usage>) -> Usage {
+        let Some(terminal) = terminal else {
+            return self.run_usage(run);
+        };
+        self.run_usage(run) + unrecorded_usage(terminal, self.run_usage(run))
+    }
+
+    /// Returns the deduplicated usage of one Run's recorded Model calls.
+    #[must_use]
+    pub fn run_usage(&self, run: Id) -> Usage {
+        self.run_usage
+            .get(&run)
+            .map_or_else(Usage::default, |usage| usage.total)
+    }
+
+    /// Refreshes the Run view's usage from the same deduplicated ledger.
+    pub(crate) fn refresh_run_usage(&mut self, run: Id, seq: Seq) {
+        let usage = self.run_usage(run);
+        if let Some(view) = self.runs.get_mut(&run) {
+            view.usage = Some(usage);
+            view.usage_seq = seq;
+        }
+    }
+
+    /// Aggregates every Bot's usage in one pass over retained Runs.
+    ///
+    /// A Run belongs to a window by its start time, and its O(1) usage total
+    /// contributes to that window. `since` is the earliest retained Run start.
+    #[must_use]
+    pub fn bot_usages(&self, now: Timestamp) -> HashMap<Id, BotUsage> {
+        const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+        let seven_days = now.as_microseconds().saturating_sub(7 * DAY_MICROS);
+        let thirty_days = now.as_microseconds().saturating_sub(30 * DAY_MICROS);
+        let mut usages: HashMap<Id, BotUsage> = HashMap::new();
+        for run in self.runs.values() {
+            let Some(started) = run.started_at else {
+                continue;
+            };
+            let usage = usages.entry(run.bot).or_default();
+            usage.since = Some(usage.since.map_or(started, |since| since.min(started)));
+            let run_usage = self.run_usage(run.id);
+            usage.total += run_usage;
+            let started = started.as_microseconds();
+            if started <= now.as_microseconds() && started >= thirty_days {
+                usage.last_30_days += run_usage;
+                if started >= seven_days {
+                    usage.last_7_days += run_usage;
+                }
+            }
+        }
+
+        usages
+    }
+
+    /// Aggregates one Bot's usage from the Runs the projection still retains.
+    #[must_use]
+    pub fn bot_usage(&self, bot: Id, now: Timestamp) -> BotUsage {
+        self.bot_usages(now).remove(&bot).unwrap_or_default()
     }
 
     /// Returns the User's own Chat with a Bot, when it exists.
@@ -11280,5 +11436,41 @@ mod tests {
             ))
             .unwrap();
         assert!(!state.is_handoff_resume(run));
+    }
+
+    #[test]
+    fn run_usage_counts_each_billed_model_call_once() {
+        let run = Id::new();
+        let mut state = State::default();
+        let first = neha::usage::Usage {
+            uncached_input: 10,
+            output: 2,
+            ..neha::usage::Usage::default()
+        };
+        let duplicate = neha::usage::Usage {
+            uncached_input: 999,
+            output: 999,
+            ..neha::usage::Usage::default()
+        };
+        let second = neha::usage::Usage {
+            uncached_input: 20,
+            output: 3,
+            ..neha::usage::Usage::default()
+        };
+        let failed_stream = neha::usage::Usage {
+            uncached_input: 40,
+            output: 12,
+            ..neha::usage::Usage::default()
+        };
+        state.record_run_reply_usage(run, 1, Some(first));
+        state.record_run_step_usage(run, 1, Some(first));
+        state.record_run_reply_usage(run, 1, Some(duplicate));
+        state.record_run_step_usage(run, 2, Some(second));
+        state.record_run_finished_usage(run, Some(first + duplicate + second + failed_stream));
+
+        assert_eq!(
+            state.run_usage(run),
+            first + duplicate + second + failed_stream
+        );
     }
 }

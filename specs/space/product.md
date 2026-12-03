@@ -87,22 +87,33 @@ The Space's Operator chooses where it keeps the bytes of its Files, through the 
 
 ## Runaway controls
 
-Neha does not meter or bill Model usage. The Operator configures spending and rate limits with each Provider.
+Every Run has a wall-clock limit and an Action limit. The Space's `[limits]` configuration sets them, with the defaults below. Standing Work uses the same two limits with tighter defaults.
 
-Neha bounds unattended work by limiting concurrent Standing Work runs, their frequency, and each Run's wall-clock time and Action count. An Admin can pause all Standing Work, and a bounded Run stops at its next safe point.
-
-The defaults below apply unless the Space's configuration changes them.
-
-| Standing Work control | Default | Behavior at the limit |
+| Control | Applies to | Default |
 | --- | --- | --- |
-| Concurrent Standing Work Runs per Space | 3 | The Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged |
-| Firings per Space per hour | 60 | The Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged |
-| Wall-clock time per Standing Work Run | 1 hour | The Run stops at its next safe point |
-| Actions per Standing Work Run | 200 | The Run stops at its next safe point |
+| Concurrent Standing Work Runs per Space | Standing Work | 3 |
+| Firings per Space per hour | Standing Work | 60 |
+| Wall-clock time | Every Run | 24 hours |
+| Actions | Every Run | 2,000 |
+| Wall-clock time | Standing Work Run | 1 hour |
+| Actions | Standing Work Run | 200 |
 
-While an Admin's all-Standing-Work pause applies, due Firings are `skipped`. [Bot](../bot/product.md#standing-work) owns the Firing outcomes and the per-Standing-Work protections.
+At either per-Run limit, the Run stops before its next Action. The source Conversation states which limit applied, the observed value, and the configured limit. Other Runs continue.
 
-The Space shows each Run's and Bot's token usage. It does not turn that usage into a second budget or cost ledger.
+A quiet Watcher check stays silent: it records the same explanation on the Run and writes no Message.
+
+At the Standing Work concurrency or hourly limit, the Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged.
+
+An Admin can pause all Standing Work in [Settings](../client/product.md#members). While the pause applies, due Firings are `skipped` with the pause as the reason. Resuming schedules future Firings from the resume time and starts no missed Firings in a burst.
+
+[Bot](../bot/product.md#standing-work) owns the Firing outcomes and the per-Standing-Work protections.
+
+Neha shows Provider-reported [Usage](../../CONTEXT.md) as token counts. It stores no Model price table and estimates no amount.
+
+- Neha sets no budget alert or per-User Model quota.
+- Neha does not proxy a Provider's rate limits.
+
+The Operator configures spending and rate limits with each Provider.
 
 ## Notifications
 

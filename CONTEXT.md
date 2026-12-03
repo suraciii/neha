@@ -202,7 +202,7 @@ The durable file tree of one Computer. A Hosted Computer keeps its Workspace in 
 _Avoid_: home, volume, sandbox disk
 
 **Run**:
-One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took.
+One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action.
 _Avoid_: turn, job, execution
 
 **Unattended Run**:
@@ -280,6 +280,10 @@ _Avoid_: vendor, backend, adapter, service
 **Model**:
 What a Bot thinks with, offered by a Provider. A Model states whether it reads images, its thinking levels with the value, if any, its Provider receives for each one, and its context limit.
 _Avoid_: LLM, engine, model name
+
+**Usage**:
+The token counts a Provider reports for Model calls, normalized as uncached input, cache read, cache write, output, and reasoning. Usage measures tokens and carries no price, amount, budget, or quota.
+_Avoid_: cost, spend, billing, credits
 
 **MCP server**:
 A source of tools a Bot can call, reached over the Model Context Protocol. A Space or a User connects it with a credential the Bot never sees.

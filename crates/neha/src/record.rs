@@ -5514,7 +5514,7 @@ pub struct RunStarted {
     pub command: Id,
     /// The Message that started it.
     pub message: Id,
-    /// The Standing Work wall-clock deadline, when this run has one.
+    /// The wall-clock deadline chosen for this run's origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_deadline: Option<Timestamp>,
 }

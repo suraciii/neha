@@ -46,6 +46,7 @@ import type {
   TakeoverDecision,
   ThinkingLevel,
   ToolAction,
+  Usage,
   User,
   VaultDeclineResult,
   VaultEntry,
@@ -66,6 +67,7 @@ import {
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { readCursor, saveCursor } from "@/shared/lib/session";
+import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import {
   approvalAudience,
   approvalConversation,
@@ -148,6 +150,7 @@ import {
   showQuestion,
 } from "./store";
 import { uploadFailure } from "./uploads";
+import { type UsageAdoption, UsageLedger } from "./usage";
 
 // The answer a full-access switch carries: the version of the risk the owner
 // agreed to. A client that names an older one cannot widen a Bot's access.
@@ -399,6 +402,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The Bot behind each Run, so a Group's parallel activity rows resolve their
   // own identity instead of borrowing one Group Bot.
   const runBots = new Map<string, string>();
+  // The Space owns counting; this ledger only decides which authoritative
+  // whole-Run total is newest and preserves it for duplicate cancelled reads.
+  const usageLedger = new UsageLedger();
+  // Usage refreshes are serialized per Run. Same-tick events share one read;
+  // an event during a read requests exactly one follow-up after it settles.
+  const usageRefreshes = new Map<string, { generation: number; again: boolean }>();
+  const usageRefreshScheduled = new Map<string, number>();
   // The Cards the record named as it added Messages, by Message id, with the
   // Chat each belongs to. A read of the Chat may answer with a record older
   // than an event already heard, so a Card the page was told about survives
@@ -711,15 +721,65 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
   }
 
+  // The Space is the only Usage authority. The client never adds step or reply
+  // counters: RunView.usage is the whole-Run ledger total, and a null total on
+  // an old record means Usage is unknown rather than zero. A snapshot adopts
+  // that total only when its usage_seq is newer than the last one seen.
+  function queueRunUsage(run: string) {
+    const refreshing = usageRefreshes.get(run);
+    if (refreshing) {
+      refreshing.again = true;
+      return;
+    }
+    if (usageRefreshScheduled.has(run)) return;
+    const generation = runGeneration;
+    usageRefreshScheduled.set(run, generation);
+    queueMicrotask(() => {
+      if (usageRefreshScheduled.get(run) !== generation) return;
+      usageRefreshScheduled.delete(run);
+      if (generation === runGeneration) void refreshRunUsage(run);
+    });
+  }
+
+  async function refreshRunUsage(run: string) {
+    const generation = runGeneration;
+    const refresh = { generation, again: false };
+    usageRefreshes.set(run, refresh);
+    try {
+      const view = await commands.command<RunView>("run_show", { run }, 10_000);
+      if (generation !== runGeneration) return;
+      const adopted = usageLedger.adopt(run, view.usage_seq, view.usage);
+      if (!adopted.accepted) return;
+      const update = (current: RunActivity | null): RunActivity | null =>
+        current && current.run === run ? { ...current, usage: adopted.usage } : current;
+      setActivity(update);
+      updateGroupActivity(run, update);
+    } catch {
+      // A failed read leaves the last authoritative total on screen.
+    } finally {
+      if (usageRefreshes.get(run) === refresh) {
+        usageRefreshes.delete(run);
+        if (refresh.again && refresh.generation === runGeneration) void refreshRunUsage(run);
+      }
+    }
+  }
+
+  // Reads the newest accepted total without adopting another sequence.
+  function acceptedUsage(run: string): Usage | null {
+    return usageLedger.adopt(run, undefined, null).usage;
+  }
+
   // The Run moved to a new step, so the card counts the newest one.
   function noteStep(run: string, step: number) {
-    setActivity((current) => {
+    const update = (current: RunActivity | null): RunActivity | null => {
       if (!current || current.run !== run) return current;
       return { ...current, step: Math.max(current.step, step) };
+    };
+    setActivity((current) => {
+      if (!current || current.run !== run) return current;
+      return update(current);
     });
-    updateGroupActivity(run, (current) =>
-      current ? { ...current, step: Math.max(current.step, step) } : current,
-    );
+    updateGroupActivity(run, update);
   }
 
   // The plan the page knows for one Run, when it knows one.
@@ -800,6 +860,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         plan: planOf(run),
         files: [],
         error: null,
+        usage: acceptedUsage(run),
       };
       return {
         ...base,
@@ -1014,6 +1075,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       plan: planOf(run),
       files: [],
       error: null,
+      usage: acceptedUsage(run),
     };
   }
 
@@ -1107,6 +1169,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function finishFollowing(
     run: string,
     outcome: RunOutcome = { failed: false, stopped: false, error: null },
+    usage: Usage | null = null,
   ) {
     settledRuns.add(run);
     const wasFollowing = isFollowing(run);
@@ -1138,10 +1201,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // stopped Run keeps a quiet line that says so; a Run that answered leaves
     // its reply Message in place.
     if (outcome.failed) {
-      setActivity(failActivity(current, run, outcome.error, plan));
-      updateGroupActivity(run, (known) => failActivity(known, run, outcome.error, plan));
+      setActivity(failActivity(current, run, outcome.error, plan, usage));
+      updateGroupActivity(run, (known) => failActivity(known, run, outcome.error, plan, usage));
     } else if (outcome.stopped) {
-      setStoppedActivity(stopActivity(current, run, plan));
+      setStoppedActivity(stopActivity(current, run, plan, usage));
       setActivity(null);
     } else {
       setActivity(null);
@@ -1157,20 +1220,27 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       forgetPlan(view.id);
       return;
     }
+    const adopted = usageLedger.adopt(view.id, view.usage_seq, view.usage);
     if (view.status === "queued") advanceRun(view.id, "queued", view.position);
     else if (view.status === "running") advanceRun(view.id, "running");
     else if (view.status === "waiting") advanceRun(view.id, "waiting");
-    else finishFollowing(view.id, outcomeOf(view.status, view.error));
+    else finishFollowing(view.id, outcomeOf(view.status, view.error), adopted.usage);
     // A reopened Chat shows what the Run already did: its recorded steps and
     // actions, which the events of a Run the page never saw cannot tell. A Run
     // that answered leaves its reply in the stream instead.
     if (view.status !== "succeeded")
-      restoreActivity(view, view.status === "failed" ? (view.error ?? null) : null, sent);
+      restoreActivity(view, view.status === "failed" ? (view.error ?? null) : null, sent, adopted);
   }
 
   // Puts the recorded steps, actions, and plan of one Run into its activity card.
-  function restoreActivity(view: RunView, error: string | null = null, sent?: PlanRead) {
+  function restoreActivity(
+    view: RunView,
+    error: string | null = null,
+    sent?: PlanRead,
+    adopted: UsageAdoption = usageLedger.adopt(view.id, view.usage_seq, view.usage),
+  ) {
     const steps = view.steps ?? [];
+    const usage = adopted.usage;
     const actions = (view.actions ?? []).map((action) => ({
       action: action.id,
       step: action.step,
@@ -1188,7 +1258,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // restore, but it still has its plan and its reason to show. A stopped Run
     // shows its row even when it did nothing at all.
     const stopped = view.status === "cancelled";
-    if (steps.length === 0 && actions.length === 0 && !error && plan.length === 0 && !stopped) {
+    if (
+      steps.length === 0 &&
+      actions.length === 0 &&
+      !error &&
+      plan.length === 0 &&
+      !stopped &&
+      !hasUsage(usage)
+    ) {
       return;
     }
     const restore = (current: RunActivity | null): RunActivity => {
@@ -1212,6 +1289,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         plan: plan.map((entry) => ({ ...entry })),
         files: mine ? mine.files : [],
         error: error ?? mine?.error ?? null,
+        usage: usageLedger.restore(adopted, mine?.usage ?? null),
         stopped,
       };
     };
@@ -1470,6 +1548,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
                 plan: [],
                 files: [],
                 error: null,
+                usage: acceptedUsage(summary.run),
               };
             }
           }
@@ -1943,13 +2022,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (
       run &&
       (event.kind === "neha.run.step" ||
+        event.kind === "neha.run.reply" ||
         event.kind === "neha.run.planned" ||
         event.kind === "neha.action.started")
     ) {
       settleRacedWait(run);
     }
     if (event.kind === "neha.run.step" && run && keepsRun(run)) {
-      noteStep(run, typeof data.step === "number" ? data.step : 0);
+      noteStep(run, stepOf(data));
+      if (data.usage != null) queueRunUsage(run);
+    }
+    if (event.kind === "neha.run.reply" && run && keepsRun(run)) {
+      if (data.usage != null) queueRunUsage(run);
     }
     if (event.kind === "neha.run.planned") {
       // The event names no Chat: the page keys the plan by Run, and a Chat's row
@@ -1999,8 +2083,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return;
       }
       const outcome = outcomeFrom(data);
+      // Newer records carry the Usage sequence on the finished event. Older
+      // records do not, and the finish event itself is the authoritative write.
+      const usageSeq = typeof data.usage_seq === "string" ? data.usage_seq : event.seq;
+      const adopted = usageLedger.adopt(run, usageSeq, usageFrom(data.usage));
+      const usage = adopted.usage;
       if (isFollowing(run)) {
-        finishFollowing(run, outcome);
+        finishFollowing(run, outcome, usage);
         queueRefresh();
         return;
       }
@@ -2009,7 +2098,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // sibling's card. A Run the page already settled keeps its row.
       if (!settledRuns.has(run)) {
         settledRuns.add(run);
-        settleChat(runChats.get(run), run, outcome);
+        settleChat(runChats.get(run), run, outcome, usage);
         // The Run's plan belongs to it and does not outlive it.
         forgetPlan(run);
       }
@@ -2269,7 +2358,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // A Run the page heard about ended: its Chat keeps whatever else holds it,
   // and the approvals it waited for no longer need attention.
-  function settleChat(chat: string | undefined, run: string, outcome: RunOutcome) {
+  function settleChat(
+    chat: string | undefined,
+    run: string,
+    outcome: RunOutcome,
+    usage: Usage | null = null,
+  ) {
     if (!chat) return;
     const previous = groupActivities()[run] ?? null;
     endRun(chat, run, outcome);
@@ -2283,15 +2377,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         activity()?.run === run
           ? activity()
           : (previous ?? (stoppedActivity()?.run === run ? stoppedActivity() : activity()));
-      setStoppedActivity(stopActivity(source, run, planOf(run)));
+      setStoppedActivity(stopActivity(source, run, planOf(run), usage));
       return;
     }
     // A failure stays in the header and as one line in the stream, but only
     // once nothing else holds the Chat: a sibling Run that still works
     // outranks the one that ended.
     if (!followed && outcome.failed && projectRuns(chatState, chat) === "failed") {
-      setActivity((current) => failActivity(current, run, outcome.error, planOf(run)));
-      updateGroupActivity(run, (current) => failActivity(current, run, outcome.error, planOf(run)));
+      setActivity((current) => failActivity(current, run, outcome.error, planOf(run), usage));
+      updateGroupActivity(run, (current) =>
+        failActivity(current, run, outcome.error, planOf(run), usage),
+      );
     }
   }
 
@@ -2425,20 +2521,26 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     try {
       await commands.command<RunStopResult>("run_stop", { run });
       if (generation !== runGeneration || settledRuns.has(run)) return;
+      const usage = acceptedUsage(run);
       // The event that carries the end may land after this answer; settling the
       // Run here keeps the row visible either way. A followed Run still holds
       // the live card; a predecessor the queued Run waits behind is settled on
       // the non-followed path, while the card that holds its work is still
       // here, so the stopped row keeps what it did.
       if (isFollowing(run)) {
-        finishFollowing(run, { failed: false, stopped: true, error: null });
+        finishFollowing(run, { failed: false, stopped: true, error: null }, usage);
       } else {
         settledRuns.add(run);
-        settleChat(runChats.get(run) ?? activeId() ?? undefined, run, {
-          failed: false,
-          stopped: true,
-          error: null,
-        });
+        settleChat(
+          runChats.get(run) ?? activeId() ?? undefined,
+          run,
+          {
+            failed: false,
+            stopped: true,
+            error: null,
+          },
+          usage,
+        );
         forgetPlan(run);
       }
       queueRefresh();
@@ -2858,6 +2960,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setActivity(null);
     setStoppedActivity(null);
     setGroupActivities({});
+    usageLedger.clear();
+    usageRefreshes.clear();
+    usageRefreshScheduled.clear();
     // The reader left the Chat that was open: no read of it is on its way, so
     // what the page kept live for it retires before the new Chat's read lands.
     if (chatState.activeChat) forgetLiveChat(chatState.activeChat.id);

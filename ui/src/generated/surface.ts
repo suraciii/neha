@@ -1735,4 +1735,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;

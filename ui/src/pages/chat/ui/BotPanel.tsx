@@ -23,9 +23,12 @@ import type {
   User,
 } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
+import { dateTimeLabel } from "@/shared/lib/format";
+import { hasUsage } from "@/shared/lib/usage";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import UsageCounts from "@/shared/ui/UsageCounts";
 import { computerKind, computerSharing } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
 import type { StandingWorkState } from "../model/standing";
@@ -61,6 +64,21 @@ const KINDS: MemoryKind[] = ["rule", "note"];
 // The scopes a memory entry applies in, in the order the panel groups them: the
 // owner's Chats, one User's Chat, and the Group where it was learned.
 const SCOPES: MemoryScope[] = ["owner", "user", "group"];
+
+// The Bot's Usage groups, in the contract's order. Each keeps all five counters,
+// including zeroes, so an empty week is not mistaken for a missing row.
+const USAGE_GROUPS: { key: "total" | "last_7_days" | "last_30_days"; label: MessageKey }[] = [
+  { key: "total", label: "bot.activity.usage.total" },
+  { key: "last_7_days", label: "bot.activity.usage.last7" },
+  { key: "last_30_days", label: "bot.activity.usage.last30" },
+];
+
+function hasBotUsage(usage: Bot["usage"]): boolean {
+  return (
+    usage.since !== null &&
+    (hasUsage(usage.total) || hasUsage(usage.last_7_days) || hasUsage(usage.last_30_days))
+  );
+}
 
 // What the panel holds while the User works on it. A draft only clears when
 // another Bot is opened, so a refresh never takes what the User typed.
@@ -856,6 +874,37 @@ export default function BotPanel(props: BotPanelProps) {
                     <p class="side-empty__text">{t("bot.activity.empty.text")}</p>
                   </div>
                 </Show>
+
+                <section class="bot-section bot-usage" aria-label={t("usage.title")}>
+                  <h2 class="bot-section__title">{t("usage.title")}</h2>
+                  <Show when={bot().usage.since}>
+                    {(since) => (
+                      <p class="bot-section__note">
+                        {t("bot.activity.usage.coverage", { time: dateTimeLabel(since()) })}
+                      </p>
+                    )}
+                  </Show>
+                  <Show
+                    when={hasBotUsage(bot().usage)}
+                    fallback={<p class="rows__empty">{t("bot.activity.usage.empty")}</p>}
+                  >
+                    <div class="bot-usage__groups">
+                      <For each={USAGE_GROUPS}>
+                        {(group) => (
+                          <section
+                            class="bot-usage__group"
+                            aria-labelledby={`bot-usage-${group.key}`}
+                          >
+                            <h3 class="bot-section__sub" id={`bot-usage-${group.key}`}>
+                              {t(group.label)}
+                            </h3>
+                            <UsageCounts usage={bot().usage[group.key]} />
+                          </section>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </section>
               </div>
 
               <div
