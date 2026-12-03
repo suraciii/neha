@@ -181,6 +181,10 @@ async fn login_deployment(server: &Option<String>, email: &str) -> Result<()> {
     };
     let password = read_secret("Password: ", "NEHA_PASSWORD")?;
     let credential = host::login(&server, email, &password).await?;
+    // A new root Session cannot use Space sessions from the previous one:
+    // every saved Space is bound to the old deployment Session.
+    client::forget_all_spaces()?;
+    client::clear_selection()?;
     let spaces = host::spaces(&credential).await?;
     credential.save()?;
     println!(
@@ -192,9 +196,18 @@ async fn login_deployment(server: &Option<String>, email: &str) -> Result<()> {
         .filter(|space| space.status == "active")
         .collect();
     if let [space] = active.as_slice() {
-        let selected = host::space_credential(&credential, space).await?;
-        selected.save_space()?;
-        println!("Now using {} ({}).", space.name, space.address);
+        match host::space_credential(&credential, space).await {
+            Ok(selected) => {
+                selected.save_space()?;
+                println!("Now using {} ({}).", space.name, space.address);
+            }
+            Err(error) => {
+                println!(
+                    "The Space could not be opened yet ({error}); run `neha space use {}`.",
+                    space.address
+                );
+            }
+        }
         return Ok(());
     }
     if active.is_empty() {
@@ -444,9 +457,17 @@ pub(super) async fn logout(all: bool) -> Result<()> {
     let credential = match Credential::load() {
         Ok(credential) => credential,
         Err(error) => {
-            // A credential the Space already ended must not trap the terminal:
-            // forget the stale file, then report that no sign-in remains.
-            client::forget_current()?;
+            // A credential the Space already ended must not trap the terminal.
+            // A target that does not resolve is an addressing error and
+            // leaves every saved credential alone.
+            if !client::has_target() {
+                if host::HostCredential::load().is_ok() {
+                    bail!(
+                        "no Space selected; run `neha space logout` to end the deployment session"
+                    );
+                }
+                client::forget_current()?;
+            }
             return Err(error);
         }
     };
@@ -467,9 +488,14 @@ pub(super) async fn logout(all: bool) -> Result<()> {
                  the saved credential is removed."
             );
         }
-        (true, client::LogoutOutcome::SignedOut) => println!("Signed out everywhere."),
+        (true, client::LogoutOutcome::SignedOut) => {
+            println!("Signed out everywhere, including the deployment.");
+        }
         (false, client::LogoutOutcome::AlreadySignedOut) => {
             println!("The Space had already ended this session; the saved credential is removed.");
+        }
+        (false, client::LogoutOutcome::SignedOut) if deployment => {
+            println!("Signed out of the deployment and every saved Space.");
         }
         (false, client::LogoutOutcome::SignedOut) => println!("Signed out."),
     }

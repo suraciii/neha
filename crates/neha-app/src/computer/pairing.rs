@@ -474,7 +474,7 @@ pub(super) fn is_loopback_space_url(origin: &str) -> bool {
 /// Returns whether a host names this machine's loopback.
 fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    matches!(host, "127.0.0.1" | "::1" | "localhost")
+    host == "127.0.0.1" || host == "::1" || host == "localhost" || host.ends_with(".localhost")
 }
 
 /// Returns the name this machine reports to a remote Space.
@@ -1140,6 +1140,11 @@ pub(super) fn denied_paths_from(
         paths.push(resolved_path(&path));
     }
     paths.push(resolved_path(&credential_path));
+    if let Some(file) = credential_path.file_name().and_then(|name| name.to_str()) {
+        paths.push(resolved_path(
+            &credential_path.with_file_name(format!("{file}.deployment")),
+        ));
+    }
     if let Some(directory) = standard_config {
         paths.push(resolved_path(&directory.join("spaces")));
     }

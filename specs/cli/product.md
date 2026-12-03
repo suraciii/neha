@@ -66,7 +66,7 @@ The terminal saves its session credential only after the approved token works fo
 
 Each saved Space keeps its own credential. `neha --target <address>` or `NEHA_TARGET=<address>` uses that Space for one command without changing the selected one.
 
-`neha logout` ends the selected Space's session and removes its saved credential. On a deployment it also removes the deployment session.
+`neha logout` ends the selected Space's session and removes its saved credential. On a deployment it ends the deployment session too, so every Space that session opened loses access; `neha space logout` does the same without needing a selected Space.
 
 ## Providers
 

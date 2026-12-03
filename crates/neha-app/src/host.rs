@@ -1,7 +1,7 @@
 //! The deployment root: sign in once, list Spaces, and open one.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use reqwest::header::{COOKIE, ORIGIN, REFERER, SET_COOKIE};
@@ -67,7 +67,7 @@ impl HostCredential {
     /// Saves this deployment sign-in.
     pub fn save(&self) -> Result<()> {
         computer::migrate_legacy_credential()?;
-        write_private(&credential_path()?, &serde_json::to_vec(self)?)
+        client::write_private(&credential_path()?, &serde_json::to_vec(self)?)
     }
 
     /// Removes the saved deployment sign-in.
@@ -82,42 +82,7 @@ impl HostCredential {
 }
 
 fn credential_path() -> Result<PathBuf> {
-    let session = computer::credential_path()?;
-    let parent = session
-        .parent()
-        .context("the session path has no directory")?;
-    Ok(parent.join("host.json"))
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-                .with_context(|| format!("cannot restrict {}", parent.display()))?;
-        }
-    }
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&temporary)
-        .with_context(|| format!("cannot write {}", temporary.display()))?;
-    use std::io::Write as _;
-    file.write_all(bytes)
-        .with_context(|| format!("cannot write {}", temporary.display()))?;
-    file.sync_all()
-        .with_context(|| format!("cannot flush {}", temporary.display()))?;
-    fs::rename(&temporary, path)
-        .with_context(|| format!("cannot move {} into place", path.display()))
+    crate::client::host_path()
 }
 
 /// Signs in to the deployment root.
@@ -130,6 +95,7 @@ pub async fn login(url: &str, email: &str, password: &str) -> Result<HostCredent
         .json(&serde_json::json!({"email": email, "password": password}))
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
     let response = accepted(response).await?;
     let cookie = response_cookie(&response, cookie_name(&url))
@@ -155,6 +121,7 @@ pub async fn logout(credential: &HostCredential) -> Result<()> {
         .json(&serde_json::json!({}))
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Ok(());
@@ -170,6 +137,7 @@ pub async fn spaces(credential: &HostCredential) -> Result<Vec<HostSpace>> {
         .header(COOKIE, cookie_header(&credential.url, &credential.token))
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
     let body: Value = accepted(response)
         .await?
@@ -203,6 +171,7 @@ pub async fn create(
         }))
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
     let body: Value = accepted(response)
         .await?
@@ -222,6 +191,7 @@ pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result
         .json(&serde_json::json!({"name": name}))
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
     accepted(response).await?;
     Ok(())
@@ -243,6 +213,7 @@ pub async fn space_credential(
         .json(&serde_json::json!({}))
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
     let body: Value = accepted(response)
         .await?
@@ -262,8 +233,11 @@ pub async fn space_credential(
         )
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("the Space could not be reached")?;
-    let cookie = space_cookie(&response).context("the Space did not set a session cookie")?;
+    let cookie = space_cookie(&response, &space.id)
+        .context("the Space did not accept the handoff; sign in again")?;
+    let space_url = crate::computer::normalized_any_space_url(&space_url)?;
     let credential = Credential {
         url: space_url,
         token: cookie,
@@ -322,7 +296,9 @@ fn response_cookie(response: &reqwest::Response, name: &str) -> Option<String> {
         })
 }
 
-fn space_cookie(response: &reqwest::Response) -> Option<String> {
+fn space_cookie(response: &reqwest::Response, space_id: &str) -> Option<String> {
+    let hosted = format!("__Host-neha_space_{space_id}");
+    let plain = format!("neha_space_{space_id}");
     response
         .headers()
         .get_all(SET_COOKIE)
@@ -330,7 +306,7 @@ fn space_cookie(response: &reqwest::Response) -> Option<String> {
         .filter_map(|value| value.to_str().ok())
         .find_map(|cookie| {
             let (name, value) = cookie.split_once('=')?;
-            (name.starts_with("__Host-neha_space_") || name.starts_with("neha_space_"))
+            (name == hosted || name == plain)
                 .then(|| value.split(';').next().unwrap_or("").to_owned())
         })
 }

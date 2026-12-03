@@ -84,7 +84,8 @@ Space and makes it the one later commands use; `neha --target <address>` or
 
 `neha space rename <address> <name>` changes the name; the address stays.
 `neha space logout` ends the deployment session and forgets every saved Space.
-`neha logout` signs out of the selected Space.
+`neha logout` on a selected Space also ends the deployment session, so every
+Space it opened loses access.
 
 ## Data layout
 

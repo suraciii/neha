@@ -106,6 +106,11 @@ fn target() -> Option<String> {
         .and_then(|current| current.clone())
 }
 
+/// Returns whether this command narrowed itself to one saved Space.
+pub fn has_target() -> bool {
+    target().is_some()
+}
+
 impl Credential {
     /// Loads the saved credential.
     pub fn load() -> Result<Self> {
@@ -124,6 +129,9 @@ impl Credential {
             if path.exists() {
                 return Self::load_from(&path);
             }
+        }
+        if host_path()?.exists() {
+            bail!("no Space selected; run `neha space use <address>`");
         }
         Self::load_from(&path)
     }
@@ -154,11 +162,12 @@ impl Credential {
             &crate::computer::credential_path()?,
             &serde_json::to_vec(self)?,
         )?;
-        let current = current_space_path()?;
-        match fs::remove_file(current) {
+        // A single-Space sign-in replaces the deployment's local state too.
+        forget_all_spaces()?;
+        match fs::remove_file(host_path()?) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).context("cannot clear the selected Space"),
+            Err(error) => Err(error).context("cannot clear the saved deployment"),
         }
     }
 
@@ -247,23 +256,42 @@ impl Credential {
     }
 }
 
-fn spaces_directory() -> Result<PathBuf> {
+fn state_directory() -> Result<PathBuf> {
     let path = crate::computer::credential_path()?;
-    let parent = path.parent().context("the session path has no directory")?;
-    Ok(parent.join("spaces"))
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("the session path has no file name")?;
+    Ok(path.with_file_name(format!("{name}.deployment")))
+}
+
+fn spaces_directory() -> Result<PathBuf> {
+    Ok(state_directory()?.join("spaces"))
+}
+
+pub(crate) fn host_path() -> Result<PathBuf> {
+    Ok(state_directory()?.join("host.json"))
 }
 
 fn current_space_path() -> Result<PathBuf> {
-    let path = crate::computer::credential_path()?;
-    let parent = path.parent().context("the session path has no directory")?;
-    Ok(parent.join("current-space"))
+    Ok(state_directory()?.join("current-space"))
 }
 
 /// Returns the Space id the last `space use` selected.
 pub fn current_space_id() -> Result<Option<String>> {
     let path = current_space_path()?;
     match fs::read_to_string(&path) {
-        Ok(value) => Ok(Some(value.trim().to_owned())),
+        Ok(value) => {
+            let value = value.trim();
+            if value.is_empty()
+                || !value
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
+            {
+                return Ok(None);
+            }
+            Ok(Some(value.to_owned()))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
     }
@@ -466,6 +494,15 @@ pub async fn logout(credential: &Credential, all: bool) -> Result<LogoutOutcome>
     accepted(response).await?;
 
     Ok(LogoutOutcome::SignedOut)
+}
+
+/// Clears the selected Space without forgetting any saved Space.
+pub fn clear_selection() -> Result<()> {
+    match fs::remove_file(current_space_path()?) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("cannot clear the selected Space"),
+    }
 }
 
 /// Removes whatever `load` would have selected, without needing it to parse.

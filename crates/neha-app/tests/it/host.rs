@@ -75,6 +75,11 @@ async fn a_deployment_login_lists_and_selects_spaces() {
 
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
+    // A Local Computer ticket lives under the configuration directory and
+    // must survive a deployment sign-out.
+    let ticket = directory.path().join("spaces").join("keep");
+    std::fs::create_dir_all(&ticket).expect("a ticket directory");
+    std::fs::write(ticket.join("ticket"), "keep me").expect("a ticket");
     let server = format!("http://{host_address}");
 
     let login = cli(
@@ -128,6 +133,31 @@ async fn a_deployment_login_lists_and_selects_spaces() {
     assert!(targeted.status.success());
     assert!(String::from_utf8_lossy(&targeted.stdout).contains("Account: Work"));
 
+    // A new deployment Session invalidates every Space cached from the old one.
+    let relogin = cli(
+        &credential,
+        &["login", "--server", &server, "--email", "owner@example.com"],
+        None,
+    );
+    assert!(relogin.status.success());
+    let unselected = cli(&credential, &["whoami"], None);
+    assert!(!unselected.status.success());
+    assert!(
+        String::from_utf8_lossy(&unselected.stderr).contains("no Space selected"),
+        "{}",
+        String::from_utf8_lossy(&unselected.stderr)
+    );
+    let reopened = cli(&credential, &["space", "use", "work"], None);
+    assert!(reopened.status.success());
+
+    let mistyped = cli(&credential, &["--target", "missing", "whoami"], None);
+    assert!(!mistyped.status.success());
+    let still_home = cli(&credential, &["whoami"], None);
+    assert!(
+        String::from_utf8_lossy(&still_home.stdout).contains("Account: Work"),
+        "a mistyped target must leave the selected Space alone"
+    );
+
     let renamed = cli(&credential, &["space", "rename", "work", "Team"], None);
     assert!(
         renamed.status.success(),
@@ -140,7 +170,15 @@ async fn a_deployment_login_lists_and_selects_spaces() {
     let logout = cli(&credential, &["space", "logout"], None);
     assert!(logout.status.success());
     assert!(!credential.exists());
-    assert!(!credential.with_file_name("host.json").exists());
+    let state = credential.with_file_name(format!(
+        "{}.deployment",
+        credential.file_name().unwrap().to_string_lossy()
+    ));
+    assert!(!state.join("host.json").exists());
+    assert!(
+        ticket.join("ticket").exists(),
+        "a Local Computer ticket survives"
+    );
 }
 
 fn cli(credential: &Path, arguments: &[&str], target: Option<&str>) -> std::process::Output {
@@ -278,4 +316,56 @@ async fn space_me(State(space): State<Spaced>, headers: HeaderMap) -> Json<Value
         "is_admin": true,
         "role": "owner",
     }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_handoff_does_not_print_its_code() {
+    let spaces = Arc::new(Mutex::new(vec![Space {
+        id: Id::new().to_string(),
+        address: "work".to_owned(),
+        name: "Work".to_owned(),
+        status: "active".to_owned(),
+    }]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces,
+                // Nothing listens here, so the handoff request fails before
+                // the code can be consumed.
+                space_base: "http://127.0.0.1:9".to_owned(),
+            }),
+        )
+        .into_future(),
+    );
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    let server = format!("http://{address}");
+    let login = cli(
+        &credential,
+        &["login", "--server", &server, "--email", "owner@example.com"],
+        None,
+    );
+    assert!(login.status.success());
+    assert!(
+        String::from_utf8_lossy(&login.stdout).contains("could not be opened"),
+        "{login:?}"
+    );
+
+    let opened = cli(&credential, &["space", "use", "work"], None);
+    assert!(!opened.status.success());
+    let stderr = String::from_utf8_lossy(&opened.stderr);
+    assert!(
+        !stderr.contains("code="),
+        "the handoff code leaked: {stderr}"
+    );
+    assert!(
+        !stderr.contains("__auth"),
+        "the handoff URL leaked: {stderr}"
+    );
 }

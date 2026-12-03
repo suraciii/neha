@@ -52,13 +52,13 @@ async fn list() -> Result<()> {
         return Ok(());
     }
     let current = client::current_space_id()?;
-    println!("{:<12} {:<24} NAME", "SPACE", "ADDRESS");
+    println!("{:<40} {:<24} NAME", "SPACE", "ADDRESS");
     for space in spaces {
         let selected = current.as_deref() == Some(space.id.as_str());
         println!(
             "{} {:<12} {:<24} {}",
             if selected { "*" } else { " " },
-            short(&space.id),
+            space.id,
             space.address,
             space.name
         );
@@ -108,11 +108,17 @@ async fn logout() -> Result<()> {
 }
 
 fn pick<'a>(spaces: &'a [HostSpace], target: &str) -> Result<&'a HostSpace> {
-    if let Some(space) = spaces
-        .iter()
-        .find(|space| space.id == target || space.address == target || space.name == target)
-    {
+    if let Some(space) = spaces.iter().find(|space| space.id == target) {
         return Ok(space);
+    }
+    if let Some(space) = spaces.iter().find(|space| space.address == target) {
+        return Ok(space);
+    }
+    let named: Vec<_> = spaces.iter().filter(|space| space.name == target).collect();
+    match named.as_slice() {
+        [space] => return Ok(space),
+        [] => {}
+        _ => bail!("more than one Space is named {target}; use its address"),
     }
     let names = spaces
         .iter()
@@ -120,8 +126,4 @@ fn pick<'a>(spaces: &'a [HostSpace], target: &str) -> Result<&'a HostSpace> {
         .collect::<Vec<_>>()
         .join(", ");
     bail!("no Space named {target}; choose one of: {names}")
-}
-
-fn short(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
 }
