@@ -125,9 +125,12 @@ async fn accept(link_or_token: &str) -> Result<()> {
     );
     println!("Inviter: {}", crate::cli::escape_text(&invitation.inviter));
     println!("Role: {}", crate::cli::escape_text(&invitation.role));
-    let url = host::accept_space_invitation(&credential, &token).await?;
-    println!("Accepted. Open this URL in your browser to enter the Space:");
-    println!("{url}");
+    let _url = host::accept_space_invitation(&credential, &token).await?;
+    println!("Accepted. Open this invitation page in your browser to enter the Space:");
+    println!(
+        "{}/space-invite#{token}",
+        credential.url.trim_end_matches('/')
+    );
     Ok(())
 }
 

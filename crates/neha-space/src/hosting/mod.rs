@@ -563,14 +563,14 @@ impl Hosting {
                 "the invitation is not valid or has expired",
             ));
         }
-        let (space_id, created_by, expires_at, used) = self
+        let (space_id, created_by, expires_at, _) = self
             .store
             .space_invitation_info(token)
             .await?
             .ok_or(HostingError::NotFound(
                 "the invitation is not valid or has expired",
             ))?;
-        if used || expires_at <= Timestamp::now().as_microseconds() {
+        if expires_at <= Timestamp::now().as_microseconds() {
             return Err(HostingError::NotFound(
                 "the invitation is not valid or has expired",
             ));

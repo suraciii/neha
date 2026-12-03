@@ -2269,9 +2269,12 @@ async fn space_invitation_cli_invites_looks_up_and_accepts_without_opening_the_s
     assert!(stdout.contains("Space: Shared Work (shared)"), "{stdout}");
     assert!(stdout.contains("Inviter: Owner"), "{stdout}");
     assert!(stdout.contains("Role: member"), "{stdout}");
-    assert!(stdout.contains("Open this URL in your browser"), "{stdout}");
     assert!(
-        stdout.contains(&format!("{server}/__auth?code=handoff-code")),
+        stdout.contains("Open this invitation page in your browser"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("{server}/space-invite#space-token")),
         "{stdout}"
     );
     assert_eq!(

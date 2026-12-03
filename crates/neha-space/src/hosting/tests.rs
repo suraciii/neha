@@ -762,8 +762,12 @@ async fn an_existing_account_accepts_a_space_invitation_and_becomes_a_member() {
     assert_eq!(accepted.status(), StatusCode::OK);
     assert_eq!(
         fixture.lookup_space_invitation(&token).await.status(),
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
+    let retried = fixture
+        .accept_space_invitation(&member_cookie, &token)
+        .await;
+    assert_eq!(retried.status(), StatusCode::OK);
     let accepted = accepted.json::<Value>().await.expect("the handoff");
     let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
         .expect("a handoff URL");
