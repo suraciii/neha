@@ -29,6 +29,7 @@ impl Fixture {
                 domain: DOMAIN.to_owned(),
                 origin: ORIGIN.to_owned(),
                 ui: None,
+                multi_space: false,
             },
             listener,
         )
@@ -438,6 +439,7 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
             domain: "neha.test".to_owned(),
             origin: "http://neha.test".to_owned(),
             ui: None,
+            multi_space: false,
         },
         listener,
     )
@@ -454,6 +456,7 @@ async fn an_http_origin_is_only_for_a_loopback_development_listener() {
             domain: "localhost".to_owned(),
             origin: format!("http://localhost:{port}"),
             ui: None,
+            multi_space: false,
         },
         listener,
     )

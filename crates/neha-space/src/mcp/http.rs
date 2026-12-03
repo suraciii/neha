@@ -11,12 +11,15 @@
 //! parent module owns the protocol types, pagination, and answer decoding
 //! shared with stdio.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 use tracing::Instrument as _;
+
+use crate::net::{EgressResolver, destination_is_allowed};
 
 use super::{
     APP_MIME_TYPE, MAX_ANSWER_BYTES, McpAnswer, McpError, McpResource, McpTool, PROTOCOL_VERSION,
@@ -77,7 +80,9 @@ impl McpClient {
             "http" => is_loopback(&url),
             _ => false,
         };
+        // reqwest connects IP literals without calling the DNS resolver.
         if !allowed
+            || !destination_is_allowed(url.host_str().unwrap_or_default())
             || !url.username().is_empty()
             || url.password().is_some()
             || url.fragment().is_some()
@@ -88,9 +93,12 @@ impl McpClient {
         }
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
+            // A proxy would resolve the destination outside the policy below.
+            .no_proxy()
             // A redirect could leave the address rule behind; a server answers
             // where it was connected.
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(EgressResolver))
             .build()
             .map_err(|_| unreachable_error("the HTTP client could not be built"))?;
 

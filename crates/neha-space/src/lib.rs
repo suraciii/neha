@@ -23,6 +23,7 @@ pub mod mcp;
 mod memory;
 pub mod metrics;
 pub mod model;
+pub(crate) mod net;
 pub use model::catalog;
 pub mod oauth;
 pub mod package_index;

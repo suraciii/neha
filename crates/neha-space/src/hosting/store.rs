@@ -42,6 +42,9 @@ pub enum HostError {
     /// The Account has no Space left to create.
     #[error("this Account has no Space left to create")]
     Quota,
+    /// The deployment has no Space capacity left.
+    #[error("this deployment has no Space capacity left")]
+    Capacity,
     /// The deployment already has its first Account.
     #[error("this deployment already has an account")]
     AlreadyInitialized,
@@ -679,6 +682,7 @@ impl HostStore {
         name: &str,
         owner: Id,
         quota: u32,
+        deployment_max: Option<u32>,
     ) -> Result<HostSpace, HostError> {
         let created_at = Timestamp::now().as_microseconds();
         let mut connection = self.pool.acquire().await?;
@@ -695,6 +699,16 @@ impl HostStore {
             .await?;
             if owned >= i64::from(quota) {
                 return Err(HostError::Quota);
+            }
+            if let Some(max) = deployment_max {
+                let total: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM spaces WHERE status IN ('active', 'creating')",
+                )
+                .fetch_one(&mut *connection)
+                .await?;
+                if total >= i64::from(max) {
+                    return Err(HostError::Capacity);
+                }
             }
             let inserted = sqlx::query(
                 "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
@@ -1064,12 +1078,36 @@ mod tests {
             .await
             .expect("an account");
         store
-            .reserve_space(neha::id::Id::new(), "one", "One", account.id, 1)
+            .reserve_space(neha::id::Id::new(), "one", "One", account.id, 1, None)
             .await
             .expect("the first Space");
         let second = store
-            .reserve_space(neha::id::Id::new(), "two", "Two", account.id, 1)
+            .reserve_space(neha::id::Id::new(), "two", "Two", account.id, 1, None)
             .await;
         assert!(matches!(second, Err(HostError::Quota)), "{second:?}");
+    }
+
+    #[tokio::test]
+    async fn a_deployment_capacity_refuses_one_more_space() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let first = store
+            .create_account("first@example.com", "First", "hash", false, 10)
+            .await
+            .expect("a first account");
+        let second = store
+            .create_account("second@example.com", "Second", "hash", false, 10)
+            .await
+            .expect("a second account");
+        store
+            .reserve_space(neha::id::Id::new(), "one", "One", first.id, 10, Some(1))
+            .await
+            .expect("the first Space");
+        let refused = store
+            .reserve_space(neha::id::Id::new(), "two", "Two", second.id, 10, Some(1))
+            .await;
+        assert!(matches!(refused, Err(HostError::Capacity)), "{refused:?}");
     }
 }

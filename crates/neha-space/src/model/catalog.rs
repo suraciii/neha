@@ -131,6 +131,9 @@ impl CatalogStore {
 
         let client = reqwest::Client::builder()
             .timeout(FETCH_TIMEOUT)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(crate::net::EgressResolver))
             .build()
             .map_err(|source| CatalogError::Fetch {
                 url: self.config.url.clone(),

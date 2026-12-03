@@ -40,6 +40,18 @@ pub use store::{HostAccount, HostError, HostSession, HostSpace, HostStore};
 
 use address::validate;
 
+/// Whether this process is a multi-Space deployment.
+///
+/// A hosting process never runs a tenant's local subprocess MCP server: only
+/// remote HTTP servers are allowed.
+static MULTI_SPACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Returns whether this process hosts more than one Space.
+#[must_use]
+pub fn is_multi_space() -> bool {
+    MULTI_SPACE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// How long one handoff code lives.
 const HANDOFF_TTL: Duration = Duration::from_secs(120);
 /// How long the first Operator's initialization token lives.
@@ -58,6 +70,8 @@ pub struct Config {
     pub origin: String,
     /// The built browser client directory.
     pub ui: Option<PathBuf>,
+    /// Whether this process serves a multi-Space deployment.
+    pub multi_space: bool,
 }
 
 /// A running multi-Space deployment.
@@ -78,6 +92,7 @@ pub struct Hosting {
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
     password_work: tokio::sync::Semaphore,
+    max_spaces: Option<u32>,
 }
 
 type OpeningCell = Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
@@ -135,6 +150,9 @@ impl Hosting {
         mut config: Config,
         listener: TcpListener,
     ) -> Result<RunningHosting, HostingError> {
+        if config.multi_space {
+            MULTI_SPACE.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
         if !matches!(origin.scheme(), "http" | "https")
@@ -163,6 +181,11 @@ impl Hosting {
                 "the deployment domain is a bare host".to_owned(),
             ));
         }
+        if std::env::var_os("NEHA_MASTER_KEY").is_some() {
+            return Err(HostingError::Message(
+                "a multi-Space deployment keeps one master key per Space and refuses the shared NEHA_MASTER_KEY".to_owned(),
+            ));
+        }
         config.origin = origin.origin().ascii_serialization();
         let addr = listener.local_addr()?;
         let origin_host = origin.host_str().unwrap_or_default();
@@ -185,6 +208,10 @@ impl Hosting {
         let store = HostStore::open(&config.root).await?;
         let key = load_or_create_key(&config.root)?;
         let trusted_proxies = TrustedProxies::from_env().map_err(HostingError::Message)?;
+        let max_spaces = std::env::var("NEHA_MAX_SPACES")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value > 0);
         let hosting = Arc::new(Self {
             config,
             store,
@@ -194,6 +221,7 @@ impl Hosting {
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
             password_work: tokio::sync::Semaphore::new(4),
+            max_spaces,
         });
         hosting.prepare_operator_token().await?;
         hosting.reconcile_spaces().await?;
@@ -307,7 +335,14 @@ impl Hosting {
         let id = Id::new();
         let space = self
             .store
-            .reserve_space(id, &address, name, owner.id, owner.space_quota)
+            .reserve_space(
+                id,
+                &address,
+                name,
+                owner.id,
+                owner.space_quota,
+                self.max_spaces,
+            )
             .await?;
         let path = self.space_path(id);
         let existed = path.exists();
@@ -400,11 +435,13 @@ impl Hosting {
     ) -> Result<Arc<SpaceRuntime>, HostingError> {
         let home = Home::resolve(self.space_path(space.id))?;
         let public_url = Some(self.space_origin(&space.address));
+        let worker_config = crate::workers::WorkerConfig::from_env()
+            .map(|config| config.with_space(space.id.to_string()));
         let server = SpaceServer::open_delegated(
             home,
             self.config.ui.clone(),
             public_url,
-            None,
+            worker_config,
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn DelegatedAuth>,
         )

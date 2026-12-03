@@ -383,3 +383,27 @@ fn a_localhost_subdomain_is_loopback() {
         "http://work.example.com"
     ));
 }
+
+#[test]
+fn a_shared_master_key_is_refused_by_a_deployment() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let refused = Command::new(BIN)
+        .args([
+            "serve",
+            "--multi-space",
+            "--domain",
+            "neha.test",
+            "--port",
+            "0",
+        ])
+        .env("NEHA_HOME", directory.path().join("home"))
+        .env("NEHA_MASTER_KEY", "shared-key-must-not-span-spaces")
+        .output()
+        .expect("neha runs");
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("master key per Space"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}

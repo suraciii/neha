@@ -7,6 +7,17 @@ own address, such as `work.example.com`.
 Each Space keeps its own record, files, keys, Bots, and settings. One Space never
 reads another's data.
 
+Each Space also has its own master key. A deployment refuses the shared
+`NEHA_MASTER_KEY`: a key must never unlock two Spaces.
+
+A Hosted Computer runs in a worker container owned by its Space. The Supervisor
+checks the `space_id` and mounts only that Space's Workspace; a worker never
+sees another Space's home.
+
+Hosted Spaces allow only remote HTTP MCP servers. A tenant cannot start a local
+subprocess MCP server on the Neha host. Provider, MCP, and package-index
+addresses resolve to public addresses only, with redirects disabled.
+
 ## Turn it on
 
 A deployment is single-Space unless it is started in multi-Space mode.
@@ -110,13 +121,22 @@ must preserve the public `Host` and send requests to the Space listener.
 Caddy needs a wildcard certificate for `*.<domain>`, which means a DNS
 challenge:
 
+`deploy/Caddyfile.multi` serves the root and every Space:
+
 ```caddyfile
 neha.example.com, *.neha.example.com {
 	reverse_proxy space:7337
 }
 ```
 
-Without the wildcard certificate, browsers cannot reach individual Spaces.
+Set `NEHA_CADDYFILE=./Caddyfile.multi` in the deployment's `.env`. Without
+the wildcard certificate, browsers cannot reach individual Spaces. A
+single-Space deployment keeps the default `deploy/Caddyfile`.
+
+The deployment's `NEHA_MAX_SPACES` caps how many active Spaces the whole
+deployment holds, separately from each Account's Space quota. The Supervisor
+must mount `data/spaces` at `/spaces` read-only and set
+`NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both.
 
 ## What is not here yet
 
@@ -125,6 +145,4 @@ Without the wildcard certificate, browsers cannot reach individual Spaces.
 - Operator account and Space invitations, plus quota changes, are not here yet.
 - Deleting a Space, restoring one from backup, and the operator CLI arrive with
   later Slices.
-- Hosted Computers on a containerized multi-Space deployment wait for the
-  worker path in the deployment Slice; a Space created there runs its Bots
-  without a worker until then.
+- Worker credentials are not yet rotated when a Space is restored from backup.

@@ -33,6 +33,9 @@ HOST_DATA_DIR = Path(os.environ.get("NEHA_HOST_DATA_DIR", "/data")).resolve()
 CONTAINER_WORKSPACES_DIR = Path(
     os.environ.get("NEHA_CONTAINER_WORKSPACES_DIR", "/workspaces")
 ).resolve()
+CONTAINER_SPACES_DIR = Path(
+    os.environ.get("NEHA_CONTAINER_SPACES_DIR", "/spaces")
+).resolve()
 WORKER_EGRESS = os.environ.get("NEHA_WORKER_EGRESS", "auto")
 WORKER_CPUS = os.environ.get("NEHA_WORKER_CPUS", "1.0")
 WORKER_MEMORY = os.environ.get("NEHA_WORKER_MEMORY", "1g")
@@ -94,7 +97,7 @@ def worker_name(computer: str) -> str:
     return f"neha-worker-{computer}"
 
 
-def workspace_host_path(workspace: str) -> str:
+def workspace_host_path(workspace: str, space_id: str | None = None) -> str:
     """Returns an absolute host path inside the deployment's workspaces.
 
     The Supervisor container sees only the Workspace tree, read-only, at
@@ -104,6 +107,30 @@ def workspace_host_path(workspace: str) -> str:
     """
     if not isinstance(workspace, str) or not workspace:
         raise ValueError("workspace is required")
+    if space_id is not None:
+        if not isinstance(space_id, str) or not UUID.match(space_id):
+            raise ValueError("space is not an identifier")
+        prefix = f"spaces/{space_id}/workspaces/"
+        if not workspace.startswith(prefix):
+            raise ValueError("workspace does not belong to the Space")
+        computer = workspace[len(prefix):]
+        if not UUID.match(computer):
+            raise ValueError("workspace is not a Computer Workspace")
+        candidate = CONTAINER_SPACES_DIR / space_id / "workspaces" / computer
+        try:
+            resolved = candidate.resolve(strict=True)
+        except FileNotFoundError as error:
+            raise ValueError("the Computer Workspace does not exist yet") from error
+        if not resolved.is_relative_to(CONTAINER_SPACES_DIR):
+            raise ValueError("workspace leaves the data directory")
+        if resolved != candidate:
+            raise ValueError("workspace is not the Computer Workspace root")
+        if not resolved.is_dir():
+            raise ValueError("the Computer Workspace is not a directory")
+        host = (HOST_DATA_DIR / "spaces" / space_id / "workspaces" / computer).resolve()
+        if not host.is_relative_to(HOST_DATA_DIR / "spaces" / space_id):
+            raise ValueError("workspace leaves the Space")
+        return str(host)
     prefix = "workspaces/"
     if not workspace.startswith(prefix):
         raise ValueError("workspace is not a Computer Workspace")
@@ -129,13 +156,15 @@ def workspace_host_path(workspace: str) -> str:
     return str(host)
 
 
-def container_config(computer: str, workspace: str, token: str) -> dict[str, Any]:
+def container_config(
+    computer: str, workspace: str, token: str, space_id: str | None = None
+) -> dict[str, Any]:
     """Builds the create request for one worker.
 
     A worker has no public port, a read-only root, its own tmpfs, no Linux
     capabilities, and one bind mount: the Computer's Workspace root.
     """
-    host_workspace = workspace_host_path(workspace)
+    host_workspace = workspace_host_path(workspace, space_id)
     if Path(host_workspace).name != computer:
         raise ValueError("workspace does not belong to the Computer")
     if WORKER_EGRESS == "restricted":
@@ -151,11 +180,14 @@ def container_config(computer: str, workspace: str, token: str) -> dict[str, Any
         f"NEHA_WORKER_TOKEN={token}",
         "NEHA_WORKER_WORKSPACE=/workspace",
     ]
+    labels = {"neha.worker": "1", "neha.computer": computer}
+    if space_id is not None:
+        labels["neha.space_id"] = space_id
     return {
         "Image": WORKER_IMAGE,
         "Env": environment,
         "WorkingDir": "/workspace",
-        "Labels": {"neha.worker": "1", "neha.computer": computer},
+        "Labels": labels,
         "HostConfig": {
             "Binds": [f"{host_workspace}:/workspace:rw"],
             "ReadonlyRootfs": True,
@@ -172,7 +204,7 @@ def container_config(computer: str, workspace: str, token: str) -> dict[str, Any
     }
 
 
-def find_worker(computer: str) -> str | None:
+def find_worker(computer: str, space_id: str | None = None) -> str | None:
     name = worker_name(computer)
     try:
         info = docker("GET", f"/containers/{urllib.parse.quote(name, safe='')}/json")
@@ -180,30 +212,43 @@ def find_worker(computer: str) -> str | None:
         if "HTTP 404" in str(error):
             return None
         raise
+    if not isinstance(info, dict):
+        raise DockerError("Docker returned no container details")
+    labels = info.get("Config", {}).get("Labels", {})
+    if not isinstance(labels, dict):
+        labels = {}
+    if labels.get("neha.computer") not in (None, computer):
+        raise ValueError("worker container belongs to another Computer")
+    if space_id is not None and labels.get("neha.space_id") != space_id:
+        raise ValueError("worker container belongs to another Space")
     return info.get("Id") if isinstance(info, dict) else None
 
 
-def ensure_worker(computer: str, workspace: str, token: str) -> str:
-    existing = find_worker(computer)
+def ensure_worker(
+    computer: str, workspace: str, token: str, space_id: str | None = None
+) -> str:
+    existing = find_worker(computer, space_id)
     if existing:
         return existing
     name = worker_name(computer)
     path = f"/containers/create?name={urllib.parse.quote(name, safe='')}"
-    created = docker("POST", path, container_config(computer, workspace, token))
+    created = docker(
+        "POST", path, container_config(computer, workspace, token, space_id)
+    )
     if not isinstance(created, dict) or not created.get("Id"):
         raise DockerError("Docker did not return a container id")
     return created["Id"]
 
 
-def worker_id(computer: str) -> str:
-    existing = find_worker(computer)
+def worker_id(computer: str, space_id: str | None = None) -> str:
+    existing = find_worker(computer, space_id)
     if not existing:
         raise DockerError("no such worker")
     return existing
 
 
-def action(computer: str, name: str) -> None:
-    container = worker_id(computer)
+def action(computer: str, name: str, space_id: str | None = None) -> None:
+    container = worker_id(computer, space_id)
     docker("POST", f"/containers/{urllib.parse.quote(container, safe='')}/{name}")
 
 
@@ -244,6 +289,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         return path, [part for part in path.split("/") if part]
 
+    def query_space(self) -> str | None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        value = query.get("space_id", [None])[0]
+        if value is not None and not UUID.match(value):
+            raise ValueError("space is not an identifier")
+        return value
+
     def do_GET(self) -> None:
         path, _ = self.route()
         if path == "/healthz":
@@ -261,14 +313,19 @@ class Handler(BaseHTTPRequestHandler):
                 request = self.body()
                 computer = request.get("computer")
                 workspace = request.get("workspace")
+                space_id = request.get("space_id")
                 token = request.get("token")
                 if not isinstance(computer, str) or not UUID.match(computer):
                     raise ValueError("computer is not an identifier")
                 if not isinstance(workspace, str):
                     raise ValueError("workspace is required")
+                if space_id is not None and (
+                    not isinstance(space_id, str) or not UUID.match(space_id)
+                ):
+                    raise ValueError("space is not an identifier")
                 if not isinstance(token, str) or not token:
                     raise ValueError("token is required")
-                container = ensure_worker(computer, workspace, token)
+                container = ensure_worker(computer, workspace, token, space_id)
                 self.reply(201, {"container": container})
                 return
             if len(parts) == 4 and parts[:2] == ["v1", "workers"]:
@@ -278,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action_name not in ("start", "stop"):
                     self.reply(404)
                     return
-                action(computer, action_name)
+                action(computer, action_name, self.query_space())
                 self.reply(204)
                 return
             self.reply(404)
@@ -301,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
                 computer = parts[2]
                 if not UUID.match(computer):
                     raise ValueError("computer is not an identifier")
-                container = find_worker(computer)
+                container = find_worker(computer, self.query_space())
                 if container is None:
                     self.reply(404)
                     return

@@ -3,6 +3,7 @@
 //! The Space speaks one protocol to a Provider, streams the reply, and
 //! records the usage the Provider reports in one normalized form.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_ATTEMPTS: u32 = 5;
@@ -249,6 +250,9 @@ impl ModelClient {
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
             .timeout(Duration::from_secs(120))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(crate::net::EgressResolver))
             .build()
             .map_err(|_| ModelError::Transport)?;
 
@@ -256,6 +260,15 @@ impl ModelClient {
             http,
             policy: RetryPolicy::default(),
         })
+    }
+
+    /// Opens one Provider request after checking an address literal.
+    pub(crate) fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport)?;
+        if !crate::net::destination_is_allowed(parsed.host_str().unwrap_or_default()) {
+            return Err(ModelError::Transport);
+        }
+        Ok(self.http.post(url))
     }
 
     #[cfg(test)]

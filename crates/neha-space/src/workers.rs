@@ -39,6 +39,7 @@ fn supervisor_url_from_env() -> Option<String> {
 pub struct WorkerConfig {
     supervisor_url: String,
     supervisor_token: String,
+    space_id: Option<String>,
     always_on: bool,
     idle: Duration,
     desktops_per_user: u32,
@@ -79,6 +80,7 @@ impl WorkerConfig {
         Some(Self {
             supervisor_url,
             supervisor_token,
+            space_id: None,
             always_on,
             idle,
             desktops_per_user,
@@ -98,11 +100,19 @@ impl WorkerConfig {
         Self {
             supervisor_url: supervisor_url.into(),
             supervisor_token: supervisor_token.into(),
+            space_id: None,
             always_on,
             idle,
             desktops_per_user: 3,
             desktops_per_space: 10,
         }
+    }
+
+    /// Binds this Space's workers to one hosted Space identifier.
+    #[must_use]
+    pub fn with_space(mut self, space_id: impl Into<String>) -> Self {
+        self.space_id = Some(space_id.into());
+        self
     }
 
     /// Sets how many Desktops each User and the whole Space may hold.
@@ -131,6 +141,7 @@ struct SupervisorClient {
     client: reqwest::Client,
     base: String,
     token: String,
+    space_id: Option<String>,
 }
 
 impl SupervisorClient {
@@ -144,6 +155,7 @@ impl SupervisorClient {
             client,
             base: config.supervisor_url.clone(),
             token: config.supervisor_token.clone(),
+            space_id: config.space_id.clone(),
         })
     }
 
@@ -154,6 +166,7 @@ impl SupervisorClient {
             .json(&json!({
                 "computer": computer,
                 "workspace": workspace,
+                "space_id": self.space_id,
                 "token": token,
             }))
             .send()
@@ -173,10 +186,14 @@ impl SupervisorClient {
     }
 
     async fn delete(&self, computer: Id) -> Result<(), String> {
-        let response = self
+        let mut request = self
             .client
             .delete(format!("{}/v1/workers/{computer}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth(&self.token);
+        if let Some(space_id) = &self.space_id {
+            request = request.query(&[("space_id", space_id)]);
+        }
+        let response = request
             .send()
             .await
             .map_err(|error| supervisor_failure("delete", &error))?;
@@ -192,9 +209,14 @@ impl SupervisorClient {
     }
 
     async fn post(&self, computer: Id, action: &str) -> Result<(), String> {
-        self.client
+        let mut request = self
+            .client
             .post(format!("{}/v1/workers/{computer}/{action}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth(&self.token);
+        if let Some(space_id) = &self.space_id {
+            request = request.query(&[("space_id", space_id)]);
+        }
+        request
             .send()
             .await
             .map_err(|error| supervisor_failure(action, &error))?
@@ -454,13 +476,21 @@ fn snapshot(server: &SpaceServer) -> (Vec<(Id, String)>, HashSet<Id>) {
         .map(|computer| {
             (
                 computer.id,
-                format!("workspaces/{computer_id}", computer_id = computer.id),
+                workspace_path(server.auth_mode.space_id(), computer.id),
             )
         })
         .collect();
     let active = active_computers(&state, &server.screens);
 
     (computers, active)
+}
+
+/// Returns the Workspace path the Supervisor mounts for one Computer.
+fn workspace_path(space_id: Option<&str>, computer: Id) -> String {
+    match space_id {
+        Some(space_id) => format!("spaces/{space_id}/workspaces/{computer}"),
+        None => format!("workspaces/{computer}"),
+    }
 }
 
 /// Returns the Computers with work or a User's screen.
@@ -627,11 +657,75 @@ fn warn_once(warned: &mut HashSet<Id>, computer: Id, error: &str) {
 
 #[cfg(test)]
 mod tests {
-    use neha::id::Id;
+    use std::sync::{Arc, Mutex};
 
-    use super::active_computers;
+    use axum::Json;
+    use axum::Router;
+    use axum::routing::post;
+    use neha::id::Id;
+    use serde_json::{Value, json};
+
+    use super::{SupervisorClient, WorkerConfig, active_computers, workspace_path};
     use crate::screens::Screens;
     use crate::state::State;
+
+    #[tokio::test]
+    async fn a_hosted_worker_names_its_space() {
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let recorded = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/v1/workers",
+            post(move |Json(body): Json<Value>| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    recorded.lock().unwrap().push(body);
+                    Json(json!({"container": "fake-worker"}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+
+        let space = "01a22190-0000-7000-8000-000000000000";
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        )
+        .with_space(space);
+        let client = SupervisorClient::new(&config).unwrap();
+        let computer = Id::new();
+        client
+            .create(
+                computer,
+                &format!("spaces/{space}/workspaces/{computer}"),
+                "worker-token",
+            )
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["space_id"], json!(space));
+        assert_eq!(
+            calls[0]["workspace"],
+            json!(format!("spaces/{space}/workspaces/{computer}"))
+        );
+    }
+
+    #[test]
+    fn a_hosted_workspace_is_namespaced_to_its_space() {
+        let computer = Id::new();
+        assert_eq!(
+            workspace_path(Some("01a22190-0000-7000-8000-000000000000"), computer),
+            format!("spaces/01a22190-0000-7000-8000-000000000000/workspaces/{computer}")
+        );
+        assert_eq!(
+            workspace_path(None, computer),
+            format!("workspaces/{computer}")
+        );
+    }
 
     #[test]
     fn a_held_screen_keeps_its_computer_active_through_the_grace() {

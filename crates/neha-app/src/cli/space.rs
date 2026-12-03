@@ -105,6 +105,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
                 domain: host,
                 origin,
                 ui,
+                multi_space: true,
             },
             listener,
         )

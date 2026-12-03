@@ -7,7 +7,7 @@ services:
     command:
       - sh
       - -c
-      - mkdir -p /data/workspaces && chown 10001:10001 /data /data/workspaces
+      - mkdir -p /data/workspaces /data/spaces && chown 10001:10001 /data /data/workspaces /data/spaces
     volumes:
       - ./data:/data
 
@@ -21,7 +21,7 @@ services:
     environment:
       NEHA_DOMAIN: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${NEHA_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     networks:
@@ -48,6 +48,7 @@ services:
     environment:
       NEHA_HOME: /data
       NEHA_BIND: 0.0.0.0
+      NEHA_MULTI_SPACE: ${NEHA_MULTI_SPACE:-0}
       NEHA_PUBLIC_URL: https://${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_TRUSTED_PROXIES: caddy
       NEHA_BOT_SPACE_URL: http://space:7337
@@ -81,6 +82,7 @@ services:
       NEHA_WORKER_PUBLIC_NETWORK: neha-workers
       NEHA_HOST_DATA_DIR: ${NEHA_HOST_DATA_DIR:?set the absolute host path in .env}
       NEHA_CONTAINER_WORKSPACES_DIR: /workspaces
+      NEHA_CONTAINER_SPACES_DIR: /spaces
       NEHA_SPACE_URL: http://space:7337
       NEHA_PUBLIC_HOST: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_WORKER_EGRESS: ${NEHA_WORKER_EGRESS:-auto}
@@ -92,6 +94,9 @@ services:
       # Only the Workspace tree is visible, read-only: the Supervisor never
       # reads the record, Vault, or File store.
       - ./data/workspaces:/workspaces:ro
+      # Multi-Space workspaces live under each Space's home. The Supervisor
+      # validates the Space id before it mounts one Computer Workspace.
+      - ./data/spaces:/spaces:ro
     networks:
       - internal
       - workers

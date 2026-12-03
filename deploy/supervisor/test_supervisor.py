@@ -17,18 +17,26 @@ class WorkerRequestTests(unittest.TestCase):
     def setUp(self) -> None:
         self.data = tempfile.TemporaryDirectory()
         self.workspaces = tempfile.TemporaryDirectory()
+        self.spaces = tempfile.TemporaryDirectory()
         self.previous = supervisor.HOST_DATA_DIR
         self.previous_workspaces = supervisor.CONTAINER_WORKSPACES_DIR
+        self.previous_spaces = supervisor.CONTAINER_SPACES_DIR
         supervisor.HOST_DATA_DIR = Path(self.data.name).resolve()
         supervisor.CONTAINER_WORKSPACES_DIR = Path(self.workspaces.name).resolve()
+        supervisor.CONTAINER_SPACES_DIR = Path(self.spaces.name).resolve()
         (supervisor.HOST_DATA_DIR / "workspaces" / "01a22192-5fb4-705f-b0c8-9cf53048763a").mkdir(parents=True)
         (supervisor.CONTAINER_WORKSPACES_DIR / "01a22192-5fb4-705f-b0c8-9cf53048763a").mkdir()
+        space = "01a22190-0000-7000-8000-000000000000"
+        (supervisor.HOST_DATA_DIR / "spaces" / space / "workspaces" / "01a22191-0000-7000-8000-000000000000").mkdir(parents=True)
+        (supervisor.CONTAINER_SPACES_DIR / space / "workspaces" / "01a22191-0000-7000-8000-000000000000").mkdir(parents=True)
 
     def tearDown(self) -> None:
         supervisor.HOST_DATA_DIR = self.previous
         supervisor.CONTAINER_WORKSPACES_DIR = self.previous_workspaces
+        supervisor.CONTAINER_SPACES_DIR = self.previous_spaces
         self.data.cleanup()
         self.workspaces.cleanup()
+        self.spaces.cleanup()
 
     def request(self) -> dict:
         return supervisor.container_config(
@@ -96,6 +104,38 @@ class WorkerRequestTests(unittest.TestCase):
                 "01a22192-5fb4-705f-b0c8-9cf53048763a",
                 f"workspaces/{another}",
                 "token",
+            )
+
+    def test_a_hosted_workspace_is_namespaced_to_its_space(self) -> None:
+        space = "01a22190-0000-7000-8000-000000000000"
+        computer = "01a22191-0000-7000-8000-000000000000"
+        request = supervisor.container_config(
+            computer, f"spaces/{space}/workspaces/{computer}", "token", space
+        )
+        self.assertEqual(request["Labels"]["neha.space_id"], space)
+        self.assertEqual(
+            request["HostConfig"]["Binds"],
+            [
+                str(
+                    supervisor.HOST_DATA_DIR
+                    / "spaces"
+                    / space
+                    / "workspaces"
+                    / computer
+                )
+                + ":/workspace:rw"
+            ],
+        )
+        with self.assertRaises(ValueError):
+            supervisor.container_config(
+                computer, f"spaces/{space}/workspaces/{computer}", "token", None
+            )
+        with self.assertRaises(ValueError):
+            supervisor.container_config(
+                computer,
+                f"spaces/{space}/workspaces/{computer}",
+                "token",
+                "01a22199-0000-7000-8000-000000000000",
             )
 
     def test_a_workspace_symlink_with_the_same_name_is_refused(self) -> None:
