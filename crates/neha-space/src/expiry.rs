@@ -180,6 +180,9 @@ impl Expiry {
     /// Attendance is derived by the projection from the run's source Message;
     /// this is the only place that turns an unattended run into a deadline.
     pub(crate) fn expires_at(&self, state: &State, run: &RunView) -> Option<Timestamp> {
+        if run.origin == neha::record::RunOrigin::BoardTask {
+            return None;
+        }
         if state.attended(run) {
             return None;
         }

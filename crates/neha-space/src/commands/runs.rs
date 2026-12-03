@@ -187,7 +187,10 @@ pub(super) async fn run_stop(
             ApiError::invalid_argument("the run is queued; it has not started"),
         ),
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
-            let (drafts, confirmation) = stop_end_events(context, &target)?;
+            let (mut drafts, confirmation) = stop_end_events(context, &target)?;
+            if let Some(task) = task_ready_draft(context.state, &target)? {
+                drafts.insert(0, task);
+            }
             let appended = append(
                 context.store,
                 context.state,
@@ -261,33 +264,6 @@ pub(crate) fn stop_end_events(
             })
             .unwrap_or_default()
     };
-    let task_draft = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .tasks
-            .values()
-            .find(|task| task.active_run == Some(run.id))
-            .map(|task| {
-                EventDraft::new(
-                    EventKind::TaskStateChanged,
-                    Author::Bot(run.bot),
-                    json!({
-                        "task": task.task,
-                        "state": neha::record::TaskState::Ready,
-                        "run": null,
-                        "bot": null,
-                        "by": task.owner,
-                    }),
-                )
-                .acting(run.acting)
-            })
-    };
-    if let Some(task) = task_draft {
-        drafts.push(task);
-    }
     drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
@@ -314,6 +290,32 @@ pub(crate) fn stop_end_events(
     });
 
     Ok((drafts, confirmation))
+}
+
+/// The Task event that returns a stopped Run's Task to ready.
+pub(crate) fn task_ready_draft(
+    state: &std::sync::Mutex<crate::state::State>,
+    run: &crate::state::RunView,
+) -> Result<Option<EventDraft>, ApiError> {
+    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+    Ok(state
+        .tasks
+        .values()
+        .find(|task| task.active_run == Some(run.id))
+        .map(|task| {
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(run.bot),
+                json!({
+                    "task": task.task,
+                    "state": neha::record::TaskState::Ready,
+                    "run": null,
+                    "bot": null,
+                    "by": task.owner,
+                }),
+            )
+            .acting(run.acting)
+        }))
 }
 
 const RUN_ACTION_ARGUMENT_BYTES: usize = 16 * 1024;

@@ -309,6 +309,9 @@ pub(crate) async fn finish_recovered_final(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
+    for task in completion_task_drafts(state, run.id, run.bot, run.acting, succeeded)? {
+        drafts.push(task);
+    }
     drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
@@ -519,7 +522,13 @@ fn completion_drafts(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
-    if let Some(task) = completion_task_draft(state, pending, succeeded)? {
+    for task in completion_task_drafts(
+        state,
+        pending.run,
+        pending.bot.id,
+        pending.acting,
+        succeeded,
+    )? {
         drafts.push(task);
     }
     drafts.push(
@@ -549,29 +558,31 @@ fn completion_drafts(
     Ok((drafts, result))
 }
 
-/// Records the Task transition that belongs to a finishing Board Run.
-fn completion_task_draft(
+/// Records the Task transitions that belong to a finishing Board Run.
+fn completion_task_drafts(
     state: &Mutex<State>,
-    pending: &PendingRun,
+    run: Id,
+    bot: Id,
+    acting: Id,
     succeeded: bool,
-) -> Result<Option<EventDraft>, ApiError> {
+) -> Result<Vec<EventDraft>, ApiError> {
     let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
     let Some(task) = state
         .tasks
         .values()
-        .find(|task| task.active_run == Some(pending.run))
+        .find(|task| task.active_run == Some(run))
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let target = if succeeded {
         neha::record::TaskState::Completed
     } else {
         neha::record::TaskState::Failed
     };
-    Ok(Some(
+    let mut drafts = vec![
         EventDraft::new(
             EventKind::TaskStateChanged,
-            Author::Bot(pending.bot.id),
+            Author::Bot(bot),
             json!({
                 "task": task.task,
                 "state": target,
@@ -580,8 +591,38 @@ fn completion_task_draft(
                 "by": task.owner,
             }),
         )
-        .acting(pending.acting),
-    ))
+        .acting(acting),
+    ];
+    if succeeded {
+        for dependent in state.tasks.values().filter(|dependent| {
+            dependent.group == task.group
+                && dependent.state == neha::record::TaskState::Waiting
+                && dependent.needs.contains(&task.task)
+                && dependent.needs.iter().all(|need| {
+                    *need == task.task
+                        || state
+                            .tasks
+                            .get(need)
+                            .is_some_and(|need| need.state == neha::record::TaskState::Completed)
+                })
+        }) {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({
+                        "task": dependent.task,
+                        "state": neha::record::TaskState::Ready,
+                        "run": null,
+                        "bot": null,
+                        "by": dependent.owner,
+                    }),
+                )
+                .acting(acting),
+            );
+        }
+    }
+    Ok(drafts)
 }
 
 /// Constructs the final Bot Message for both live completion and recovery.

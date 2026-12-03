@@ -329,7 +329,7 @@ pub async fn fail_queued_run(
     let reply = Id::new();
     let text = format!("I could not start my run: {reason}");
     let usage = neha::usage::Usage::default();
-    let drafts = vec![
+    let mut drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, reply, text.clone(), run.id)
             .into_draft(),
         EventDraft::new(
@@ -345,6 +345,11 @@ pub async fn fail_queued_run(
         )
         .acting(run.acting),
     ];
+    if let Some(task) =
+        crate::commands::task_transition_for_run(state, run, neha::record::TaskState::Failed)
+    {
+        drafts.insert(1, task);
+    }
     let result = json!({
         "run": run.id,
         "message": run.message,

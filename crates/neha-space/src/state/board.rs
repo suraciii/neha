@@ -100,13 +100,6 @@ pub(super) fn apply_created(
     };
     state.tasks.insert(data.task, task);
     unlock(state);
-    let task = state
-        .tasks
-        .get(&data.task)
-        .expect("the Task was just inserted");
-    if task.state != data.state {
-        return Err("a Task's initial state follows its dependencies".to_owned());
-    }
     Ok(())
 }
 
@@ -197,6 +190,10 @@ pub(super) fn apply_state_changed(
         .tasks
         .get_mut(&data.task)
         .ok_or("a changed Task must exist")?;
+    if task.state == data.state {
+        task.changed_seq = event.seq;
+        return Ok(());
+    }
     let allowed = matches!(
         (task.state, data.state),
         (TaskState::Waiting, TaskState::Ready | TaskState::Canceled)

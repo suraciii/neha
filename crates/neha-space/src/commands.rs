@@ -64,7 +64,7 @@ pub(crate) use crate::commit::{append, append_confirming, append_with_vault, app
 // Keep the request-level entry point at its original commands path.
 #[allow(unused_imports)]
 pub(crate) use crate::commit::append_request;
-pub(crate) use board::schedule_group;
+pub(crate) use board::{schedule_group, task_transition_for_run};
 
 use neha_computer::LocalRuntime;
 

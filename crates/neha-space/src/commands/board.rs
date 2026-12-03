@@ -70,6 +70,36 @@ pub(super) fn tasks_for_group(
     Ok(tasks)
 }
 
+/// The Task event that follows a Run into or out of a wait.
+pub(crate) fn task_transition_for_run(
+    state: &std::sync::Mutex<crate::state::State>,
+    run: &crate::state::RunView,
+    target: TaskState,
+) -> Option<EventDraft> {
+    let state = state.lock().ok()?;
+    let task = state
+        .tasks
+        .values()
+        .find(|task| task.active_run == Some(run.id))?;
+    let bound = matches!(target, TaskState::Claimed | TaskState::Blocked);
+    Some(
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::Bot(run.bot),
+            serde_json::to_value(TaskStateChanged {
+                task: task.task,
+                state: target,
+                run: bound.then_some(run.id),
+                bot: bound.then_some(run.bot),
+                by: task.owner,
+                reason: None,
+            })
+            .ok()?,
+        )
+        .acting(run.acting),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn task_create(
     context: &CommandContext<'_>,
@@ -343,6 +373,33 @@ pub(super) async fn task_update(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = task(&state, task_id)?;
+        if !state.groups.contains_key(&view.group) {
+            return Err(ApiError::not_found("no such Group"));
+        }
+        if let Some(assignee) = assignee {
+            state
+                .bot_role(view.group, assignee)
+                .filter(|role| role.includes(neha::record::GroupRole::Post))
+                .ok_or_else(|| {
+                    ApiError::invalid_argument("the assignee cannot post in the Group")
+                })?;
+        }
+        if let Some(needs) = &needs {
+            for need in needs {
+                state
+                    .tasks
+                    .get(need)
+                    .filter(|task| task.group == view.group)
+                    .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
+            }
+        }
+    }
     if let Some(needs) = &needs {
         let state = context
             .state
@@ -354,6 +411,30 @@ pub(super) async fn task_update(
             ));
         }
     }
+    let transition = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = task(&state, task_id)?;
+        if !matches!(view.state, TaskState::Waiting | TaskState::Ready) {
+            None
+        } else {
+            let needs = needs.as_ref().unwrap_or(&view.needs);
+            let complete = needs.iter().all(|need| {
+                state
+                    .tasks
+                    .get(need)
+                    .is_some_and(|need| need.state == TaskState::Completed)
+            });
+            let target = if complete {
+                TaskState::Ready
+            } else {
+                TaskState::Waiting
+            };
+            (target != view.state).then_some((view.owner, target))
+        }
+    };
     let data = TaskUpdated {
         task: task_id,
         assignee,
@@ -366,6 +447,21 @@ pub(super) async fn task_update(
         Author::User(account.id),
         serde_json::to_value(data).map_err(json_error)?,
     )];
+    if let Some((owner, state)) = transition {
+        drafts.push(EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(account.id),
+            serde_json::to_value(TaskStateChanged {
+                task: task_id,
+                state,
+                run: None,
+                bot: None,
+                by: owner,
+                reason: None,
+            })
+            .map_err(json_error)?,
+        ));
+    }
     if let Some(assignee) = assignee {
         drafts.push(EventDraft::new(
             EventKind::MessageAdded,
@@ -546,7 +642,7 @@ pub(super) async fn task_cancel(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let run = {
+    let (group, owner, run) = {
         let state = context
             .state
             .lock()
@@ -557,28 +653,95 @@ pub(super) async fn task_cancel(
                 "only the Task owner or a Group manager changes it",
             ));
         }
-        view.active_run
+        (view.group, view.owner, view.active_run)
     };
-    if let Some(run) = run {
-        let stop = Id::new();
-        super::runs::run_stop(
+    let _group_lock = context.groups.lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let Some(run_id) = run else {
+        return task_state(
             context,
             account,
-            stop,
-            format!("task.cancel.run:{stop}"),
-            run,
+            command_id,
+            fingerprint,
+            task_id,
+            TaskState::Canceled,
         )
-        .await?;
+        .await;
+    };
+    let run = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run_id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such run"))?
+    };
+    if !matches!(
+        run.status,
+        crate::state::RunStatus::Queued
+            | crate::state::RunStatus::Running
+            | crate::state::RunStatus::Waiting
+            | crate::state::RunStatus::Cancelled
+    ) {
+        return Err(ApiError::invalid_argument(
+            "the Task's Run already finished; reopen or inspect the Task",
+        ));
     }
-    task_state(
-        context,
-        account,
+    let result = json!({"task": task_id, "state": TaskState::Canceled});
+    let (mut drafts, confirmation) = if run.status == crate::state::RunStatus::Cancelled {
+        (Vec::new(), None)
+    } else {
+        let (drafts, confirmation) = super::runs::stop_end_events(context, &run)?;
+        (drafts, Some(confirmation))
+    };
+    drafts.insert(
+        0,
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(account.id),
+            serde_json::to_value(TaskStateChanged {
+                task: task_id,
+                state: TaskState::Canceled,
+                run: None,
+                bot: None,
+                by: owner,
+                reason: None,
+            })
+            .map_err(json_error)?,
+        ),
+    );
+    let appended = append(
+        context.store,
+        context.state,
         command_id,
         fingerprint,
-        task_id,
-        TaskState::Canceled,
+        drafts,
+        Some(result.clone()),
+        confirmation
+            .map(|confirmation| {
+                crate::commands::maybe_settle_legacy_command(
+                    run.settles_command,
+                    run.command,
+                    confirmation,
+                )
+            })
+            .unwrap_or(None),
     )
-    .await
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: vec![run.bot],
+        events: appended.events,
+    })
 }
 
 pub(super) async fn task_reopen(
