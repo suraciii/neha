@@ -777,11 +777,11 @@ impl Hosting {
             .await?
             .filter(|space| space.status == "active")
             .ok_or(HostError::Invitation("the Space is no longer available"))?;
-        if self.store.account_by_email(&email).await?.is_some() {
-            return Err(HostError::AccountExists.into());
-        }
         if invitation.used_at.is_some() {
             return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
+        if self.store.account_by_email(&email).await?.is_some() {
+            return Err(HostError::AccountExists.into());
         }
         let require_code = self.verification_required();
         let purpose = store::space_invitation_code_purpose(invitation.id);
@@ -1215,13 +1215,15 @@ impl Hosting {
                     "the invitation is not valid or has expired",
                 ))?;
         let email = store::normalize_email(email)?;
+        if self.verification_required() {
+            self.reserve_code_request(source, &email).await?;
+        }
         if self.store.account_by_email(&email).await?.is_some() {
             return Err(HostError::AccountExists.into());
         }
         if !self.verification_required() {
             return Ok(false);
         }
-        self.reserve_code_request(source, &email).await?;
         let code = self
             .store
             .create_email_code(

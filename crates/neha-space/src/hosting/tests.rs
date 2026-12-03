@@ -1786,11 +1786,7 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
             None,
         )
         .await;
-    assert_eq!(replay.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        replay.json::<Value>().await.expect("the replay")["code"],
-        json!("account_exists")
-    );
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         fixture
             .register_space_invitation(
@@ -2113,11 +2109,7 @@ async fn a_space_invitation_name_conflict_keeps_the_session_and_retries_acceptan
             Some("Another Name"),
         )
         .await;
-    assert_eq!(replay.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        replay.json::<Value>().await.expect("the replay")["code"],
-        json!("account_exists")
-    );
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
 
     let accepted = fixture
         .accept_space_invitation_named(&member_cookie, &token, Some("  Another Name  "))
@@ -2226,11 +2218,7 @@ async fn a_space_invitation_registration_recovers_after_the_space_fails_to_open(
             None,
         )
         .await;
-    assert_eq!(replay.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        replay.json::<Value>().await.expect("the replay")["code"],
-        json!("account_exists")
-    );
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
 
     std::fs::remove_file(&path).expect("remove the blocking file");
     std::fs::rename(&backup, &path).expect("restore the Space home");

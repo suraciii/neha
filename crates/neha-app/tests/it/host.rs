@@ -2914,8 +2914,8 @@ async fn space_registration_cli_reads_the_email_code_from_a_prompt_environment_o
         .expect("the environment-code registration runs");
     assert!(environment.status.success(), "{environment:?}");
     let request_log = take_space_invitation_requests(&requests).await;
-    assert_eq!(request_log.len(), 2, "{request_log:?}");
-    assert_eq!(request_log[1]["body"]["code"], json!("654321"));
+    assert_eq!(request_log.len(), 1, "{request_log:?}");
+    assert_eq!(request_log[0]["body"]["code"], json!("654321"));
 
     let explicit = space_registration_cli(
         &credential,
@@ -2936,8 +2936,8 @@ async fn space_registration_cli_reads_the_email_code_from_a_prompt_environment_o
     .expect("the explicit-code registration runs");
     assert!(explicit.status.success(), "{explicit:?}");
     let request_log = take_space_invitation_requests(&requests).await;
-    assert_eq!(request_log.len(), 2, "{request_log:?}");
-    assert_eq!(request_log[1]["body"]["code"], json!("123456"));
+    assert_eq!(request_log.len(), 1, "{request_log:?}");
+    assert_eq!(request_log[0]["body"]["code"], json!("123456"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3220,12 +3220,7 @@ async fn space_registration_cli_validates_links_names_passwords_and_codes() {
         "{invalid_environment_code:?}"
     );
     let code_requests = take_space_invitation_requests(&code_requests).await;
-    assert_eq!(code_requests.len(), 1, "{code_requests:?}");
-    assert_eq!(
-        code_requests[0]["path"],
-        json!("/api/host/space-invitations/verify")
-    );
-    assert_eq!(code_requests[0]["origin"], json!(code_server));
+    assert!(code_requests.is_empty(), "{code_requests:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

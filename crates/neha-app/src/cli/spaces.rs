@@ -195,17 +195,21 @@ async fn register(
     let local_name = local_display_name(local_name)?;
     let code = explicit_space_code(code)?;
     let (url, token) = registration_target(link_or_token)?;
-    let verification_required = host::verify_space_invitation(&url, &token, &email)
-        .await
-        .map_err(|error| account_exists_error(error, &email, &url))?;
-    let code = if verification_required {
-        println!(
-            "Sent a verification code to {}.",
-            crate::cli::escape_text(&email)
-        );
-        Some(read_space_code(code.as_deref())?)
+    let code = if code.is_some() {
+        code
     } else {
-        None
+        let verification_required = host::verify_space_invitation(&url, &token, &email)
+            .await
+            .map_err(|error| account_exists_error(error, &email, &url))?;
+        if verification_required {
+            println!(
+                "Sent a verification code to {}.",
+                crate::cli::escape_text(&email)
+            );
+            Some(read_space_code(None)?)
+        } else {
+            None
+        }
     };
     let password = read_registration_password()?;
     let (account, credential, name_taken) = host::register_space_invitation(
@@ -274,6 +278,12 @@ fn display_name(name: &str) -> Result<String> {
 
 /// Checks an explicitly supplied email code before a request can send mail.
 fn explicit_space_code(code: Option<&str>) -> Result<Option<String>> {
+    let code = match code {
+        Some(code) => Some(code.to_owned()),
+        None => std::env::var("NEHA_SPACE_CODE")
+            .ok()
+            .filter(|code| !code.trim().is_empty()),
+    };
     code.map(|code| {
         let code = code.trim();
         validate_space_code(code)?;

@@ -214,9 +214,9 @@ the fragment and hands the browser to the Space only after acceptance.
 The invited person opens the link. A new person may create an Account right
 there: when email delivery is configured, the page sends a code to the address,
 and the Account starts with no Space quota. An existing Account signs in
-instead. Either way the person then chooses **Join Space**. The deployment
-creates the Membership, consumes the invitation, creates the Space's delegated
-Member, and hands the browser to the Space. If the Space already has a Member with that display name, the
+instead and chooses **Join Space**. A new Account joins as soon as registration
+completes. The deployment creates the Membership, consumes the invitation,
+creates the Space's delegated Member, and hands the browser to the Space. If the Space already has a Member with that display name, the
 person chooses another name for this Space; the deployment Account keeps its
 own name. A person who already belongs to the Space joins without using
 the invitation. The link does not grant a Space quota.
