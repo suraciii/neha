@@ -467,7 +467,7 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
         let mut output = stdout.lock();
         confirm_space_leave(space, &mut input, &mut output)?;
     }
-    host::leave_space(&credential, &space.id).await?;
+    let cleanup_pending = host::leave_space(&credential, &space.id).await?;
     host::forget_space_credential(&space.id)?;
     println!(
         "Left {} ({}).",
@@ -475,6 +475,10 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
         crate::cli::escape_text(&space.address)
     );
     println!("Your access and sessions in that Space have ended; your other Spaces are unchanged.");
+    if cleanup_pending {
+        println!("已离开，后台清理");
+        return Ok(());
+    }
     println!(
         "Your Bots, Standing Work, Vault entries, personal MCP credentials, and Computers were cleaned up."
     );

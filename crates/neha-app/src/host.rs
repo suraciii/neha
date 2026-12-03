@@ -542,7 +542,7 @@ pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> 
 }
 
 /// Leaves one joined Space without ending the deployment Session.
-pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<()> {
+pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<bool> {
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!("{}/api/host/spaces/{id}/leave", credential.url))
@@ -552,8 +552,69 @@ pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<()> {
         .await
         .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
+    if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        let body: Value = response
+            .json()
+            .await
+            .context("the deployment did not answer with JSON")?;
+        if body["code"].as_str() == Some("cleanup_pending") {
+            return Ok(true);
+        }
+        anyhow::bail!(
+            "the Space could not be left: {}",
+            body["message"]
+                .as_str()
+                .unwrap_or("the deployment refused the leave")
+        );
+    }
     accepted(response).await?;
-    Ok(())
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cleanup_pending_is_a_successful_leave_for_the_cli() {
+        let app = axum::Router::new().route(
+            "/api/host/spaces/space-1/leave",
+            axum::routing::post(|| async {
+                (
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(serde_json::json!({
+                        "code": "cleanup_pending",
+                        "message": "你已离开，清理将在后台完成",
+                    })),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = HostCredential {
+            url: format!("http://{address}"),
+            token: "root-token".to_owned(),
+            account: HostAccount {
+                id: "account-1".to_owned(),
+                email: "member@example.com".to_owned(),
+                email_verified: true,
+                display_name: "Member".to_owned(),
+                is_operator: false,
+                space_quota: 1,
+            },
+        };
+        assert!(
+            leave_space(&credential, "space-1")
+                .await
+                .expect("the leave")
+        );
+        server.abort();
+    }
 }
 
 /// Removes one saved Space credential and clears it when it was selected.

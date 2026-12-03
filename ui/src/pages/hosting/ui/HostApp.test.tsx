@@ -212,6 +212,11 @@ function mockHostApi(options: {
         spaces = spaces.filter((entry) => entry.id !== id);
         return new Response(null, { status: 204 });
       }
+      if (status === 503) {
+        const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/leave".length));
+        spaces = spaces.filter((entry) => entry.id !== id);
+        return failure(503, "你已离开，清理将在后台完成", "cleanup_pending");
+      }
       return failure(
         status,
         status === 403
@@ -1553,6 +1558,24 @@ describe("HostApp Space leaving", () => {
         headers: { Origin: window.location.origin },
         body: undefined,
       }),
+    );
+  });
+
+  it("treats cleanup_pending as a successful leave and removes the row", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space], spaceLeaveStatus: 503 });
+    const view = render(() => <HostApp />);
+    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
+    const { dialog } = openLeaveDialog(view.container);
+    const form = required(dialog.querySelector("form"), "the leaving form is missing");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    expect(
+      [...view.container.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
+        row.textContent?.includes(space.name),
+      ),
+    ).toBe(false);
+    expect(view.container.textContent).toContain(
+      "You left; cleanup will finish in the background.",
     );
   });
 

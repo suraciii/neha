@@ -12,6 +12,7 @@ Owned by library. A Library depends on [Space](../space/product.md) for its byte
 2. Only its author Bot, acting for its owner, changes a Page's content, and every change appends a Page version.
 3. A Page's access is independent of the Bot's access. Group access follows the named Group's Grants.
 4. A Page Card names a Page and a version; it carries no Page content.
+5. A read-only archive keeps its content immutable. Its owner MAY still rename it, change its sharing, or delete it.
 5. Only the owner changes a Page's title, sharing, or existence.
 6. A Library holds no record of its own.
 

@@ -344,6 +344,22 @@ impl Push {
         self.fail_account_cleanup.store(true, Ordering::Relaxed);
     }
 
+    /// Allows a pending account cleanup to finish after a forced failure.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub(crate) fn clear_account_cleanup_failure_for_test(&self) {
+        self.fail_account_cleanup.store(false, Ordering::Relaxed);
+    }
+
+    /// Returns whether the test can still see a stored device for one Account.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub(crate) fn has_account_subscription_for_test(&self, account: Id) -> bool {
+        self.store
+            .lock()
+            .is_ok_and(|store| store.subscriptions.iter().any(|row| row.account == account))
+    }
+
     fn writable(&self) -> Result<(), SubscribeError> {
         if self.storage_error.is_some() {
             return Err(SubscribeError::Store);

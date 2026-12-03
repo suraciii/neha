@@ -255,7 +255,9 @@ impl SpaceServer {
     }
 
     /// Ends every local session and push device of one delegated Account.
-    pub(crate) async fn end_delegated_sessions(&self, account: Id) -> Result<(), ApiError> {
+    /// Returns whether push cleanup is still pending after sockets were
+    /// revoked and the rest of the leave can proceed.
+    pub(crate) async fn end_delegated_sessions(&self, account: Id) -> Result<bool, ApiError> {
         let sessions = self
             .identity
             .end_sessions_for_account(account)
@@ -267,7 +269,7 @@ impl SpaceServer {
         for session in sessions {
             let _ = self.revocations.send(session);
         }
-        if let Err(error) = self.push.remove_account(account) {
+        let push_pending = if let Err(error) = self.push.remove_account(account) {
             tracing::warn!(
                 target: "neha::push",
                 event = "push.member_cleanup_failed",
@@ -275,8 +277,11 @@ impl SpaceServer {
                 error = ?error,
                 "a departed Member's push devices could not be removed"
             );
-        }
-        Ok(())
+            true
+        } else {
+            false
+        };
+        Ok(push_pending)
     }
 
     /// Disposes of the local resources one delegated Member left behind.

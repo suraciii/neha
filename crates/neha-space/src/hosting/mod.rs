@@ -653,6 +653,22 @@ impl Hosting {
         account: &HostAccount,
         id: Id,
     ) -> Result<(), HostingError> {
+        // Validate before taking or creating a per-Space cleanup lock, so
+        // arbitrary Space identifiers cannot grow the lock table.
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .filter(|space| {
+                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.owner_account_id == account.id {
+            return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
+        }
+        if !self.store.space_membership_exists(id, account.id).await? {
+            return Err(HostingError::NotFound("no such Space"));
+        }
         let cleanup_lock = {
             let mut cleanups = self.member_cleanups.lock().await;
             Arc::clone(
@@ -719,7 +735,7 @@ impl Hosting {
             .await
             .map_err(HostingError::Identity)?;
         if let Some(local) = local {
-            runtime
+            let push_pending = runtime
                 .server
                 .end_delegated_sessions(local.id)
                 .await
@@ -729,6 +745,9 @@ impl Hosting {
                 .remove_delegated_member(&subject, generation)
                 .await
                 .map_err(|error| HostingError::Unavailable(error.to_string()))?;
+            if push_pending {
+                return Err(HostingError::CleanupPending);
+            }
         }
         self.store
             .complete_space_member_cleanup(space_id, account_id)
@@ -752,8 +771,19 @@ impl Hosting {
         };
         let _cleanup = cleanup_lock.lock().await;
         for (account_id, generation) in self.store.pending_space_member_cleanups(space_id).await? {
-            self.cleanup_space_member(space_id, account_id, generation, runtime)
-                .await?;
+            if let Err(error) = self
+                .cleanup_space_member(space_id, account_id, generation, runtime)
+                .await
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.member_cleanup_retry_failed",
+                    space = %space_id,
+                    account = %account_id,
+                    error = %error,
+                    "a Member cleanup is still pending; other cleanups continue"
+                );
+            }
         }
         Ok(())
     }
@@ -1355,9 +1385,15 @@ impl Hosting {
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .ok_or(StatusCode::NOT_FOUND)?;
-        self.cleanup_pending_members(space.id, &runtime)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if let Err(error) = self.cleanup_pending_members(space.id, &runtime).await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.member_cleanup_retry_failed",
+                space = %space.id,
+                error = %error,
+                "pending Member cleanup will be retried without blocking requests"
+            );
+        }
         Ok(runtime)
     }
 

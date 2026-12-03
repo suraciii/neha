@@ -218,6 +218,13 @@ fn recorded_computer_owner(server: &SpaceServer, computer: Id) -> Option<Id> {
         .map(|view| view.owner)
 }
 
+async fn computer_member_active(server: &SpaceServer, computer: Id) -> bool {
+    match recorded_computer_owner(server, computer) {
+        Some(owner) => server.delegated_member_active(owner).await.unwrap_or(false),
+        None => false,
+    }
+}
+
 fn unauthorized_computer() -> ApiError {
     ApiError::new(
         StatusCode::UNAUTHORIZED,
@@ -396,6 +403,7 @@ async fn handle_computer_socket(
     // The writer owns the sending half, so this reader never blocks on a
     // Computer that stopped reading. Every frame has a deadline; one that
     // misses it closes the link, which fails its request and wakes this loop.
+    let writer_server = Arc::clone(&server);
     let mut writer = tokio::spawn({
         let link = Arc::clone(&link);
         let mut closing = link.closed_signal();
@@ -403,6 +411,10 @@ async fn handle_computer_socket(
         async move {
             let mut cancelled_mid_send = false;
             loop {
+                if !computer_member_active(&writer_server, link.computer).await {
+                    link.close();
+                    break;
+                }
                 // A revoke can land between publishing the link and this
                 // writer subscribing; the close signal already recorded then
                 // would not wake `changed`, so read the current value too.
@@ -414,6 +426,10 @@ async fn handle_computer_socket(
                     _ = closing.changed() => break,
                     frame = outgoing.recv() => {
                         let Some(frame) = frame else { break; };
+                        if !computer_member_active(&writer_server, link.computer).await {
+                            link.close();
+                            break;
+                        }
                         #[cfg(feature = "test-support")]
                         let is_action = matches!(frame, HostFrame::Action { .. });
                         #[cfg(feature = "test-support")]
@@ -451,6 +467,11 @@ async fn handle_computer_socket(
                         }
                         if *closing.borrow() {
                             cancelled_mid_send = true;
+                            break;
+                        }
+                        if !computer_member_active(&writer_server, link.computer).await {
+                            cancelled_mid_send = true;
+                            link.close();
                             break;
                         }
                         let flushed = tokio::select! {
@@ -497,7 +518,10 @@ async fn handle_computer_socket(
         tokio::time::interval_at(tokio::time::Instant::now() + COMPUTER_PING, COMPUTER_PING);
     let mut last_pong = Instant::now();
     loop {
-        if *closing.borrow() || server.is_closed() {
+        if *closing.borrow()
+            || server.is_closed()
+            || !computer_member_active(&server, computer).await
+        {
             break;
         }
         tokio::select! {
@@ -510,6 +534,9 @@ async fn handle_computer_socket(
             }
             message = stream.next() => {
                 let Some(Ok(message)) = message else { break; };
+                if !computer_member_active(&server, computer).await {
+                    break;
+                }
                 let text = match message {
                     Message::Text(text) => text,
                     Message::Close(_) => break,

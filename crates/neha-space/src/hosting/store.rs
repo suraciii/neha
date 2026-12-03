@@ -1257,6 +1257,21 @@ impl HostStore {
         Ok(active.is_some())
     }
 
+    /// Returns whether a Membership row exists, including one already left.
+    pub async fn space_membership_exists(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<bool, HostError> {
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM space_members WHERE space_id = ? AND account_id = ?")
+                .bind(space_id.to_string())
+                .bind(account_id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(exists.is_some())
+    }
+
     /// Ends one host session and every Space credential it issued.
     pub async fn revoke_session(&self, session: Id) -> Result<(), HostError> {
         sqlx::query("DELETE FROM sessions WHERE id = ?")

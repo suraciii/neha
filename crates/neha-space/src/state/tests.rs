@@ -250,6 +250,73 @@ fn deleting_a_bot_removes_its_standing_work() {
 }
 
 #[test]
+fn an_old_bot_deletion_still_removes_pages_without_an_archive_event() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let reader = Id::new();
+    a_user(&mut state, owner, 1);
+    a_user(&mut state, reader, 2);
+    let bot = a_bot(&mut state, owner, 3);
+    let chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(reader),
+            chat_created(chat, reader, bot),
+            5,
+        ))
+        .unwrap();
+    let page = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::PageCreated,
+            Author::Bot(bot),
+            reader,
+            serde_json::json!({
+                "page": page,
+                "owner": reader,
+                "bot": bot,
+                "source_chat": chat,
+                "title": "Old shared Bot Page",
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::PageSaved,
+            Author::Bot(bot),
+            reader,
+            serde_json::json!({
+                "page": page,
+                "version": 1,
+                "media_type": neha::record::PAGE_MEDIA_TYPE,
+                "size": 3,
+                "sha256": "a".repeat(64),
+            }),
+            7,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            8,
+        ))
+        .unwrap();
+    assert!(!state.pages.contains_key(&page));
+}
+
+#[test]
 fn a_run_token_lapses_only_after_an_hour_of_silence() {
     let mut state = State::default();
     let binding = BotToken {

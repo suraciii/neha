@@ -717,6 +717,36 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                     }
                 }
                 Work::Queued(run) => {
+                    if !deps
+                        .plane
+                        .delegated_member_active(run.acting)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        drop(admit);
+                        if let Err(failure) = fail_queued_run(
+                            &deps.store,
+                            &deps.state,
+                            &deps.events,
+                            &run,
+                            "the acting User left the Space",
+                            &deps.runs,
+                        )
+                        .await
+                        {
+                            crate::metrics::install().store_error("fail_queued_run");
+                            tracing::error!(
+                                target: "neha::store",
+                                event = "store.fail",
+                                operation = "fail_queued_run",
+                                run_id = %run.id,
+                                error_message = scrub_error(&failure.to_string()).as_str(),
+                                "cannot fail queued run"
+                            );
+                            return;
+                        }
+                        continue;
+                    }
                     #[cfg(feature = "test-support")]
                     pause_before_start(bot).await;
                     // A Provider commit takes this lock too. The snapshot and
@@ -777,6 +807,19 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         drop(commit);
                         drop(revoking);
                         drop(admit);
+                        if let Err(_failure) = fail_queued_run(
+                            &deps.store,
+                            &deps.state,
+                            &deps.events,
+                            &run,
+                            "the acting User left the Space",
+                            &deps.runs,
+                        )
+                        .await
+                        {
+                            crate::metrics::install().store_error("fail_queued_run");
+                            return;
+                        }
                         continue;
                     }
                     match start_run(

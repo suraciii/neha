@@ -418,7 +418,7 @@ interface SpaceLeaveDialogProps {
   space: Space;
   restoreFocus: HTMLButtonElement | undefined;
   onClose: () => void;
-  onLeft: (space: Space) => void;
+  onLeft: (space: Space, cleanupPending?: boolean) => void;
 }
 
 function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
@@ -462,6 +462,14 @@ function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
       await call("POST", `/api/host/spaces/${encodeURIComponent(props.space.id)}/leave`);
       props.onLeft(props.space);
     } catch (reason) {
+      if (
+        reason instanceof HostError &&
+        reason.status === 503 &&
+        reason.code === "cleanup_pending"
+      ) {
+        props.onLeft(props.space, true);
+        return;
+      }
       refused = true;
       if (reason instanceof HostError && reason.status === 403) {
         setError(t("host.space_leave.forbidden"));
@@ -1482,11 +1490,15 @@ export default function HostApp() {
     setLeavingSpace(space);
   }
 
-  function spaceLeft(space: Space) {
+  function spaceLeft(space: Space, cleanupPending = false) {
     setSpaces((current) => current.filter((entry) => entry.id !== space.id));
     setAdminSpaces((current) => current.filter((entry) => entry.id !== space.id));
     setLeavingSpace(null);
-    setNotice(t("host.space_leave.left", { name: space.name }));
+    setNotice(
+      cleanupPending
+        ? t("host.space_leave.pending")
+        : t("host.space_leave.left", { name: space.name }),
+    );
     queueMicrotask(() => spacesHeading?.focus());
   }
 
