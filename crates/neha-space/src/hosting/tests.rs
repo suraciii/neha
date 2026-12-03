@@ -845,6 +845,51 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
     );
     assert!(fixture.list_invitations(&root_cookie).await["invitations"][0]["used_at"].is_null());
 
+    for _ in 0..4 {
+        let repeated = fixture
+            .post(
+                "/api/host/invitations/redeem",
+                DOMAIN,
+                None,
+                json!({
+                    "token": token,
+                    "email": "member@example.com",
+                    "display_name": "Member",
+                    "password": "correct horse battery",
+                    "code": wrong,
+                }),
+            )
+            .await;
+        assert_eq!(repeated.status(), StatusCode::BAD_REQUEST);
+    }
+    let locked = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "member@example.com",
+                "display_name": "Member",
+                "password": "correct horse battery",
+                "code": code,
+            }),
+        )
+        .await;
+    assert_eq!(locked.status(), StatusCode::BAD_REQUEST);
+
+    let verified_again = fixture
+        .post(
+            "/api/host/invitations/verify",
+            DOMAIN,
+            None,
+            json!({"token": token, "email": "member@example.com"}),
+        )
+        .await;
+    assert_eq!(verified_again.status(), StatusCode::OK);
+    let messages = wait_for_messages(&mail, 2).await;
+    let code = email_code(&messages[1]);
+
     let redeemed = fixture
         .post(
             "/api/host/invitations/redeem",
