@@ -1283,6 +1283,59 @@ mod tests {
     }
 
     #[test]
+    fn member_removal_and_page_archive_events_follow_their_audience() {
+        use neha::record::{Author, EventKind};
+        use std::collections::HashSet;
+
+        let member = Id::new();
+        let owner = Id::new();
+        let reader = Id::new();
+        let outsider = Id::new();
+        let page = Id::new();
+        let removed = event(
+            EventKind::UserRemoved,
+            Author::User(member),
+            None,
+            serde_json::json!({"user": member, "owner": owner}),
+        );
+        let empty = super::Visibility {
+            readable_chats_known: true,
+            ..Default::default()
+        };
+        assert!(super::visible_to(owner, &removed, &empty));
+        assert!(super::visible_to(outsider, &removed, &empty));
+
+        let transferred = event(
+            EventKind::PageTransferred,
+            Author::User(member),
+            None,
+            serde_json::json!({
+                "page": page,
+                "from": member,
+                "to": owner,
+                "access": {"kind": "people", "users": [reader]},
+            }),
+        );
+        assert!(super::visible_to(owner, &transferred, &empty));
+        assert!(super::visible_to(reader, &transferred, &empty));
+        assert!(!super::visible_to(outsider, &transferred, &empty));
+
+        let archived = event(
+            EventKind::PageArchived,
+            Author::User(member),
+            None,
+            serde_json::json!({"page": page, "bot": Id::new(), "archived_by": member}),
+        );
+        let page_view = super::Visibility {
+            readable_pages: HashSet::from([page]),
+            readable_chats_known: true,
+            ..Default::default()
+        };
+        assert!(super::visible_to(reader, &archived, &page_view));
+        assert!(!super::visible_to(outsider, &archived, &empty));
+    }
+
+    #[test]
     fn a_page_event_follows_page_access_not_the_chat() {
         use neha::record::{Author, EventKind};
         use std::collections::HashSet;

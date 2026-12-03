@@ -137,6 +137,13 @@ pub(super) fn spawn_forwarder(
                     if event.seq <= cursor {
                         continue;
                     }
+                    if !server
+                        .session_is_live(account, session)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
                     // Publishers append and then broadcast independently, so a
                     // later sequence may arrive first. Drain the ordered record
                     // instead of advancing the cursor over an earlier event the
@@ -498,6 +505,9 @@ pub(crate) async fn catch_up(
                     | neha::record::EventKind::BotDeleted
                     | neha::record::EventKind::PageAccessChanged
                     | neha::record::EventKind::PageDeleted
+                    | neha::record::EventKind::PageTransferred
+                    | neha::record::EventKind::PageArchived
+                    | neha::record::EventKind::UserRemoved
             ) {
                 view = visibility();
             }
@@ -1009,7 +1019,10 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
     // saved, so the projection's readable Pages decide.
     if matches!(
         event.kind,
-        EventKind::PageCreated | EventKind::PageSaved | EventKind::PageRenamed
+        EventKind::PageCreated
+            | EventKind::PageSaved
+            | EventKind::PageRenamed
+            | EventKind::PageArchived
     ) {
         return event
             .data
@@ -1063,6 +1076,26 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
         }
         return owner == account || access.is_some_and(|access| access.allows(owner, account));
     }
+    if event.kind == EventKind::PageTransferred {
+        let from = event
+            .data
+            .get("from")
+            .and_then(Value::as_str)
+            .and_then(|from| from.parse::<Id>().ok());
+        let to = event
+            .data
+            .get("to")
+            .and_then(Value::as_str)
+            .and_then(|to| to.parse::<Id>().ok());
+        let access = event
+            .data
+            .get("access")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<neha::record::PageAccess>(value).ok());
+        return to == Some(account)
+            || from == Some(account)
+            || from.is_some_and(|from| access.is_some_and(|access| access.allows(from, account)));
+    }
     if matches!(event.author, neha::record::Author::User(author) if author == account) {
         return true;
     }
@@ -1072,6 +1105,7 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
 
     match event.kind {
         EventKind::UserJoined
+        | EventKind::UserRemoved
         | EventKind::UserUpdated
         | EventKind::UserTransferred
         | EventKind::SpaceUpdated

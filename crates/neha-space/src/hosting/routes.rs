@@ -44,6 +44,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/spaces", get(spaces).post(create_space))
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
+        .route("/api/host/spaces/{id}/leave", post(leave))
         .route("/api/host/spaces/{id}/delete", post(delete_space))
         .route(
             "/api/host/spaces/{id}/invitations",
@@ -182,6 +183,14 @@ impl From<HostingError> for HostApiError {
                 Self::forbidden("that Space address is taken")
             }
             HostingError::Host(super::HostError::SpaceNotFound) => Self::not_found("no such Space"),
+            HostingError::Host(super::HostError::SpaceOwnerCannotLeave) => {
+                Self::forbidden("the Space Owner cannot leave")
+            }
+            HostingError::Host(super::HostError::MembershipCleanupPending) => Self {
+                status: StatusCode::CONFLICT,
+                code: "membership_cleanup_pending",
+                message: super::HostError::MembershipCleanupPending.to_string(),
+            },
             HostingError::Host(super::HostError::Quota) => {
                 Self::forbidden("this Account has no Space left to create")
             }
@@ -201,6 +210,11 @@ impl From<HostingError> for HostApiError {
                 message: "the Space name does not match".to_owned(),
             },
             HostingError::SpaceNameTaken => Self::name_taken(),
+            HostingError::CleanupPending => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "cleanup_pending",
+                message: "你已离开，清理将在后台完成".to_owned(),
+            },
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
             }
@@ -789,6 +803,20 @@ async fn enter(
         .enter_space(&authed.account, &authed.session, id)
         .await?;
     Ok(Json(json!({"url": url})))
+}
+
+async fn leave(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.leave_space(&authed.account, id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn delete_space(

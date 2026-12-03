@@ -139,11 +139,20 @@ impl Secrets {
 
     /// Removes one MCP server's credential for the Space or one User.
     pub fn discard_mcp_credential(&self, server: Id, user: Option<Id>) {
-        let _ = fs::remove_file(
+        let _ = self.remove_mcp_credential(server, user);
+    }
+
+    /// Removes one MCP credential slot and reports a filesystem failure.
+    pub fn remove_mcp_credential(&self, server: Id, user: Option<Id>) -> Result<(), SecretsError> {
+        match fs::remove_file(
             self.directory
                 .join(mcp_directory(server))
                 .join(mcp_file(user)),
-        );
+        ) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(SecretsError::Io(error)),
+        }
     }
 
     /// Opens one MCP server's credential, when one is stored.

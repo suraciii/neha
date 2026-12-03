@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 
 use neha::record::{
-    Author, Event, PageAccess, PageAccessChanged, PageCreated, PageDeleted, PageRenamed, PageSaved,
+    Author, Event, PageAccess, PageAccessChanged, PageArchived, PageCreated, PageDeleted,
+    PageRenamed, PageSaved, PageTransferred,
 };
 
 use super::{PageRecord, PageVersionView, PageView, State};
@@ -57,6 +58,7 @@ pub(super) fn apply_created(
                 bot: data.bot,
                 title: data.title,
                 access,
+                read_only: false,
                 current_version: 0,
                 media_type: String::new(),
                 size: 0,
@@ -85,6 +87,9 @@ pub(super) fn apply_saved(state: &mut State, event: &Event, data: PageSaved) -> 
         .ok_or("a Page version must belong to an existing Page")?;
     if page.view.bot != author || page.view.owner != acting {
         return Err("a Page version must come from its Page's Bot and owner".to_owned());
+    }
+    if page.view.read_only {
+        return Err("a read-only Page cannot be saved".to_owned());
     }
     let next = page.view.current_version.checked_add(1);
     if next != Some(data.version) {
@@ -191,5 +196,76 @@ pub(super) fn apply_deleted(
         return Err("a Page deletion names its own Conversation".to_owned());
     }
     state.pages.remove(&data.page);
+    Ok(())
+}
+
+/// Transfers a departed User's shared Page to the Space Owner as a read-only
+/// archive. The existing People, Space, or Group audience stays unchanged.
+pub(super) fn apply_transferred(
+    state: &mut State,
+    event: &Event,
+    data: PageTransferred,
+) -> Result<(), String> {
+    let Author::User(from) = event.author else {
+        return Err("a Page transfer must be authored by a User".to_owned());
+    };
+    if from != data.from || !state.users.contains_key(&from) {
+        return Err("a Page transfer names its departing owner".to_owned());
+    }
+    if !state
+        .users
+        .get(&data.to)
+        .is_some_and(|user| user.role.owns())
+    {
+        return Err("a Page transfers only to the Space Owner".to_owned());
+    }
+    let page = state
+        .pages
+        .get_mut(&data.page)
+        .ok_or("a transferred Page must exist")?;
+    if page.view.owner != data.from || page.view.read_only {
+        return Err("only a departing owner's editable Page transfers".to_owned());
+    }
+    if data.access == PageAccess::OwnerOnly || page.view.access != data.access {
+        return Err("a Page transfer must keep the non-private access it names".to_owned());
+    }
+    page.view.owner = data.to;
+    page.view.read_only = true;
+    page.view.updated = event.at;
+    page.view.seq = event.seq;
+    Ok(())
+}
+
+/// Keeps another User's Page when its author Bot's owner leaves the Space.
+pub(super) fn apply_archived(
+    state: &mut State,
+    event: &Event,
+    data: PageArchived,
+) -> Result<(), String> {
+    let Author::User(archived_by) = event.author else {
+        return Err("a Page archive must be authored by a User".to_owned());
+    };
+    if archived_by != data.archived_by {
+        return Err("a Page archive names its author".to_owned());
+    }
+    let bot = state
+        .bots
+        .get(&data.bot)
+        .ok_or("an archived Page's Bot must exist")?;
+    if bot.owner != archived_by {
+        return Err("only a Bot's owner archives its Pages on leave".to_owned());
+    }
+    let page = state
+        .pages
+        .get_mut(&data.page)
+        .ok_or("an archived Page must exist")?;
+    if page.view.bot != data.bot || page.view.owner == archived_by {
+        return Err("only another User's Page outlives its Bot's owner".to_owned());
+    }
+    if !page.view.read_only {
+        page.view.read_only = true;
+        page.view.updated = event.at;
+        page.view.seq = event.seq;
+    }
     Ok(())
 }

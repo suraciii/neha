@@ -227,6 +227,16 @@ Space quota; the deployment's Space limit still applies to every Member.
 --email <email> --name <name> [--local-name <name>] [--code <code>]` creates
 one.
 
+## Leaving a Space
+
+A Member may leave a joined Space from Your Spaces or with
+`neha space leave <address>`. Leaving ends access and every session in that
+Space at once; other Spaces keep their sessions. The Member's Bots, Standing
+Work, Vault entries, personal MCP credentials, and Computers are cleaned up.
+Shared Pages move to the Space Owner as read-only, private Pages are deleted,
+and Groups choose an in-Group successor. The Owner cannot leave. Returning
+requires a new invitation.
+
 ## Deleting a Space
 
 A Space Owner may delete an owned Space from Your Spaces or with
@@ -238,6 +248,32 @@ new Space cannot reuse it.
 The data stays on disk for seven days and is then removed. There is no
 restore yet, self-service or Operator-assisted, and no Operator command to
 release a sealed address.
+
+## Leaving a Space
+
+A non-Owner Member can leave a joined Space. Access and every Session in that
+Space end immediately; the root Account, its quota, and its other Spaces stay
+unchanged. The Space disappears from Your Spaces even when cleanup is still
+pending.
+
+Space-side cleanup deletes the Member's Bots, Standing Work, Vault entries,
+personal MCP server and credential slots, and Computers. Shared Pages move to
+the Space Owner as read-only while keeping their People, Space, or Group
+audience; private Pages are deleted. Pages another Member owns through a shared
+Bot are archived read-only instead of disappearing with the Bot. Groups remove
+the Member, choose the earliest remaining User manager (or earliest remaining
+User) when their Owner leaves, and delete an Ownerless Group without erasing its
+message history.
+
+Active and queued Runs stop before that cleanup starts, including Runs another
+Member started on a Bot the departing Member owns.
+
+Cleanup is idempotent and retried when the Space opens and in the background.
+If it cannot finish, the leave endpoint answers `503` with code
+`cleanup_pending` and “你已离开，清理将在后台完成”; a client treats that as a
+successful leave. Until cleanup finishes, accepting a new invitation answers
+`409` with code `membership_cleanup_pending`. A disabled Space is not opened
+just to clean up a departing Member; its cleanup waits for restore or deletion.
 
 ## Operator administration
 
@@ -268,7 +304,8 @@ The commands are also available as `neha operator accounts`,
 - Freezing a Space guarantees it stops serving. Stopping its Workers is
   best-effort; an unreachable Supervisor may leave a container until the next
   cleanup.
-- Removing a Member and leaving a Space arrive with the next Slice.
+- Removing a Member arrives with a later Slice; a Member can leave a Space as
+  described above.
 - A hosted Space refuses ownership transfer and role changes: the deployment
   owns the Account directory and has no way to follow a transfer yet. A
   single-Space deployment keeps both.

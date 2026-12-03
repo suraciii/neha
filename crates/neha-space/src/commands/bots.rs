@@ -8,6 +8,7 @@
 use neha::id::Id;
 use neha::record::{
     Author, BotAccess, ComputerSharing, EventDraft, EventKind, FULL_ACCESS_CONSENT_VERSION,
+    PageArchived,
 };
 use neha::surface::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotSharing, BotUpdate,
@@ -780,7 +781,7 @@ pub(super) async fn bot_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let (member_groups, tombstone_groups) = {
+    let (member_groups, tombstone_groups, archived_pages) = {
         let state = context
             .state
             .lock()
@@ -817,7 +818,14 @@ pub(super) async fn bot_delete(
         affected.sort_unstable();
         affected.dedup();
         affected.retain(|group| state.groups.contains_key(group));
-        (member_groups, affected)
+        let archived_pages = state
+            .pages
+            .iter()
+            .filter_map(|(id, page)| {
+                (page.view.bot == bot && page.view.owner != account.id).then_some(*id)
+            })
+            .collect::<Vec<_>>();
+        (member_groups, affected, archived_pages)
     };
     let runs = {
         let state = context
@@ -860,6 +868,18 @@ pub(super) async fn bot_delete(
                 "group": group,
                 "principal": {"kind": "bot", "id": bot},
             }),
+        ));
+    }
+    for page in archived_pages {
+        drafts.push(EventDraft::new(
+            EventKind::PageArchived,
+            Author::User(account.id),
+            serde_json::to_value(PageArchived {
+                page,
+                bot,
+                archived_by: account.id,
+            })
+            .map_err(json_error)?,
         ));
     }
     drafts.push(EventDraft::new(

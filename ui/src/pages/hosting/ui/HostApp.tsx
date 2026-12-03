@@ -414,6 +414,135 @@ function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
   );
 }
 
+interface SpaceLeaveDialogProps {
+  space: Space;
+  restoreFocus: HTMLButtonElement | undefined;
+  onClose: () => void;
+  onLeft: (space: Space, cleanupPending?: boolean) => void;
+}
+
+function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  let panel: HTMLDivElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
+  let confirmButton: HTMLButtonElement | undefined;
+  const titleId = createUniqueId();
+  const descriptionId = createUniqueId();
+  const errorId = createUniqueId();
+  const restore = props.restoreFocus;
+
+  function close() {
+    if (!busy()) props.onClose();
+  }
+
+  function keydown(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  }
+
+  onSettled(() => {
+    cancelButton?.focus();
+    return holdFocusIn({ panel: () => panel, fallback: () => cancelButton });
+  });
+
+  onCleanup(() => {
+    if (restore?.isConnected) restore.focus();
+  });
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy()) return;
+    setBusy(true);
+    setError(null);
+    let refused = false;
+    try {
+      await call("POST", `/api/host/spaces/${encodeURIComponent(props.space.id)}/leave`);
+      props.onLeft(props.space);
+    } catch (reason) {
+      if (
+        reason instanceof HostError &&
+        reason.status === 503 &&
+        reason.code === "cleanup_pending"
+      ) {
+        props.onLeft(props.space, true);
+        return;
+      }
+      refused = true;
+      if (reason instanceof HostError && reason.status === 403) {
+        setError(t("host.space_leave.forbidden"));
+      } else if (reason instanceof HostError && reason.status === 404) {
+        setError(t("host.space_leave.not_found"));
+      } else {
+        setError(t("host.space_leave.failed"));
+      }
+    } finally {
+      setBusy(false);
+      if (refused) queueMicrotask(() => confirmButton?.focus());
+    }
+  }
+
+  return (
+    <div class="dialog-layer">
+      <div
+        class="dialog confirm-dialog host__space-leave"
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={`${descriptionId}${error() ? ` ${errorId}` : ""}`}
+        aria-busy={busy() ? "true" : "false"}
+        onKeyDown={keydown}
+      >
+        <div class="dialog__head">
+          <h2 class="dialog__title" id={titleId}>
+            {t("host.space_leave.title", { name: props.space.name })}
+          </h2>
+          <button
+            class="dialog__close"
+            type="button"
+            aria-label={t("host.space_leave.close")}
+            disabled={busy()}
+            onClick={close}
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </div>
+        <div class="confirm-dialog__body">
+          <p class="confirm-dialog__text" id={descriptionId}>
+            {t("host.space_leave.description")}
+          </p>
+          <form class="host__space-leave-form" onSubmit={submit}>
+            <Show when={error()}>
+              {(message) => (
+                <p class="field__error" id={errorId} role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <div class="confirm-dialog__actions host__space-leave-actions">
+              <button
+                ref={cancelButton}
+                class="btn btn--quiet"
+                type="button"
+                disabled={busy()}
+                onClick={close}
+              >
+                {t("common.cancel")}
+              </button>
+              <button ref={confirmButton} class="btn btn--danger" type="submit" disabled={busy()}>
+                {busy() ? t("host.space_leave.leaving") : t("host.space_leave.action")}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function HostApp() {
   const [config, setConfig] = createSignal<Config | null>(null);
   const [loading, setLoading] = createSignal(true);
@@ -505,12 +634,14 @@ export default function HostApp() {
   let adminTabsElement: HTMLDivElement | undefined;
   let spacesHeading: HTMLHeadingElement | undefined;
   let spaceDeleteTrigger: HTMLButtonElement | undefined;
+  let spaceLeaveTrigger: HTMLButtonElement | undefined;
 
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddress] = createSignal("");
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameTo, setRenameTo] = createSignal("");
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
+  const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
 
   function resetEmailVerification() {
     setEmailCode("");
@@ -1350,6 +1481,24 @@ export default function HostApp() {
     if (renaming() === space.id) setRenaming(null);
     setDeletingSpace(null);
     setNotice(t("host.space_delete.deleted", { name: space.name }));
+    queueMicrotask(() => spacesHeading?.focus());
+  }
+
+  function requestLeaveSpace(space: Space, trigger: HTMLButtonElement) {
+    if (busy() || ownsSpace(space)) return;
+    spaceLeaveTrigger = trigger;
+    setLeavingSpace(space);
+  }
+
+  function spaceLeft(space: Space, cleanupPending = false) {
+    setSpaces((current) => current.filter((entry) => entry.id !== space.id));
+    setAdminSpaces((current) => current.filter((entry) => entry.id !== space.id));
+    setLeavingSpace(null);
+    setNotice(
+      cleanupPending
+        ? t("host.space_leave.pending")
+        : t("host.space_leave.left", { name: space.name }),
+    );
     queueMicrotask(() => spacesHeading?.focus());
   }
 
@@ -2564,6 +2713,15 @@ export default function HostApp() {
                                 <span class="host__badge">
                                   {t("host.space_invite.role.member")}
                                 </span>
+                                <button
+                                  class="btn btn--quiet"
+                                  type="button"
+                                  onClick={(event) => requestLeaveSpace(space, event.currentTarget)}
+                                  disabled={busy()}
+                                  aria-label={t("host.space_leave.aria", { name: space.name })}
+                                >
+                                  {t("host.space_leave.action")}
+                                </button>
                               </Show>
                               <Show when={ownsSpace(space)}>
                                 <button
@@ -3045,6 +3203,16 @@ export default function HostApp() {
             restoreFocus={spaceDeleteTrigger}
             onClose={() => setDeletingSpace(null)}
             onDeleted={spaceDeleted}
+          />
+        )}
+      </Show>
+      <Show when={leavingSpace()}>
+        {(space) => (
+          <SpaceLeaveDialog
+            space={space()}
+            restoreFocus={spaceLeaveTrigger}
+            onClose={() => setLeavingSpace(null)}
+            onLeft={spaceLeft}
           />
         )}
       </Show>

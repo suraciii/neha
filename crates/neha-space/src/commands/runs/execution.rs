@@ -122,6 +122,7 @@ pub(crate) async fn finish_quiet_run(
         }
     };
     let log = RunLog {
+        plane: Some(plane),
         store,
         state,
         events,
@@ -477,6 +478,7 @@ pub(crate) async fn finish_run(
     .await;
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
+        plane: Some(plane),
         store,
         state,
         events,
@@ -664,6 +666,7 @@ pub(super) async fn finish_run_with(
         }
     };
     let log = RunLog {
+        plane: Some(plane),
         store,
         state,
         events,

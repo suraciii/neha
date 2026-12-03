@@ -47,6 +47,8 @@ export function isPageEvent(kind: string): boolean {
     kind === "neha.page.saved" ||
     kind === "neha.page.renamed" ||
     kind === "neha.page.access.changed" ||
+    kind === "neha.page.transferred" ||
+    kind === "neha.page.archived" ||
     kind === "neha.page.deleted"
   );
 }

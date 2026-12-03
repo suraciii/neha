@@ -72,6 +72,7 @@ mod bots;
 mod chats;
 mod computers;
 mod mcp;
+pub(crate) mod member_leave;
 mod memory;
 mod notifications;
 mod oauth_sign_in;
@@ -469,6 +470,11 @@ pub async fn execute(
     command_id: Id,
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {
+    if !context.delegated_member_active(account.id).await? {
+        return Err(ApiError::forbidden(
+            "the acting User is no longer a Member of this Space",
+        ));
+    }
     // A delegated Space has no local credential authority. The command
     // surface must refuse these even though their HTTP routes are absent:
     // a client can send any command over its socket.
@@ -1558,6 +1564,9 @@ pub async fn bot_page_save(
                     .filter(|view| view.owner == token.acting && view.bot == token.bot)
                     .filter(|view| view.chat == token.chat)
                     .ok_or_else(|| ApiError::not_found("no such Page"))?;
+                if view.read_only {
+                    return Err(ApiError::forbidden("this Page is read-only"));
+                }
                 let version = view
                     .current_version
                     .checked_add(1)

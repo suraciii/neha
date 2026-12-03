@@ -105,6 +105,9 @@ function mockHostApi(options: {
   spaceDeleteCode?: string;
   spaceDeleteFailure?: Error;
   spaceDeleteGate?: Promise<void>;
+  spaceLeaveStatus?: number;
+  spaceLeaveFailure?: Error;
+  spaceLeaveGate?: Promise<void>;
   spaceInvitationUrl?: string;
   spaceInviteLookupStatus?: number;
   spaceInviteLookup?: {
@@ -198,6 +201,30 @@ function mockHostApi(options: {
         status,
         status === 404 ? "the Space does not exist" : "the confirmation does not match",
         options.spaceDeleteCode ?? (status === 404 ? "not_found" : "confirmation_mismatch"),
+      );
+    }
+    if (path.startsWith("/api/host/spaces/") && path.endsWith("/leave")) {
+      if (options.spaceLeaveFailure) throw options.spaceLeaveFailure;
+      await options.spaceLeaveGate;
+      const status = options.spaceLeaveStatus ?? 204;
+      if (status === 204) {
+        const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/leave".length));
+        spaces = spaces.filter((entry) => entry.id !== id);
+        return new Response(null, { status: 204 });
+      }
+      if (status === 503) {
+        const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/leave".length));
+        spaces = spaces.filter((entry) => entry.id !== id);
+        return failure(503, "你已离开，清理将在后台完成", "cleanup_pending");
+      }
+      return failure(
+        status,
+        status === 403
+          ? "this Account cannot leave this Space"
+          : status === 404
+            ? "the Space is not available"
+            : "the Space could not be left",
+        status === 403 ? "forbidden" : status === 404 ? "not_found" : "refused",
       );
     }
     if (path.startsWith("/api/host/spaces/") && path.endsWith("/invitations")) {
@@ -665,6 +692,11 @@ describe("HostApp Space invitations", () => {
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const row = spaceRowByText(view.container, space.name);
     expect(row.textContent).toContain("Member");
+    expect(
+      required(buttonByText(row, "Leave Space"), "the Leave Space action is missing").getAttribute(
+        "aria-label",
+      ),
+    ).toBe(`Leave Space ${space.name}`);
     expect(buttonByText(row, "Invite")).toBeUndefined();
     expect(buttonByText(row, "Rename")).toBeUndefined();
     expect(buttonByText(row, "Delete Space")).toBeUndefined();
@@ -1203,6 +1235,7 @@ describe("HostApp Space deletion", () => {
       "the Delete Space action is missing",
     );
     expect(remove.getAttribute("aria-label")).toBe("Delete Space Work");
+    expect(buttonByText(spaceRowByText(view.container, space.name), "Leave Space")).toBeUndefined();
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -1402,6 +1435,214 @@ describe("HostApp Space deletion", () => {
           .disabled,
       ).toBe(false),
     );
+  });
+});
+
+describe("HostApp Space leaving", () => {
+  const account: TestAccount = {
+    id: "member-1",
+    email: "member@example.test",
+    email_verified: true,
+    display_name: "Member",
+    is_operator: false,
+    space_quota: 2,
+  };
+  const space: TestAdminSpace = {
+    id: "space-1",
+    owner_account_id: "owner-1",
+    address: "work",
+    name: "Work",
+    owner_email: "owner@example.test",
+    status: "active",
+  };
+
+  function openLeaveDialog(container: HTMLElement) {
+    const trigger = required(
+      buttonByText(spaceRowByText(container, space.name), "Leave Space"),
+      "the Leave Space action is missing",
+    );
+    flush(() => fireEvent.click(trigger));
+    const dialog = required(
+      container.querySelector<HTMLElement>('[role="dialog"]'),
+      "the Space leaving dialog is missing",
+    );
+    return { trigger, dialog };
+  }
+
+  it("opens on Cancel, traps focus, and returns focus after Cancel and Escape", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const first = openLeaveDialog(view.container);
+    expect(first.dialog.getAttribute("aria-modal")).toBe("true");
+    expect(first.dialog.textContent).toContain("Leave Work?");
+    expect(first.dialog.textContent).toContain("access to this Space immediately");
+    expect(first.dialog.textContent).toContain("personal Bots, work, credentials, and Computers");
+    expect(first.dialog.textContent).toContain("Shared Pages move to the Space Owner");
+    expect(first.dialog.textContent).toContain("new invitation to return");
+    const cancel = required(buttonByText(first.dialog, "Cancel"), "the Cancel action is missing");
+    const confirm = required(
+      buttonByText(first.dialog, "Leave Space"),
+      "the confirmation action is missing",
+    );
+    expect(confirm.classList.contains("btn--danger")).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+
+    confirm.focus();
+    flush(() => fireEvent.keyDown(confirm, { key: "Tab" }));
+    expect(document.activeElement).toBe(
+      required(first.dialog.querySelector(".dialog__close"), "the Close action is missing"),
+    );
+
+    flush(() => fireEvent.click(cancel));
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(first.trigger));
+
+    const second = openLeaveDialog(view.container);
+    flush(() =>
+      fireEvent.keyDown(required(buttonByText(second.dialog, "Cancel"), "Cancel is missing"), {
+        key: "Escape",
+      }),
+    );
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(second.trigger));
+  });
+
+  it("leaves the exact Space, keeps quota unchanged, and prevents a double submit", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceLeaveGate: gate,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
+    const { dialog } = openLeaveDialog(view.container);
+    const form = required(dialog.querySelector("form"), "the leaving form is missing");
+    flush(() => fireEvent.submit(form));
+
+    const confirm = required(
+      buttonByText(dialog, "Leaving…"),
+      "the busy Leave Space action is missing",
+    );
+    await waitFor(() => expect(confirm.disabled).toBe(true));
+    expect(dialog.getAttribute("aria-busy")).toBe("true");
+    flush(() => fireEvent.keyDown(confirm, { key: "Escape" }));
+    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+    flush(() => fireEvent.submit(form));
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave"))).toHaveLength(1);
+    release?.();
+
+    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    expect(
+      [...view.container.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
+        row.textContent?.includes(space.name),
+      ),
+    ).toBe(false);
+    expect(view.container.textContent).toContain("0 of 2 Spaces");
+    expect(view.container.textContent).toContain("Work was removed from Your Spaces.");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("heading", { name: "Your Spaces" })),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/spaces/space-1/leave",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Origin: window.location.origin },
+        body: undefined,
+      }),
+    );
+  });
+
+  it("treats cleanup_pending as a successful leave and removes the row", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space], spaceLeaveStatus: 503 });
+    const view = render(() => <HostApp />);
+    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
+    const { dialog } = openLeaveDialog(view.container);
+    const form = required(dialog.querySelector("form"), "the leaving form is missing");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    expect(
+      [...view.container.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
+        row.textContent?.includes(space.name),
+      ),
+    ).toBe(false);
+    expect(view.container.textContent).toContain(
+      "You left; cleanup will finish in the background.",
+    );
+  });
+
+  const failures: Array<{
+    name: string;
+    options: { spaceLeaveStatus?: number; spaceLeaveFailure?: Error };
+    message: string;
+  }> = [
+    {
+      name: "403",
+      options: { spaceLeaveStatus: 403 },
+      message: "This Account cannot leave this Space.",
+    },
+    {
+      name: "404",
+      options: { spaceLeaveStatus: 404 },
+      message: "This Space is no longer available. Refresh the page and try again.",
+    },
+    {
+      name: "network failure",
+      options: { spaceLeaveFailure: new TypeError("Failed to fetch") },
+      message: "The Space could not be left. Try again.",
+    },
+  ];
+
+  it.each(failures)("keeps the dialog and Space after a $name", async ({ options, message }) => {
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space], ...options });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = openLeaveDialog(view.container);
+    const form = required(dialog.querySelector("form"), "the leaving form is missing");
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(dialog.textContent).toContain(message));
+    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(spaceRowByText(view.container, space.name).textContent).toContain("Work");
+    expect(view.container.textContent).toContain("0 of 2 Spaces");
+    const confirm = required(
+      buttonByText(dialog, "Leave Space"),
+      "the Leave Space action is missing",
+    );
+    await waitFor(() => expect(confirm.disabled).toBe(false));
+    expect(document.activeElement).toBe(confirm);
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave"))).toHaveLength(1);
+  });
+
+  it("localizes the member action and confirmation in Chinese", async () => {
+    setLocale("zh-CN");
+    mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "你的 Spaces" })).toBeTruthy());
+    const leave = required(
+      buttonByText(spaceRowByText(view.container, space.name), "离开 Space"),
+      "the localized Leave Space action is missing",
+    );
+    expect(leave.getAttribute("aria-label")).toBe("离开 Space Work");
+    flush(() => fireEvent.click(leave));
+    const dialog = required(
+      view.container.querySelector<HTMLElement>('[role="dialog"]'),
+      "the localized leaving dialog is missing",
+    );
+    expect(dialog.textContent).toContain("离开 Work？");
+    expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
+    expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
+    expect(dialog.textContent).toContain("新的邀请才能回来");
   });
 });
 

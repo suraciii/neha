@@ -95,6 +95,9 @@ use crate::secrets::Secrets;
 use crate::state::{RunStatus, RunView};
 use crate::store::Store;
 
+/// How long a queued Run waits before retrying a failed start query.
+const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+
 /// The capabilities one Run pump needs from its Space.
 ///
 /// The queue owns clones of these handles, not the HTTP server that also holds
@@ -717,6 +720,46 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                     }
                 }
                 Work::Queued(run) => {
+                    let active = match deps.plane.delegated_member_active(run.acting).await {
+                        Ok(active) => active,
+                        Err(error) => {
+                            drop(admit);
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.membership_check.failed",
+                                run_id = %run.id,
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "the Membership check failed; keeping the Run queued"
+                            );
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            continue;
+                        }
+                    };
+                    if !active {
+                        drop(admit);
+                        if let Err(failure) = fail_queued_run(
+                            &deps.store,
+                            &deps.state,
+                            &deps.events,
+                            &run,
+                            "the acting User left the Space",
+                            &deps.runs,
+                        )
+                        .await
+                        {
+                            crate::metrics::install().store_error("fail_queued_run");
+                            tracing::error!(
+                                target: "neha::store",
+                                event = "store.fail",
+                                operation = "fail_queued_run",
+                                run_id = %run.id,
+                                error_message = scrub_error(&failure.to_string()).as_str(),
+                                "cannot fail queued run"
+                            );
+                            return;
+                        }
+                        continue;
+                    }
                     #[cfg(feature = "test-support")]
                     pause_before_start(bot).await;
                     // A Provider commit takes this lock too. The snapshot and
@@ -768,6 +811,42 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         drop(admit);
                         continue;
                     }
+                    let active = match deps.plane.delegated_member_active(pending.acting).await {
+                        Ok(active) => active,
+                        Err(error) => {
+                            drop(commit);
+                            drop(revoking);
+                            drop(admit);
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.membership_check.failed",
+                                run_id = %run.id,
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "the Membership check failed; keeping the Run queued"
+                            );
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            continue;
+                        }
+                    };
+                    if !active {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        if let Err(_failure) = fail_queued_run(
+                            &deps.store,
+                            &deps.state,
+                            &deps.events,
+                            &run,
+                            "the acting User left the Space",
+                            &deps.runs,
+                        )
+                        .await
+                        {
+                            crate::metrics::install().store_error("fail_queued_run");
+                            return;
+                        }
+                        continue;
+                    }
                     match start_run(
                         &deps.store,
                         &deps.state,
@@ -788,11 +867,19 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             continue;
                         }
                         Ok(true) => {}
-                        Err(_) => {
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.start_retry",
+                                run_id = %pending.run,
+                                error = %error,
+                                "a queued Run could not start; it stays queued for retry"
+                            );
                             drop(commit);
                             drop(revoking);
                             drop(admit);
-                            return;
+                            tokio::time::sleep(START_RETRY_BACKOFF).await;
+                            continue;
                         }
                     }
                     drop(commit);

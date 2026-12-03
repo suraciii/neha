@@ -155,6 +155,32 @@ impl Identity {
         Ok(())
     }
 
+    /// Ends every local session of one Account without requiring a live
+    /// caller. The hosting layer uses this after it has authoritatively
+    /// removed the Account from one Space.
+    pub async fn end_sessions_for_account(&self, account: Id) -> Result<Vec<Id>, IdentityError> {
+        let mut connection = self.pool.acquire().await?;
+        begin_immediate(&mut connection).await?;
+        let result = async {
+            let rows =
+                sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE account_id = ?")
+                    .bind(account.to_string())
+                    .fetch_all(&mut *connection)
+                    .await?;
+            let mut sessions = Vec::with_capacity(rows.len());
+            for id in rows {
+                sessions.push(id.parse().map_err(|_| IdentityError::Corrupt)?);
+            }
+            sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+                .bind(account.to_string())
+                .execute(&mut *connection)
+                .await?;
+            Ok(sessions)
+        }
+        .await;
+        finish_immediate(&mut connection, result).await
+    }
+
     /// Returns the account identifiers that hold a delegated identity.
     pub async fn delegated_account_ids(&self) -> Result<Vec<Id>, IdentityError> {
         let rows = sqlx::query_scalar::<_, String>("SELECT account_id FROM account_identities")

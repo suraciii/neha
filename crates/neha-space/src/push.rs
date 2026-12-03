@@ -11,6 +11,8 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -149,6 +151,9 @@ pub(crate) struct Push {
     client: reqwest::Client,
     /// The last event whose notifications finished, for deterministic tests.
     pub(crate) processed: AtomicU64,
+    /// Forces account cleanup to fail without touching the real state file.
+    #[cfg(feature = "test-support")]
+    pub(crate) fail_account_cleanup: AtomicBool,
 }
 
 impl Push {
@@ -221,6 +226,8 @@ impl Push {
             contact,
             client,
             processed: AtomicU64::new(0),
+            #[cfg(feature = "test-support")]
+            fail_account_cleanup: AtomicBool::new(false),
         })
     }
 
@@ -308,6 +315,49 @@ impl Push {
         *store = next;
 
         Ok(())
+    }
+
+    /// Removes every push device belonging to one Account.
+    pub(crate) fn remove_account(&self, account: Id) -> Result<(), SubscribeError> {
+        #[cfg(feature = "test-support")]
+        if self.fail_account_cleanup.load(Ordering::Relaxed) {
+            return Err(SubscribeError::Store);
+        }
+        self.writable()?;
+        let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
+        let mut next = store.clone();
+        next.subscriptions
+            .retain(|subscription| subscription.account != account);
+        if next.subscriptions.len() == store.subscriptions.len() {
+            return Ok(());
+        }
+        self.save(&next).map_err(|_| SubscribeError::Store)?;
+        *store = next;
+
+        Ok(())
+    }
+
+    /// Makes a later account cleanup fail for the leave-path regression test.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub(crate) fn fail_account_cleanup_for_test(&self) {
+        self.fail_account_cleanup.store(true, Ordering::Relaxed);
+    }
+
+    /// Allows a pending account cleanup to finish after a forced failure.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub(crate) fn clear_account_cleanup_failure_for_test(&self) {
+        self.fail_account_cleanup.store(false, Ordering::Relaxed);
+    }
+
+    /// Returns whether the test can still see a stored device for one Account.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub(crate) fn has_account_subscription_for_test(&self, account: Id) -> bool {
+        self.store
+            .lock()
+            .is_ok_and(|store| store.subscriptions.iter().any(|row| row.account == account))
     }
 
     fn writable(&self) -> Result<(), SubscribeError> {

@@ -3600,3 +3600,268 @@ async fn space_delete_cli_preserves_server_confirmation_and_not_found_errors() {
         );
     }
 }
+
+#[derive(Clone)]
+struct SpaceLeaveHost {
+    origin: String,
+    space_id: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    leave_status: StatusCode,
+}
+
+async fn space_leave_server(leave_status: StatusCode) -> (String, String, Arc<Mutex<Vec<Value>>>) {
+    let space_id = Id::new().to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Space-leave listener");
+    let address = listener.local_addr().expect("an address");
+    let origin = format!("http://{address}");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(
+        axum::serve(
+            listener,
+            space_leave_router(SpaceLeaveHost {
+                origin: origin.clone(),
+                space_id: space_id.clone(),
+                requests: Arc::clone(&requests),
+                leave_status,
+            }),
+        )
+        .into_future(),
+    );
+    (origin, space_id, requests)
+}
+
+fn space_leave_router(host: SpaceLeaveHost) -> Router {
+    Router::new()
+        .route("/api/host/spaces", get(space_leave_spaces))
+        .route("/api/host/spaces/{id}/leave", post(space_leave))
+        .with_state(host)
+}
+
+async fn space_leave_spaces(State(host): State<SpaceLeaveHost>, headers: HeaderMap) -> Json<Value> {
+    host.record("GET", "/api/host/spaces", &headers).await;
+    Json(json!({
+        "spaces": [{
+            "id": host.space_id,
+            "address": "work",
+            "name": "Work",
+            "owner_account_id": "owner-account",
+            "status": "active",
+        }],
+    }))
+}
+
+async fn space_leave(
+    State(host): State<SpaceLeaveHost>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    host.record("POST", &format!("/api/host/spaces/{id}/leave"), &headers)
+        .await;
+    if headers.get(COOKIE).and_then(|value| value.to_str().ok()) != Some("neha_host=member-token")
+        || headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(host.origin.as_str())
+    {
+        return host_refused();
+    }
+    if id != host.space_id {
+        return host_not_found("no such Space");
+    }
+    match host.leave_status {
+        StatusCode::NO_CONTENT => StatusCode::NO_CONTENT.into_response(),
+        StatusCode::FORBIDDEN => (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": "forbidden",
+                "message": "leaving this Space is refused",
+            })),
+        )
+            .into_response(),
+        _ => host_not_found("no such Space"),
+    }
+}
+
+impl SpaceLeaveHost {
+    async fn record(&self, method: &str, path: &str, headers: &HeaderMap) {
+        self.requests.lock().await.push(json!({
+            "method": method,
+            "path": path,
+            "body": null,
+            "origin": headers.get(ORIGIN).and_then(|value| value.to_str().ok()),
+            "cookie": headers.get(COOKIE).and_then(|value| value.to_str().ok()),
+        }));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_leave_cli_leaves_by_address_or_id_and_forgets_only_that_credential() {
+    let (server, space_id, requests) = space_leave_server(StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("a member directory");
+    let member = directory.path().join("member.json");
+    let host = saved_deployment_with_token(&member, &server, "member-token", false);
+    let state = member.with_file_name("member.json.deployment");
+    let spaces = state.join("spaces");
+    let saved = spaces.join(format!("{space_id}.json"));
+    let other = spaces.join("other.json");
+    let current = state.join("current-space");
+
+    for (target, selected) in [("work", true), (space_id.as_str(), false)] {
+        std::fs::write(&saved, "{}").expect("a saved Space credential");
+        std::fs::write(&other, "{}").expect("another saved Space credential");
+        std::fs::write(&current, if selected { &space_id } else { "other" })
+            .expect("the selected Space");
+
+        let left = cli(&member, &["space", "leave", target, "--yes"], None);
+        assert!(
+            left.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&left.stdout),
+            String::from_utf8_lossy(&left.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&left.stdout);
+        assert!(stdout.contains("Left Work (work)."), "{stdout}");
+        assert!(stdout.contains("other Spaces are unchanged"), "{stdout}");
+        assert!(stdout.contains("Computers were cleaned up"), "{stdout}");
+        assert!(
+            stdout.contains("Shared Pages moved to the Space Owner as read-only"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("private Pages were deleted"), "{stdout}");
+        assert!(stdout.contains("new invitation"), "{stdout}");
+        assert!(!stdout.contains("Type the Space name"), "{stdout}");
+        for secret in ["member-token", "host-token"] {
+            assert!(!stdout.contains(secret), "the token leaked: {stdout}");
+            assert!(
+                !String::from_utf8_lossy(&left.stderr).contains(secret),
+                "the token leaked: {:?}",
+                left.stderr
+            );
+        }
+        assert!(
+            !saved.exists(),
+            "the departed Space credential is forgotten"
+        );
+        assert!(other.exists(), "another Space credential survives");
+        assert!(host.exists(), "the deployment Session survives");
+        if selected {
+            assert!(!current.exists(), "the departed selection is cleared");
+        } else {
+            assert_eq!(std::fs::read_to_string(&current).unwrap(), "other");
+        }
+        assert_eq!(
+            take_space_invitation_requests(&requests).await,
+            vec![
+                json!({
+                    "method": "GET",
+                    "path": "/api/host/spaces",
+                    "body": null,
+                    "origin": null,
+                    "cookie": "neha_host=member-token",
+                }),
+                json!({
+                    "method": "POST",
+                    "path": format!("/api/host/spaces/{space_id}/leave"),
+                    "body": null,
+                    "origin": server,
+                    "cookie": "neha_host=member-token",
+                }),
+            ]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_leave_cli_refuses_the_owner_without_a_leave_request() {
+    let (server, _, requests) = space_leave_server(StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("an owner directory");
+    let owner = directory.path().join("owner.json");
+    saved_deployment_with_token(&owner, &server, "owner-token", true);
+
+    let refused = cli(&owner, &["space", "leave", "work", "--yes"], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("the Space Owner cannot leave"), "{stderr}");
+    assert!(
+        !String::from_utf8_lossy(&refused.stdout).contains("Left Work"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![json!({
+            "method": "GET",
+            "path": "/api/host/spaces",
+            "body": null,
+            "origin": null,
+            "cookie": "neha_host=owner-token",
+        })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_leave_cli_requires_yes_when_stdin_is_not_a_terminal() {
+    let (server, _, requests) = space_leave_server(StatusCode::NO_CONTENT).await;
+    let directory = tempfile::tempdir().expect("a member directory");
+    let member = directory.path().join("member.json");
+    saved_deployment_with_token(&member, &server, "member-token", false);
+
+    let refused = cli(&member, &["space", "leave", "work"], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("stdin is not a terminal"), "{stderr}");
+    assert!(stderr.contains("--yes"), "{stderr}");
+    assert!(take_space_invitation_requests(&requests).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn space_leave_cli_preserves_server_refusals_and_the_local_credential() {
+    for (status, code, message) in [
+        (
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "leaving this Space is refused",
+        ),
+        (StatusCode::NOT_FOUND, "not_found", "no such Space"),
+    ] {
+        let (server, space_id, requests) = space_leave_server(status).await;
+        let directory = tempfile::tempdir().expect("a member directory");
+        let member = directory.path().join("member.json");
+        saved_deployment_with_token(&member, &server, "member-token", false);
+        let state = member.with_file_name("member.json.deployment");
+        let saved = state.join("spaces").join(format!("{space_id}.json"));
+        std::fs::write(&saved, "{}").expect("a saved Space credential");
+        std::fs::write(state.join("current-space"), &space_id).expect("the selected Space");
+
+        let refused = cli(&member, &["space", "leave", "work", "--yes"], None);
+        assert!(!refused.status.success(), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(&format!("the deployment refused ({code}): {message}")),
+            "{stderr}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&refused.stdout).contains("Left Work"),
+            "{refused:?}"
+        );
+        assert!(saved.exists(), "a refused leave keeps the local credential");
+        assert!(state.join("current-space").exists());
+        assert_eq!(
+            take_space_invitation_requests(&requests).await,
+            vec![
+                json!({
+                    "method": "GET",
+                    "path": "/api/host/spaces",
+                    "body": null,
+                    "origin": null,
+                    "cookie": "neha_host=member-token",
+                }),
+                json!({
+                    "method": "POST",
+                    "path": format!("/api/host/spaces/{space_id}/leave"),
+                    "body": null,
+                    "origin": server,
+                    "cookie": "neha_host=member-token",
+                }),
+            ]
+        );
+    }
+}

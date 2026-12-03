@@ -36,12 +36,10 @@ impl SpaceServer {
             .map_err(identity_error)?
         {
             if let Some((_, auth)) = self.auth_mode.delegated() {
-                let active = auth
-                    .session_active(authenticated.session.id)
-                    .await
-                    .map_err(delegated_error)?;
-                if !active {
-                    let _ = self.identity.forget_session(authenticated.session.id).await;
+                if !self
+                    .host_session_active(authenticated.account.id, authenticated.session.id)
+                    .await?
+                {
                     return Ok(None);
                 }
                 let _ = auth.touch_session(authenticated.session.id).await;
@@ -59,14 +57,6 @@ impl SpaceServer {
         else {
             return Ok(None);
         };
-        let active = auth
-            .session_active(identity.host_session_id)
-            .await
-            .map_err(delegated_error)?;
-        if !active {
-            return Ok(None);
-        }
-        let _ = auth.touch_session(identity.host_session_id).await;
         let Some(account) = self
             .identity
             .delegated_account(DELEGATED_ISSUER, &identity.subject)
@@ -75,6 +65,14 @@ impl SpaceServer {
         else {
             return Ok(None);
         };
+        let active = auth
+            .space_session_active(space_id, &identity.subject, identity.host_session_id)
+            .await
+            .map_err(delegated_error)?;
+        if !active {
+            return Ok(None);
+        }
+        let _ = auth.touch_session(identity.host_session_id).await;
         self.identity
             .ensure_delegated_session(
                 account.id,
@@ -102,7 +100,7 @@ impl SpaceServer {
         if !exists {
             return Ok(false);
         }
-        self.host_session_active(session).await
+        self.host_session_active(account, session).await
     }
 
     /// Extends the host session when a Space connection uses it.
@@ -122,7 +120,7 @@ impl SpaceServer {
         if !live {
             return Ok(false);
         }
-        let active = self.host_session_active(session).await?;
+        let active = self.host_session_active(account, session).await?;
         if active {
             self.touch_host_session(session).await;
         }
@@ -131,12 +129,20 @@ impl SpaceServer {
 
     /// Returns whether the hosting layer still admits this session, dropping
     /// the local row when it does not.
-    async fn host_session_active(&self, session: Id) -> Result<bool, ApiError> {
-        let Some((_, auth)) = self.auth_mode.delegated() else {
+    async fn host_session_active(&self, account: Id, session: Id) -> Result<bool, ApiError> {
+        let Some((space_id, auth)) = self.auth_mode.delegated() else {
             return Ok(true);
         };
+        let subject = self
+            .identity
+            .delegated_subject(account)
+            .await
+            .map_err(identity_error)?;
+        let Some(subject) = subject else {
+            return Ok(false);
+        };
         let active = auth
-            .session_active(session)
+            .space_session_active(space_id, &subject, session)
             .await
             .map_err(delegated_error)?;
         if !active {
@@ -180,6 +186,21 @@ impl SpaceServer {
                 "this Account is not a member of this Space",
             ));
         };
+        let active = auth
+            .space_session_active(
+                space_id,
+                &sign_in.identity.subject,
+                sign_in.identity.host_session_id,
+            )
+            .await
+            .map_err(delegated_error)?;
+        if !active {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthorized,
+                "the handoff is not usable",
+            ));
+        }
         self.identity
             .ensure_delegated_session(
                 account.id,
@@ -231,6 +252,45 @@ impl SpaceServer {
     pub(crate) async fn end_delegated_session(&self, session: Id) {
         let _ = self.identity.forget_session(session).await;
         let _ = self.revocations.send(session);
+    }
+
+    /// Ends every local session and push device of one delegated Account.
+    /// Returns whether push cleanup is still pending after sockets were
+    /// revoked and the rest of the leave can proceed.
+    pub(crate) async fn end_delegated_sessions(&self, account: Id) -> Result<bool, ApiError> {
+        let sessions = self
+            .identity
+            .end_sessions_for_account(account)
+            .await
+            .map_err(identity_error)?;
+        // Revoke live sockets before any best-effort file cleanup. A corrupt
+        // or unwritable push store must not keep the Member's Runs and
+        // Computers authorized.
+        for session in sessions {
+            let _ = self.revocations.send(session);
+        }
+        let push_pending = if let Err(error) = self.push.remove_account(account) {
+            tracing::warn!(
+                target: "neha::push",
+                event = "push.member_cleanup_failed",
+                account = %account,
+                error = ?error,
+                "a departed Member's push devices could not be removed"
+            );
+            true
+        } else {
+            false
+        };
+        Ok(push_pending)
+    }
+
+    /// Disposes of the local resources one delegated Member left behind.
+    pub(crate) async fn remove_delegated_member(
+        &self,
+        subject: &str,
+        generation: i64,
+    ) -> Result<(), ApiError> {
+        crate::commands::member_leave::remove(self, subject, generation).await
     }
 
     /// Creates the owner Membership a newly hosted Space starts with.

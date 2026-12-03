@@ -44,6 +44,10 @@ A password-reset page sends a code to the email and sets a new password with it.
 
 The invitation page shows the quota change before accepting and says when no change is needed.
 
+A Member sees **Leave Space** on a joined Space. A confirmation says access ends at once, personal Bots, work, credentials, and Computers are cleaned up, shared Pages move to the Space Owner without changing their audience, and a new invitation is needed to return. Leaving removes the Space from Your Spaces.
+
+A `503 cleanup_pending` answer still means the leave succeeded: the client shows “你已离开，清理将在后台完成” and does not restore the row.
+
 A Space Owner can delete a Space after typing its name. The page says that service stops at once, the quota is released, data stays seven days, and the address is sealed.
 
 A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.

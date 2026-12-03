@@ -541,6 +541,105 @@ pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> 
     Ok(())
 }
 
+/// Leaves one joined Space without ending the deployment Session.
+pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<bool> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/spaces/{id}/leave", credential.url))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        let body: Value = response
+            .json()
+            .await
+            .context("the deployment did not answer with JSON")?;
+        if body["code"].as_str() == Some("cleanup_pending") {
+            return Ok(true);
+        }
+        anyhow::bail!(
+            "the Space could not be left: {}",
+            body["message"]
+                .as_str()
+                .unwrap_or("the deployment refused the leave")
+        );
+    }
+    accepted(response).await?;
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cleanup_pending_is_a_successful_leave_for_the_cli() {
+        let app = axum::Router::new().route(
+            "/api/host/spaces/space-1/leave",
+            axum::routing::post(|| async {
+                (
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(serde_json::json!({
+                        "code": "cleanup_pending",
+                        "message": "你已离开，清理将在后台完成",
+                    })),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = HostCredential {
+            url: format!("http://{address}"),
+            token: "root-token".to_owned(),
+            account: HostAccount {
+                id: "account-1".to_owned(),
+                email: "member@example.com".to_owned(),
+                email_verified: true,
+                display_name: "Member".to_owned(),
+                is_operator: false,
+                space_quota: 1,
+            },
+        };
+        assert!(
+            leave_space(&credential, "space-1")
+                .await
+                .expect("the leave")
+        );
+        server.abort();
+    }
+}
+
+/// Removes one saved Space credential and clears it when it was selected.
+pub fn forget_space_credential(id: &str) -> Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        anyhow::bail!("the Space identifier is not usable");
+    }
+    let state = client::host_path()?
+        .parent()
+        .context("the deployment state path has no parent")?
+        .to_path_buf();
+    if client::current_space_id()?.as_deref() == Some(id) {
+        return client::forget_current();
+    }
+    let path = state.join("spaces").join(format!("{id}.json"));
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
 /// Creates a one-time invitation to an existing deployment Account.
 pub async fn create_space_invitation(credential: &HostCredential, id: &str) -> Result<String> {
     let origin = origin(&credential.url)?;

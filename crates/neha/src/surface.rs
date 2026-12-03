@@ -3324,6 +3324,9 @@ pub struct PageView {
     pub title: String,
     /// Who may read it besides the owner.
     pub access: PageAccess,
+    /// Whether ownership moved here after the previous owner left the Space.
+    #[serde(default)]
+    pub read_only: bool,
     /// Its current content version.
     pub current_version: u32,
     /// The current version's media type.

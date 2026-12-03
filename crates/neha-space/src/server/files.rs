@@ -169,7 +169,7 @@ pub(super) async fn run_action_image(
 }
 
 /// Returns the binding of the request's Bot run token.
-fn bot_bearer(
+async fn bot_bearer(
     server: &Arc<SpaceServer>,
     headers: &HeaderMap,
 ) -> Result<crate::state::BotToken, ApiError> {
@@ -180,17 +180,27 @@ fn bot_bearer(
             "a Bot run token is required",
         )
     })?;
-    let mut state = server
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    state.bot_token(token).ok_or_else(|| {
-        ApiError::new(
+    let token = {
+        let mut state = server
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.bot_token(token).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthorized,
+                "the Bot run token is not valid",
+            )
+        })?
+    };
+    if !server.delegated_member_active(token.acting).await? {
+        return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             ErrorCode::Unauthorized,
             "the Bot run token is not valid",
-        )
-    })
+        ));
+    }
+    Ok(token)
 }
 
 #[derive(Deserialize)]
@@ -212,7 +222,7 @@ pub(super) async fn bot_message(
     headers: HeaderMap,
     Json(request): Json<BotMessageRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let token = bot_bearer(&server, &headers)?;
+    let token = bot_bearer(&server, &headers).await?;
     let chat = request.chat.unwrap_or(token.chat);
     let outcome = if let Some(to) = request.to {
         let file = request.file.map(|file| file.to_string());
@@ -280,7 +290,7 @@ pub(super) async fn bot_file_upload(
     query: Result<Query<UploadQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let token = bot_bearer(&server, &headers)?;
+    let token = bot_bearer(&server, &headers).await?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let bytes = match body {
@@ -336,7 +346,7 @@ pub(super) async fn bot_file_download(
     headers: HeaderMap,
     PathParams(id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    let token = bot_bearer(&server, &headers)?;
+    let token = bot_bearer(&server, &headers).await?;
     let file = {
         let state = server
             .state
@@ -401,7 +411,7 @@ pub(super) async fn bot_page_create(
     query: Result<Query<PageSaveQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let token = bot_bearer(&server, &headers)?;
+    let token = bot_bearer(&server, &headers).await?;
     let Query(query) =
         query.map_err(|_| ApiError::invalid_argument("a Page needs a command and a title"))?;
     let bytes = page_body(body)?;
@@ -433,7 +443,7 @@ pub(super) async fn bot_page_save(
     query: Result<Query<PageSaveQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let token = bot_bearer(&server, &headers)?;
+    let token = bot_bearer(&server, &headers).await?;
     let page = page
         .parse()
         .map_err(|_| ApiError::not_found("no such Page"))?;

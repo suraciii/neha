@@ -228,6 +228,34 @@ pub struct PageDeleted {
     pub source_chat: Option<Id>,
 }
 
+/// The data of `neha.page.transferred`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PageTransferred {
+    /// The Page whose ownership moved.
+    pub page: Id,
+    /// The User who left the Space.
+    pub from: Id,
+    /// The Space Owner who received the read-only archive.
+    pub to: Id,
+    /// The non-private access the Page had when the transfer was decided.
+    pub access: PageAccess,
+}
+
+/// The data of `neha.page.archived`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PageArchived {
+    /// The Page that outlived its author Bot.
+    pub page: Id,
+    /// The Bot that authored it.
+    pub bot: Id,
+    /// The Bot owner who left the Space.
+    pub archived_by: Id,
+}
+
 impl PageDeleted {
     /// Checks the sharing list a deletion carries.
     pub fn validate(&self) -> Result<(), PageError> {

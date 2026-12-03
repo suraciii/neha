@@ -72,6 +72,11 @@ pub(crate) async fn resume_run(
     standing: &crate::standing::StandingControl,
     plane: &Arc<CommandPlane>,
 ) -> Result<Finished, ApiError> {
+    if !plane.delegated_member_active(run.acting).await? {
+        return Err(ApiError::forbidden(
+            "the acting User is no longer a Member of this Space",
+        ));
+    }
     if run.quiet {
         let pending = resume_pending(state, secrets, run).await?;
         return finish_quiet_run(

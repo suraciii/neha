@@ -971,6 +971,7 @@ export function pageOf(overrides: Partial<PageView> = {}): PageView {
     bot: "b1",
     title: "Q3 report",
     access: { kind: "owner_only" },
+    read_only: false,
     current_version: 1,
     media_type: "text/html",
     size: 120,
