@@ -111,6 +111,60 @@ async fn a_cleared_or_deleted_primary_bot_is_never_offered_again() {
     running.shutdown().await;
 }
 
+/// A pointer whose Bot a delete removed first must not fail the replay.
+///
+/// A command that validated an owned Bot and then raced a delete would leave
+/// exactly this event. The projection drops the pointer instead of refusing
+/// the record, so the Space still starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_pointer_replays_as_an_empty_slot() {
+    use neha::record::{Author, EventDraft};
+
+    let (_dir, running, invite) = running().await;
+    let (mut owner, token) = admin(&running, &invite).await;
+    command(
+        &mut owner,
+        Id::new(),
+        provider_add("http://127.0.0.1:9/v1".to_owned()),
+    )
+    .await;
+    let known = bots(&mut owner).await;
+    let bot: Id = serde_json::from_value(known[0]["id"].clone()).unwrap();
+    let owner_id: Id = serde_json::from_value(known[0]["owner"].clone()).unwrap();
+    command(&mut owner, Id::new(), CommandCall::BotDelete { bot }).await;
+
+    running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "stale-primary-pointer",
+            vec![EventDraft::new(
+                EventKind::UserPrimaryBotSet,
+                Author::User(owner_id),
+                json!({"user": owner_id, "bot": bot}),
+            )],
+        ))
+        .await
+        .unwrap();
+
+    let home = running.test_fields().home.clone();
+    owner.close(None).await.unwrap();
+    running.shutdown().await;
+    let restarted = crate::start(home, 0).await.expect("the record replays");
+    let mut again = open_socket(&restarted, &token).await;
+    let known = bots(&mut again).await;
+    assert!(
+        !known
+            .iter()
+            .any(|view| view["primary"].as_bool() == Some(true)),
+        "the stale pointer leaves the slot empty"
+    );
+
+    again.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_first_bot_off_offers_nothing() {
     let (_dir, running, invite) = running().await;

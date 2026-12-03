@@ -424,7 +424,11 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                     )
                     .await?
                 }
-                _ => bail!("a Chat read needs a Chat or a Group"),
+                (None, None) => {
+                    let chat = resolve_chat(&credential, None, None).await?;
+                    client::command(&credential, CommandCall::ChatRead { chat, from }).await?
+                }
+                _ => bail!("a Chat read names a Chat or a Group, not both"),
             };
             for row in chat_read_rows(&result)? {
                 println!("{row}");

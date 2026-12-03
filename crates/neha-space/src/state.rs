@@ -3736,14 +3736,19 @@ impl Projection for State {
                 self.primary_bot_initialized.insert(data.user);
                 match data.bot {
                     Some(bot) => {
-                        if !self
+                        if self
                             .bots
                             .get(&bot)
                             .is_some_and(|known| known.owner == data.user)
                         {
-                            return Err("a Primary Bot is one the User owns".to_owned());
+                            self.primary_bots.insert(data.user, bot);
+                        } else {
+                            // The pointer decides an entry point, not a right.
+                            // A made-up one, or one whose Bot a race removed
+                            // first, leaves the slot empty instead of failing
+                            // the whole record on replay.
+                            self.primary_bots.remove(&data.user);
                         }
-                        self.primary_bots.insert(data.user, bot);
                     }
                     None => {
                         self.primary_bots.remove(&data.user);

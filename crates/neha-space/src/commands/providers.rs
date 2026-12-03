@@ -405,9 +405,22 @@ async fn with_primary_bot_offer(
     account: &Account,
     mut outcome: Outcome,
 ) -> Result<Outcome, ApiError> {
-    if let Some(offer) = ensure_primary_bot(context, account).await? {
-        outcome.committed = offer.committed.or(outcome.committed);
-        outcome.events.extend(offer.events);
+    match ensure_primary_bot(context, account).await {
+        Ok(Some(offer)) => {
+            outcome.committed = offer.committed.or(outcome.committed);
+            outcome.events.extend(offer.events);
+        }
+        Ok(None) => {}
+        // The Provider write already committed. An offer that cannot be
+        // written must not turn that success into a failure; the User's next
+        // connection makes the same offer again.
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::space",
+                event = "primary_bot.offer_failed",
+                "the initial Bot offer failed after a Provider write: {error}"
+            );
+        }
     }
     Ok(outcome)
 }

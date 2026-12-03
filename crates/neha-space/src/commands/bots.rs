@@ -502,6 +502,10 @@ pub(super) async fn user_primary_bot_set(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    // A Bot's delete holds this lock while it reads the Bot and appends its
+    // end, so the check below cannot admit a pointer to a Bot that is gone by
+    // the time the pointer lands.
+    let _decisions = context.approvals.lock().await;
     if let Some(bot) = bot {
         let state = context
             .state

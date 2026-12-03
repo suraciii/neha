@@ -226,6 +226,8 @@ Each entry prints its state in brackets before its title, and a line break or a 
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where a compacted span ends, it marks that earlier Messages were compacted and prints no summary.
 
+Without a Chat or `--group`, `neha chat read` reads the Primary Bot's Chat, or the caller's only Chat.
+
 `neha chat read --group <group>` prints the Group's Messages oldest first.
 
 `neha chat files --group <group>` prints the Group's Files in record order. `neha search <query> --group <group>` narrows Search to that Group's Messages and Files.
