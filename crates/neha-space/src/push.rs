@@ -764,6 +764,14 @@ fn finished(event: &Event, state: &State) -> Option<Notice> {
         .map(|bot| bot.name.clone())
         .unwrap_or_else(|| "Neha".to_owned());
     let mut url = format!("/?chat={}", run.chat);
+    if let Some(thread) = state
+        .messages
+        .iter()
+        .find(|message| message.id == run.message)
+        .and_then(|message| message.thread_id)
+    {
+        url.push_str(&format!("&thread={thread}"));
+    }
     if let Some(message) = data.reply.or(run.reply) {
         url.push_str(&format!("&message={message}"));
     }
@@ -796,9 +804,11 @@ fn approval(event: &Event, state: &State) -> Option<Notice> {
         data.chat,
         "approval",
         &format!("approval={}", data.approval),
+        run_thread(state, data.run),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn waiting_notice(
     state: &State,
     event_acting: Id,
@@ -807,6 +817,7 @@ fn waiting_notice(
     chat: Id,
     kind: &'static str,
     target: &str,
+    thread: Option<Id>,
 ) -> Option<Notice> {
     if event_acting != acting || !state.reads_conversation(chat, acting) {
         return None;
@@ -833,9 +844,22 @@ fn waiting_notice(
         attention: crate::presence::NoticeKind::Waiting,
         title,
         kind,
-        url: format!("/?chat={chat}&{target}"),
+        url: match thread {
+            Some(thread) => format!("/?chat={chat}&thread={thread}&{target}"),
+            None => format!("/?chat={chat}&{target}"),
+        },
         tag: format!("chat-{chat}"),
     })
+}
+
+/// The Thread that holds one Run's source Message.
+fn run_thread(state: &State, run: Id) -> Option<Id> {
+    let run = state.runs.get(&run)?;
+    state
+        .messages
+        .iter()
+        .find(|message| message.id == run.message)
+        .and_then(|message| message.thread_id)
 }
 
 /// A credential request the Bot waits for: the User answers it in the Chat.
@@ -854,6 +878,7 @@ fn credential(event: &Event, state: &State) -> Option<Notice> {
         data.chat,
         "credential",
         &format!("credential={}", data.request),
+        run_thread(state, data.run),
     )
 }
 
@@ -868,6 +893,7 @@ fn question(event: &Event, state: &State) -> Option<Notice> {
         data.chat,
         "question",
         &format!("question={}", data.question),
+        run_thread(state, data.run),
     )
 }
 
@@ -913,7 +939,20 @@ fn mentions(event: &Event, state: &State) -> Vec<Notice> {
             attention: crate::presence::NoticeKind::Address,
             title: title.clone(),
             kind: "message",
-            url: format!("/?chat={}&message={}", group.id, data.message),
+            url: match state
+                .messages
+                .iter()
+                .find(|message| message.id == data.message)
+                .and_then(|message| message.thread_id)
+            {
+                Some(thread) => {
+                    format!(
+                        "/?chat={}&thread={thread}&message={}",
+                        group.id, data.message
+                    )
+                }
+                None => format!("/?chat={}&message={}", group.id, data.message),
+            },
             tag: format!("chat-{}", group.id),
         })
         .collect()

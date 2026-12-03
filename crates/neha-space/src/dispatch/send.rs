@@ -570,6 +570,7 @@ pub(crate) async fn bot_handoff_message(
     text: String,
     file: Option<Id>,
     command: Id,
+    max_thread_handoffs: u32,
 ) -> Result<Outcome, ApiError> {
     if chat != token.chat {
         return Err(ApiError::forbidden(
@@ -663,15 +664,32 @@ pub(crate) async fn bot_handoff_message(
             || (source.id, vec![token.bot], 0),
             |handoff| (handoff.root, handoff.path, handoff.hop),
         );
-        if path.contains(&to) {
+        let thread = source.thread_id;
+        let last_human = state
+            .messages
+            .iter()
+            .filter(|message| message.chat == chat && message.thread_id == thread)
+            .filter(|message| matches!(message.author, Author::User(_)))
+            .map(|message| message.seq)
+            .max();
+        let automatic = state
+            .messages
+            .iter()
+            .filter(|message| message.chat == chat && message.thread_id == thread)
+            .filter(|message| message.seq > last_human.unwrap_or(neha::seq::Seq::ZERO))
+            .filter(|message| message.handoff.is_some())
+            .count();
+        if automatic >= usize::try_from(max_thread_handoffs).unwrap_or(usize::MAX) {
             return Err(ApiError::invalid_argument(
-                "a handoff cannot return to a Bot on its path",
+                "a Thread has too many automatic handoffs until a User writes",
             ));
         }
         let hop = hop
             .checked_add(1)
-            .filter(|hop| *hop <= 4)
-            .ok_or_else(|| ApiError::invalid_argument("a request has at most four handoffs"))?;
+            .filter(|hop| *hop <= neha::record::MAX_HANDOFF_HOPS)
+            .ok_or_else(|| {
+                ApiError::invalid_argument("a request has at most thirty-two handoffs")
+            })?;
         path.push(to);
         let position = u32::try_from(state.active_runs(to).len())
             .ok()

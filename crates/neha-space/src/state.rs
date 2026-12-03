@@ -17,7 +17,7 @@ use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
     ComputerSharing, Event, EventData, GroupBotSubscription, GroupMemberRef, GroupPrincipal,
-    GroupRole, McpScope, McpTransport, NotificationScope, PlanEntry, QuestionDecision,
+    GroupRole, McpScope, McpTransport, NotificationScope, PageAccess, PlanEntry, QuestionDecision,
     QuestionInput, RuleEffect, RunReply, RunResumeReason, RunWaitReason, ScreenControlAction,
     SkillLibrary, TakeoverAnswer,
 };
@@ -828,6 +828,8 @@ pub struct MessageView {
 pub struct CompactionView {
     /// The Chat the boundary belongs to.
     pub chat: Id,
+    /// The Group Thread the boundary belongs to; absent for a Chat.
+    pub thread: Option<Id>,
     /// The Bot that wrote the summary.
     pub bot: Id,
     /// The cursor of the last Message the summary covers.
@@ -1669,9 +1671,10 @@ pub struct State {
     /// its use with it. It is not part of the wire model: the listing reads it
     /// to say when and by which Bot the entry was last used.
     vault_last_uses: HashMap<Id, (Timestamp, Id)>,
-    /// Each Chat's current compaction boundary. A later compaction replaces
-    /// the entry; the events it replaced stay in the record.
-    pub compactions: HashMap<Id, CompactionView>,
+    /// Each Chat's or Group Thread's current compaction boundary. A later
+    /// compaction replaces the entry; the events it replaced stay in the
+    /// record.
+    pub compactions: HashMap<(Id, Option<Id>), CompactionView>,
     /// The answers memory tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of running the call again.
     pub memory_answers: HashMap<(Id, u32, String), String>,
@@ -1951,7 +1954,13 @@ impl State {
     #[must_use]
     pub fn reads_page(&self, page: Id, account: Id) -> Option<&PageView> {
         self.page(page)
-            .filter(|page| page.access.allows(page.owner, account))
+            .filter(|page| self.page_readable(page, account))
+    }
+
+    /// Whether one Page's access lets the account read it.
+    fn page_readable(&self, page: &PageView, account: Id) -> bool {
+        page.access.allows(page.owner, account)
+            || (page.access == PageAccess::Group && self.user_in_group(page.chat, account))
     }
 
     /// Returns the Pages one Bot hosts that the account may read.
@@ -1961,7 +1970,7 @@ impl State {
             .pages
             .values()
             .map(|record| &record.view)
-            .filter(|page| page.bot == bot && page.access.allows(page.owner, account))
+            .filter(|page| page.bot == bot && self.page_readable(page, account))
             .map(|page| PageSummaryView {
                 id: page.id,
                 chat: page.chat,
@@ -3046,11 +3055,17 @@ impl State {
     #[must_use]
     pub fn messages_of(&self, chat: Id, from: Option<Seq>) -> Vec<MessageView> {
         let after = from.unwrap_or(Seq::ZERO);
-        let boundary = self.compaction(chat);
         self.messages
             .iter()
             .filter(|message| message.chat == chat && message.seq > after)
             .map(|message| {
+                let boundary = if self.groups.contains_key(&chat) {
+                    message
+                        .thread_id
+                        .and_then(|thread| self.thread_compaction(chat, thread))
+                } else {
+                    self.compaction(chat)
+                };
                 let at_boundary = boundary.is_some_and(|view| view.up_to_seq == message.seq);
                 MessageView {
                     compacted: Some(at_boundary),
@@ -3146,7 +3161,13 @@ impl State {
     /// Returns a Chat's current compaction boundary, when it has one.
     #[must_use]
     pub fn compaction(&self, chat: Id) -> Option<&CompactionView> {
-        self.compactions.get(&chat)
+        self.compactions.get(&(chat, None))
+    }
+
+    /// Returns a Group Thread's current compaction boundary.
+    #[must_use]
+    pub fn thread_compaction(&self, chat: Id, thread: Id) -> Option<&CompactionView> {
+        self.compactions.get(&(chat, Some(thread)))
     }
 
     /// Returns a Chat's Files after a cursor.
@@ -5844,6 +5865,126 @@ mod tests {
             ))
             .unwrap();
         assert!(state.page(page).is_none());
+    }
+
+    #[test]
+    fn a_group_page_reads_to_its_group_members() {
+        let owner = Id::new();
+        let member = Id::new();
+        let outsider = Id::new();
+        let mut state = State::default();
+        for (id, seq) in [(owner, 1), (member, 2), (outsider, 3)] {
+            a_user(&mut state, id, seq);
+        }
+        let bot = a_bot(&mut state, owner, 4);
+        let group = Id::new();
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+                6,
+            ))
+            .unwrap();
+        for (seq, principal, role) in [
+            (7, serde_json::json!({"kind": "user", "id": member}), "read"),
+            (8, serde_json::json!({"kind": "bot", "id": bot}), "post"),
+        ] {
+            state
+                .apply(&event(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    serde_json::json!({"group": group, "principal": principal, "role": role}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        let page = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "page": page,
+                    "owner": owner,
+                    "bot": bot,
+                    "source_chat": group,
+                    "title": "Group report",
+                }),
+                9,
+            ))
+            .unwrap();
+        assert_eq!(state.page(page).unwrap().access, PageAccess::Group);
+        assert!(state.reads_page(page, member).is_some());
+        assert!(state.reads_page(page, outsider).is_none());
+    }
+
+    #[test]
+    fn a_group_compaction_belongs_to_its_thread() {
+        let owner = Id::new();
+        let mut state = State::default();
+        a_user(&mut state, owner, 1);
+        let bot = a_bot(&mut state, owner, 2);
+        let group = Id::new();
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "principal": {"kind": "bot", "id": bot},
+                    "role": "post",
+                }),
+                5,
+            ))
+            .unwrap();
+        let root = Id::new();
+        let reply = Id::new();
+        for (id, text, reply_to, seq) in [(root, "root", None, 6), (reply, "reply", Some(root), 7)]
+        {
+            state
+                .apply(&event(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "message": id,
+                        "chat": group,
+                        "text": text,
+                        "reply_to": reply_to,
+                    }),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&acted_event(
+                EventKind::ChatCompacted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "chat": group,
+                    "thread": root,
+                    "bot": bot,
+                    "up_to_seq": Seq::from_i64(7).unwrap(),
+                    "summary": "the first exchange",
+                }),
+                8,
+            ))
+            .unwrap();
+        assert!(state.compaction(group).is_none());
+        assert_eq!(
+            state.thread_compaction(group, root).unwrap().up_to_seq,
+            Seq::from_i64(7).unwrap()
+        );
     }
 
     /// The live state the projection shows for one Chat.

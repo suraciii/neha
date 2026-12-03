@@ -30,7 +30,7 @@ A tool of an MCP server is an action the Space runs: it calls the server and rec
 
 A Bot moves Files with its CLI, not with a tool: its shell can run `neha file get` and `neha chat send --file` with the run token in its environment. The system prompt carries this built-in skill and tells the Bot never to print the run token.
 
-A Bot sends Group Handoffs through the built-in `thread_reply` tool. It uses the same Message endpoint and routing boundary, and its path follows [Group](../messaging/group/design.md#address-and-route).
+A Bot sends Group Handoffs through the Message endpoint with its run token. The endpoint uses the Group lock, the source and target gates, and the routing boundary in [Group](../messaging/group/design.md#address-and-route). The built-in `thread_reply` loop tool is a follow-up; the endpoint remains the compatible form.
 
 The built-in loop offers `task_create`, `task_list`, `task_release`, and `task_fail`. They are Record operations governed by [Board](../board/design.md), and they expose no claim or renew operation.
 

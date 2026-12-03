@@ -415,7 +415,6 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - A Hosted Computer asks before the first use of its screen and no other action it runs.
 - The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not yet specified.
-- Group memory, its suggestions, and their approval are not yet available.
 - A template shared across Spaces is not yet specified.
 - Vault entries of kinds other than `secret`, and the browser fill or HTTP injection they enable, are not available.
 - A saved entry is used without asking each time; an entry that asks before each use is not available.

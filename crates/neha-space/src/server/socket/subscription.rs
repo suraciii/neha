@@ -657,7 +657,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
             readable_pages: state
                 .pages
                 .values()
-                .filter(|page| page.view.access.allows(page.view.owner, account))
+                .filter(|page| state.reads_page(page.view.id, account).is_some())
                 .map(|page| page.view.id)
                 .collect(),
             readable_chats_known: true,

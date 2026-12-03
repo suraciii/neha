@@ -160,10 +160,6 @@ pub(super) fn apply_message_added(
         {
             return Err("a handoff keeps its root, source, and target in the Group".to_owned());
         }
-        let mut unique = std::collections::HashSet::new();
-        if !handoff.path.iter().all(|bot| unique.insert(*bot)) {
-            return Err("a handoff path cannot repeat a Bot".to_owned());
-        }
         if let Some(run_id) = data.run {
             let run = state
                 .runs
@@ -357,38 +353,63 @@ pub(super) fn apply_compacted(
     event: &Event,
     data: Compacted,
 ) -> Result<(), String> {
-    let chat = state
-        .chats
-        .get(&data.chat)
-        .ok_or("a compaction must belong to an existing Chat")?;
-    if chat.bot != data.bot {
-        return Err("a compaction names the Chat's Bot".to_owned());
-    }
     let acting = event
         .acting
         .ok_or("a compaction names the User the Bot acts for")?;
-    if chat.owner != acting {
-        return Err("a compaction is written for the Chat's owner".to_owned());
-    }
     if !matches!(event.author, Author::Bot(author) if author == data.bot) {
-        return Err("a compaction is written by the Chat's Bot".to_owned());
+        return Err("a compaction is written by its Bot".to_owned());
     }
-    if !state
-        .messages
-        .iter()
-        .any(|message| message.chat == data.chat && message.seq == data.up_to_seq)
-    {
-        return Err("a compaction ends at one of the Chat's Messages".to_owned());
-    }
-    if let Some(current) = state.compactions.get(&data.chat)
+    let key = if state.groups.contains_key(&data.chat) {
+        let thread = data.thread.ok_or("a Group compaction names its Thread")?;
+        if !state.users.contains_key(&acting)
+            || !state
+                .bot_role(data.chat, data.bot)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        {
+            return Err("a Group compaction names an existing Bot and User".to_owned());
+        }
+        let message = state
+            .messages
+            .iter()
+            .find(|message| message.chat == data.chat && message.seq == data.up_to_seq)
+            .ok_or("a compaction ends at one of the Group's Messages")?;
+        if message.thread_id != Some(thread) {
+            return Err("a Group compaction ends inside its Thread".to_owned());
+        }
+        (data.chat, Some(thread))
+    } else {
+        if data.thread.is_some() {
+            return Err("a Chat compaction names no Thread".to_owned());
+        }
+        let chat = state
+            .chats
+            .get(&data.chat)
+            .ok_or("a compaction must belong to an existing Chat")?;
+        if chat.bot != data.bot {
+            return Err("a compaction names the Chat's Bot".to_owned());
+        }
+        if chat.owner != acting {
+            return Err("a compaction is written for the Chat's owner".to_owned());
+        }
+        if !state
+            .messages
+            .iter()
+            .any(|message| message.chat == data.chat && message.seq == data.up_to_seq)
+        {
+            return Err("a compaction ends at one of the Chat's Messages".to_owned());
+        }
+        (data.chat, None)
+    };
+    if let Some(current) = state.compactions.get(&key)
         && data.up_to_seq <= current.up_to_seq
     {
-        return Err("a compaction advances the Chat's boundary".to_owned());
+        return Err("a compaction advances the boundary".to_owned());
     }
     state.compactions.insert(
-        data.chat,
+        key,
         CompactionView {
             chat: data.chat,
+            thread: data.thread,
             bot: data.bot,
             up_to_seq: data.up_to_seq,
             summary: data.summary,

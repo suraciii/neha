@@ -3831,42 +3831,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_memory_call_asks_nothing_and_returns_the_refusal() {
-        let model = FakeModel::with(vec![
-            call_reply(
-                "remember",
-                json!({"kind": "rule", "scope": "group", "text": "keep notes"}),
-            ),
-            reply("done"),
-        ]);
-        let runtime = FakeRuntime::default();
-        let mut recorder = TestRecorder::default();
-
-        let (text, _, _) = reply_outcome(
-            run(
-                &runtime,
-                &model,
-                &mut recorder,
-                RunRequest::new("system", Vec::new(), 100),
-            )
-            .await,
-        );
-
-        assert_eq!(text, "done");
-        assert!(recorder.approvals.is_empty());
-        assert!(recorder.started.is_empty());
-        assert!(recorder.memories.is_empty(), "the call never runs");
-        let requests = model.requests.lock().unwrap();
-        assert_eq!(
-            tool_messages(&requests[1]),
-            [(
-                "call-1".to_owned(),
-                "group memory is not available yet".to_owned()
-            )]
-        );
-    }
-
-    #[tokio::test]
     async fn a_resumed_step_replays_a_memory_answer_before_the_approved_action() {
         // The step asked to remember something, then to run a shell command,
         // and waited on the shell command. The memory call's answer is in the

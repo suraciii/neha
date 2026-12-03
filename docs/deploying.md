@@ -143,6 +143,7 @@ standing_work_per_hour = 60
 standing_work_wall_clock = "1h"
 standing_work_max_actions = 200
 standing_work_auto_pause_failures = 5
+max_thread_handoffs = 8
 unattended_expiry = "30m"
 ```
 
@@ -156,6 +157,7 @@ unattended_expiry = "30m"
 | `standing_work_wall_clock` | `"1h"` | Duration from 1 minute through 30 days | Wall-clock limit for a Standing Work Run |
 | `standing_work_max_actions` | `200` | Integer from 1 through 100,000 | Action limit for a Standing Work Run |
 | `standing_work_auto_pause_failures` | `5` | Integer from 1 through 1,000 | Consecutive failed Standing Work Runs that pause it |
+| `max_thread_handoffs` | `8` | Integer from 1 through 32 | Consecutive automatic Handoffs after the latest human Message in a Thread |
 | `unattended_expiry` | `"30m"` | Duration from 1 minute through 30 days | Approval, Question, and Credential request expiry in an Unattended Run |
 
 Durations are strings such as `90m`, `1h30m`, or `2 days`. Each duration must total from 1 minute through 30 days.

@@ -3056,6 +3056,49 @@ async fn a_bot_reply_stays_in_the_thread_it_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_thread_reply_follows_its_only_bot_and_falls_silent_with_two() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Text("scout root".to_owned()),
+            GroupReply::Text("scout natural".to_owned()),
+            GroupReply::Text("helper in thread".to_owned()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let helper = fixture.bots[1];
+    let mut root = group_message(fixture.group, "@Scout root");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, run, "succeeded").await;
+
+    // One Bot has spoken in this Thread, so an unaddressed Reply continues it.
+    let mut natural = group_message(fixture.group, "carry on");
+    natural.reply_to = Some(root);
+    let natural = group_send(&mut fixture.owner, natural).await;
+    assert_eq!(queued_bots(&natural), vec![scout]);
+    let natural_run: Id = serde_json::from_value(natural["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, natural_run, "succeeded").await;
+
+    // A second Bot joins the Thread; an unaddressed Reply is now silent.
+    let mut second = group_message(fixture.group, "@Helper join");
+    second.reply_to = Some(root);
+    second.mentions.push(helper);
+    let second = group_send(&mut fixture.owner, second).await;
+    let second_run: Id = serde_json::from_value(second["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, second_run, "succeeded").await;
+    let mut silent = group_message(fixture.group, "no one in particular");
+    silent.reply_to = Some(root);
+    let silent = group_send(&mut fixture.owner, silent).await;
+    assert!(queued_bots(&silent).is_empty());
+
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn downgrading_a_user_stops_that_users_runs_and_keeps_read_access() {
     let (mut fixture, _outsider) =
         group_fixture(&["Scout"], vec![GroupReply::Hold("held".to_owned())]).await;
@@ -4547,13 +4590,6 @@ async fn a_bot_handoff_chain_replays_once_and_each_source_finishes_silently() {
     assert_eq!(replayed, second);
     assert_eq!(group_history(&mut fixture).await, history);
     assert_eq!(group_queued_count(&fixture).await, queued_before);
-
-    // A chain cannot return to a Bot already on its path.
-    let (status, refused) =
-        group_handoff(&fixture, &target_token, source, "back to you", Id::new()).await;
-    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(refused["code"], "invalid_argument");
-    assert_eq!(group_history(&mut fixture).await, history);
 
     // Each source's empty final reply is a silent success. Its handoff Message
     // remains the only Message it wrote while the next Bot works independently.

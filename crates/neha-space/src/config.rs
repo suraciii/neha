@@ -79,6 +79,8 @@ pub struct LimitsConfig {
     pub standing_work_max_actions: u32,
     /// How many consecutive failed normal runs pause Standing Work.
     pub standing_work_auto_pause_failures: u32,
+    /// How many automatic Thread handoffs may follow one human Message.
+    pub max_thread_handoffs: u32,
 }
 
 impl Default for LimitsConfig {
@@ -93,6 +95,7 @@ impl Default for LimitsConfig {
             standing_work_wall_clock: Duration::from_secs(60 * 60),
             standing_work_max_actions: 200,
             standing_work_auto_pause_failures: 5,
+            max_thread_handoffs: 8,
         }
     }
 }
@@ -284,6 +287,7 @@ struct LimitsSettings {
     standing_work_wall_clock: Option<String>,
     standing_work_max_actions: Option<u32>,
     standing_work_auto_pause_failures: Option<u32>,
+    max_thread_handoffs: Option<u32>,
 }
 
 impl LimitsSettings {
@@ -331,6 +335,9 @@ impl LimitsSettings {
         let standing_work_auto_pause_failures = self
             .standing_work_auto_pause_failures
             .unwrap_or(default.standing_work_auto_pause_failures);
+        let max_thread_handoffs = self
+            .max_thread_handoffs
+            .unwrap_or(default.max_thread_handoffs);
         for (key, value, max) in [
             ("run_max_actions", run_max_actions, 100_000),
             ("standing_work_per_bot", standing_work_per_bot, 1_000),
@@ -346,6 +353,7 @@ impl LimitsSettings {
                 standing_work_auto_pause_failures,
                 1_000,
             ),
+            ("max_thread_handoffs", max_thread_handoffs, 32),
         ] {
             if value == 0 || value > max {
                 return Err(ConfigError::Invalid(format!(
@@ -364,6 +372,7 @@ impl LimitsSettings {
             standing_work_wall_clock,
             standing_work_max_actions,
             standing_work_auto_pause_failures,
+            max_thread_handoffs,
         })
     }
 }

@@ -600,6 +600,10 @@ export type Compacted = {
  */
 chat: string, 
 /**
+ * The Group Thread the span belongs to; absent for a Chat.
+ */
+thread?: string, 
+/**
  * The Bot that wrote the summary.
  */
 bot: string, 
@@ -1193,7 +1197,7 @@ export type PageAccess = { "kind": "owner_only" } | { "kind": "people",
 /**
  * The Users the owner named.
  */
-users: Array<string>, } | { "kind": "space" };
+users: Array<string>, } | { "kind": "space" } | { "kind": "group" };
 
 /**
  * The data of `neha.page.access.changed`.

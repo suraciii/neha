@@ -34,12 +34,16 @@ pub(super) fn apply_created(
     if !state.bots.contains_key(&data.bot) {
         return Err("a Page's Bot must exist".to_owned());
     }
-    let Some(chat) = state.chats.get(&data.source_chat) else {
-        return Err("a Page must come from an existing Chat".to_owned());
+    let access = if let Some(chat) = state.chats.get(&data.source_chat) {
+        if chat.bot != data.bot || chat.owner != data.owner {
+            return Err("a Page must come from its Bot's Chat with its owner".to_owned());
+        }
+        PageAccess::OwnerOnly
+    } else if state.groups.contains_key(&data.source_chat) {
+        PageAccess::Group
+    } else {
+        return Err("a Page must come from an existing Chat or Group".to_owned());
     };
-    if chat.bot != data.bot || chat.owner != data.owner {
-        return Err("a Page must come from its Bot's Chat with its owner".to_owned());
-    }
     if state.pages.contains_key(&data.page) {
         return Err("a Page cannot be created twice".to_owned());
     }
@@ -52,7 +56,7 @@ pub(super) fn apply_created(
                 owner: data.owner,
                 bot: data.bot,
                 title: data.title,
-                access: PageAccess::OwnerOnly,
+                access,
                 current_version: 0,
                 media_type: String::new(),
                 size: 0,
@@ -146,6 +150,9 @@ pub(super) fn apply_access_changed(
     }
     if page.view.access != data.previous {
         return Err("a Page sharing change must start from its current access".to_owned());
+    }
+    if page.view.access == PageAccess::Group || data.access == PageAccess::Group {
+        return Err("a Group Page is shared with its Group".to_owned());
     }
     data.access.validate().map_err(|error| error.to_string())?;
     if let PageAccess::People { users } = &data.access {

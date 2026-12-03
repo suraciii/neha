@@ -351,7 +351,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "scope": {
                         "type": "string",
                         "enum": ["owner", "user", "group"],
-                        "description": "Where it applies: the owner's Chats, this Chat, or the Group. Group memory is not available yet."
+                        "description": "Where it applies: the Bot's owner, this Chat, or this Group."
                     },
                     "text": {
                         "type": "string",
@@ -1401,10 +1401,7 @@ fn remember(arguments: &str) -> Result<MemoryCall, String> {
     match arguments.scope {
         // The owner's Chats are the default, and a Chat entry is the other
         // scope this build keeps; a Group is not part of it yet.
-        MemoryScope::Owner | MemoryScope::User => {}
-        MemoryScope::Group => {
-            return Err("group memory is not available yet".to_owned());
-        }
+        MemoryScope::Owner | MemoryScope::User | MemoryScope::Group => {}
     }
     Ok(MemoryCall::Remember {
         kind: arguments.kind,
@@ -2013,9 +2010,14 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
-            parse("remember", r#"{"kind":"note","scope":"group","text":"x"}"#).is_err(),
-            "Group memory is not part of this build"
+        assert_eq!(
+            parse("remember", r#"{"kind":"note","scope":"group","text":"x"}"#).unwrap(),
+            Call::Memory(MemoryCall::Remember {
+                kind: MemoryKind::Note,
+                scope: MemoryScope::Group,
+                text: "x".to_owned(),
+                replaces: Vec::new(),
+            })
         );
         assert!(parse("remember", r#"{"kind":"fact","scope":"owner","text":"x"}"#).is_err());
     }

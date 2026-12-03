@@ -324,11 +324,13 @@ impl RunLog<'_> {
     /// Records the summary that replaces a span of the Chat's Messages.
     pub(crate) async fn record_compaction(
         &self,
+        thread: Option<Id>,
         up_to_seq: Seq,
         summary: String,
     ) -> Result<(), LoopError> {
         let data = serde_json::to_value(Compacted {
             chat: self.chat,
+            thread,
             bot: self.bot,
             up_to_seq,
             summary,
@@ -554,10 +556,18 @@ pub(crate) fn summary_message(summary: &str) -> LoopMessage {
 /// The event's own cursor orders it against the Bot's Messages: a summary
 /// written after the latest reply has nothing new to summarize, even when its
 /// `up_to_seq` is older.
-pub(crate) fn bot_replied_since(state: &State, chat: Id, compaction_seq: Seq, cutoff: Seq) -> bool {
+pub(crate) fn bot_replied_since(
+    state: &State,
+    chat: Id,
+    thread: Option<Id>,
+    compaction_seq: Seq,
+    cutoff: Seq,
+) -> bool {
+    let group = state.groups.contains_key(&chat);
     state.messages.iter().any(|message| {
         message.chat == chat
             && matches!(message.author, Author::Bot(_))
+            && (!group || message.thread_id == thread)
             && message.seq > compaction_seq
             && message.seq <= cutoff
     })
@@ -1877,7 +1887,7 @@ impl Recorder for RunRecorder<'_> {
         if self.log.attempted.swap(true, Ordering::SeqCst) {
             return Ok(None);
         }
-        let (prior, visible, bot_replied) = {
+        let (prior, visible, bot_replied, thread) = {
             let state = self
                 .log
                 .state
@@ -1888,24 +1898,35 @@ impl Recorder for RunRecorder<'_> {
                 .get(&self.log.run)
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
             let cutoff = run.started.unwrap_or(run.seq);
-            let prior = state
-                .compaction(run.chat)
-                .filter(|view| view.bot == run.bot && view.up_to_seq < cutoff)
-                .cloned();
+            let thread = state
+                .messages
+                .iter()
+                .find(|message| message.id == run.message)
+                .and_then(|message| message.thread_id);
+            let prior = (if state.groups.contains_key(&run.chat) {
+                thread.and_then(|thread| state.thread_compaction(run.chat, thread))
+            } else {
+                state.compaction(run.chat)
+            })
+            .filter(|view| view.bot == run.bot && view.up_to_seq < cutoff)
+            .cloned();
             let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
             let visible: Vec<(Seq, Author)> = state
                 .messages
                 .iter()
                 .filter(|message| {
-                    message.chat == run.chat && message.seq > after && message.seq <= cutoff
+                    message.chat == run.chat
+                        && message.seq > after
+                        && message.seq <= cutoff
+                        && (!state.groups.contains_key(&run.chat) || message.thread_id == thread)
                 })
                 .filter(|message| crate::state::speaks_to_the_model(message))
                 .map(|message| (message.seq, message.author))
                 .collect();
             let bot_replied = prior
                 .as_ref()
-                .is_none_or(|view| bot_replied_since(&state, run.chat, view.seq, cutoff));
-            (prior, visible, bot_replied)
+                .is_none_or(|view| bot_replied_since(&state, run.chat, thread, view.seq, cutoff));
+            (prior, visible, bot_replied, thread)
         };
         if !bot_replied {
             return Ok(None);
@@ -1944,7 +1965,7 @@ impl Recorder for RunRecorder<'_> {
             return Ok(None);
         };
         self.log
-            .record_compaction(up_to_seq, summary.clone())
+            .record_compaction(thread, up_to_seq, summary.clone())
             .await?;
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.

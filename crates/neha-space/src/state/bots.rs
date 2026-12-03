@@ -228,7 +228,9 @@ pub(super) fn apply_deleted(
     state.memories.retain(|memory| memory.bot != data.bot);
     state.rules.retain(|rule| rule.bot != data.bot);
     state.skills.retain(|skill| skill.bot != Some(data.bot));
-    state.compactions.retain(|chat, _| !chats.contains(chat));
+    state
+        .compactions
+        .retain(|(chat, _), _| !chats.contains(chat));
     state.bot_tokens.retain(|_, token| token.bot != data.bot);
     state.standing_work.retain(|_, work| work.bot != data.bot);
     state.screen_moved_from.remove(&data.bot);
