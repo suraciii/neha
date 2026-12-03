@@ -167,10 +167,10 @@ pub(super) enum GroupGrantCommand {
         group: Id,
         /// The User's identifier.
         #[arg(long, conflicts_with_all = ["bot", "everyone"])]
-        user: Option<Id>,
+        user: Option<String>,
         /// The Bot's identifier.
         #[arg(long, conflicts_with_all = ["user", "everyone"])]
-        bot: Option<Id>,
+        bot: Option<String>,
         /// Every User in the Space, but no Bot.
         #[arg(long, conflicts_with_all = ["user", "bot"])]
         everyone: bool,
@@ -184,10 +184,10 @@ pub(super) enum GroupGrantCommand {
         group: Id,
         /// The User's identifier.
         #[arg(long, conflicts_with_all = ["bot", "everyone"])]
-        user: Option<Id>,
+        user: Option<String>,
         /// The Bot's identifier.
         #[arg(long, conflicts_with_all = ["user", "everyone"])]
-        bot: Option<Id>,
+        bot: Option<String>,
         /// Every User in the Space, but no Bot.
         #[arg(long, conflicts_with_all = ["user", "bot"])]
         everyone: bool,
@@ -683,10 +683,25 @@ fn parse_group_subscription(value: &str) -> Result<neha::record::GroupBotSubscri
     }
 }
 
-fn principal_of(user: Option<Id>, bot: Option<Id>, everyone: bool) -> Result<GroupPrincipal> {
+async fn principal_of(
+    credential: &Credential,
+    user: Option<&str>,
+    bot: Option<&str>,
+    everyone: bool,
+) -> Result<GroupPrincipal> {
     match (user, bot, everyone) {
-        (Some(id), None, false) => Ok(GroupPrincipal::User { id }),
-        (None, Some(id), false) => Ok(GroupPrincipal::Bot { id }),
+        (Some(user), None, false) => {
+            let (users, _) = resolve_group_members(credential, &[user.to_owned()], &[]).await?;
+            Ok(GroupPrincipal::User {
+                id: *users.first().context("no User in the answer")?,
+            })
+        }
+        (None, Some(bot), false) => {
+            let (_, bots) = resolve_group_members(credential, &[], &[bot.to_owned()]).await?;
+            Ok(GroupPrincipal::Bot {
+                id: *bots.first().context("no Bot in the answer")?,
+            })
+        }
         (None, None, true) => Ok(GroupPrincipal::Everyone),
         _ => bail!("a Group Grant names exactly one --user, --bot, or --everyone"),
     }
@@ -700,7 +715,7 @@ fn principal_label(principal: GroupPrincipal) -> String {
     }
 }
 
-async fn resolve_group_members(
+pub(super) async fn resolve_group_members(
     credential: &Credential,
     users: &[String],
     bots: &[String],
@@ -917,13 +932,21 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     everyone,
                     role,
                 } => {
-                    let principal = principal_of(user, bot, everyone)?;
+                    let principal =
+                        principal_of(&credential, user.as_deref(), bot.as_deref(), everyone)
+                            .await?;
                     let role = match role.as_str() {
                         "read" => GroupRole::Read,
                         "post" => GroupRole::Post,
                         "manage" => GroupRole::Manage,
                         _ => bail!("a Group role is read, post, or manage"),
                     };
+                    if principal == GroupPrincipal::Everyone && role == GroupRole::Manage {
+                        bail!("Everyone cannot manage a Group");
+                    }
+                    if matches!(principal, GroupPrincipal::Bot { .. }) && role != GroupRole::Post {
+                        bail!("a Bot's Group Grant is always post");
+                    }
                     (group, principal, Some(role))
                 }
                 GroupGrantCommand::Revoke {
@@ -931,7 +954,11 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     user,
                     bot,
                     everyone,
-                } => (group, principal_of(user, bot, everyone)?, None),
+                } => (
+                    group,
+                    principal_of(&credential, user.as_deref(), bot.as_deref(), everyone).await?,
+                    None,
+                ),
             };
             let call = match role {
                 Some(role) => CommandCall::GroupGrantSet {
@@ -952,10 +979,11 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             let result =
                 client::command(&credential, CommandCall::GroupThreadsList { group }).await?;
             for thread in result.as_array().context("no Threads in the answer")? {
+                let thread = &thread["thread"];
                 println!(
-                    "{}  root {}",
+                    "{}  {}",
                     id_of(thread, "id")?,
-                    id_of(thread, "root_message")?
+                    thread.get("title").and_then(Value::as_str).unwrap_or("")
                 );
             }
         }

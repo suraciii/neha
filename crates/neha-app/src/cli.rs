@@ -2489,7 +2489,7 @@ mod tests {
         };
         assert_eq!(shown_group, group);
         assert_eq!(text, "ship it");
-        assert_eq!(shown_bot, Some(bot));
+        assert_eq!(shown_bot, Some(bot.to_string()));
         assert_eq!(tags, vec!["ops"]);
 
         let command = parse(&["task", "cancel", &task.to_string()]);
@@ -2513,7 +2513,9 @@ mod tests {
             command,
             Top::Board {
                 command: BoardCommand::Create { name, bots, tags }
-            } if name == "Launch" && bots == vec![bot] && tags == vec!["ops".to_owned()]
+            } if name == "Launch"
+                && bots == vec![bot.to_string()]
+                && tags == vec!["ops".to_owned()]
         ));
 
         let command = parse(&["board", "attach", &group.to_string(), &board.to_string()]);
@@ -2531,7 +2533,7 @@ mod tests {
             &group.to_string(),
             "--bot",
             &bot.to_string(),
-            "manage",
+            "post",
         ]);
         assert!(matches!(
             command,
@@ -2544,7 +2546,7 @@ mod tests {
                         ..
                     }
                 }
-            } if shown_group == group && shown_bot == bot && role == "manage"
+            } if shown_group == group && shown_bot == bot.to_string() && role == "post"
         ));
     }
 

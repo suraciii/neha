@@ -1,12 +1,12 @@
 //! The `neha task` and `neha board` command families.
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
 use serde_json::Value;
 
-use super::id_of;
+use super::{escape_text, id_of};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -20,7 +20,7 @@ pub(super) enum TaskCommand {
         text: String,
         /// The Bot the Task is assigned to.
         #[arg(long)]
-        bot: Option<Id>,
+        bot: Option<String>,
         /// A label the Board can filter by; repeat for more.
         #[arg(long = "tag")]
         tags: Vec<String>,
@@ -47,11 +47,17 @@ pub(super) enum TaskCommand {
     Update {
         task: Id,
         #[arg(long)]
-        bot: Option<Id>,
+        bot: Option<String>,
         #[arg(long = "tag")]
         tags: Vec<String>,
         #[arg(long = "needs")]
         needs: Vec<Id>,
+        /// Remove every tag.
+        #[arg(long)]
+        clear_tags: bool,
+        /// Remove every dependency.
+        #[arg(long)]
+        clear_needs: bool,
     },
 }
 
@@ -61,7 +67,7 @@ pub(super) enum BoardCommand {
     Create {
         name: String,
         #[arg(long = "bot")]
-        bots: Vec<Id>,
+        bots: Vec<String>,
         #[arg(long = "tag")]
         tags: Vec<String>,
     },
@@ -75,9 +81,15 @@ pub(super) enum BoardCommand {
         #[arg(long)]
         name: Option<String>,
         #[arg(long = "bot")]
-        bots: Vec<Id>,
+        bots: Vec<String>,
         #[arg(long = "tag")]
         tags: Vec<String>,
+        /// Remove every claimant.
+        #[arg(long)]
+        clear_bots: bool,
+        /// Remove every tag.
+        #[arg(long)]
+        clear_tags: bool,
     },
     /// Delete a Board.
     Delete { board: Id },
@@ -97,22 +109,23 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             tags,
             needs,
         } => {
+            let assignee = resolve_one_bot(&credential, bot.as_deref()).await?;
             let result = client::command(
                 &credential,
                 CommandCall::TaskCreate {
                     group,
                     text,
-                    assignee: bot,
+                    assignee,
                     tags,
                     needs,
                 },
             )
             .await?;
-            print_task(&result)?;
+            show_task(&credential, id_of(&result, "task")?).await?;
         }
         TaskCommand::Promote { message } => {
             let result = client::command(&credential, CommandCall::TaskPromote { message }).await?;
-            print_task(&result)?;
+            show_task(&credential, id_of(&result, "task")?).await?;
         }
         TaskCommand::List { group, board } => {
             let result =
@@ -127,44 +140,86 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             print_task(&result)?;
         }
         TaskCommand::Cancel { task } => {
-            let result = client::command(&credential, CommandCall::TaskCancel { task }).await?;
-            print_task(&result)?;
+            client::command(&credential, CommandCall::TaskCancel { task }).await?;
+            show_task(&credential, task).await?;
         }
         TaskCommand::Reopen { task } => {
-            let result = client::command(&credential, CommandCall::TaskReopen { task }).await?;
-            print_task(&result)?;
+            client::command(&credential, CommandCall::TaskReopen { task }).await?;
+            show_task(&credential, task).await?;
         }
         TaskCommand::Update {
             task,
             bot,
             tags,
             needs,
+            clear_tags,
+            clear_needs,
         } => {
-            let result = client::command(
+            if clear_tags && !tags.is_empty() {
+                bail!("--clear-tags and --tag cannot be combined");
+            }
+            if clear_needs && !needs.is_empty() {
+                bail!("--clear-needs and --needs cannot be combined");
+            }
+            let assignee = resolve_one_bot(&credential, bot.as_deref()).await?;
+            let tags = if clear_tags {
+                Some(Vec::new())
+            } else if tags.is_empty() {
+                None
+            } else {
+                Some(tags)
+            };
+            let needs = if clear_needs {
+                Some(Vec::new())
+            } else if needs.is_empty() {
+                None
+            } else {
+                Some(needs)
+            };
+            client::command(
                 &credential,
                 CommandCall::TaskUpdate {
                     task,
-                    assignee: bot,
-                    tags: if tags.is_empty() { None } else { Some(tags) },
-                    needs: if needs.is_empty() { None } else { Some(needs) },
+                    assignee,
+                    tags,
+                    needs,
                 },
             )
             .await?;
-            print_task(&result)?;
+            show_task(&credential, task).await?;
         }
     }
     Ok(())
+}
+
+async fn show_task(credential: &Credential, task: Id) -> Result<()> {
+    let result = client::command(credential, CommandCall::TaskShow { task }).await?;
+    print_task(&result)
+}
+
+async fn resolve_one_bot(credential: &Credential, bot: Option<&str>) -> Result<Option<Id>> {
+    let Some(bot) = bot else {
+        return Ok(None);
+    };
+    let (_, bots) = super::chats::resolve_group_members(credential, &[], &[bot.to_owned()]).await?;
+    Ok(bots.first().copied())
+}
+
+async fn resolve_bots(credential: &Credential, bots: &[String]) -> Result<Vec<Id>> {
+    let (_, bots) = super::chats::resolve_group_members(credential, &[], bots).await?;
+    Ok(bots)
 }
 
 pub(super) async fn board(command: BoardCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         BoardCommand::Create { name, bots, tags } => {
+            let claimants = resolve_bots(&credential, &bots).await?;
             let result = client::command(
                 &credential,
                 CommandCall::BoardCreate {
                     name,
-                    claimants: bots,
+                    claimants,
                     tags,
                 },
             )
@@ -177,7 +232,7 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 println!(
                     "{}  {}  {} claimant(s)",
                     id_of(board, "board")?,
-                    board.get("name").and_then(Value::as_str).unwrap_or(""),
+                    escape_text(board.get("name").and_then(Value::as_str).unwrap_or("")),
                     board
                         .get("claimants")
                         .and_then(Value::as_array)
@@ -190,7 +245,7 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             println!(
                 "{}  {}  {} claimant(s)",
                 id_of(&result, "board")?,
-                result.get("name").and_then(Value::as_str).unwrap_or(""),
+                escape_text(result.get("name").and_then(Value::as_str).unwrap_or("")),
                 result
                     .get("claimants")
                     .and_then(Value::as_array)
@@ -202,14 +257,36 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             name,
             bots,
             tags,
+            clear_bots,
+            clear_tags,
         } => {
+            if clear_bots && !bots.is_empty() {
+                bail!("--clear-bots and --bot cannot be combined");
+            }
+            if clear_tags && !tags.is_empty() {
+                bail!("--clear-tags and --tag cannot be combined");
+            }
+            let claimants = if clear_bots {
+                Some(Vec::new())
+            } else if bots.is_empty() {
+                None
+            } else {
+                Some(resolve_bots(&credential, &bots).await?)
+            };
+            let tags = if clear_tags {
+                Some(Vec::new())
+            } else if tags.is_empty() {
+                None
+            } else {
+                Some(tags)
+            };
             client::command(
                 &credential,
                 CommandCall::BoardUpdate {
                     board,
                     name,
-                    claimants: if bots.is_empty() { None } else { Some(bots) },
-                    tags: if tags.is_empty() { None } else { Some(tags) },
+                    claimants,
+                    tags,
                 },
             )
             .await?;

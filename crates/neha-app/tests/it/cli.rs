@@ -1810,6 +1810,72 @@ async fn a_user_runs_a_space_and_chats_with_a_bot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn task_board_and_grant_cli_round_trip() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    let group = first_word(&field(
+        &run(&home, &credential, &["group", "create", "Project"]),
+        "Created Group ",
+    ));
+    let _scout = first_word(&field(
+        &run(&home, &credential, &["bot", "create", "Scout"]),
+        "Created Bot ",
+    ));
+
+    run(
+        &home,
+        &credential,
+        &["group", "grant", "set", &group, "--bot", "Scout", "post"],
+    );
+    let board = first_word(&field(
+        &run(
+            &home,
+            &credential,
+            &[
+                "board", "create", "Launch", "--bot", "Scout", "--tag", "ops",
+            ],
+        ),
+        "Created Board ",
+    ))
+    .trim_end_matches('.')
+    .to_owned();
+    let listed = run(&home, &credential, &["board", "list"]);
+    assert!(listed.contains("Launch"), "{listed}");
+    run(&home, &credential, &["board", "attach", &group, &board]);
+    let shown = run(&home, &credential, &["board", "show", &board]);
+    assert!(shown.contains("Launch"), "{shown}");
+
+    let created = run(
+        &home,
+        &credential,
+        &["task", "create", "--group", &group, "ship it"],
+    );
+    let task = first_word(&created);
+    assert!(created.contains("ready"), "{created}");
+    let tasks = run(&home, &credential, &["task", "list", "--group", &group]);
+    assert!(tasks.contains(&task), "{tasks}");
+    assert!(tasks.contains("ready"), "{tasks}");
+    run(
+        &home,
+        &credential,
+        &["task", "update", &task, "--clear-tags"],
+    );
+    let shown_task = run(&home, &credential, &["task", "show", &task]);
+    assert!(shown_task.contains("ready"), "{shown_task}");
+    let threads = run(&home, &credential, &["group", "threads", &group]);
+    assert!(!threads.trim().is_empty(), "the Task root created a Thread");
+    run(&home, &credential, &["task", "cancel", &task]);
+    let canceled = run(&home, &credential, &["task", "show", &task]);
+    assert!(canceled.contains("canceled"), "{canceled}");
+
+    drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn group_commands_manage_members_and_a_send_follows_every_run() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
