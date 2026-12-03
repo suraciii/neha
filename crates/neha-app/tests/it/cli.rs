@@ -1848,28 +1848,39 @@ async fn task_board_and_grant_cli_round_trip() {
     run(&home, &credential, &["board", "attach", &group, &board]);
     let shown = run(&home, &credential, &["board", "show", &board]);
     assert!(shown.contains("Launch"), "{shown}");
+    run(
+        &home,
+        &credential,
+        &["board", "update", &board, "--clear-bots"],
+    );
+    let empty = run(&home, &credential, &["board", "show", &board]);
+    assert!(empty.contains("0 claimant(s)"), "{empty}");
 
     let created = run(
         &home,
         &credential,
-        &["task", "create", "--group", &group, "ship it"],
+        &[
+            "task", "create", "--group", &group, "--tag", "ops", "ship it",
+        ],
     );
     let task = first_word(&created);
     assert!(created.contains("ready"), "{created}");
     let tasks = run(&home, &credential, &["task", "list", "--group", &group]);
     assert!(tasks.contains(&task), "{tasks}");
     assert!(tasks.contains("ready"), "{tasks}");
-    run(
+    let by_board = run(&home, &credential, &["task", "list", "--board", &board]);
+    assert!(by_board.contains(&task), "{by_board}");
+    let updated = run(
         &home,
         &credential,
         &["task", "update", &task, "--clear-tags"],
     );
-    let shown_task = run(&home, &credential, &["task", "show", &task]);
-    assert!(shown_task.contains("ready"), "{shown_task}");
+    assert!(updated.contains("ready"), "{updated}");
+    let by_board = run(&home, &credential, &["task", "list", "--board", &board]);
+    assert!(!by_board.contains(&task), "{by_board}");
     let threads = run(&home, &credential, &["group", "threads", &group]);
-    assert!(!threads.trim().is_empty(), "the Task root created a Thread");
-    run(&home, &credential, &["task", "cancel", &task]);
-    let canceled = run(&home, &credential, &["task", "show", &task]);
+    assert!(threads.contains("ship it"), "{threads}");
+    let canceled = run(&home, &credential, &["task", "cancel", &task]);
     assert!(canceled.contains("canceled"), "{canceled}");
 
     drop(server);

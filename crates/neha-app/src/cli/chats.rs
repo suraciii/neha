@@ -983,7 +983,7 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                 println!(
                     "{}  {}",
                     id_of(thread, "id")?,
-                    thread.get("title").and_then(Value::as_str).unwrap_or("")
+                    escape_text(thread.get("preview").and_then(Value::as_str).unwrap_or(""))
                 );
             }
         }
