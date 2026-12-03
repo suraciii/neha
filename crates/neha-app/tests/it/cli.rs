@@ -5121,7 +5121,14 @@ async fn a_local_computers_messages_queue_in_order() {
     let (second, second_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "second"],
+        &[
+            "chat",
+            "send",
+            "--queue",
+            "--chat",
+            &computer.chat,
+            "second",
+        ],
     );
     let mut second_output = String::new();
     read_until(&second_lines, &mut second_output, "queued (position 2)");
@@ -5129,7 +5136,7 @@ async fn a_local_computers_messages_queue_in_order() {
     let (mut third, third_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "third"],
+        &["chat", "send", "--queue", "--chat", &computer.chat, "third"],
     );
     let mut third_output = String::new();
     read_until(&third_lines, &mut third_output, "queued (position 3)");
@@ -6531,7 +6538,14 @@ async fn a_second_action_does_not_ask_after_an_allow() {
     let sent = run(
         &computer.home,
         &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "second"],
+        &[
+            "chat",
+            "send",
+            "--queue",
+            "--chat",
+            &computer.chat,
+            "second",
+        ],
     );
     assert!(
         !sent.contains("is waiting for approval"),
@@ -6849,7 +6863,14 @@ async fn a_waiting_run_keeps_working_after_the_next_message_queues() {
     let (second, second_lines, _stderr) = spawn_cli(
         &computer.home,
         &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "second"],
+        &[
+            "chat",
+            "send",
+            "--queue",
+            "--chat",
+            &computer.chat,
+            "second",
+        ],
     );
     let mut second_output = String::new();
     read_until(&second_lines, &mut second_output, "queued (position 1)");
