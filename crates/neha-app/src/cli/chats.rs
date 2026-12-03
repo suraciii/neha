@@ -7,8 +7,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{ArgGroup, Subcommand};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use neha::id::Id;
-use neha::record::GroupMemberRef;
 use neha::record::InFlightMode;
+use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
 use neha::seq::Seq;
 use neha::surface::{CommandCall, DispatchTarget, GroupCreate, MessageSend, MessageSendResult};
 use serde_json::Value;
@@ -146,6 +146,51 @@ pub(super) enum GroupCommand {
     Member {
         #[command(subcommand)]
         command: GroupMemberCommand,
+    },
+    /// Set or revoke one Group Grant.
+    Grant {
+        #[command(subcommand)]
+        command: GroupGrantCommand,
+    },
+    /// List the Group's Thread roots.
+    Threads {
+        /// The Group identifier.
+        group: Id,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum GroupGrantCommand {
+    /// Give a User, Bot, or Everyone a role.
+    Set {
+        /// The Group identifier.
+        group: Id,
+        /// The User's identifier.
+        #[arg(long, conflicts_with_all = ["bot", "everyone"])]
+        user: Option<String>,
+        /// The Bot's identifier.
+        #[arg(long, conflicts_with_all = ["user", "everyone"])]
+        bot: Option<String>,
+        /// Every User in the Space, but no Bot.
+        #[arg(long, conflicts_with_all = ["user", "bot"])]
+        everyone: bool,
+        /// The role: read, post, or manage.
+        #[arg(value_parser = ["read", "post", "manage"])]
+        role: String,
+    },
+    /// Revoke a User's, Bot's, or Everyone's role.
+    Revoke {
+        /// The Group identifier.
+        group: Id,
+        /// The User's identifier.
+        #[arg(long, conflicts_with_all = ["bot", "everyone"])]
+        user: Option<String>,
+        /// The Bot's identifier.
+        #[arg(long, conflicts_with_all = ["user", "everyone"])]
+        bot: Option<String>,
+        /// Every User in the Space, but no Bot.
+        #[arg(long, conflicts_with_all = ["user", "bot"])]
+        everyone: bool,
     },
 }
 
@@ -638,7 +683,39 @@ fn parse_group_subscription(value: &str) -> Result<neha::record::GroupBotSubscri
     }
 }
 
-async fn resolve_group_members(
+async fn principal_of(
+    credential: &Credential,
+    user: Option<&str>,
+    bot: Option<&str>,
+    everyone: bool,
+) -> Result<GroupPrincipal> {
+    match (user, bot, everyone) {
+        (Some(user), None, false) => {
+            let (users, _) = resolve_group_members(credential, &[user.to_owned()], &[]).await?;
+            Ok(GroupPrincipal::User {
+                id: *users.first().context("no User in the answer")?,
+            })
+        }
+        (None, Some(bot), false) => {
+            let (_, bots) = resolve_group_members(credential, &[], &[bot.to_owned()]).await?;
+            Ok(GroupPrincipal::Bot {
+                id: *bots.first().context("no Bot in the answer")?,
+            })
+        }
+        (None, None, true) => Ok(GroupPrincipal::Everyone),
+        _ => bail!("a Group Grant names exactly one --user, --bot, or --everyone"),
+    }
+}
+
+fn principal_label(principal: GroupPrincipal) -> String {
+    match principal {
+        GroupPrincipal::User { id } => format!("User {id}"),
+        GroupPrincipal::Bot { id } => format!("Bot {id}"),
+        GroupPrincipal::Everyone => "Everyone".to_owned(),
+    }
+}
+
+pub(super) async fn resolve_group_members(
     credential: &Credential,
     users: &[String],
     bots: &[String],
@@ -845,6 +922,70 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                 member.id(),
                 if add { "to" } else { "from" }
             );
+        }
+        GroupCommand::Grant { command } => {
+            let (group, principal, role) = match command {
+                GroupGrantCommand::Set {
+                    group,
+                    user,
+                    bot,
+                    everyone,
+                    role,
+                } => {
+                    let principal =
+                        principal_of(&credential, user.as_deref(), bot.as_deref(), everyone)
+                            .await?;
+                    let role = match role.as_str() {
+                        "read" => GroupRole::Read,
+                        "post" => GroupRole::Post,
+                        "manage" => GroupRole::Manage,
+                        _ => bail!("a Group role is read, post, or manage"),
+                    };
+                    if principal == GroupPrincipal::Everyone && role == GroupRole::Manage {
+                        bail!("Everyone cannot manage a Group");
+                    }
+                    if matches!(principal, GroupPrincipal::Bot { .. }) && role != GroupRole::Post {
+                        bail!("a Bot's Group Grant is always post");
+                    }
+                    (group, principal, Some(role))
+                }
+                GroupGrantCommand::Revoke {
+                    group,
+                    user,
+                    bot,
+                    everyone,
+                } => (
+                    group,
+                    principal_of(&credential, user.as_deref(), bot.as_deref(), everyone).await?,
+                    None,
+                ),
+            };
+            let call = match role {
+                Some(role) => CommandCall::GroupGrantSet {
+                    group,
+                    principal,
+                    role,
+                },
+                None => CommandCall::GroupGrantRevoke { group, principal },
+            };
+            client::command(&credential, call).await?;
+            println!(
+                "{} {} on Group {group}.",
+                if role.is_some() { "Set" } else { "Revoked" },
+                principal_label(principal)
+            );
+        }
+        GroupCommand::Threads { group } => {
+            let result =
+                client::command(&credential, CommandCall::GroupThreadsList { group }).await?;
+            for thread in result.as_array().context("no Threads in the answer")? {
+                let thread = &thread["thread"];
+                println!(
+                    "{}  {}",
+                    id_of(thread, "id")?,
+                    escape_text(thread.get("preview").and_then(Value::as_str).unwrap_or(""))
+                );
+            }
         }
     }
 
