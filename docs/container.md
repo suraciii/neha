@@ -21,7 +21,8 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 ## Requirements
 
 - A Linux host with Docker Engine and the Compose plugin.
-- A DNS name whose A or AAAA record points at the host.
+- A DNS name whose A or AAAA record points at the host. A multi-Space deployment
+  also needs a wildcard `*.<domain>` record and a wildcard certificate.
 - Ports 80 and 443 reachable from the internet for Caddy's certificate and traffic.
 - Enough disk for the data directory. SQLite and the Workspaces stay on the host filesystem; do not put them on NFS, SMB, or another network filesystem.
 
@@ -69,13 +70,13 @@ Change `deploy/Caddyfile` if the public host is not the `NEHA_DOMAIN` value; the
 Create the data directory and give it to the Space and worker user:
 
 ```bash
-mkdir -p data/workspaces
+mkdir -p data/workspaces data/spaces
 sudo chown -R 10001:10001 data
 ```
 
 The one-shot `init` service repeats the directory and ownership setup before the Space and Supervisor start. It repairs a fresh host where Docker created `data/workspaces` as root, and it is why a first `up` does not need a second one.
 
-The Supervisor mounts only `data/workspaces` at `/workspaces`, read-only. It resolves and verifies the Computer's Workspace there, then maps the verified relative path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It cannot read the record, Vault values, the File store, or a worker token. It runs as root only because the Docker socket needs that authority.
+A single-Space deployment mounts only `data/workspaces` at `/workspaces`, read-only. A multi-Space deployment mounts `data/spaces` at `/spaces`, read-only, because each Workspace lives under its Space home. The Supervisor is trusted deployment infrastructure and can read that tree; it resolves and verifies one Computer's Workspace, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It never passes another Space's home to a worker. It runs as root only because the Docker socket needs that authority.
 
 ## Start the stack
 

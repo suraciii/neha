@@ -43,6 +43,12 @@ A multi-Space deployment runs many Spaces for one Operator. The root domain show
 
 Each Space keeps its own home, Record, keys, Files, Bots, and running state. Another Space's data never appears in it.
 
+Each Space uses its own master key. A multi-Space deployment refuses a process-wide key that would unlock more than one Space.
+
+In a multi-Space deployment, a Space MAY use remote HTTP MCP servers only; it MUST NOT start a local subprocess MCP server on the Neha host. Provider, MCP, and package-index addresses MUST resolve to public addresses, and redirects MUST NOT be followed.
+
+The Supervisor MUST bind each worker container to its Space's identifier and mount only that Space's Workspace.
+
 An Account creates a Space from the deployment page and becomes its Space Owner. The Space's address is immutable; its name MAY change.
 
 One deployment has one root domain and one Account directory. [Identity](../identity/product.md#multi-space-deployments) covers the Account and Membership split.

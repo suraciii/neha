@@ -192,6 +192,9 @@ pub(super) fn stdio_spec(
     acting: Id,
     server: &McpServerView,
 ) -> Result<crate::stdio::StdioSpec, String> {
+    if crate::hosting::is_multi_space() {
+        return Err("hosted Spaces allow only remote HTTP MCP servers".to_owned());
+    }
     let (recorded, plugin_root, plugin_data) = stdio_locations(state, home, server)?;
     let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
         .map_err(|error| error.to_string())?;
@@ -252,6 +255,9 @@ fn stdio_launchable(
     home: &Home,
     server: &McpServerView,
 ) -> Result<(), String> {
+    if crate::hosting::is_multi_space() {
+        return Err("hosted Spaces allow only remote HTTP MCP servers".to_owned());
+    }
     let (recorded, plugin_root, plugin_data) = stdio_locations(state, home, server)?;
     let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
         .map_err(|error| error.to_string())?;
@@ -880,6 +886,11 @@ async fn mcp_attach_space_credential(
     name: &str,
     arguments: neha::surface::McpAdd,
 ) -> Result<Outcome, ApiError> {
+    if context.auth_mode.is_delegated() {
+        return Err(ApiError::invalid_argument(
+            "hosted Spaces allow only remote HTTP MCP servers",
+        ));
+    }
     if !account.is_admin {
         return Err(ApiError::forbidden(
             "only the Admin attaches the Space's credential to a package's stdio server",

@@ -21,14 +21,7 @@ pub(super) async fn openai_responses(
 ) -> Result<ChatReply, ModelError> {
     let url = format!("{}/responses", request.base_url.trim_end_matches('/'));
     let body = responses_body(request, reasoning);
-    let response = send(
-        client
-            .http
-            .post(url)
-            .bearer_auth(request.api_key)
-            .json(&body),
-    )
-    .await?;
+    let response = send(client.post(&url)?.bearer_auth(request.api_key).json(&body)).await?;
 
     read_responses_stream(response, request).await
 }

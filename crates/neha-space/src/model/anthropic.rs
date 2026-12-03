@@ -27,8 +27,7 @@ pub(super) async fn anthropic_messages(
     let (body, thinking_budget) = anthropic_body(request, reasoning);
     let response = send(
         client
-            .http
-            .post(url)
+            .post(&url)?
             .header("x-api-key", request.api_key)
             .header("anthropic-version", ANTHROPIC_VERSION)
             .json(&body),

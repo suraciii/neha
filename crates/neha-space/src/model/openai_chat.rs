@@ -85,14 +85,7 @@ pub(super) async fn chat_completions(
         max_tokens: request.max_output,
         reasoning_effort: reasoning.effort(),
     };
-    let response = send(
-        client
-            .http
-            .post(url)
-            .bearer_auth(request.api_key)
-            .json(&body),
-    )
-    .await?;
+    let response = send(client.post(&url)?.bearer_auth(request.api_key).json(&body)).await?;
 
     let mut events = response.bytes_stream().eventsource();
     let mut text = String::new();
