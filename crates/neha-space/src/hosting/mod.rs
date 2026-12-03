@@ -122,6 +122,7 @@ pub struct Hosting {
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
+    code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
     password_work: Arc<tokio::sync::Semaphore>,
     mail_http: reqwest::Client,
@@ -289,6 +290,7 @@ impl Hosting {
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             login_failures: tokio::sync::Mutex::new(HashMap::new()),
+            code_requests: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             mail_http,
@@ -780,7 +782,12 @@ impl Hosting {
     }
 
     /// Sends a one-time code that binds an invitation to an email address.
-    pub async fn send_invitation_code(&self, token: &str, email: &str) -> Result<(), HostingError> {
+    pub async fn send_invitation_code(
+        &self,
+        source: IpAddr,
+        token: &str,
+        email: &str,
+    ) -> Result<(), HostingError> {
         if !store::canonical_invitation_token(token)
             || self.store.live_invitation_quota(token).await?.is_none()
         {
@@ -792,6 +799,7 @@ impl Hosting {
         if !self.verification_required() {
             return Ok(());
         }
+        self.reserve_code_request(source, &email).await?;
         let code = self
             .store
             .create_email_code("invite", &email, EMAIL_CODE_TTL)
@@ -1059,13 +1067,39 @@ impl Hosting {
         Ok((account, session_token))
     }
 
+    /// Bounds code sends per email and source.
+    async fn reserve_code_request(&self, source: IpAddr, email: &str) -> Result<(), HostingError> {
+        let now = Instant::now();
+        let mut requests = self.code_requests.lock().await;
+        prune_failures(&mut requests);
+        let email_key = format!("email:{email}");
+        let source_key = format!("ip:{source}");
+        if requests
+            .get(&email_key)
+            .is_some_and(|tries| tries.len() >= 3)
+            || requests
+                .get(&source_key)
+                .is_some_and(|tries| tries.len() >= 10)
+        {
+            return Err(HostingError::RateLimited);
+        }
+        requests.entry(email_key).or_default().push(now);
+        requests.entry(source_key).or_default().push(now);
+        Ok(())
+    }
+
     /// Requests a password-reset code without revealing whether the Account
     /// exists.
-    pub async fn request_password_reset(&self, email: &str) -> Result<(), HostingError> {
+    pub async fn request_password_reset(
+        self: &Arc<Self>,
+        source: IpAddr,
+        email: &str,
+    ) -> Result<(), HostingError> {
         if !self.verification_required() {
             return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
         }
         let email = store::normalize_email(email)?;
+        self.reserve_code_request(source, &email).await?;
         if self.store.account_by_email(&email).await?.is_none() {
             return Ok(());
         }
@@ -1073,22 +1107,26 @@ impl Hosting {
             .store
             .create_email_code("reset", &email, EMAIL_CODE_TTL)
             .await?;
-        if let Err(error) = self.send_mail(
-            &email,
-            "Your Neha password reset code",
-            &format!(
-                "Use this code to reset your Neha password:\n\n{code}\n\nThe code expires in 5 minutes."
-            ),
-        )
-        .await
-        {
-            tracing::warn!(
-                target: "neha::hosting",
-                event = "hosting.email.failed",
-                error = %error,
-                "a password reset email could not be sent"
-            );
-        }
+        let hosting = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(error) = hosting
+                .send_mail(
+                    &email,
+                    "Your Neha password reset code",
+                    &format!(
+                        "Use this code to reset your Neha password:\n\n{code}\n\nThe code expires in 5 minutes."
+                    ),
+                )
+                .await
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.email.failed",
+                    error = %error,
+                    "a password reset email could not be sent"
+                );
+            }
+        });
         Ok(())
     }
 
@@ -1206,13 +1244,13 @@ impl Hosting {
             .acquire()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
-        let account = match self.store.account_by_email(&email).await? {
+        let (account, password_hash) = match self.store.account_by_email(&email).await? {
             Some((account, hash)) => {
                 if !crate::identity::password_matches(&hash, password) || account.status != "active"
                 {
                     return Ok(None);
                 }
-                account
+                (account, hash)
             }
             None => {
                 // Check a dummy hash so an unknown email costs the same work
@@ -1230,7 +1268,10 @@ impl Hosting {
                 tries.remove(index);
             }
         }
-        let token = match self.issue_host_session(account.id, "browser", "").await {
+        let token = match self
+            .issue_host_session_checked(account.id, &password_hash, "browser", "")
+            .await
+        {
             Ok(token) => token,
             Err(HostingError::Host(HostError::AccountDisabled)) => return Ok(None),
             Err(error) => return Err(error),
@@ -1242,6 +1283,21 @@ impl Hosting {
     /// forwarded address when the peer is one.
     pub(crate) fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         crate::proxy::client_ip(peer, headers, self.trusted_proxies.as_ref())
+    }
+
+    async fn issue_host_session_checked(
+        &self,
+        account: Id,
+        password_hash: &str,
+        kind: &str,
+        name: &str,
+    ) -> Result<String, HostingError> {
+        let token = store::random_token();
+        let hash = store::hash_token(&token);
+        self.store
+            .create_session_checked(account, password_hash, kind, name, &hash)
+            .await?;
+        Ok(token)
     }
 
     async fn issue_host_session(

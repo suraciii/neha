@@ -302,12 +302,14 @@ async fn lookup_invitation(
 
 async fn verify_invitation(
     State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     Json(request): Json<VerifyInvitationRequest>,
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &headers);
     hosting
-        .send_invitation_code(&request.token, &request.email)
+        .send_invitation_code(source, &request.token, &request.email)
         .await?;
     Ok(Json(json!({
         "verification_required": hosting.verification_required(),
@@ -437,11 +439,15 @@ async fn login(
 
 async fn request_password_reset(
     State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     Json(request): Json<RequestPasswordReset>,
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
-    hosting.request_password_reset(&request.email).await?;
+    let source = hosting.client_ip(source.ip(), &headers);
+    hosting
+        .request_password_reset(source, &request.email)
+        .await?;
     Ok(Json(json!({"sent": true})))
 }
 

@@ -883,6 +883,45 @@ impl HostStore {
             .collect()
     }
 
+    /// Stores one host session only if the Account's password did not change.
+    pub async fn create_session_checked(
+        &self,
+        account: Id,
+        password_hash: &str,
+        kind: &str,
+        name: &str,
+        token_hash: &[u8; 32],
+    ) -> Result<HostSession, HostError> {
+        let id = Id::new();
+        let now = Timestamp::now().as_microseconds();
+        let inserted = sqlx::query(
+            "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             SELECT ?, ?, ?, ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM accounts \
+                           WHERE id = ? AND status = 'active' AND password_hash = ?)",
+        )
+        .bind(id.to_string())
+        .bind(token_hash.as_slice())
+        .bind(account.to_string())
+        .bind(kind)
+        .bind(name)
+        .bind(now)
+        .bind(now)
+        .bind(account.to_string())
+        .bind(password_hash)
+        .execute(&self.pool)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(HostError::AccountDisabled);
+        }
+        Ok(HostSession {
+            id,
+            account_id: account,
+            created_at: now,
+            last_seen: now,
+        })
+    }
+
     /// Stores one host session and returns it.
     pub async fn create_session(
         &self,
