@@ -22,7 +22,7 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// What can go wrong in the deployment database.
 #[derive(Debug, Error)]
@@ -39,6 +39,9 @@ pub enum HostError {
     /// The Space address is already used.
     #[error("that Space address is taken")]
     AddressTaken,
+    /// The Account is frozen.
+    #[error("this Account is not active")]
+    AccountDisabled,
     /// The Account has no Space left to create.
     #[error("this Account has no Space left to create")]
     Quota,
@@ -72,6 +75,8 @@ pub struct HostAccount {
     pub is_operator: bool,
     /// How many new Spaces the account may own.
     pub space_quota: u32,
+    /// Whether the Account may sign in.
+    pub status: String,
     /// When the account was made.
     pub created_at: i64,
 }
@@ -85,6 +90,7 @@ impl HostAccount {
             display_name: row.try_get("display_name")?,
             is_operator: row.try_get::<i64, _>("is_operator")? != 0,
             space_quota: u32::try_from(row.try_get::<i64, _>("space_quota")?).unwrap_or(0),
+            status: row.try_get("status")?,
             created_at: row.try_get("created_at")?,
         })
     }
@@ -276,6 +282,7 @@ impl HostStore {
             display_name: display_name.to_owned(),
             is_operator,
             space_quota,
+            status: "active".to_owned(),
             created_at,
         })
     }
@@ -345,6 +352,7 @@ impl HostStore {
                 display_name: display_name.to_owned(),
                 is_operator: true,
                 space_quota,
+                status: "active".to_owned(),
                 created_at,
             })
         }
@@ -411,6 +419,32 @@ impl HostStore {
             .map(HostAccount::from_row)
             .transpose()
             .map_err(Into::into)
+    }
+
+    /// Returns every Account, oldest first.
+    pub async fn all_accounts(&self) -> Result<Vec<HostAccount>, HostError> {
+        let rows = sqlx::query("SELECT * FROM accounts ORDER BY created_at, rowid")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(HostAccount::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Sets one Account's status, returning whether the Account exists.
+    pub async fn set_account_status(&self, id: Id, status: &str) -> Result<bool, HostError> {
+        if !matches!(status, "active" | "disabled") {
+            return Err(HostError::Invalid(
+                "an Account status must be active or disabled".to_owned(),
+            ));
+        }
+        let updated = sqlx::query("UPDATE accounts SET status = ? WHERE id = ?")
+            .bind(status)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(updated.rows_affected() > 0)
     }
 
     /// Creates one Account invitation and returns its bearer token once.
@@ -585,6 +619,7 @@ impl HostStore {
                 display_name: display_name.to_owned(),
                 is_operator: false,
                 space_quota: quota,
+                status: "active".to_owned(),
                 created_at: now,
             })
         }
@@ -660,6 +695,40 @@ impl HostStore {
         Ok(result)
     }
 
+    /// Freezes one Account and removes every root Session atomically.
+    pub async fn disable_account(&self, id: Id) -> Result<Vec<Id>, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let updated = sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        if updated.rows_affected() == 0 {
+            return Err(HostError::Invalid("no such Account".to_owned()));
+        }
+        let rows = sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE account_id = ?")
+            .bind(id.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+            .bind(id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("DELETE FROM space_sessions WHERE account_id = ?")
+            .bind(id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+            })
+            .collect()
+    }
+
     /// Stores one host session and returns it.
     pub async fn create_session(
         &self,
@@ -670,9 +739,10 @@ impl HostStore {
     ) -> Result<HostSession, HostError> {
         let id = Id::new();
         let now = Timestamp::now().as_microseconds();
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             SELECT ?, ?, ?, ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ? AND status = 'active')",
         )
         .bind(id.to_string())
         .bind(token_hash.as_slice())
@@ -681,8 +751,12 @@ impl HostStore {
         .bind(name)
         .bind(now)
         .bind(now)
+        .bind(account.to_string())
         .execute(&self.pool)
         .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(HostError::AccountDisabled);
+        }
 
         Ok(HostSession {
             id,
@@ -702,7 +776,8 @@ impl HostStore {
             "SELECT a.*, s.id AS session_id, s.created_at AS session_created_at, \
                     s.last_seen AS session_last_seen \
              FROM sessions s JOIN accounts a ON a.id = s.account_id \
-             WHERE s.token_hash = ? AND s.last_seen > ? AND s.created_at > ?",
+             WHERE s.token_hash = ? AND s.last_seen > ? AND s.created_at > ? \
+             AND a.status = 'active'",
         )
         .bind(token_hash.as_slice())
         .bind(idle)
@@ -736,7 +811,8 @@ impl HostStore {
     pub async fn session_active(&self, session: Id) -> Result<bool, HostError> {
         let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
         let live: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM sessions WHERE id = ? AND last_seen > ? AND created_at > ?",
+            "SELECT 1 FROM sessions s JOIN accounts a ON a.id = s.account_id \
+             WHERE s.id = ? AND s.last_seen > ? AND s.created_at > ? AND a.status = 'active'",
         )
         .bind(session.to_string())
         .bind(idle)
@@ -850,8 +926,8 @@ impl HostStore {
     /// Returns the Spaces one account owns, newest first.
     pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
-            "SELECT * FROM spaces WHERE owner_account_id = ? AND status = 'active' \
-             ORDER BY created_at DESC",
+            "SELECT * FROM spaces WHERE owner_account_id = ? \
+             AND status IN ('active', 'disabled') ORDER BY created_at DESC",
         )
         .bind(account.to_string())
         .fetch_all(&self.pool)
@@ -986,7 +1062,7 @@ impl HostStore {
         let result = async {
             let owned: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM spaces \
-                 WHERE owner_account_id = ? AND status IN ('active', 'creating')",
+                 WHERE owner_account_id = ? AND status IN ('active', 'creating', 'disabled')",
             )
             .bind(owner.to_string())
             .fetch_one(&mut *connection)
@@ -996,7 +1072,7 @@ impl HostStore {
             }
             if let Some(max) = deployment_max {
                 let total: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM spaces WHERE status IN ('active', 'creating')",
+                    "SELECT COUNT(*) FROM spaces WHERE status IN ('active', 'creating', 'disabled')",
                 )
                 .fetch_one(&mut *connection)
                 .await?;
@@ -1068,6 +1144,21 @@ impl HostStore {
         Ok(())
     }
 
+    /// Sets one Space's status, returning whether the Space exists.
+    pub async fn set_space_status(&self, id: Id, status: &str) -> Result<bool, HostError> {
+        if !matches!(status, "active" | "disabled") {
+            return Err(HostError::Invalid(
+                "a Space status must be active or disabled".to_owned(),
+            ));
+        }
+        let updated = sqlx::query("UPDATE spaces SET status = ? WHERE id = ?")
+            .bind(status)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
     /// Renames one Space.
     pub async fn rename_space(&self, id: Id, name: &str) -> Result<(), HostError> {
         sqlx::query("UPDATE spaces SET name = ? WHERE id = ? AND status != 'deleted'")
@@ -1081,7 +1172,7 @@ impl HostStore {
     /// Counts the active Spaces one account owns.
     pub async fn active_owned(&self, account: Id) -> Result<u32, HostError> {
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM spaces WHERE owner_account_id = ? AND status = 'active'",
+            "SELECT COUNT(*) FROM spaces WHERE owner_account_id = ? AND status IN ('active', 'disabled')",
         )
         .bind(account.to_string())
         .fetch_one(&self.pool)
@@ -1278,8 +1369,23 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
         return Ok(());
     }
     let mut transaction = pool.begin().await?;
-    for statement in SCHEMA {
-        sqlx::query(statement).execute(&mut *transaction).await?;
+    if version == 0 {
+        // A new database writes the current schema directly.
+        for statement in SCHEMA {
+            sqlx::query(statement).execute(&mut *transaction).await?;
+        }
+    } else {
+        if version == 1 {
+            // The v1 migration's CREATE IF NOT EXISTS statements leave the
+            // existing Accounts table untouched.
+            for statement in SCHEMA {
+                sqlx::query(statement).execute(&mut *transaction).await?;
+            }
+        }
+        // Both v1 and v2 already have an Accounts table without this column.
+        sqlx::query("ALTER TABLE accounts ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+            .execute(&mut *transaction)
+            .await?;
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
@@ -1296,7 +1402,7 @@ const SCHEMA: [&str; 8] = [
         id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
         is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
-        created_at INTEGER NOT NULL)",
+        status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS sessions (\
         id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
         account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
@@ -1377,7 +1483,7 @@ mod tests {
     use super::{HostError, HostStore};
 
     #[tokio::test]
-    async fn a_v1_database_gains_account_invitations() {
+    async fn a_v1_database_gains_account_status_and_invitations() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let host = directory.path().join("host");
         std::fs::create_dir_all(&host).expect("a host directory");
@@ -1422,7 +1528,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let account = store
             .account(id)
             .await
@@ -1431,11 +1537,99 @@ mod tests {
         assert_eq!(account.email, "owner@example.com");
         assert!(account.is_operator);
         assert_eq!(account.space_quota, 3);
+        assert_eq!(account.status, "active");
         let (_token, invitation) = store
             .create_account_invitation(id, 5, std::time::Duration::from_secs(60))
             .await
             .expect("an invitation in the migrated database");
         assert_eq!(invitation.quota, 5);
+    }
+
+    #[tokio::test]
+    async fn a_v2_database_gains_account_status_and_keeps_sessions() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(host.join("host.db"))
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("a v2 database");
+        sqlx::query(
+            "CREATE TABLE accounts (\
+                 id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+                 display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+                 is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+                 created_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v2 Accounts table");
+        sqlx::query(
+            "CREATE TABLE sessions (\
+                 id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+                 account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+                 created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v2 Sessions table");
+        let account_id = neha::id::Id::new();
+        let session_id = neha::id::Id::new();
+        let token_hash = [7_u8; 32];
+        let now = neha::time::Timestamp::now().as_microseconds();
+        sqlx::query(
+            "INSERT INTO accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+             VALUES (?, 'member@example.com', 'Member', 'hash', 0, 2, ?)",
+        )
+        .bind(account_id.to_string())
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Account");
+        sqlx::query(
+            "INSERT INTO sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES (?, ?, ?, 'browser', '', ?, ?)",
+        )
+        .bind(session_id.to_string())
+        .bind(token_hash.as_slice())
+        .bind(account_id.to_string())
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Session");
+        sqlx::query("PRAGMA user_version = 2")
+            .execute(&pool)
+            .await
+            .expect("the v2 version");
+        pool.close().await;
+
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the migrated store");
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the schema version");
+        assert_eq!(version, 3);
+        let (account, session) = store
+            .authenticate(&token_hash)
+            .await
+            .expect("the migrated Session")
+            .expect("the live Session");
+        assert_eq!(account.id, account_id);
+        assert_eq!(account.status, "active");
+        assert_eq!(session.id, session_id);
+        assert_eq!(
+            store.session_ids(account_id).await.expect("sessions"),
+            [session_id]
+        );
     }
 
     #[tokio::test]

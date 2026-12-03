@@ -369,14 +369,16 @@ impl Hosting {
         let existed = path.exists();
         match self.open_space(&space).await {
             Ok(runtime) => {
+                let mut spaces = self.spaces.lock().await;
                 if let Err(error) = self.store.activate_space(id).await {
+                    drop(spaces);
                     let _ = self.store.forget_space(id).await;
                     if !existed {
                         let _ = std::fs::remove_dir_all(&path);
                     }
                     return Err(error.into());
                 }
-                self.spaces.lock().await.insert(id, runtime);
+                spaces.insert(id, runtime);
                 let mut space = space;
                 space.status = "active".to_owned();
                 Ok(space)
@@ -427,9 +429,9 @@ impl Hosting {
             .store
             .space(id)
             .await?
-            .ok_or_else(|| HostingError::Message("no such Space".to_owned()))?;
+            .ok_or(HostingError::NotFound("no such Space"))?;
         if space.owner_account_id != account.id || space.status != "active" {
-            return Err(HostingError::Message("no such Space".to_owned()));
+            return Err(HostingError::NotFound("no such Space"));
         }
         let code = store::random_token();
         let hash = store::hash_token(&code);
@@ -542,10 +544,18 @@ impl Hosting {
             .await;
         match result {
             Ok(runtime) => {
-                self.spaces
-                    .lock()
+                let mut spaces = self.spaces.lock().await;
+                let current = self
+                    .store
+                    .space(space.id)
                     .await
-                    .insert(space.id, Arc::clone(runtime));
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                if current.is_none_or(|current| current.status != "active") {
+                    drop(spaces);
+                    self.opening.lock().await.remove(&space.id);
+                    return Err(StatusCode::NOT_FOUND);
+                }
+                spaces.insert(space.id, Arc::clone(runtime));
                 Ok(Arc::clone(runtime))
             }
             Err(error) => {
@@ -702,7 +712,7 @@ impl Hosting {
         operator: &HostAccount,
         quota: u32,
     ) -> Result<(String, HostInvitation), HostingError> {
-        Self::require_invitation_operator(operator)?;
+        Self::require_operator(operator, "only an Operator can manage invitations")?;
         let (token, invitation) = self
             .store
             .create_account_invitation(operator.id, quota, INVITATION_TTL)
@@ -718,7 +728,7 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<Vec<HostInvitation>, HostingError> {
-        Self::require_invitation_operator(operator)?;
+        Self::require_operator(operator, "only an Operator can manage invitations")?;
         Ok(self.store.list_account_invitations().await?)
     }
 
@@ -728,8 +738,162 @@ impl Hosting {
         operator: &HostAccount,
         id: Id,
     ) -> Result<bool, HostingError> {
-        Self::require_invitation_operator(operator)?;
+        Self::require_operator(operator, "only an Operator can manage invitations")?;
         Ok(self.store.revoke_account_invitation(id).await?)
+    }
+
+    /// Returns every Account for an Operator, oldest first.
+    pub async fn admin_accounts(
+        &self,
+        operator: &HostAccount,
+    ) -> Result<Vec<HostAccount>, HostingError> {
+        Self::require_operator(operator, "only an Operator can administer Accounts")?;
+        Ok(self.store.all_accounts().await?)
+    }
+
+    /// Disables or restores one non-Operator Account.
+    pub async fn set_account_disabled(
+        &self,
+        operator: &HostAccount,
+        target_id: Id,
+        disabled: bool,
+    ) -> Result<HostAccount, HostingError> {
+        Self::require_operator(operator, "only an Operator can administer Accounts")?;
+        let mut account = self
+            .store
+            .account(target_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Account"))?;
+        if account.id == operator.id {
+            return Err(HostingError::Forbidden(
+                "an Operator cannot disable their own Account",
+            ));
+        }
+        if account.is_operator {
+            return Err(HostingError::Forbidden(
+                "Operator Accounts cannot be disabled",
+            ));
+        }
+        if disabled {
+            let sessions = self.store.disable_account(account.id).await?;
+            self.notify_revoked(&sessions).await;
+            account.status = "disabled".to_owned();
+        } else if self.store.set_account_status(account.id, "active").await? {
+            account.status = "active".to_owned();
+        } else {
+            return Err(HostingError::NotFound("no such Account"));
+        }
+        Ok(account)
+    }
+
+    /// Returns every Space and its Owner's email for an Operator.
+    pub async fn admin_spaces(
+        &self,
+        operator: &HostAccount,
+    ) -> Result<Vec<(HostSpace, String)>, HostingError> {
+        Self::require_operator(operator, "only an Operator can administer Spaces")?;
+        let mut spaces = Vec::new();
+        for space in self.store.all_spaces().await? {
+            let owner = self
+                .store
+                .account(space.owner_account_id)
+                .await?
+                .ok_or_else(|| HostingError::Message("the Space Owner is gone".to_owned()))?;
+            spaces.push((space, owner.email));
+        }
+        Ok(spaces)
+    }
+
+    /// Stops every Hosted Computer worker before a Space stops serving.
+    async fn park_workers(runtime: &SpaceRuntime) -> Result<(), HostingError> {
+        runtime.server.close();
+        let computers: Vec<Id> = runtime
+            .server
+            .state
+            .lock()
+            .map(|state| {
+                state
+                    .computers
+                    .values()
+                    .filter(|computer| computer.kind == "hosted")
+                    .map(|computer| computer.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(workers) = runtime.server.worker_runtime.clone() else {
+            return Ok(());
+        };
+        for computer in computers {
+            workers.stop(computer).await.map_err(|error| {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    computer = %computer,
+                    error = %error,
+                    "a Hosted Computer worker did not stop for a frozen Space"
+                );
+                HostingError::Unavailable("a Hosted Computer worker could not stop".to_owned())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Disables or restores one Space for an Operator.
+    pub async fn set_space_disabled(
+        self: &Arc<Self>,
+        operator: &HostAccount,
+        id: Id,
+        disabled: bool,
+    ) -> Result<HostSpace, HostingError> {
+        Self::require_operator(operator, "only an Operator can administer Spaces")?;
+        let mut space = self
+            .store
+            .space(id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if !matches!(space.status.as_str(), "active" | "disabled") {
+            return Err(HostingError::Message(
+                "only an active or disabled Space can change status".to_owned(),
+            ));
+        }
+        if disabled {
+            if space.status == "active" {
+                self.opening.lock().await.remove(&id);
+                let runtime = {
+                    let mut spaces = self.spaces.lock().await;
+                    if !self.store.set_space_status(id, "disabled").await? {
+                        return Err(HostingError::NotFound("no such Space"));
+                    }
+                    spaces.remove(&id)
+                };
+                if let Some(runtime) = runtime {
+                    runtime.server.close();
+                    if let Err(error) = Self::park_workers(&runtime).await {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            space = %id,
+                            error = %error,
+                            "a frozen Space could not stop every worker; retrying is safe"
+                        );
+                    }
+                    drop(runtime);
+                }
+                space.status = "disabled".to_owned();
+            }
+        } else {
+            if space.status == "disabled" {
+                self.opening.lock().await.remove(&id);
+                let runtime = self.open_space(&space).await?;
+                let mut spaces = self.spaces.lock().await;
+                if !self.store.set_space_status(id, "active").await? {
+                    drop(spaces);
+                    drop(runtime);
+                    return Err(HostingError::NotFound("no such Space"));
+                }
+                spaces.insert(id, runtime);
+                space.status = "active".to_owned();
+            }
+        }
+        Ok(space)
     }
 
     /// Creates and signs in one Account from a public invitation.
@@ -793,13 +957,11 @@ impl Hosting {
             .await?)
     }
 
-    fn require_invitation_operator(operator: &HostAccount) -> Result<(), HostingError> {
+    fn require_operator(operator: &HostAccount, message: &'static str) -> Result<(), HostingError> {
         if operator.is_operator {
             Ok(())
         } else {
-            Err(HostingError::Forbidden(
-                "only an Operator can manage invitations",
-            ))
+            Err(HostingError::Forbidden(message))
         }
     }
 
@@ -840,8 +1002,13 @@ impl Hosting {
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let account = match self.store.account_by_email(&email).await? {
-            Some((account, hash)) if crate::identity::password_matches(&hash, password) => account,
-            Some(_) => return Ok(None),
+            Some((account, hash)) => {
+                if !crate::identity::password_matches(&hash, password) || account.status != "active"
+                {
+                    return Ok(None);
+                }
+                account
+            }
             None => {
                 // Check a dummy hash so an unknown email costs the same work
                 // as a wrong password.
@@ -858,7 +1025,11 @@ impl Hosting {
                 tries.remove(index);
             }
         }
-        let token = self.issue_host_session(account.id, "browser", "").await?;
+        let token = match self.issue_host_session(account.id, "browser", "").await {
+            Ok(token) => token,
+            Err(HostingError::Host(HostError::AccountDisabled)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
         Ok(Some((account, token)))
     }
 
@@ -1147,12 +1318,18 @@ pub enum HostingError {
     /// A background task could not start.
     #[error("{0}")]
     Task(String),
+    /// A Space could not be opened.
+    #[error("{0}")]
+    Unavailable(String),
     /// The configuration or request is unusable.
     #[error("{0}")]
     Message(String),
     /// The signed-in Account may not perform this operation.
     #[error("{0}")]
     Forbidden(&'static str),
+    /// The requested Account, Space, or invitation does not exist.
+    #[error("{0}")]
+    NotFound(&'static str),
     /// Too many sign-in attempts.
     #[error("too many sign-in attempts")]
     RateLimited,

@@ -12,11 +12,19 @@ interface Account {
   space_quota: number;
 }
 
+interface AdminAccount extends Account {
+  status: string;
+}
+
 interface Space {
   id: string;
   address: string;
   name: string;
   status: string;
+}
+
+interface AdminSpace extends Space {
+  owner_email: string;
 }
 
 interface Config {
@@ -47,6 +55,15 @@ interface AcceptedInvitation {
 }
 
 type InvitationStatus = "pending" | "used" | "expired";
+type AdminTab = "invitations" | "accounts" | "spaces";
+
+const adminTabs: AdminTab[] = ["invitations", "accounts", "spaces"];
+
+const adminTabKeys = {
+  invitations: "host.admin.tabs.invitations",
+  accounts: "host.admin.tabs.accounts",
+  spaces: "host.admin.tabs.spaces",
+} as const;
 
 const invitationStatusKeys = {
   pending: "host.operator.status.pending",
@@ -67,8 +84,19 @@ function invitationTime(microseconds: number): string {
   return Number.isNaN(date.getTime()) ? "" : dateTimeLabel(date.toISOString(), locale());
 }
 
+function statusLabel(status: string): string {
+  if (status === "active") return t("host.admin.status.active");
+  if (status === "disabled") return t("host.admin.status.disabled");
+  if (status === "creating") return t("host.admin.status.creating");
+  return status;
+}
+
 function isJoinLocation(): boolean {
   return window.location.pathname.replace(/\/+$/, "") === "/invite";
+}
+
+function isAdminLocation(): boolean {
+  return window.location.pathname.replace(/\/+$/, "") === "/admin";
 }
 
 function inviteTokenFromLocation(): string {
@@ -118,6 +146,12 @@ export default function HostApp() {
   const [generated, setGenerated] = createSignal<CreatedInvitation | null>(null);
   const [copied, setCopied] = createSignal(false);
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
+  const [adminAccounts, setAdminAccounts] = createSignal<AdminAccount[]>([]);
+  const [adminSpaces, setAdminSpaces] = createSignal<AdminSpace[]>([]);
+  const [adminTab, setAdminTab] = createSignal<AdminTab>("invitations");
+  const [armedAccount, setArmedAccount] = createSignal<string | null>(null);
+  const [armedSpace, setArmedSpace] = createSignal<string | null>(null);
+  const [admin, setAdmin] = createSignal(isAdminLocation());
 
   const [token, setToken] = createSignal("");
   const [email, setEmail] = createSignal("");
@@ -132,6 +166,7 @@ export default function HostApp() {
   const account = () => config()?.account ?? null;
 
   let inviteUrlInput: HTMLInputElement | undefined;
+  let adminTabsElement: HTMLDivElement | undefined;
 
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddress] = createSignal("");
@@ -145,14 +180,15 @@ export default function HostApp() {
       const value = await call<Config>("GET", "/api/host/config");
       setConfig(value);
       if (value.account) {
-        await Promise.all([
-          loadSpaces(),
-          value.account.is_operator ? loadInvitations() : Promise.resolve(),
-        ]);
+        await loadAccountData(value.account);
       } else {
         setSpaces([]);
         setInvitations([]);
         setGenerated(null);
+        setAdminAccounts([]);
+        setAdminSpaces([]);
+        setArmedAccount(null);
+        setArmedSpace(null);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t("host.error.generic"));
@@ -171,10 +207,30 @@ export default function HostApp() {
     setInvitations(value.invitations);
   }
 
+  async function loadAdminAccounts() {
+    const value = await call<{ accounts: AdminAccount[] }>("GET", "/api/host/admin/accounts");
+    setAdminAccounts(value.accounts);
+  }
+
+  async function loadAdminSpaces() {
+    const value = await call<{ spaces: AdminSpace[] }>("GET", "/api/host/admin/spaces");
+    setAdminSpaces(value.spaces);
+  }
+
+  async function loadAccountData(value: Account) {
+    const requests = [loadSpaces()];
+    if (value.is_operator) requests.push(loadInvitations());
+    if (admin() && value.is_operator) {
+      requests.push(loadAdminAccounts(), loadAdminSpaces());
+    }
+    await Promise.all(requests);
+  }
+
   onSettled(() => {
     const syncInvite = () => {
       setJoining(isJoinLocation());
       setInviteToken(inviteTokenFromLocation());
+      setAdmin(isAdminLocation());
     };
     window.addEventListener("hashchange", syncInvite);
     window.addEventListener("popstate", syncInvite);
@@ -210,7 +266,7 @@ export default function HostApp() {
       });
       setConfig({ ...(config() as Config), initialized: true, account });
       setPassword("");
-      await Promise.all([loadSpaces(), loadInvitations()]);
+      await loadAccountData(account);
     });
   }
 
@@ -223,10 +279,7 @@ export default function HostApp() {
       });
       setConfig({ ...(config() as Config), account });
       setPassword("");
-      await Promise.all([
-        loadSpaces(),
-        account.is_operator ? loadInvitations() : Promise.resolve(),
-      ]);
+      await loadAccountData(account);
     });
   }
 
@@ -239,6 +292,10 @@ export default function HostApp() {
       setGenerated(null);
       setCopied(false);
       setArmedRevoke(null);
+      setAdminAccounts([]);
+      setAdminSpaces([]);
+      setArmedAccount(null);
+      setArmedSpace(null);
     });
   }
 
@@ -303,6 +360,86 @@ export default function HostApp() {
     });
   }
 
+  function selectAdminTab(tab: AdminTab) {
+    setAdminTab(tab);
+    setArmedAccount(null);
+    setArmedSpace(null);
+  }
+
+  function adminTabsKeydown(event: KeyboardEvent) {
+    const current = adminTabs.indexOf(adminTab());
+    let next = current;
+    if (event.key === "ArrowRight") next = (current + 1) % adminTabs.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + adminTabs.length) % adminTabs.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = adminTabs.length - 1;
+    else return;
+    event.preventDefault();
+    const nextTab = adminTabs[next];
+    if (!nextTab) return;
+    selectAdminTab(nextTab);
+    adminTabsElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  }
+
+  function protectedAccount(value: AdminAccount): boolean {
+    return value.is_operator || value.id === account()?.id;
+  }
+
+  function toggleAccount(value: AdminAccount) {
+    if (busy() || protectedAccount(value)) return;
+    if (armedAccount() !== value.id) {
+      setArmedAccount(value.id);
+      return;
+    }
+    const disabled = value.status !== "disabled";
+    void withBusy(async () => {
+      setArmedAccount(null);
+      const updated = await call<AdminAccount>(
+        "PATCH",
+        `/api/host/admin/accounts/${encodeURIComponent(value.id)}`,
+        { disabled },
+      );
+      setAdminAccounts((current) =>
+        current.map((entry) => (entry.id === updated.id ? updated : entry)),
+      );
+      setNotice(
+        t(disabled ? "host.admin.accounts.disabled" : "host.admin.accounts.resumed", {
+          email: updated.email,
+        }),
+      );
+    });
+  }
+
+  function toggleSpace(value: AdminSpace) {
+    if (busy()) return;
+    if (armedSpace() !== value.id) {
+      setArmedSpace(value.id);
+      return;
+    }
+    const disabled = value.status !== "disabled";
+    void withBusy(async () => {
+      setArmedSpace(null);
+      const updated = await call<AdminSpace>(
+        "PATCH",
+        `/api/host/admin/spaces/${encodeURIComponent(value.id)}`,
+        { disabled },
+      );
+      setAdminSpaces((current) =>
+        current.map((entry) => (entry.id === updated.id ? updated : entry)),
+      );
+      setSpaces((current) =>
+        current.map((entry) =>
+          entry.id === updated.id ? { ...entry, status: updated.status } : entry,
+        ),
+      );
+      setNotice(
+        t(disabled ? "host.admin.spaces.disabled" : "host.admin.spaces.resumed", {
+          name: updated.name,
+        }),
+      );
+    });
+  }
+
   function finishInvite(account: Account) {
     setConfig((current) => ({
       initialized: true,
@@ -316,6 +453,7 @@ export default function HostApp() {
     setInviteQuota(null);
     setInviteQuotaFailed(false);
     setJoining(false);
+    setAdmin(false);
     window.history.replaceState(null, "", "/");
   }
 
@@ -337,10 +475,7 @@ export default function HostApp() {
       if (!answer.account) throw new HostError(t("host.error.generic"));
       finishInvite(answer.account);
       setNotice(answer.consumed ? t("host.join.accepted") : t("host.join.not_consumed"));
-      await Promise.all([
-        loadSpaces(),
-        answer.account.is_operator ? loadInvitations() : Promise.resolve(),
-      ]);
+      await loadAccountData(answer.account);
     });
   }
 
@@ -357,8 +492,7 @@ export default function HostApp() {
       });
       finishInvite(account);
       setNotice(t("host.join.redeemed"));
-      await loadSpaces();
-      if (account.is_operator) await loadInvitations();
+      await loadAccountData(account);
     });
   }
 
@@ -441,6 +575,114 @@ export default function HostApp() {
     },
   );
 
+  const invitationControls = (showListHeading: boolean) => (
+    <>
+      <form
+        class="host__invite-form"
+        onSubmit={generateInvitation}
+        aria-busy={busy() ? "true" : "false"}
+      >
+        <label class="field host__quota">
+          <span class="field__label">{t("host.operator.quota")}</span>
+          <input
+            class="input"
+            type="number"
+            min="1"
+            max="100"
+            step="1"
+            inputmode="numeric"
+            value={invitationQuota()}
+            onInput={(event) => setInvitationQuota(event.currentTarget.value)}
+            required
+          />
+          <span class="field__hint">{t("host.operator.quota_hint")}</span>
+        </label>
+        <button class="btn btn--primary" type="submit" disabled={busy()}>
+          {busy() ? t("host.operator.generating") : t("host.operator.generate")}
+        </button>
+      </form>
+
+      <Show when={generatedLink()}>
+        {(link) => (
+          <div class="host__generated">
+            <label class="field">
+              <span class="field__label">{t("host.operator.link")}</span>
+              <input
+                ref={(element) => {
+                  inviteUrlInput = element;
+                }}
+                class="input host__invite-url mono"
+                readonly
+                value={link()}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </label>
+            <p class="host__muted">{t("host.operator.once")}</p>
+            <div class="host__generated-actions">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                onClick={() => void copyInvitation()}
+                disabled={busy()}
+              >
+                {copied() ? t("host.operator.copied") : t("host.operator.copy")}
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
+
+      <Show when={showListHeading}>
+        <div class="host__invitations-head">
+          <h3>{t("host.operator.list")}</h3>
+        </div>
+      </Show>
+      <Show
+        when={invitations().length > 0}
+        fallback={<p class="host__muted">{t("host.operator.empty")}</p>}
+      >
+        <ul class="host__invitations">
+          <For each={invitations()}>
+            {(invitation) => {
+              const status = invitationStatus(invitation);
+              return (
+                <li class="host__invitation">
+                  <div class="host__invitation-main">
+                    <code class="host__invitation-id">{invitation.id}</code>
+                    <div class="host__invitation-meta">
+                      <span class={`host__status host__status--${status}`}>
+                        {t(invitationStatusKeys[status])}
+                      </span>
+                      <span>{t("host.operator.quota_value", { count: invitation.quota })}</span>
+                      <span>
+                        {t("host.operator.expires", {
+                          time: invitationTime(invitation.expires_at),
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <Show when={status === "pending"}>
+                    <button
+                      class={`btn ${armedRevoke() === invitation.id ? "btn--danger" : "btn--quiet"}`}
+                      type="button"
+                      onClick={() => revokeInvitation(invitation)}
+                      disabled={busy()}
+                      aria-label={t("host.operator.revoke_aria", { id: invitation.id })}
+                    >
+                      {armedRevoke() === invitation.id
+                        ? t("host.operator.revoke_armed")
+                        : t("host.operator.revoke")}
+                    </button>
+                  </Show>
+                </li>
+              );
+            }}
+          </For>
+        </ul>
+      </Show>
+    </>
+  );
+
   return (
     <div class="host">
       <header class="host__bar">
@@ -456,12 +698,25 @@ export default function HostApp() {
         </div>
       </header>
 
-      <main class="host__main">
-        <Show when={!loading()} fallback={<p class="host__muted">{t("host.loading")}</p>}>
+      <main class={`host__main${admin() ? " host__main--admin" : ""}`}>
+        <Show
+          when={!loading()}
+          fallback={<p class="host__muted">{t(admin() ? "host.admin.loading" : "host.loading")}</p>}
+        >
           <Show when={error()}>
-            <p class="host__error" role="alert">
-              {error()}
-            </p>
+            <div class="host__error" role="alert">
+              <span>{error()}</span>
+              <Show when={admin() && account()?.is_operator}>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  onClick={() => void load()}
+                  disabled={busy()}
+                >
+                  {t("host.admin.retry")}
+                </button>
+              </Show>
+            </div>
           </Show>
 
           <Show when={notice()}>
@@ -679,6 +934,9 @@ export default function HostApp() {
             <section class="host__card">
               <h1>{t("host.login.title")}</h1>
               <p class="host__muted">{t("host.login.hint")}</p>
+              <Show when={admin()}>
+                <p class="host__muted">{t("host.admin.login_hint")}</p>
+              </Show>
               <form onSubmit={login}>
                 <label class="field">
                   <span class="field__label">{t("host.email")}</span>
@@ -709,13 +967,13 @@ export default function HostApp() {
             </section>
           </Show>
 
-          <Show when={!joining() && account()}>
+          <Show when={!joining() && account() && !admin()}>
             <section class="host__section">
               <div class="host__section-head">
                 <h1>{t("host.spaces.title")}</h1>
                 <span class="host__muted">
                   {t("host.spaces.quota", {
-                    used: spaces().filter((space) => space.status === "active").length,
+                    used: spaces().length,
                     total: account()?.space_quota ?? 0,
                   })}
                 </span>
@@ -733,6 +991,9 @@ export default function HostApp() {
                           <span class="host__address">
                             {space.address}.{config()?.domain}
                           </span>
+                          <Show when={space.status !== "active"}>
+                            <span class="host__badge">{t("host.spaces.paused")}</span>
+                          </Show>
                         </div>
                         <Show
                           when={renaming() === space.id}
@@ -750,7 +1011,7 @@ export default function HostApp() {
                                 class="btn btn--primary"
                                 type="button"
                                 onClick={() => open(space)}
-                                disabled={busy()}
+                                disabled={busy() || space.status !== "active"}
                               >
                                 {t("host.spaces.open")}
                               </button>
@@ -820,110 +1081,310 @@ export default function HostApp() {
               <section class="host__section host__operator" aria-labelledby="host-operator-title">
                 <div class="host__section-head">
                   <h2 id="host-operator-title">{t("host.operator.title")}</h2>
+                  <a class="btn btn--quiet" href="/admin">
+                    {t("host.admin.title")}
+                  </a>
                 </div>
                 <p class="host__muted">{t("host.operator.hint")}</p>
-                <form
-                  class="host__invite-form"
-                  onSubmit={generateInvitation}
-                  aria-busy={busy() ? "true" : "false"}
-                >
-                  <label class="field host__quota">
-                    <span class="field__label">{t("host.operator.quota")}</span>
-                    <input
-                      class="input"
-                      type="number"
-                      min="1"
-                      max="100"
-                      step="1"
-                      inputmode="numeric"
-                      value={invitationQuota()}
-                      onInput={(event) => setInvitationQuota(event.currentTarget.value)}
-                      required
-                    />
-                    <span class="field__hint">{t("host.operator.quota_hint")}</span>
-                  </label>
-                  <button class="btn btn--primary" type="submit" disabled={busy()}>
-                    {busy() ? t("host.operator.generating") : t("host.operator.generate")}
-                  </button>
-                </form>
+                {invitationControls(true)}
+              </section>
+            </Show>
+          </Show>
 
-                <Show when={generatedLink()}>
-                  {(link) => (
-                    <div class="host__generated">
-                      <label class="field">
-                        <span class="field__label">{t("host.operator.link")}</span>
-                        <input
-                          ref={(element) => {
-                            inviteUrlInput = element;
-                          }}
-                          class="input host__invite-url mono"
-                          readonly
-                          value={link()}
-                          onFocus={(event) => event.currentTarget.select()}
-                        />
-                      </label>
-                      <p class="host__muted">{t("host.operator.once")}</p>
-                      <div class="host__generated-actions">
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          onClick={() => void copyInvitation()}
-                          disabled={busy()}
-                        >
-                          {copied() ? t("host.operator.copied") : t("host.operator.copy")}
-                        </button>
-                      </div>
-                    </div>
-                  )}
+          <Show when={!joining() && admin() && account()}>
+            <Show
+              when={account()?.is_operator}
+              fallback={
+                <section class="host__card">
+                  <h1>{t("host.admin.forbidden.title")}</h1>
+                  <p class="host__muted">{t("host.admin.forbidden.hint")}</p>
+                  <a class="btn btn--quiet" href="/">
+                    {t("host.admin.back")}
+                  </a>
+                </section>
+              }
+            >
+              <section class="host__admin" aria-busy={busy() ? "true" : "false"}>
+                <div class="host__admin-head">
+                  <div>
+                    <h1>{t("host.admin.title")}</h1>
+                    <p class="host__muted">{t("host.admin.hint")}</p>
+                  </div>
+                  <a class="btn btn--quiet" href="/">
+                    {t("host.admin.back")}
+                  </a>
+                </div>
+
+                <div
+                  ref={(element) => {
+                    adminTabsElement = element;
+                  }}
+                  class="host__tabs"
+                  role="tablist"
+                  aria-label={t("host.admin.tabs_label")}
+                  onKeyDown={adminTabsKeydown}
+                >
+                  <For each={adminTabs}>
+                    {(tab) => (
+                      <button
+                        class="host__tab"
+                        type="button"
+                        role="tab"
+                        id={`host-admin-tab-${tab}`}
+                        aria-selected={adminTab() === tab ? "true" : "false"}
+                        aria-controls={`host-admin-panel-${tab}`}
+                        tabindex={adminTab() === tab ? 0 : -1}
+                        onClick={() => selectAdminTab(tab)}
+                      >
+                        {t(adminTabKeys[tab])}
+                      </button>
+                    )}
+                  </For>
+                </div>
+
+                <Show when={adminTab() === "invitations"}>
+                  <div
+                    id="host-admin-panel-invitations"
+                    role="tabpanel"
+                    aria-labelledby="host-admin-tab-invitations"
+                    tabindex={0}
+                  >
+                    <section class="host__section host__operator">
+                      <h2>{t("host.admin.invitations.title")}</h2>
+                      <p class="host__muted">{t("host.admin.invitations.hint")}</p>
+                      {invitationControls(false)}
+                    </section>
+                  </div>
                 </Show>
 
-                <div class="host__invitations-head">
-                  <h3>{t("host.operator.list")}</h3>
-                </div>
-                <Show
-                  when={invitations().length > 0}
-                  fallback={<p class="host__muted">{t("host.operator.empty")}</p>}
-                >
-                  <ul class="host__invitations">
-                    <For each={invitations()}>
-                      {(invitation) => {
-                        const status = invitationStatus(invitation);
-                        return (
-                          <li class="host__invitation">
-                            <div class="host__invitation-main">
-                              <code class="host__invitation-id">{invitation.id}</code>
-                              <div class="host__invitation-meta">
-                                <span class={`host__status host__status--${status}`}>
-                                  {t(invitationStatusKeys[status])}
-                                </span>
-                                <span>
-                                  {t("host.operator.quota_value", { count: invitation.quota })}
-                                </span>
-                                <span>
-                                  {t("host.operator.expires", {
-                                    time: invitationTime(invitation.expires_at),
-                                  })}
-                                </span>
-                              </div>
-                            </div>
-                            <Show when={status === "pending"}>
-                              <button
-                                class={`btn ${armedRevoke() === invitation.id ? "btn--danger" : "btn--quiet"}`}
-                                type="button"
-                                onClick={() => revokeInvitation(invitation)}
-                                disabled={busy()}
-                                aria-label={t("host.operator.revoke_aria", { id: invitation.id })}
-                              >
-                                {armedRevoke() === invitation.id
-                                  ? t("host.operator.revoke_armed")
-                                  : t("host.operator.revoke")}
-                              </button>
-                            </Show>
-                          </li>
-                        );
-                      }}
-                    </For>
-                  </ul>
+                <Show when={adminTab() === "accounts"}>
+                  <div
+                    id="host-admin-panel-accounts"
+                    role="tabpanel"
+                    aria-labelledby="host-admin-tab-accounts"
+                    tabindex={0}
+                  >
+                    <section class="host__section" aria-labelledby="host-admin-accounts-title">
+                      <h2 id="host-admin-accounts-title">{t("host.admin.accounts.title")}</h2>
+                      <p class="host__muted">{t("host.admin.accounts.hint")}</p>
+                      <Show
+                        when={adminAccounts().length > 0}
+                        fallback={<p class="host__muted">{t("host.admin.accounts.empty")}</p>}
+                      >
+                        <div class="host__table-wrap">
+                          <table class="host__table">
+                            <thead>
+                              <tr>
+                                <th scope="col">{t("host.admin.accounts.id")}</th>
+                                <th scope="col">{t("host.admin.accounts.email")}</th>
+                                <th scope="col">{t("host.admin.accounts.name")}</th>
+                                <th scope="col">{t("host.admin.accounts.role")}</th>
+                                <th scope="col">{t("host.admin.accounts.status")}</th>
+                                <th scope="col">{t("host.admin.accounts.quota")}</th>
+                                <th scope="col">{t("host.admin.accounts.action")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <For each={adminAccounts()}>
+                                {(entry) => {
+                                  const resuming = entry.status === "disabled";
+                                  return (
+                                    <tr>
+                                      <td data-label={t("host.admin.accounts.id")}>
+                                        <code class="host__id">{entry.id}</code>
+                                      </td>
+                                      <td data-label={t("host.admin.accounts.email")}>
+                                        <span class="host__email">{entry.email}</span>
+                                      </td>
+                                      <td data-label={t("host.admin.accounts.name")}>
+                                        {entry.display_name}
+                                      </td>
+                                      <td data-label={t("host.admin.accounts.role")}>
+                                        {t(
+                                          entry.is_operator
+                                            ? "host.admin.role.operator"
+                                            : "host.admin.role.account",
+                                        )}
+                                      </td>
+                                      <td data-label={t("host.admin.accounts.status")}>
+                                        <span class={`host__status host__status--${entry.status}`}>
+                                          {statusLabel(entry.status)}
+                                        </span>
+                                      </td>
+                                      <td data-label={t("host.admin.accounts.quota")}>
+                                        {entry.space_quota}
+                                      </td>
+                                      <td data-label={t("host.admin.accounts.action")}>
+                                        <Show
+                                          when={protectedAccount(entry)}
+                                          fallback={
+                                            <Show
+                                              when={
+                                                entry.status === "active" ||
+                                                entry.status === "disabled"
+                                              }
+                                            >
+                                              <button
+                                                class={`btn ${resuming ? "btn--quiet" : "btn--danger"}`}
+                                                type="button"
+                                                onClick={() => toggleAccount(entry)}
+                                                disabled={busy()}
+                                                aria-label={
+                                                  armedAccount() === entry.id
+                                                    ? t(
+                                                        resuming
+                                                          ? "host.admin.accounts.resume_confirm_aria"
+                                                          : "host.admin.accounts.disable_confirm_aria",
+                                                        { email: entry.email },
+                                                      )
+                                                    : t(
+                                                        resuming
+                                                          ? "host.admin.accounts.resume_aria"
+                                                          : "host.admin.accounts.disable_aria",
+                                                        { email: entry.email },
+                                                      )
+                                                }
+                                              >
+                                                {busy()
+                                                  ? t("host.admin.working")
+                                                  : armedAccount() === entry.id
+                                                    ? t(
+                                                        resuming
+                                                          ? "host.admin.accounts.resume_armed"
+                                                          : "host.admin.accounts.disable_armed",
+                                                      )
+                                                    : t(
+                                                        resuming
+                                                          ? "host.admin.accounts.resume"
+                                                          : "host.admin.accounts.disable",
+                                                      )}
+                                              </button>
+                                            </Show>
+                                          }
+                                        >
+                                          <span class="host__protected">
+                                            {t(
+                                              entry.id === account()?.id
+                                                ? "host.admin.accounts.protected_self"
+                                                : "host.admin.accounts.protected",
+                                            )}
+                                          </span>
+                                        </Show>
+                                      </td>
+                                    </tr>
+                                  );
+                                }}
+                              </For>
+                            </tbody>
+                          </table>
+                        </div>
+                      </Show>
+                    </section>
+                  </div>
+                </Show>
+
+                <Show when={adminTab() === "spaces"}>
+                  <div
+                    id="host-admin-panel-spaces"
+                    role="tabpanel"
+                    aria-labelledby="host-admin-tab-spaces"
+                    tabindex={0}
+                  >
+                    <section class="host__section" aria-labelledby="host-admin-spaces-title">
+                      <h2 id="host-admin-spaces-title">{t("host.admin.spaces.title")}</h2>
+                      <p class="host__muted">{t("host.admin.spaces.hint")}</p>
+                      <Show
+                        when={adminSpaces().length > 0}
+                        fallback={<p class="host__muted">{t("host.admin.spaces.empty")}</p>}
+                      >
+                        <div class="host__table-wrap">
+                          <table class="host__table">
+                            <thead>
+                              <tr>
+                                <th scope="col">{t("host.admin.spaces.id")}</th>
+                                <th scope="col">{t("host.admin.spaces.address")}</th>
+                                <th scope="col">{t("host.admin.spaces.name")}</th>
+                                <th scope="col">{t("host.admin.spaces.owner")}</th>
+                                <th scope="col">{t("host.admin.spaces.status")}</th>
+                                <th scope="col">{t("host.admin.spaces.action")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <For each={adminSpaces()}>
+                                {(entry) => {
+                                  const resuming = entry.status === "disabled";
+                                  return (
+                                    <tr>
+                                      <td data-label={t("host.admin.spaces.id")}>
+                                        <code class="host__id">{entry.id}</code>
+                                      </td>
+                                      <td data-label={t("host.admin.spaces.address")}>
+                                        <span class="host__address">
+                                          {entry.address}.{config()?.domain}
+                                        </span>
+                                      </td>
+                                      <td data-label={t("host.admin.spaces.name")}>{entry.name}</td>
+                                      <td data-label={t("host.admin.spaces.owner")}>
+                                        <span class="host__email">{entry.owner_email}</span>
+                                      </td>
+                                      <td data-label={t("host.admin.spaces.status")}>
+                                        <span class={`host__status host__status--${entry.status}`}>
+                                          {statusLabel(entry.status)}
+                                        </span>
+                                      </td>
+                                      <td data-label={t("host.admin.spaces.action")}>
+                                        <Show
+                                          when={
+                                            entry.status === "active" || entry.status === "disabled"
+                                          }
+                                        >
+                                          <button
+                                            class={`btn ${resuming ? "btn--quiet" : "btn--danger"}`}
+                                            type="button"
+                                            onClick={() => toggleSpace(entry)}
+                                            disabled={busy()}
+                                            aria-label={
+                                              armedSpace() === entry.id
+                                                ? t(
+                                                    resuming
+                                                      ? "host.admin.spaces.resume_confirm_aria"
+                                                      : "host.admin.spaces.disable_confirm_aria",
+                                                    { name: entry.name },
+                                                  )
+                                                : t(
+                                                    resuming
+                                                      ? "host.admin.spaces.resume_aria"
+                                                      : "host.admin.spaces.disable_aria",
+                                                    { name: entry.name },
+                                                  )
+                                            }
+                                          >
+                                            {busy()
+                                              ? t("host.admin.working")
+                                              : armedSpace() === entry.id
+                                                ? t(
+                                                    resuming
+                                                      ? "host.admin.spaces.resume_armed"
+                                                      : "host.admin.spaces.disable_armed",
+                                                  )
+                                                : t(
+                                                    resuming
+                                                      ? "host.admin.spaces.resume"
+                                                      : "host.admin.spaces.disable",
+                                                  )}
+                                          </button>
+                                        </Show>
+                                      </td>
+                                    </tr>
+                                  );
+                                }}
+                              </For>
+                            </tbody>
+                          </table>
+                        </div>
+                      </Show>
+                    </section>
+                  </div>
                 </Show>
               </section>
             </Show>

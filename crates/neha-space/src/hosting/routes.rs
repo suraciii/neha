@@ -36,6 +36,11 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/spaces", get(spaces).post(create_space))
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
+        .route("/api/host/admin/accounts", get(admin_accounts))
+        .route("/api/host/admin/accounts/{id}", patch(set_account_disabled))
+        .route("/api/host/admin/spaces", get(admin_spaces))
+        .route("/api/host/admin/spaces/{id}", patch(set_space_disabled))
+        .route("/api/host/admin/invitations", get(list_invitations))
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
@@ -136,12 +141,14 @@ impl From<HostingError> for HostApiError {
             }
             HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
             HostingError::Forbidden(message) => Self::forbidden(message),
+            HostingError::NotFound(message) => Self::not_found(message),
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
             }
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
             HostingError::RateLimited => Self::rate_limited("too many sign-in attempts"),
+            HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
             other => {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -220,6 +227,11 @@ struct RenameSpaceRequest {
 }
 
 #[derive(Deserialize)]
+struct SetDisabledRequest {
+    disabled: bool,
+}
+
+#[derive(Deserialize)]
 struct CreateInvitationRequest {
     quota: u32,
 }
@@ -261,6 +273,19 @@ fn account_json(account: &HostAccount) -> Value {
         "display_name": account.display_name,
         "is_operator": account.is_operator,
         "space_quota": account.space_quota,
+        "status": account.status,
+        "created_at": account.created_at,
+    })
+}
+
+fn admin_space_json(space: &super::HostSpace, owner_email: &str) -> Value {
+    json!({
+        "id": space.id,
+        "address": space.address,
+        "name": space.name,
+        "owner_email": owner_email,
+        "status": space.status,
+        "created_at": space.created_at,
     })
 }
 
@@ -271,6 +296,20 @@ fn set_cookie(response: &mut Response, cookie: String) {
 }
 
 /// Refuses a browser request whose Origin names another site.
+fn require_admin_origin(headers: &HeaderMap, hosting: &Hosting) -> Result<(), HostApiError> {
+    let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
+        return Err(HostApiError::forbidden(
+            "the request did not come from this deployment",
+        ));
+    };
+    if origin.trim_end_matches('/') == hosting.public_origin().as_str() {
+        return Ok(());
+    }
+    Err(HostApiError::forbidden(
+        "the request did not come from this deployment",
+    ))
+}
+
 fn require_origin(headers: &HeaderMap, hosting: &Hosting) -> Result<(), HostApiError> {
     let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
         return Ok(());
@@ -361,6 +400,66 @@ async fn logout(
 
 async fn me(authed: HostAuthed) -> Json<Value> {
     Json(account_json(&authed.account))
+}
+
+async fn admin_accounts(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let accounts = hosting.admin_accounts(&authed.account).await?;
+    let accounts: Vec<Value> = accounts.iter().map(account_json).collect();
+    Ok(Json(json!({"accounts": accounts})))
+}
+
+async fn set_account_disabled(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<SetDisabledRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Account"))?;
+    let account = hosting
+        .set_account_disabled(&authed.account, id, request.disabled)
+        .await?;
+    Ok(Json(account_json(&account)))
+}
+
+async fn admin_spaces(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let spaces = hosting.admin_spaces(&authed.account).await?;
+    let spaces: Vec<Value> = spaces
+        .iter()
+        .map(|(space, owner_email)| admin_space_json(space, owner_email))
+        .collect();
+    Ok(Json(json!({"spaces": spaces})))
+}
+
+async fn set_space_disabled(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<SetDisabledRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let space = hosting
+        .set_space_disabled(&authed.account, id, request.disabled)
+        .await?;
+    let owner = hosting
+        .store()
+        .account(space.owner_account_id)
+        .await?
+        .ok_or(HostingError::NotFound("no such Account"))?;
+    Ok(Json(admin_space_json(&space, &owner.email)))
 }
 
 async fn list_invitations(
@@ -501,6 +600,8 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         || requested == "setup"
         || requested == "login"
         || requested == "invite"
+        || requested == "admin"
+        || requested == "admin"
     {
         PathBuf::from("host.html")
     } else {

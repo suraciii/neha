@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::Router;
 use axum::routing::post;
+use neha::id::Id;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -108,6 +109,27 @@ impl Fixture {
         request.send().await.expect("a response")
     }
 
+    async fn patch(
+        &self,
+        path: &str,
+        host: &str,
+        cookie: Option<&str>,
+        body: serde_json::Value,
+    ) -> reqwest::Response {
+        let mut request = self
+            .client
+            .patch(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, host)
+            .json(&body);
+        if host == DOMAIN {
+            request = request.header(reqwest::header::ORIGIN, ORIGIN);
+        }
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        request.send().await.expect("a response")
+    }
+
     async fn create_invitation(&self, cookie: &str, quota: u32) -> Value {
         let created = self
             .post(
@@ -144,6 +166,27 @@ impl Fixture {
             .await
             .expect("a session");
         let cookie = self._running.hosting.session_cookie(&token);
+        (account, cookie)
+    }
+
+    async fn redeem_account(&self, root_cookie: &str, email: &str, quota: u32) -> (Value, String) {
+        let created = self.create_invitation(root_cookie, quota).await;
+        let redeemed = self
+            .post(
+                "/api/host/invitations/redeem",
+                DOMAIN,
+                None,
+                json!({
+                    "token": invitation_token(&created),
+                    "email": email,
+                    "display_name": "Member",
+                    "password": "correct horse battery",
+                }),
+            )
+            .await;
+        assert_eq!(redeemed.status(), StatusCode::OK);
+        let cookie = session_cookie(&redeemed, "__Host-neha_host");
+        let account = redeemed.json::<Value>().await.expect("an Account");
         (account, cookie)
     }
 
@@ -190,6 +233,10 @@ impl Fixture {
             .as_str()
             .expect("an address")
             .to_owned();
+        self.enter_space(root_cookie, &id, &address).await
+    }
+
+    async fn enter_space(&self, root_cookie: &str, id: &str, address: &str) -> (String, String) {
         let entered = self
             .post(
                 &format!("/api/host/spaces/{id}/enter"),
@@ -789,6 +836,477 @@ async fn signing_out_ends_the_space_session_and_clears_its_cookie() {
 }
 
 #[tokio::test]
+async fn admin_endpoints_are_operator_only_and_list_accounts_and_spaces() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let root = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Operator");
+    let (member, member_cookie) = fixture.account_cookie("member@example.com", 2).await;
+    let other_operator = fixture
+        ._running
+        .hosting
+        .store
+        .create_account(
+            "other-operator@example.com",
+            "Other Operator",
+            "unused-password-hash",
+            true,
+            3,
+        )
+        .await
+        .expect("another Operator");
+    let (_space_host, _space_cookie) = fixture.open_space(&member_cookie, "Member Space").await;
+
+    let listed_spaces = fixture
+        .get("/api/host/admin/spaces", DOMAIN, Some(&root_cookie))
+        .await;
+    assert_eq!(listed_spaces.status(), StatusCode::OK);
+    let listed_spaces = listed_spaces.json::<Value>().await.expect("admin Spaces");
+    let spaces = listed_spaces["spaces"].as_array().expect("Spaces");
+    assert_eq!(spaces.len(), 1);
+    let space = &spaces[0];
+    assert_eq!(space["name"], json!("Member Space"));
+    assert_eq!(space["owner_email"], json!("member@example.com"));
+    assert_eq!(space["status"], json!("active"));
+    assert!(space["created_at"].is_number());
+    assert!(space.get("owner_account_id").is_none());
+    let space_id = space["id"].as_str().expect("a Space id");
+
+    for path in [
+        "/api/host/admin/accounts",
+        "/api/host/admin/spaces",
+        "/api/host/admin/invitations",
+    ] {
+        let refused = fixture.get(path, DOMAIN, Some(&member_cookie)).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    let member_id = member.id.to_string();
+    let refused = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{member_id}"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let refused = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{space_id}"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    let cross_site = fixture
+        .client
+        .patch(format!(
+            "{}/api/host/admin/accounts/{member_id}",
+            fixture.base
+        ))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, "https://evil.test")
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .json(&json!({"disabled": true}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+    let listed_accounts = fixture
+        .get("/api/host/admin/accounts", DOMAIN, Some(&root_cookie))
+        .await;
+    assert_eq!(listed_accounts.status(), StatusCode::OK);
+    let listed_accounts = listed_accounts
+        .json::<Value>()
+        .await
+        .expect("admin Accounts");
+    let accounts = listed_accounts["accounts"].as_array().expect("Accounts");
+    let emails: Vec<&str> = accounts
+        .iter()
+        .map(|account| account["email"].as_str().expect("an email"))
+        .collect();
+    assert_eq!(
+        emails,
+        [
+            "owner@example.com",
+            "member@example.com",
+            "other-operator@example.com"
+        ]
+    );
+    assert!(accounts.iter().all(|account| account["status"] == "active"));
+
+    fixture.create_invitation(&root_cookie, 3).await;
+    let admin_invitations = fixture
+        .get("/api/host/admin/invitations", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("admin invitations");
+    assert_eq!(
+        admin_invitations,
+        fixture.list_invitations(&root_cookie).await
+    );
+
+    let self_disable = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{}", root["id"].as_str().unwrap()),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(self_disable.status(), StatusCode::FORBIDDEN);
+    let operator_disable = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{}", other_operator.id),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(operator_disable.status(), StatusCode::FORBIDDEN);
+    let listed_accounts = fixture
+        .get("/api/host/admin/accounts", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("admin Accounts");
+    assert!(
+        listed_accounts["accounts"]
+            .as_array()
+            .expect("Accounts")
+            .iter()
+            .find(|account| account["id"] == other_operator.id.to_string())
+            .expect("the other Operator")["status"]
+            == "active"
+    );
+
+    for path in [
+        format!("/api/host/admin/accounts/{}", Id::new()),
+        format!("/api/host/admin/spaces/{}", Id::new()),
+    ] {
+        let missing = fixture
+            .patch(&path, DOMAIN, Some(&root_cookie), json!({"disabled": true}))
+            .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn disabling_an_account_revokes_its_sessions_and_restore_allows_login() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (member, member_cookie) = fixture
+        .redeem_account(&root_cookie, "member@example.com", 2)
+        .await;
+    assert_eq!(member["status"], json!("active"));
+    let member_id = member["id"].as_str().expect("an Account id");
+    let (space_host, space_cookie) = fixture.open_space(&member_cookie, "Member Work").await;
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&member_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let disabled = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{member_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+    let disabled = disabled
+        .json::<Value>()
+        .await
+        .expect("the disabled Account");
+    assert_eq!(disabled["id"], member["id"]);
+    assert_eq!(disabled["status"], json!("disabled"));
+    assert_eq!(disabled["space_quota"], json!(2));
+
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&member_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for password in ["correct horse battery", "wrong password"] {
+        let login = fixture
+            .post(
+                "/api/host/login",
+                DOMAIN,
+                None,
+                json!({"email": "member@example.com", "password": password}),
+            )
+            .await;
+        assert_eq!(login.status(), StatusCode::UNAUTHORIZED);
+        assert!(login.headers().get(reqwest::header::SET_COOKIE).is_none());
+        assert_eq!(
+            login.json::<Value>().await.expect("the login failure"),
+            json!({
+                "code": "unauthorized",
+                "message": "the email or password is not correct"
+            })
+        );
+    }
+    let listed = fixture
+        .get("/api/host/admin/accounts", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("admin Accounts");
+    assert!(
+        listed["accounts"]
+            .as_array()
+            .expect("Accounts")
+            .iter()
+            .find(|account| account["id"] == member["id"])
+            .expect("the Member")["status"]
+            == "disabled"
+    );
+
+    let restored = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{member_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": false}),
+        )
+        .await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    let restored = restored
+        .json::<Value>()
+        .await
+        .expect("the restored Account");
+    assert_eq!(restored["status"], json!("active"));
+    assert_eq!(restored["space_quota"], json!(2));
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&member_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let login = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({
+                "email": "member@example.com",
+                "password": "correct horse battery"
+            }),
+        )
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let new_cookie = session_cookie(&login, "__Host-neha_host");
+    let login = login.json::<Value>().await.expect("the signed-in Account");
+    assert_eq!(login["status"], json!("active"));
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&new_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn disabling_a_space_closes_it_and_restore_reopens_without_changing_quota() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let root = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Operator");
+    let quota = root["space_quota"].clone();
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Freeze Me"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = created.json::<Value>().await.expect("a Space");
+    let id = created["space"]["id"].as_str().expect("a Space id");
+    let address = created["space"]["address"].as_str().expect("an address");
+    let space_id: Id = id.parse().expect("a Space identifier");
+    let (space_host, space_cookie) = fixture.enter_space(&root_cookie, id, address).await;
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let disabled = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+    let disabled = disabled.json::<Value>().await.expect("the disabled Space");
+    assert_eq!(disabled["id"], id);
+    assert_eq!(disabled["name"], json!("Freeze Me"));
+    assert_eq!(disabled["address"], address);
+    assert_eq!(disabled["owner_email"], json!("owner@example.com"));
+    assert_eq!(disabled["status"], json!("disabled"));
+    assert_eq!(disabled["created_at"], created["space"]["created_at"]);
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/spaces/{id}/enter"),
+                DOMAIN,
+                Some(&root_cookie),
+                json!({})
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space_id)
+            .is_none()
+    );
+    let listed = fixture
+        .get("/api/host/admin/spaces", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("admin Spaces");
+    assert_eq!(listed["spaces"][0]["status"], json!("disabled"));
+    assert_eq!(
+        listed["spaces"][0]["owner_email"],
+        json!("owner@example.com")
+    );
+    let root_after = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Operator");
+    assert_eq!(root_after["space_quota"], quota);
+
+    let restored = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": false}),
+        )
+        .await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    let restored = restored.json::<Value>().await.expect("the restored Space");
+    assert_eq!(restored["status"], json!("active"));
+    let (restored_host, restored_cookie) = fixture.enter_space(&root_cookie, id, address).await;
+    assert_eq!(restored_host, space_host);
+    assert_eq!(
+        fixture
+            .get("/api/me", &restored_host, Some(&restored_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    assert_eq!(
+        fixture
+            .patch(
+                &format!("/api/host/admin/spaces/{id}"),
+                DOMAIN,
+                Some(&root_cookie),
+                json!({"disabled": true})
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let path = fixture._running.hosting.space_path(space_id);
+    std::fs::remove_dir_all(&path).expect("remove the closed Space home");
+    std::fs::write(&path, b"not a directory").expect("make the Space home unopenable");
+    let failed_restore = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": false}),
+        )
+        .await;
+    assert_eq!(failed_restore.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let listed = fixture
+        .get("/api/host/admin/spaces", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("admin Spaces");
+    assert_eq!(listed["spaces"][0]["status"], json!("disabled"));
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/spaces/{id}/enter"),
+                DOMAIN,
+                Some(&root_cookie),
+                json!({})
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let root_after = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Operator");
+    assert_eq!(root_after["space_quota"], quota);
+}
+
+#[tokio::test]
 async fn an_http_origin_is_only_for_a_loopback_development_listener() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -937,4 +1455,42 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         body["workspace"],
         json!(format!("spaces/{}/workspaces/{computer}", space.id))
     );
+}
+
+#[tokio::test]
+async fn a_frozen_space_still_counts_against_its_owners_quota() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("quota-one@example.com", 1).await;
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"name": "Only Space"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = created.json::<Value>().await.expect("a Space");
+    let id = created["space"]["id"].as_str().expect("an id");
+
+    let disabled = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+
+    let second = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"name": "Second Space"}),
+        )
+        .await;
+    assert_eq!(second.status(), StatusCode::FORBIDDEN);
 }

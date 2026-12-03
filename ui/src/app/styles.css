@@ -6259,6 +6259,15 @@ html.spaces-page body {
   background: var(--danger-soft);
   color: var(--danger);
   font-size: var(--text-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.host__error .btn {
+  flex-shrink: 0;
 }
 
 .host__notice {
@@ -6339,6 +6348,15 @@ html.spaces-page body {
   font-size: var(--text-sm);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host__badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  padding: 2px 7px;
   white-space: nowrap;
 }
 
@@ -6455,6 +6473,148 @@ html.spaces-page body {
   color: var(--ink-4);
 }
 
+.host__main--admin {
+  width: min(1120px, 100%);
+}
+
+.host__admin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+
+.host__admin-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+}
+
+.host__admin-head h1,
+.host__admin h2 {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.host__admin-head h1 {
+  font-size: var(--text-display);
+  letter-spacing: -0.02em;
+}
+
+.host__admin-head p {
+  margin-top: var(--sp-1);
+}
+
+.host__tabs {
+  display: flex;
+  gap: var(--sp-1);
+  border-bottom: 1px solid var(--line);
+}
+
+.host__tab {
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: var(--text-md);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.host__tab:hover {
+  background: var(--accent-wash);
+  color: var(--ink);
+}
+
+.host__tab[aria-selected="true"] {
+  border-bottom-color: var(--ink);
+  color: var(--ink);
+}
+
+.host__tab:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.host__table-wrap {
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+}
+
+.host__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-md);
+}
+
+.host__table th {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.host__table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.host__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.host__table th:last-child,
+.host__table td:last-child {
+  text-align: right;
+}
+
+.host__id {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.host__email {
+  overflow-wrap: anywhere;
+}
+
+.host__table .host__address {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.host__protected {
+  display: block;
+  max-width: 28ch;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  text-align: left;
+}
+
+.host__status--active {
+  color: var(--ink);
+}
+
+.host__status--disabled {
+  color: var(--danger);
+}
+
+.host__status--creating {
+  color: var(--ink-3);
+}
+
 @media (max-width: 640px) {
   .host__bar-actions {
     width: 100%;
@@ -6502,5 +6662,85 @@ html.spaces-page body {
 
   .host__invitation .btn {
     align-self: flex-end;
+  }
+
+  .host__error {
+    align-items: flex-start;
+  }
+
+  .host__admin-head {
+    align-items: stretch;
+  }
+
+  .host__tabs {
+    overflow-x: auto;
+  }
+
+  .host__tab {
+    flex: 1 0 auto;
+    padding-inline: 10px;
+    white-space: nowrap;
+  }
+
+  .host__table-wrap {
+    overflow: visible;
+    border-top: 0;
+  }
+
+  .host__table,
+  .host__table tbody {
+    display: block;
+  }
+
+  .host__table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .host__table tr {
+    display: grid;
+    gap: 10px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--raised);
+  }
+
+  .host__table tr + tr {
+    margin-top: 10px;
+  }
+
+  .host__table td {
+    display: grid;
+    grid-template-columns: minmax(88px, 32%) minmax(0, 1fr);
+    gap: 12px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .host__table td::before {
+    content: attr(data-label);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .host__table td:last-child {
+    text-align: left;
+  }
+
+  .host__table .btn {
+    width: 100%;
+  }
+
+  .host__protected {
+    max-width: none;
   }
 }
