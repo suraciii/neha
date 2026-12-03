@@ -23,7 +23,7 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
-import { ApiError, api, Commands } from "@/shared/api";
+import { ApiError, api, Commands, type InFlightMode } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 
 export default function App() {
@@ -246,6 +246,22 @@ export default function App() {
     enter,
     leaveSession,
   } = session;
+
+  // The composer reads the User's sending preference from the first Chat, not
+  // only after Settings opened. A reconnect reads it again, so a change made
+  // on another client reaches this one.
+  createEffect(
+    () => ready() && shellState.account !== null,
+    (signedIn) => {
+      if (!signedIn) return;
+      void commands
+        .command<{ in_flight_mode: InFlightMode }>("preference_list")
+        .then((answer) => updateSettings({ inFlightMode: answer.in_flight_mode }))
+        .catch(() => {
+          // A failed read keeps the default the composer already shows.
+        });
+    },
+  );
 
   createEffect(
     () => !offline() && shellState.account !== null,
@@ -506,6 +522,7 @@ export default function App() {
                 </Show>
                 <ChatPage
                   account={account}
+                  inFlightMode={settingsState.inFlightMode}
                   users={chatState.users}
                   commands={commands}
                   pageEvents={pageEvents()}

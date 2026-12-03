@@ -42127,6 +42127,83 @@ async fn a_send_that_finds_no_working_run_queues_a_new_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_steer_joins_the_run_through_its_continuation() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold("the first answer"),
+        hold("the second answer"),
+        text("the answer after both"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let run = run_of(&submit(&mut socket, chat, "first", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The first steer races the first final answer and keeps the Run alive.
+    let first = submit(&mut socket, chat, "steer one", None).await;
+    assert_eq!(first["status"], "steered", "{first}");
+    assert_eq!(first["run"], json!(run));
+    let first_message: Id = serde_json::from_value(first["message"].clone()).unwrap();
+    gates[0].open();
+    wait_for_requests(&recorded, 2).await;
+    let second_request = {
+        let recorded = recorded.lock().unwrap();
+        request_texts(&recorded[1])
+    };
+    assert_eq!(
+        second_request.last().map(String::as_str),
+        Some("steer one"),
+        "the continuation reads the first steer: {second_request:?}"
+    );
+
+    // The second steer lands while the continuation's request is in flight.
+    // The Run keeps the Bot's execution place, so this must join the same Run
+    // instead of queueing behind it.
+    let second = submit(&mut socket, chat, "steer two", None).await;
+    assert_eq!(second["status"], "steered", "{second}");
+    assert_eq!(second["run"], json!(run), "the same Run continues");
+    let second_message: Id = serde_json::from_value(second["message"].clone()).unwrap();
+    gates[1].open();
+    wait_for_requests(&recorded, 3).await;
+    let third_request = {
+        let recorded = recorded.lock().unwrap();
+        request_texts(&recorded[2])
+    };
+    assert_eq!(
+        third_request.last().map(String::as_str),
+        Some("steer two"),
+        "the next continuation reads the second steer: {third_request:?}"
+    );
+
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let events = record(dir.path()).await;
+    assert_eq!(
+        events_of_run(&events, EventKind::RunQueued, run).len(),
+        1,
+        "both steers joined the one queued Run"
+    );
+    let steers: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunSteered)
+        .collect();
+    assert_eq!(steers.len(), 2, "{steers:?}");
+    assert!(
+        steers.iter().all(|event| event.data["run"] == json!(run)),
+        "both steers name the same Run: {steers:?}"
+    );
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert_eq!(replies[1].data["consumed_steers"], json!([first_message]));
+    assert_eq!(replies[2].data["consumed_steers"], json!([second_message]));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_users_recorded_preference_makes_the_next_send_queue() {
     let (dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -42260,7 +42337,7 @@ async fn a_steer_from_another_conversation_or_user_queues() {
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, gates, recorded) = gated_provider(vec![
         hold("the chat answer"),
-        text("the group answer"),
+        hold("the group answer"),
         text("the other user's answer"),
     ])
     .await;
@@ -42304,7 +42381,8 @@ async fn a_steer_from_another_conversation_or_user_queues() {
     assert_eq!(from_group["status"], "queued", "{from_group}");
     assert_eq!(from_group["position"], 2, "{from_group}");
 
-    // Another User of the same Bot: no steer either.
+    // Another User in the same Group: the owner's Run is the Bot's working
+    // Run, but it acts for someone else, so Grace's Message queues.
     let (grace, grace_token) = add_joined_member(&running, "Grace").await;
     command(
         &mut socket,
@@ -42315,14 +42393,42 @@ async fn a_steer_from_another_conversation_or_user_queues() {
         }),
     )
     .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupMemberAdd {
+            group,
+            member: neha::record::GroupMemberRef::User { id: grace },
+        },
+    )
+    .await;
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    wait_for_requests(&recorded, 2).await;
+    let owner_group_run = run_of(&from_group);
+    wait_status(&mut socket, owner_group_run, "running").await;
+
     let mut grace_socket = open_socket(&running, &grace_token).await;
-    let opened = command(&mut grace_socket, Id::new(), CommandCall::ChatOpen { bot }).await;
-    let grace_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
-    let from_grace = submit(&mut grace_socket, grace_chat, "grace request", None).await;
+    let from_grace = command(
+        &mut grace_socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "grace request".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
     assert_eq!(from_grace["status"], "queued", "{from_grace}");
     assert_eq!(
-        from_grace["position"], 3,
-        "the group Run still holds the place before it: {from_grace}"
+        from_grace["position"], 2,
+        "the owner's group Run holds the place before it: {from_grace}"
     );
     let grace_run = run_of(&from_grace);
     assert_eq!(
@@ -42331,15 +42437,14 @@ async fn a_steer_from_another_conversation_or_user_queues() {
         "the queued Run acts for the User who sent it"
     );
 
-    // The held Run ends, and the queued Runs answer in order.
-    gates[0].open();
-    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    // Both group Runs answer in their own order.
+    gates[1].open();
     assert_eq!(
-        wait_run(&mut socket, run_of(&from_group)).await["status"],
+        wait_run(&mut socket, owner_group_run).await["status"],
         "succeeded"
     );
     assert_eq!(
-        wait_run(&mut grace_socket, run_of(&from_grace)).await["status"],
+        wait_run(&mut grace_socket, grace_run).await["status"],
         "succeeded"
     );
 
@@ -42593,6 +42698,411 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
     let replies = replies_of_run(&events, run);
     assert_eq!(replies.len(), 2, "{replies:?}");
     assert_eq!(replies[1].data["consumed_steers"], json!([steer_message]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_replays_a_consumed_steer_before_its_answer() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("the answer after both")]).await;
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let provider = Id::new();
+    let model = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let first_steer = Id::new();
+    let second_steer = Id::new();
+    let run = Id::new();
+    let command_id = Id::new();
+    neha_space::secrets::Secrets::load(&home)
+        .unwrap()
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
+    std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": base,
+                "models": [{
+                    "id": model,
+                    "name": "test-model",
+                    "context_limit": 128_000,
+                    "max_output": 8_192,
+                    "reads_images": false,
+                }],
+                "default_model": model,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": home.workspace_dir(computer).to_string_lossy()}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "first request", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command_id,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command_id,
+                "message": message,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "usage": {"uncached_input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0},
+                "tool_calls": 0,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": first_steer, "chat": chat, "text": "steer one"}),
+        ),
+        EventDraft::new(
+            EventKind::RunSteered,
+            Author::User(user),
+            json!({"run": run, "message": first_steer}),
+        ),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": "the recorded answer",
+                "calls": [],
+                "usage": null,
+                "consumed_steers": [first_steer],
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": second_steer, "chat": chat, "text": "steer two"}),
+        ),
+        EventDraft::new(
+            EventKind::RunSteered,
+            Author::User(user),
+            json!({"run": run, "message": second_steer}),
+        ),
+    ];
+    store
+        .append(AppendRequest::new(command_id, "seed", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let running = crate::start(home, 0).await.unwrap();
+    for _ in 0..500 {
+        let done = running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .runs
+            .get(&run)
+            .is_some_and(|view| {
+                matches!(
+                    view.status,
+                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                )
+            });
+        if done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    {
+        let request = {
+            let recorded = recorded.lock().unwrap();
+            assert_eq!(recorded.len(), 1, "the recovered Run asks once");
+            request_texts(&recorded[0])
+        };
+        let first = request
+            .iter()
+            .position(|text| text == "steer one")
+            .expect("the consumed steer replays");
+        let answer = request
+            .iter()
+            .position(|text| text == "the recorded answer")
+            .expect("the recorded answer replays");
+        let second = request
+            .iter()
+            .position(|text| text == "steer two")
+            .expect("the pending steer is the next turn");
+        assert!(
+            first < answer,
+            "the consumed steer precedes its answer: {request:?}"
+        );
+        assert!(
+            answer < second,
+            "the pending steer follows the answer: {request:?}"
+        );
+        assert_eq!(
+            request.iter().filter(|text| *text == "steer one").count(),
+            1,
+            "a consumed steer is replayed once, never read again: {request:?}"
+        );
+    }
+    let events = record(directory.path()).await;
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(replies[0].data["consumed_steers"], json!([first_steer]));
+    assert_eq!(replies[1].data["consumed_steers"], json!([second_steer]));
+    assert_eq!(
+        events_of_run(&events, EventKind::RunFinished, run)[0].data["status"],
+        "succeeded"
+    );
+
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("the answer after the steer")]).await;
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let provider = Id::new();
+    let model = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let command_id = Id::new();
+    neha_space::secrets::Secrets::load(&home)
+        .unwrap()
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
+    std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(user),
+            json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": base,
+                "models": [{
+                    "id": model,
+                    "name": "test-model",
+                    "context_limit": 128_000,
+                    "max_output": 8_192,
+                    "reads_images": false,
+                }],
+                "default_model": model,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": home.workspace_dir(computer).to_string_lossy()}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "first request", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command_id,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command_id,
+                "message": message,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "usage": {"uncached_input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0},
+                "tool_calls": 0,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": "the recorded answer",
+                "calls": [],
+                "usage": null,
+            }),
+        )
+        .acting(user),
+    ];
+    store
+        .append(AppendRequest::new(command_id, "seed", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    // Hold the recovery after it planned the recorded answer's end and before
+    // its gated write, then commit a steer in that interval.
+    let (reached, release) = neha_space::test_support::server::pause_recovered_final_for_test(bot);
+    let running = crate::start(home, 0).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump plans the recovered final answer");
+    let mut socket = open_socket(
+        &running,
+        login_client(&running, "Ada", "cli", "race").await["token"]
+            .as_str()
+            .unwrap(),
+    )
+    .await;
+    let steered = submit(&mut socket, chat, "steer me", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    let steer_message: Id =
+        serde_json::from_value(steered["message"].clone()).expect("the steered Message");
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        0,
+        "planning a recovered final answer asks the Provider nothing"
+    );
+    release.notify_one();
+
+    for _ in 0..500 {
+        let done = running
+            .test_fields()
+            .state
+            .lock()
+            .unwrap()
+            .runs
+            .get(&run)
+            .is_some_and(|view| {
+                matches!(
+                    view.status,
+                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                )
+            });
+        if done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    {
+        let request = {
+            let recorded = recorded.lock().unwrap();
+            assert_eq!(recorded.len(), 1, "the replanned Run asks once");
+            request_texts(&recorded[0])
+        };
+        assert!(
+            request.iter().any(|text| text == "the recorded answer"),
+            "the replay keeps the recorded answer: {request:?}"
+        );
+        assert_eq!(
+            request.last().map(String::as_str),
+            Some("steer me"),
+            "the steer is the last turn the replayed Run reads: {request:?}"
+        );
+    }
+    let events = record(directory.path()).await;
+    assert_eq!(
+        events_of_run(&events, EventKind::RunFinished, run)[0].data["status"],
+        "succeeded"
+    );
+    let replies = replies_of_run(&events, run);
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(replies[1].data["consumed_steers"], json!([steer_message]));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -8,6 +8,7 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
+  InFlightMode,
   Message,
   MessageRoute,
   NotificationScope,
@@ -56,6 +57,9 @@ export interface ChatViewProps {
   // header, its marks, and the composer all read this one word, so a Run the
   // page does not follow still shows in the Chat.
   status: ChatStatus;
+  // How this User's Messages behave while a Bot works when this send names no
+  // one-shot choice of its own.
+  inFlightMode: InFlightMode;
   // The followed Run waits; the Chat shows the place it holds.
   queue: RunProgress | null;
   // A Run of this Chat is active, whether or not this page follows it. The
@@ -118,7 +122,12 @@ export interface ChatViewProps {
   // What a send left behind, so the composer knows whether to take its Message
   // back. `unknown` means the client cannot confirm the delivery, so the draft
   // stays where the User left it.
-  onSend: (text: string, file: File | null, route?: MessageRoute) => Promise<SendOutcome>;
+  onSend: (
+    text: string,
+    file: File | null,
+    route?: MessageRoute,
+    inFlightMode?: InFlightMode,
+  ) => Promise<SendOutcome>;
   onChangeMember?: (
     member: Group["members"][number]["member"],
     add: boolean,

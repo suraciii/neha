@@ -182,6 +182,8 @@ A Bot works on one request at a time. While it works, a new Message joins that r
 
 A User can choose to queue a new request instead, in Settings or for one Message; a queued request starts after the Bot's current work. Sending never stops work in progress: only Stop does.
 
+A request that fails or reaches its Action or wall-clock limit ends without reading a Message that was steering it. The Message stays in the Chat, and sending it again starts new work.
+
 While a request waits for an answer, a new Message queues behind the Bot's active requests. The Chat shows how many requests are ahead of it.
 
 In a Group, a new Message steers the Bot's working Request for the same Acting User, exactly as in a Chat; one from another User queues behind it. Sending never stops a Request. Only the Acting User MAY stop a Request.

@@ -63,10 +63,29 @@ export default function Composer(props: ComposerProps) {
           {status.queueLabel()}
         </p>
       </Show>
-      <Show when={!props.group && props.busy && !status.queueLabel()}>
-        <p class="composer__pending" role="status">
-          {status.sendReason()}
-        </p>
+      <Show when={props.busy && !status.queueLabel()}>
+        <div class="composer__status">
+          <Show when={!props.group}>
+            <p class="composer__pending" role="status">
+              {status.sendReason(composer.mode())}
+            </p>
+          </Show>
+          <button
+            class="composer__mode"
+            type="button"
+            title={t("chat.composer.mode.hint")}
+            aria-label={t("chat.composer.mode", {
+              mode: t(
+                composer.mode() === "queue" ? "settings.sending.queue" : "settings.sending.steer",
+              ),
+            })}
+            aria-pressed={composer.mode() === "queue" ? "true" : "false"}
+            disabled={props.submitting}
+            onClick={composer.toggleMode}
+          >
+            {t(composer.mode() === "queue" ? "settings.sending.queue" : "settings.sending.steer")}
+          </button>
+        </div>
       </Show>
       <div class="composer__pill">
         <button

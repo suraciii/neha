@@ -2,10 +2,18 @@
 // Stop ends the Run that works, and a queue shows its count.
 import { fireEvent, type render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, Message } from "@/shared/api";
 import { fileOf, space } from "@/test/fakeSpace";
-import { drain, element, openChat, record, useView } from "@/test/view";
+import {
+  drain,
+  element,
+  openChat,
+  openSettingsSurface,
+  record,
+  settingsSection,
+  useView,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -72,6 +80,12 @@ function stopControl(view: ReturnType<typeof render>): HTMLButtonElement | null 
 }
 
 describe("App live composer", () => {
+  // The existing scenarios are Queue-mode Users: Settings holds the mode, and
+  // the composer follows it until a test names a one-shot choice.
+  beforeEach(() => {
+    space.inFlightMode = "queue";
+  });
+
   it("sends a Message while the Run works, so the Space queues behind it", async () => {
     space.messages.push(request("m1", "r7"));
     space.runs.r7 = { status: "running" };
@@ -405,5 +419,75 @@ describe("App live composer", () => {
     expect(space.runs.r1?.position).toBe(2);
     expect(space.runs.r2?.position).toBe(3);
     expect(space.stoppedRuns).toEqual([]);
+  });
+
+  it("switches one Message to Queue and returns to the recorded mode", async () => {
+    space.inFlightMode = "steer";
+    space.messages.push(request("m1", "r7"));
+    space.runs.r7 = { status: "running" };
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r7";
+    const view = await openChat();
+    await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
+    expect(element(view, ".composer__pending").textContent).toBe(
+      "Sending a Message joins Scout's current work.",
+    );
+
+    // The one-shot control switches this Message only.
+    flush(() => fireEvent.click(element(view, ".composer__mode")));
+    expect(element(view, ".composer__mode").textContent).toBe("Queue");
+    expect(element(view, ".composer__pending").textContent).toBe(
+      "Sending a Message queues another request for Scout.",
+    );
+    type(view, "queue this one");
+    submit(view);
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).toMatchObject({
+      chat: "h1",
+      text: "queue this one",
+      in_flight_mode: "queue",
+    });
+    // The choice does not stick: the recorded preference applies again.
+    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
+
+    type(view, "steer this one");
+    submit(view);
+    await waitFor(() => expect(space.sent).toHaveLength(2));
+    expect(space.sent[1]).not.toHaveProperty("in_flight_mode");
+  });
+
+  it("takes a Settings change into the composer's default mode", async () => {
+    space.inFlightMode = "steer";
+    space.messages.push(request("m1", "r7"));
+    space.runs.r7 = { status: "running" };
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r7";
+    const view = await openChat();
+    await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Steer"));
+
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Sending")));
+    const queue = await waitFor(() => {
+      const radio = view.container.querySelector<HTMLInputElement>(
+        'input[name="in_flight_mode"][value="queue"]',
+      );
+      expect(radio).toBeTruthy();
+      return radio as HTMLInputElement;
+    });
+    flush(() => fireEvent.click(queue));
+    await waitFor(() => expect(space.inFlightMode).toBe("queue"));
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+
+    // The composer reads the saved preference without another visit.
+    await waitFor(() => expect(element(view, ".composer__mode").textContent).toBe("Queue"));
+    expect(element(view, ".composer__pending").textContent).toBe(
+      "Sending a Message queues another request for Scout.",
+    );
+    type(view, "follow the setting");
+    submit(view);
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).not.toHaveProperty("in_flight_mode");
   });
 });

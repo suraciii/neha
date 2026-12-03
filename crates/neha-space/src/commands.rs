@@ -2641,6 +2641,13 @@ pub(crate) fn pause_wait_before_record_for_test(bot: Id) -> WaitPause {
     crate::runs::pause_wait_before_record_for_test(bot)
 }
 
+/// Installs a pause after a recovered final answer is planned and before its
+/// gated end is written; returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_recovered_final_for_test(bot: Id) -> WaitPause {
+    crate::runs::pause_recovered_final_for_test(bot)
+}
+
 #[cfg(test)]
 mod prompt_tests {
     use super::*;

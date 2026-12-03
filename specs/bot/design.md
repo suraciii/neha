@@ -184,6 +184,8 @@ A step's `neha.run.reply` names the steered Messages its request read in `consum
 
 A successful answer MAY end a Run only when it has no unconsumed steer. Live completion and startup recovery both check that one guard under the Bot's gate: a steer that raced the final answer keeps the Run working and is read at the next step instead of being lost.
 
+A Run that fails or stops, including one stopped at its Action or wall-clock limit, ends without reading any steer it still holds. The Messages stay in the Conversation, and a later Message queues a new Run.
+
 ## Approvals
 
 Before an action, the loop asks whether to proceed. A File action asks like any other. The first use of a Local Computer is never covered by a lasting rule.

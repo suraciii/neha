@@ -19,6 +19,7 @@ import type {
   Group,
   GroupApproval,
   IndexEntryView,
+  InFlightMode,
   InstalledPackage,
   Invitation,
   McpServer,
@@ -944,6 +945,8 @@ export const space = {
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
   notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
+  // The signed-in User's sending preference, and the mode each send named.
+  inFlightMode: "steer" as InFlightMode,
   storedNotificationMutes: [] as NotificationList["mutes"],
   presenceReports: [] as { active: boolean; conversation: string | null }[],
   botDeletes: [] as string[],
@@ -1220,6 +1223,7 @@ export const space = {
   seq: 100,
   // Puts the Space back where a test expects to find it.
   reset() {
+    space.inFlightMode = "steer";
     space.releaseSends();
     space.releaseCreates();
     space.releaseDecide();
@@ -1860,6 +1864,13 @@ export class FakeCommands {
     if (refused) throw refused;
     space.timeouts[name] = timeoutMs;
     switch (name) {
+      case "preference_list":
+        return { user: account.id, in_flight_mode: space.inFlightMode } as T;
+      case "preference_set": {
+        const mode = (args as { in_flight_mode: InFlightMode }).in_flight_mode;
+        space.inFlightMode = mode;
+        return { user: account.id, in_flight_mode: mode } as T;
+      }
       case "provider_list":
         return space.providers.map((known) => ({ ...known })) as T;
       case "model_list":
@@ -2923,6 +2934,7 @@ export class FakeCommands {
             mentions?: string[];
             all_bots?: boolean;
             reply_to?: string;
+            in_flight_mode?: InFlightMode;
           };
           space.sent.push(sent);
           space.sends += 1;
@@ -3803,8 +3815,6 @@ export class FakeCommands {
           | "plugin_install_pinned"
           | "plugin_preview"
           | "control_release"
-          | "preference_list"
-          | "preference_set"
           | "vault_set";
         const unsupported: UnsupportedCommandName = name;
         throw new Error(`the fake Space cannot answer ${unsupported}`);

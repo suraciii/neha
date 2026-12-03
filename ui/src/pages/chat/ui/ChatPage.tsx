@@ -13,6 +13,7 @@ import type {
   Commands,
   Group,
   GroupApproval,
+  InFlightMode,
   MessageRoute,
   NotificationScope,
   QuestionDecision,
@@ -32,6 +33,9 @@ import ComputerPanel from "./ComputerPanel";
 export interface ChatPageProps {
   // The signed-in account.
   account: Accessor<Account>;
+  // How this User's Messages behave while a Bot works when a send names no
+  // one-shot choice of its own.
+  inFlightMode: InFlightMode;
   // The Space's Users, and the command transport the Page viewer and Page
   // Cards read through.
   users: User[];
@@ -80,7 +84,12 @@ export interface ChatPageProps {
   isMobile: Accessor<boolean>;
   isWide: Accessor<boolean>;
   // The user actions the surface starts.
-  sendMessage: (text: string, file: File | null, route?: MessageRoute) => Promise<SendOutcome>;
+  sendMessage: (
+    text: string,
+    file: File | null,
+    route?: MessageRoute,
+    inFlightMode?: InFlightMode,
+  ) => Promise<SendOutcome>;
   changeGroupMember: (
     group: Group,
     member: Group["members"][number]["member"],
@@ -342,8 +351,11 @@ export default function ChatPage(props: ChatPageProps) {
                 edits={chat.draftEdits[pane.id] ?? 0}
                 onDraft={(text) => setDraft(setChat, pane.id, text)}
                 onEdit={(text) => setDraft(setChat, pane.id, text, true)}
-                onSend={(text, file, route) =>
-                  retiring() ? Promise.resolve("failed") : sendMessage(text, file, route)
+                inFlightMode={props.inFlightMode}
+                onSend={(text, file, route, inFlightMode) =>
+                  retiring()
+                    ? Promise.resolve("failed")
+                    : sendMessage(text, file, route, inFlightMode)
                 }
                 onChangeMember={(member, add) => {
                   const shownGroup = group();

@@ -17,6 +17,7 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
+  InFlightMode,
   McpServer,
   MemoryList,
   Message,
@@ -3286,6 +3287,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     text: string,
     file: File | null,
     route?: MessageRoute,
+    inFlightMode?: InFlightMode,
   ): Promise<SendOutcome> {
     const chat = activeConversation();
     if (!chat || chatState.submitting) return "failed";
@@ -3339,6 +3341,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(route?.mentions && route.mentions.length > 0 ? { mentions: route.mentions } : {}),
         ...(route?.allBots ? { all_bots: true } : {}),
         ...(route?.replyTo ? { reply_to: route.replyTo } : {}),
+        ...(inFlightMode ? { in_flight_mode: inFlightMode } : {}),
       });
       // The Space accepted the Message and named every Run it queued or
       // resumed. A queued target carries its place; a resumed Run continues.

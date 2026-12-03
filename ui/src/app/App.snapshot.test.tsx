@@ -669,7 +669,7 @@ describe("App with a Chat the Space already knows", () => {
     // and the composer says what a Message sent now does.
     await waitFor(() =>
       expect(element(view, ".composer__pending").textContent).toBe(
-        "Sending a Message queues another request for Scout.",
+        "Sending a Message joins Scout's current work.",
       ),
     );
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);

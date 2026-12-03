@@ -77,7 +77,10 @@ pub(crate) use runtime::{
     record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use runtime::{pause_wait_before_record_for_test, verify_recovered_action};
+pub(crate) use runtime::{
+    pause_recovered_final, pause_recovered_final_for_test, pause_wait_before_record_for_test,
+    verify_recovered_action,
+};
 
 use crate::blobs::Blobs;
 use crate::commands;
@@ -641,10 +644,23 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The execution loop continues a run that raced a
-                        // steer; a pending marker here would mean the loop
-                        // returned without finishing it, which it never does.
+                        // steer, so this never leaves it. If it does, the Run
+                        // must not be stranded: mark it recovered and wake the
+                        // pump so the next pass replans it and reads the steer.
                         Ok(commands::Finished::SteersPending) => {
-                            log_run_finish(&deps, &run, started_at, &run_span);
+                            run_span.in_scope(|| {
+                                tracing::error!(
+                                    target: "neha::runs",
+                                    event = "run.steer.stranded",
+                                    run_id = %run.id,
+                                    resumed = true,
+                                    "a resumed steered run returned without continuing"
+                                );
+                            });
+                            if let Ok(mut state) = deps.state.lock() {
+                                state.mark_recovered(run.id);
+                            }
+                            deps.runs.enqueue_deps(&deps, bot);
                         }
                         Err(error) => {
                             deps.runs.clear_active(bot, run.id);
@@ -825,8 +841,23 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         Ok(commands::Finished::Cancelled) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
+                        // The execution loop continues a steered run before
+                        // returning; recover it here rather than leave a live
+                        // Run with no pump working it.
                         Ok(commands::Finished::SteersPending) => {
-                            log_run_finish(&deps, &run, started_at, &run_span);
+                            run_span.in_scope(|| {
+                                tracing::error!(
+                                    target: "neha::runs",
+                                    event = "run.steer.stranded",
+                                    run_id = %run.id,
+                                    resumed = false,
+                                    "a steered run returned without continuing"
+                                );
+                            });
+                            if let Ok(mut state) = deps.state.lock() {
+                                state.mark_recovered(run.id);
+                            }
+                            deps.runs.enqueue_deps(&deps, bot);
                         }
                         Err(error) => {
                             deps.runs.clear_active(bot, run.id);

@@ -24,7 +24,9 @@ A Chat shows its Messages oldest first, and a new Message appears at the end.
 
 A User sends a Message from the composer at the bottom of the Chat. Every Message in a Chat is for its Bot.
 
-A User MAY send a Message while the Bot works or waits for the User. A new Message queues behind the Bot's active Runs and never stops them. A Message that answers an open Question settles it instead, and the same Run continues.
+A User MAY send a Message while the Bot works or waits for the User. A new Message never stops the Bot's Runs.
+
+In Steer mode it joins the Chat's working Run at its next step; in Queue mode, or while the Run waits for the User, it queues behind the Bot's active Runs. A Message that answers an open Question settles it instead, and the same Run continues.
 
 The new Run MAY wait in the queue for the stopped request's in-flight Model answer to land.
 
