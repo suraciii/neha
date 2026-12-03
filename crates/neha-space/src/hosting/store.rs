@@ -22,7 +22,7 @@ use crate::identity::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// What can go wrong in the deployment database.
 #[derive(Debug, Error)]
@@ -169,6 +169,45 @@ pub struct HostSpace {
     pub status: String,
     /// When it was made.
     pub created_at: i64,
+}
+
+/// One invitation to an existing Account to join a Space, without its token.
+#[derive(Clone, Debug, Serialize)]
+pub struct HostSpaceInvitation {
+    /// The invitation identifier.
+    pub id: Id,
+    /// The Space it admits the Account to.
+    pub space_id: Id,
+    /// The Space Owner who made it.
+    pub created_by: Id,
+    /// When it was made.
+    pub created_at: i64,
+    /// When it stops being valid.
+    pub expires_at: i64,
+    /// When an Account consumed it.
+    pub used_at: Option<i64>,
+    /// The Account that consumed it.
+    pub used_by: Option<Id>,
+}
+
+impl HostSpaceInvitation {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+        let id: String = row.try_get("id")?;
+        let space_id: String = row.try_get("space_id")?;
+        let created_by: String = row.try_get("created_by")?;
+        let used_by: Option<String> = row.try_get("used_by")?;
+        Ok(Self {
+            id: id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            space_id: space_id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            created_by: created_by.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            created_at: row.try_get("created_at")?,
+            expires_at: row.try_get("expires_at")?,
+            used_at: row.try_get("used_at")?,
+            used_by: used_by
+                .map(|id| id.parse().map_err(|_| sqlx::Error::RowNotFound))
+                .transpose()?,
+        })
+    }
 }
 
 impl HostSpace {
@@ -1232,6 +1271,28 @@ impl HostStore {
         }
     }
 
+    /// Returns the active or disabled Spaces one Account belongs to, newest
+    /// first. The Owner remains a member of Spaces created before Memberships
+    /// were stored explicitly.
+    pub async fn spaces_for_account(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
+        let rows = sqlx::query(
+            "SELECT s.* FROM spaces s \
+             WHERE s.status IN ('active', 'disabled') AND \
+                   (s.owner_account_id = ? OR EXISTS (\
+                        SELECT 1 FROM space_members m \
+                        WHERE m.space_id = s.id AND m.account_id = ?)) \
+             ORDER BY s.created_at DESC, s.rowid DESC",
+        )
+        .bind(account.to_string())
+        .bind(account.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(HostSpace::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
     /// Returns the Spaces one account owns, newest first.
     pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
@@ -1245,6 +1306,250 @@ impl HostStore {
             .map(HostSpace::from_row)
             .collect::<Result<_, _>>()
             .map_err(Into::into)
+    }
+
+    /// Returns the role one Account holds in one Space, if any.
+    pub async fn space_membership(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<Option<String>, HostError> {
+        let mut connection = self.pool.acquire().await?;
+        space_membership_in(&mut connection, space_id, account_id).await
+    }
+
+    /// Returns every Account that belongs to one Space, including the legacy
+    /// Owner fallback when no explicit Membership row exists yet.
+    pub async fn space_member_accounts(&self, space_id: Id) -> Result<Vec<Id>, HostError> {
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT account_id FROM space_members WHERE space_id = ? \
+             UNION \
+             SELECT owner_account_id FROM spaces WHERE id = ?",
+        )
+        .bind(space_id.to_string())
+        .bind(space_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+            })
+            .collect()
+    }
+
+    /// Makes an Account a Space member without changing an existing role.
+    pub async fn ensure_space_member(
+        &self,
+        space_id: Id,
+        account_id: Id,
+        role: &str,
+    ) -> Result<(), HostError> {
+        if !matches!(role, "owner" | "admin" | "member") {
+            return Err(HostError::Invalid("unknown Space role".to_owned()));
+        }
+        sqlx::query(
+            "INSERT INTO space_members (space_id, account_id, role, created_at) \
+             VALUES (?, ?, ?, ?) ON CONFLICT(space_id, account_id) DO NOTHING",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .bind(role)
+        .bind(Timestamp::now().as_microseconds())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Creates one Space invitation and returns its bearer token once.
+    pub async fn create_space_invitation(
+        &self,
+        created_by: Id,
+        space_id: Id,
+        ttl: Duration,
+    ) -> Result<(String, HostSpaceInvitation), HostError> {
+        let token = random_token();
+        let token_hash = hash_token(&token);
+        let id = Id::new();
+        let created_at = Timestamp::now().as_microseconds();
+        let expires_at = created_at
+            .checked_add(i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX))
+            .ok_or_else(|| HostError::Invitation("the invitation lifetime is too long"))?;
+        let inserted = sqlx::query(
+            "INSERT INTO space_invitations \
+             (id, token_hash, space_id, created_by, created_at, expires_at) \
+             SELECT ?, ?, ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM spaces WHERE id = ? AND owner_account_id = ?)",
+        )
+        .bind(id.to_string())
+        .bind(token_hash.as_slice())
+        .bind(space_id.to_string())
+        .bind(created_by.to_string())
+        .bind(created_at)
+        .bind(expires_at)
+        .bind(space_id.to_string())
+        .bind(created_by.to_string())
+        .execute(&self.pool)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(HostError::Invitation("the Space is no longer available"));
+        }
+
+        Ok((
+            token,
+            HostSpaceInvitation {
+                id,
+                space_id,
+                created_by,
+                created_at,
+                expires_at,
+                used_at: None,
+                used_by: None,
+            },
+        ))
+    }
+
+    /// Returns an invitation's Space, inviter, expiry, and used state without
+    /// consuming it or returning its bearer token.
+    /// Returns the Account that consumed one invitation, if any.
+    pub async fn space_invitation_used_by(&self, token: &str) -> Result<Option<Id>, HostError> {
+        let token_hash = hash_token(token);
+        let row: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT used_by FROM space_invitations WHERE token_hash = ? AND used_at IS NOT NULL",
+        )
+        .bind(token_hash.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.flatten()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+            })
+            .transpose()
+    }
+
+    pub async fn space_invitation_info(
+        &self,
+        token: &str,
+    ) -> Result<Option<(Id, Id, i64, bool)>, HostError> {
+        let token_hash = hash_token(token);
+        let row = sqlx::query(
+            "SELECT space_id, created_by, expires_at, used_at \
+             FROM space_invitations WHERE token_hash = ?",
+        )
+        .bind(token_hash.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let space_id: String = row.try_get("space_id")?;
+        let created_by: String = row.try_get("created_by")?;
+        Ok(Some((
+            space_id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            created_by.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            row.try_get("expires_at")?,
+            row.try_get::<Option<i64>, _>("used_at")?.is_some(),
+        )))
+    }
+
+    /// Admits an existing Account to a Space and consumes the invitation in
+    /// one transaction. An existing member leaves a live invitation pending;
+    /// the Account that already consumed it may retry after a later handoff
+    /// failure.
+    pub async fn accept_space_invitation(
+        &self,
+        token: &str,
+        account_id: Id,
+    ) -> Result<(HostSpaceInvitation, bool), HostError> {
+        let token_hash = hash_token(token);
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let now = Timestamp::now().as_microseconds();
+        let connection = &mut *transaction;
+        let result = async {
+            let row = sqlx::query("SELECT * FROM space_invitations WHERE token_hash = ?")
+                .bind(token_hash.as_slice())
+                .fetch_optional(&mut *connection)
+                .await?
+                .ok_or(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ))?;
+            let mut invitation = HostSpaceInvitation::from_row(&row)?;
+            let space_status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM spaces WHERE id = ? AND status = 'active'")
+                    .bind(invitation.space_id.to_string())
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            if space_status.is_none() {
+                return Err(HostError::Invitation("the Space is no longer available"));
+            }
+            let account: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM accounts WHERE id = ? AND status = 'active'")
+                    .bind(account_id.to_string())
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            if account.is_none() {
+                return Err(HostError::Invitation("the Account is no longer available"));
+            }
+            let member = space_membership_in(connection, invitation.space_id, account_id).await?;
+            if invitation.used_at.is_some() {
+                if invitation.used_by == Some(account_id) && member.is_some() {
+                    return Ok((invitation, false));
+                }
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+            if invitation.expires_at <= now {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+            if member.is_some() {
+                return Ok((invitation, false));
+            }
+            sqlx::query(
+                "INSERT INTO space_members (space_id, account_id, role, created_at) \
+                 VALUES (?, ?, 'member', ?)",
+            )
+            .bind(invitation.space_id.to_string())
+            .bind(account_id.to_string())
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+            let consumed = sqlx::query(
+                "UPDATE space_invitations SET used_at = ?, used_by = ? \
+                 WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            )
+            .bind(now)
+            .bind(account_id.to_string())
+            .bind(token_hash.as_slice())
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+            if consumed.rows_affected() == 0 {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+            invitation.used_at = Some(now);
+            invitation.used_by = Some(account_id);
+            Ok((invitation, true))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                transaction.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
     }
 
     /// Returns the Space one address names.
@@ -1292,10 +1597,24 @@ impl HostStore {
 
     /// Forgets a Space row a failed create reserved.
     pub async fn forget_space(&self, id: Id) -> Result<(), HostError> {
-        sqlx::query("DELETE FROM spaces WHERE id = ? AND status = 'creating'")
+        let mut transaction = self.pool.begin().await?;
+        let forgotten = sqlx::query("DELETE FROM spaces WHERE id = ? AND status = 'creating'")
             .bind(id.to_string())
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await?;
+        if forgotten.rows_affected() == 0 {
+            transaction.commit().await?;
+            return Ok(());
+        }
+        sqlx::query("DELETE FROM space_members WHERE space_id = ?")
+            .bind(id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("DELETE FROM space_invitations WHERE space_id = ?")
+            .bind(id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
         Ok(())
     }
 
@@ -1320,33 +1639,60 @@ impl HostStore {
         owner: Id,
     ) -> Result<HostSpace, HostError> {
         let created_at = Timestamp::now().as_microseconds();
-        let inserted = sqlx::query(
-            "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
-             VALUES (?, ?, ?, ?, 'creating', ?)",
-        )
-        .bind(id.to_string())
-        .bind(address)
-        .bind(name)
-        .bind(owner.to_string())
-        .bind(created_at)
-        .execute(&self.pool)
-        .await;
-        match inserted {
-            Ok(_) => {}
-            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                return Err(HostError::AddressTaken);
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let connection = &mut *transaction;
+        let result = async {
+            let inserted = sqlx::query(
+                "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
+                 VALUES (?, ?, ?, ?, 'creating', ?)",
+            )
+            .bind(id.to_string())
+            .bind(address)
+            .bind(name)
+            .bind(owner.to_string())
+            .bind(created_at)
+            .execute(&mut *connection)
+            .await;
+            match inserted {
+                Ok(_) => {}
+                Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                    return Err(HostError::AddressTaken);
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => return Err(error.into()),
-        }
+            sqlx::query(
+                "INSERT INTO space_members (space_id, account_id, role, created_at) \
+                 VALUES (?, ?, 'owner', ?)",
+            )
+            .bind(id.to_string())
+            .bind(owner.to_string())
+            .bind(created_at)
+            .execute(&mut *connection)
+            .await?;
 
-        Ok(HostSpace {
-            id,
-            address: address.to_owned(),
-            name: name.to_owned(),
-            owner_account_id: owner,
-            status: "creating".to_owned(),
-            created_at,
-        })
+            Ok(HostSpace {
+                id,
+                address: address.to_owned(),
+                name: name.to_owned(),
+                owner_account_id: owner,
+                status: "creating".to_owned(),
+                created_at,
+            })
+        }
+        .await;
+        match result {
+            Ok(space) => {
+                transaction.commit().await?;
+                Ok(space)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
     }
 
     /// Reserves a Space row, checking the Account's quota under the write lock.
@@ -1407,6 +1753,15 @@ impl HostStore {
                 }
                 Err(error) => return Err(error.into()),
             }
+            sqlx::query(
+                "INSERT INTO space_members (space_id, account_id, role, created_at) \
+                 VALUES (?, ?, 'owner', ?)",
+            )
+            .bind(id.to_string())
+            .bind(owner.to_string())
+            .bind(created_at)
+            .execute(&mut *connection)
+            .await?;
 
             Ok(HostSpace {
                 id,
@@ -1713,7 +2068,7 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
     Ok(())
 }
 
-const SCHEMA: [&str; 10] = [
+const SCHEMA: [&str; 14] = [
     "CREATE TABLE IF NOT EXISTS accounts (\
         id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -1749,8 +2104,17 @@ const SCHEMA: [&str; 10] = [
          code_hash BLOB NOT NULL, created_at INTEGER NOT NULL, \
          expires_at INTEGER NOT NULL, used_at INTEGER, \
          attempts INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS space_members (\
+         space_id TEXT, account_id TEXT, role TEXT NOT NULL, created_at INTEGER, \
+         PRIMARY KEY(space_id, account_id))",
+    "CREATE TABLE IF NOT EXISTS space_invitations (\
+         id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
+         created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT)",
     "CREATE INDEX IF NOT EXISTS spaces_owner ON spaces(owner_account_id, status)",
     "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
+    "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
+    "CREATE INDEX IF NOT EXISTS space_invitations_space \
+     ON space_invitations(space_id, used_at, expires_at)",
 ];
 
 const LIVE_INVITATION_QUOTA_SQL: &str = "SELECT quota FROM account_invitations \
@@ -1762,6 +2126,31 @@ fn liveness_cutoffs(now: i64) -> (i64, i64) {
         now.saturating_sub(SESSION_IDLE_TTL_SECS.saturating_mul(1_000_000)),
         now.saturating_sub(SESSION_AGE_TTL_SECS.saturating_mul(1_000_000)),
     )
+}
+
+/// Reads a Membership inside the caller's transaction. The Owner fallback
+/// keeps Spaces made before the Membership table usable without inventing
+/// Member rows for them.
+async fn space_membership_in(
+    connection: &mut SqliteConnection,
+    space_id: Id,
+    account_id: Id,
+) -> Result<Option<String>, HostError> {
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM (\
+             SELECT role, 0 AS membership_order FROM space_members \
+             WHERE space_id = ? AND account_id = ? \
+             UNION ALL \
+             SELECT 'owner', 1 FROM spaces WHERE id = ? AND owner_account_id = ?) \
+         ORDER BY membership_order LIMIT 1",
+    )
+    .bind(space_id.to_string())
+    .bind(account_id.to_string())
+    .bind(space_id.to_string())
+    .bind(account_id.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(role)
 }
 
 /// Normalizes and checks an email address.
@@ -1922,7 +2311,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let account = store
             .account(id)
             .await
@@ -2012,7 +2401,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2100,7 +2489,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2193,7 +2582,7 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .expect("the schema version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let (account, session) = store
             .authenticate(&token_hash)
             .await
@@ -2203,6 +2592,241 @@ mod tests {
         assert_eq!(account.status, "active");
         assert!(!account.email_verified);
         assert_eq!(session.id, session_id);
+    }
+
+    #[tokio::test]
+    async fn a_v5_database_gains_memberships_and_invitations_without_losing_sessions() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(host.join("host.db"))
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("a v5 database");
+        sqlx::query(
+            "CREATE TABLE accounts (\
+                 id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, \
+                 display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
+                 is_operator INTEGER NOT NULL, space_quota INTEGER NOT NULL, \
+                 status TEXT NOT NULL DEFAULT 'active', \
+                 email_verified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v5 Accounts table");
+        sqlx::query(
+            "CREATE TABLE sessions (\
+                 id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+                 account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+                 created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v5 Sessions table");
+        sqlx::query(
+            "CREATE TABLE spaces (\
+                 id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
+                 name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
+                 status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .expect("the v5 Spaces table");
+        let account_id = neha::id::Id::new();
+        let session_id = neha::id::Id::new();
+        let space_id = neha::id::Id::new();
+        let token_hash = [13_u8; 32];
+        let now = neha::time::Timestamp::now().as_microseconds();
+        sqlx::query(
+            "INSERT INTO accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, created_at) \
+             VALUES (?, 'owner@example.com', 'Owner', 'hash', 1, 3, ?)",
+        )
+        .bind(account_id.to_string())
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Account");
+        sqlx::query(
+            "INSERT INTO sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES (?, ?, ?, 'browser', '', ?, ?)",
+        )
+        .bind(session_id.to_string())
+        .bind(token_hash.as_slice())
+        .bind(account_id.to_string())
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Session");
+        sqlx::query(
+            "INSERT INTO spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES (?, 'legacy', 'Legacy', ?, 'active', ?)",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("an existing Space");
+        sqlx::query("PRAGMA user_version = 5")
+            .execute(&pool)
+            .await
+            .expect("the v5 version");
+        pool.close().await;
+
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the migrated store");
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.pool)
+            .await
+            .expect("the schema version");
+        assert_eq!(version, 6);
+        let (account, session) = store
+            .authenticate(&token_hash)
+            .await
+            .expect("the migrated Session")
+            .expect("the live Session");
+        assert_eq!(account.id, account_id);
+        assert_eq!(session.id, session_id);
+        assert_eq!(
+            store
+                .space_membership(space_id, account_id)
+                .await
+                .expect("the legacy Owner Membership")
+                .as_deref(),
+            Some("owner")
+        );
+        assert_eq!(
+            store
+                .spaces_for_account(account_id)
+                .await
+                .expect("the Owner's Spaces")
+                .len(),
+            1
+        );
+
+        let member = store
+            .create_account("member@example.com", "Member", "hash", false, 1)
+            .await
+            .expect("a new Account");
+        let (token, _) = store
+            .create_space_invitation(account_id, space_id, Duration::from_secs(60))
+            .await
+            .expect("a Space invitation");
+        let (_, newly_joined) = store
+            .accept_space_invitation(&token, member.id)
+            .await
+            .expect("the invited Member");
+        assert!(newly_joined);
+        assert_eq!(
+            store
+                .space_membership(space_id, member.id)
+                .await
+                .expect("the Member Membership")
+                .as_deref(),
+            Some("member")
+        );
+        assert_eq!(
+            store
+                .spaces_for_account(account_id)
+                .await
+                .expect("the legacy Owner's Spaces")
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn one_space_invitation_admits_exactly_one_account() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", false, 1)
+            .await
+            .expect("the Owner");
+        let first = store
+            .create_account("first@example.com", "First", "hash", false, 1)
+            .await
+            .expect("the first Account");
+        let second = store
+            .create_account("second@example.com", "Second", "hash", false, 1)
+            .await
+            .expect("the second Account");
+        let space_id = neha::id::Id::new();
+        store
+            .reserve_space(space_id, "shared", "Shared", owner.id, 1, None)
+            .await
+            .expect("the Space");
+        store
+            .activate_space(space_id)
+            .await
+            .expect("the active Space");
+        let (token, _) = store
+            .create_space_invitation(owner.id, space_id, Duration::from_secs(60))
+            .await
+            .expect("the invitation");
+        let first_id = first.id;
+        let second_id = second.id;
+
+        let (first, second) = tokio::join!(
+            store.accept_space_invitation(&token, first_id),
+            store.accept_space_invitation(&token, second_id),
+        );
+        let winner = match (first, second) {
+            (Ok((invitation, true)), Err(HostError::Invitation(_))) => {
+                invitation.used_by.expect("the winning Account")
+            }
+            (Err(HostError::Invitation(_)), Ok((invitation, true))) => {
+                invitation.used_by.expect("the winning Account")
+            }
+            other => panic!("one Space invitation must win: {other:?}"),
+        };
+        let loser = if winner == first_id {
+            second_id
+        } else {
+            first_id
+        };
+        assert_eq!(
+            store
+                .space_membership(space_id, winner)
+                .await
+                .expect("the winning Membership")
+                .as_deref(),
+            Some("member")
+        );
+        assert!(
+            store
+                .space_membership(space_id, loser)
+                .await
+                .expect("the losing Membership")
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .space_membership(space_id, owner.id)
+                .await
+                .expect("the Owner Membership")
+                .as_deref(),
+            Some("owner")
+        );
+        assert!(
+            store
+                .space_invitation_info(&token)
+                .await
+                .expect("the invitation")
+                .expect("the consumed invitation")
+                .3
+        );
     }
 
     #[tokio::test]

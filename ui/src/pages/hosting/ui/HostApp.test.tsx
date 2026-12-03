@@ -19,13 +19,27 @@ interface TestAdminAccount extends TestAccount {
 
 interface TestAdminSpace {
   id: string;
+  owner_account_id: string;
   address: string;
   name: string;
   owner_email: string;
   status: string;
 }
 
+const locationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
+const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
 afterEach(() => {
+  if (locationDescriptor) {
+    Object.defineProperty(window, "location", locationDescriptor);
+  } else {
+    Reflect.deleteProperty(window, "location");
+  }
+  if (clipboardDescriptor) {
+    Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+  } else {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
   cleanup();
   vi.restoreAllMocks();
   window.history.replaceState(null, "", "/");
@@ -39,6 +53,38 @@ function answer(body: unknown): Response {
   });
 }
 
+function failure(status: number, message: string, code = "refused"): Response {
+  return new Response(JSON.stringify({ code, message }), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function mockLocationAssign(): ReturnType<typeof vi.fn> {
+  const assign = vi.fn();
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    value: {
+      href: window.location.href,
+      origin: window.location.origin,
+      pathname: window.location.pathname,
+      search: window.location.search,
+      hash: window.location.hash,
+      assign,
+    },
+  });
+  return assign;
+}
+
+function mockClipboard(): ReturnType<typeof vi.fn> {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  return writeText;
+}
+
 function mockHostApi(options: {
   account?: TestAccount | null;
   loginAccount?: TestAccount;
@@ -50,11 +96,23 @@ function mockHostApi(options: {
   passwordRequestStatus?: number;
   accounts?: TestAdminAccount[];
   spaces?: TestAdminSpace[];
+  spaceInvitationUrl?: string;
+  spaceInviteLookupStatus?: number;
+  spaceInviteLookup?: {
+    space_name: string;
+    space_address: string;
+    inviter: string;
+    role: "member";
+  };
+  spaceInviteAcceptStatus?: number;
+  spaceInviteAcceptStatuses?: number[];
+  spaceInviteAcceptUrl?: string;
 }) {
   const account = options.account ?? null;
   let accounts = options.accounts ?? [];
   let spaces = options.spaces ?? [];
   let emailVerificationFailures = options.emailVerificationFailures ?? 0;
+  const spaceInviteAcceptStatuses = [...(options.spaceInviteAcceptStatuses ?? [])];
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
@@ -113,6 +171,48 @@ function mockHostApi(options: {
       });
     }
     if (path === "/api/host/spaces") return answer({ spaces });
+    if (path.startsWith("/api/host/spaces/") && path.endsWith("/invitations")) {
+      return answer({
+        url: options.spaceInvitationUrl ?? "http://localhost:3000/space-invite#space-secret",
+        invitation: {
+          id: "space-invitation-1",
+          space_id: "space-1",
+          created_by: account?.id ?? "account-1",
+          created_at: 1_700_000_000_000_000,
+          expires_at: 1_700_000_900_000_000,
+          used_at: null,
+          used_by: null,
+        },
+      });
+    }
+    if (path === "/api/host/space-invitations/lookup") {
+      if (options.spaceInviteLookupStatus) {
+        return failure(
+          options.spaceInviteLookupStatus,
+          "the invitation is not valid or has expired",
+        );
+      }
+      return answer(
+        options.spaceInviteLookup ?? {
+          space_name: "Work",
+          space_address: "work",
+          inviter: "Owner",
+          role: "member",
+        },
+      );
+    }
+    if (path === "/api/host/space-invitations/accept") {
+      const status = options.spaceInviteAcceptStatus ?? spaceInviteAcceptStatuses.shift();
+      if (status === 409) {
+        return failure(status, "choose another name for this Space", "name_taken");
+      }
+      if (status) {
+        return failure(status, "the invitation is not valid or has expired");
+      }
+      return answer({
+        url: options.spaceInviteAcceptUrl ?? "https://work.example.test/__auth?code=handoff-code",
+      });
+    }
     if (path === "/api/host/invitations") return answer({ invitations: [] });
     if (path === "/api/host/admin/accounts") return answer({ accounts });
     if (path.startsWith("/api/host/admin/accounts/") && method === "PATCH") {
@@ -168,6 +268,13 @@ function rowByText(container: HTMLElement, text: string): HTMLTableRowElement {
     entry.textContent?.includes(text),
   );
   return required(cell?.closest("tr"), `the row for ${text} is missing`);
+}
+
+function spaceRowByText(container: HTMLElement, text: string): HTMLLIElement {
+  const row = [...container.querySelectorAll<HTMLLIElement>("li.host__space")].find((entry) =>
+    entry.textContent?.includes(text),
+  );
+  return required(row, `the Space row for ${text} is missing`);
 }
 
 describe("HostApp invitations", () => {
@@ -398,6 +505,325 @@ describe("HostApp invitations", () => {
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/invitations/verify"),
     ).toBe(false);
+  });
+});
+
+describe("HostApp Space invitations", () => {
+  const account: TestAccount = {
+    id: "account-1",
+    email: "owner@example.test",
+    email_verified: true,
+    display_name: "Owner",
+    is_operator: false,
+    space_quota: 2,
+  };
+  const space: TestAdminSpace = {
+    id: "space-1",
+    owner_account_id: account.id,
+    address: "work",
+    name: "Work",
+    owner_email: account.email,
+    status: "active",
+  };
+  const token = "space-secret";
+  const invitationUrl = "http://localhost:3000/space-invite#space-secret";
+  const handoffUrl = "https://work.example.test/__auth?code=handoff-code";
+
+  it("generates, selects, copies, and dismisses a Space invitation URL", async () => {
+    const writeText = mockClipboard();
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceInvitationUrl: invitationUrl,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.container.textContent).toContain("1 of 2 Spaces");
+    const row = spaceRowByText(view.container, space.name);
+    const invite = required(buttonByText(row, "Invite"), "the Invite action is missing");
+    flush(() => fireEvent.click(invite));
+
+    await waitFor(() =>
+      expect(inputBySelector(view.container, ".host__space-invite-url").value).toBe(invitationUrl),
+    );
+    const input = inputBySelector(view.container, ".host__space-invite-url");
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(view.container.textContent).toContain(
+      "This link works once and is shown only now. Copy it before leaving this page.",
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/spaces/space-1/invitations",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({}) }),
+    );
+
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Copy link"), "the Copy action is missing"),
+      ),
+    );
+    await waitFor(() => expect(buttonByText(view.container, "Link copied")).toBeTruthy());
+    expect(writeText).toHaveBeenCalledWith(invitationUrl);
+
+    flush(() =>
+      fireEvent.click(required(buttonByText(view.container, "Done"), "the Done action is missing")),
+    );
+    expect(view.container.querySelector(".host__space-invite-url")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(invite));
+  });
+
+  it("shows a member Space without owner actions", async () => {
+    const fetchSpy = mockHostApi({
+      account: { ...account, id: "member-1", email: "member@example.test" },
+      quota: 1,
+      spaces: [space],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const row = spaceRowByText(view.container, space.name);
+    expect(row.textContent).toContain("Member");
+    expect(buttonByText(row, "Invite")).toBeUndefined();
+    expect(buttonByText(row, "Rename")).toBeUndefined();
+    expect(required(buttonByText(row, "Open"), "the Open action is missing").disabled).toBe(false);
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/invitations"))).toBe(false);
+  });
+
+  it("counts only owned Spaces toward a member's zero quota", async () => {
+    mockHostApi({
+      account: { ...account, id: "member-1", space_quota: 0 },
+      quota: 1,
+      spaces: [space],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.container.textContent).toContain("0 of 0 Spaces");
+    expect(spaceRowByText(view.container, space.name).textContent).toContain("Member");
+  });
+
+  it("disables owner actions while a Space is paused", async () => {
+    mockHostApi({
+      account,
+      quota: 1,
+      spaces: [{ ...space, status: "disabled" }],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const row = spaceRowByText(view.container, space.name);
+    expect(row.textContent).toContain("Paused");
+    expect(row.textContent).not.toContain("Member");
+    for (const name of ["Invite", "Rename", "Open"]) {
+      expect(required(buttonByText(row, name), `the ${name} action is missing`).disabled).toBe(
+        true,
+      );
+    }
+  });
+
+  it("looks up a Space invitation and hands off after the signed-in Account joins", async () => {
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaceInviteAcceptUrl: handoffUrl,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "Join Space")).toBeTruthy());
+    expect(view.container.textContent).toContain("Work");
+    expect(view.container.textContent).toContain("work.example.test");
+    expect(view.container.textContent).toContain("Owner");
+    expect(view.container.textContent).toContain("Member");
+    expect(view.container.textContent).toContain("Signed in as owner@example.test");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/lookup",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
+    );
+
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Join Space"), "the Join action is missing"),
+      ),
+    );
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/accept",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain(token);
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
+  });
+
+  it("signs in from a Space invitation and returns to the Join view", async () => {
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: null,
+      loginAccount: account,
+      quota: 1,
+      spaceInviteAcceptUrl: handoffUrl,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Sign in with an existing Account. If you do not have one, ask the Operator for an Account invitation.",
+      ),
+    );
+    const form = formWithInput(view.container, 'input[autocomplete="current-password"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: account.email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(buttonByText(view.container, "Join Space")).toBeTruthy());
+    expect(view.container.textContent).toContain("Signed in as owner@example.test");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/login",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ email: account.email, password: "correct horse battery" }),
+      }),
+    );
+
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Join Space"), "the Join action is missing"),
+      ),
+    );
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/accept",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain(token);
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
+  });
+
+  it("retries a Space name conflict with a local display name", async () => {
+    setLocale("zh-CN");
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: { ...account, display_name: "Member" },
+      quota: 1,
+      spaceInviteAcceptStatuses: [409],
+      spaceInviteAcceptUrl: handoffUrl,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "加入 Space")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "加入 Space"), "the Join action is missing"),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(inputBySelector(view.container, "#host-space-invite-name").value).toBe("Member"),
+    );
+    const name = inputBySelector(view.container, "#host-space-invite-name");
+    expect(view.container.textContent).toContain("这个 Space 已有同名成员，换一个名字");
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    expect(assign).not.toHaveBeenCalled();
+    const acceptCalls = () =>
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/accept");
+    expect(acceptCalls()).toHaveLength(1);
+    expect(acceptCalls()[0]?.[1]?.body).toBe(JSON.stringify({ token }));
+
+    const form = formWithInput(view.container, "#host-space-invite-name");
+    flush(() => fireEvent.input(name, { target: { value: "   " } }));
+    flush(() => fireEvent.submit(form));
+    expect(view.container.textContent).toContain("请输入 1 到 64 个字符的名称。");
+    expect(acceptCalls()).toHaveLength(1);
+    await waitFor(() => expect(name.disabled).toBe(false));
+
+    flush(() => fireEvent.input(name, { target: { value: "x".repeat(65) } }));
+    flush(() => fireEvent.submit(form));
+    expect(view.container.textContent).toContain("请输入 1 到 64 个字符的名称。");
+    expect(acceptCalls()).toHaveLength(1);
+    await waitFor(() => expect(name.disabled).toBe(false));
+
+    flush(() => fireEvent.input(name, { target: { value: "  Second Member  " } }));
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(acceptCalls()).toHaveLength(2);
+    expect(acceptCalls()[1]?.[1]?.body).toBe(
+      JSON.stringify({ token, display_name: "Second Member" }),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain(token);
+    }
+  });
+
+  it("reports an invalid or expired token without offering Join", async () => {
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaceInviteLookupStatus: 404,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "This invitation is not valid or has expired. Ask the Space Owner for a new link.",
+      ),
+    );
+    expect(buttonByText(view.container, "Join Space")).toBeUndefined();
+    expect(view.container.querySelector("form")).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/space-invitations/lookup",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ token }) }),
+    );
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain(token);
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
+  });
+
+  it("keeps the token out of navigation when acceptance rejects an expired invitation", async () => {
+    window.history.replaceState(null, "", `/space-invite#${token}`);
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaceInviteAcceptStatus: 400,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "Join Space")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Join Space"), "the Join action is missing"),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "This invitation is not valid or has expired. Ask the Space Owner for a new link.",
+      ),
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(buttonByText(view.container, "Join Space")).toBeUndefined();
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).not.toContain(token);
+      expect(new URL(String(url), "http://localhost").search).toBe("");
+    }
   });
 });
 
@@ -823,6 +1249,7 @@ describe("HostApp administration", () => {
     window.history.replaceState(null, "", "/admin");
     const space: TestAdminSpace = {
       id: "space-1",
+      owner_account_id: member.id,
       address: "work",
       name: "Work",
       owner_email: member.email,

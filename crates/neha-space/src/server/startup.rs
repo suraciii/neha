@@ -410,6 +410,7 @@ impl SpaceServer {
             browser_authority: Mutex::new(None),
             trusted_proxies: None,
             push,
+            provisioning: tokio::sync::Mutex::new(()),
         };
         if delegated {
             server

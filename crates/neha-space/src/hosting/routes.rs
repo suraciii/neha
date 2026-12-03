@@ -44,6 +44,18 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/spaces", get(spaces).post(create_space))
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
+        .route(
+            "/api/host/spaces/{id}/invitations",
+            post(create_space_invitation),
+        )
+        .route(
+            "/api/host/space-invitations/lookup",
+            post(lookup_space_invitation),
+        )
+        .route(
+            "/api/host/space-invitations/accept",
+            post(accept_space_invitation),
+        )
         .route("/api/host/admin/accounts", get(admin_accounts))
         .route("/api/host/admin/accounts/{id}", patch(set_account_disabled))
         .route("/api/host/admin/spaces", get(admin_spaces))
@@ -158,6 +170,11 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
             HostingError::Forbidden(message) => Self::forbidden(message),
             HostingError::NotFound(message) => Self::not_found(message),
+            HostingError::SpaceNameTaken => Self {
+                status: StatusCode::CONFLICT,
+                code: "name_taken",
+                message: "choose another name for this Space".to_owned(),
+            },
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
             }
@@ -291,6 +308,13 @@ struct VerifyInvitationRequest {
 #[derive(Deserialize)]
 struct AcceptInvitationRequest {
     token: String,
+}
+
+#[derive(Deserialize)]
+struct AcceptSpaceInvitationRequest {
+    token: String,
+    #[serde(default)]
+    display_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -656,7 +680,10 @@ async fn spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
-    let spaces = hosting.store().spaces_for_owner(authed.account.id).await?;
+    let spaces = hosting
+        .store()
+        .spaces_for_account(authed.account.id)
+        .await?;
     Ok(Json(json!({"spaces": spaces})))
 }
 
@@ -706,6 +733,53 @@ async fn enter(
     Ok(Json(json!({"url": url})))
 }
 
+async fn create_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let (url, invitation) = hosting.create_space_invitation(&authed.account, id).await?;
+    Ok(Json(json!({"url": url, "invitation": invitation})))
+}
+
+async fn lookup_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    Json(request): Json<LookupInvitation>,
+) -> Result<Json<Value>, HostApiError> {
+    let viewer = hosting
+        .session_from_cookie(&headers)
+        .await
+        .map(|(account, _)| account.id);
+    let invitation = hosting
+        .lookup_space_invitation(&request.token, viewer)
+        .await?;
+    Ok(Json(json!(invitation)))
+}
+
+async fn accept_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<AcceptSpaceInvitationRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let url = hosting
+        .accept_space_invitation(
+            &authed.account,
+            &authed.session,
+            &request.token,
+            request.display_name.as_deref(),
+        )
+        .await?;
+    Ok(Json(json!({"url": url})))
+}
+
 async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response {
     let Some(configured) = hosting.ui() else {
         return HostApiError::not_found("no browser client is configured").into_response();
@@ -718,6 +792,7 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         || requested == "setup"
         || requested == "login"
         || requested == "invite"
+        || requested == "space-invite"
         || requested == "admin"
         || requested == "reset"
     {

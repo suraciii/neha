@@ -6563,6 +6563,84 @@ html.spaces-page body {
   justify-content: flex-end;
 }
 
+.host__space-invite-details {
+  margin: 0;
+  display: grid;
+  border-top: 1px solid var(--line);
+}
+
+.host__space-invite-details > div {
+  display: grid;
+  grid-template-columns: minmax(88px, 32%) minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.host__space-invite-details dt {
+  color: var(--ink-3);
+  font-size: var(--text-md);
+}
+
+.host__space-invite-details dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.host__space-invite-details .host__address {
+  white-space: normal;
+}
+
+.host__space-invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.host__space-invite-actions .btn {
+  flex: 1 1 auto;
+}
+
+.host__space-invite-link-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.host__space-invite-link {
+  display: grid;
+  gap: var(--sp-3);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
+}
+
+.host__space-invite-link-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.host__space-invite-link-head h2 {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.host__space-invite-link-head p {
+  margin-top: 4px;
+}
+
+.host__space-invite-url {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
 .host__invitations-head {
   display: flex;
   align-items: baseline;
@@ -6813,6 +6891,19 @@ html.spaces-page body {
     width: 100%;
   }
 
+  .host__space-invite-link-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .host__space-invite-link-head .btn {
+    align-self: flex-end;
+  }
+
+  .host__space-invite-link-actions .btn {
+    width: 100%;
+  }
+
   .host__invitation {
     align-items: stretch;
     flex-direction: column;
@@ -6917,6 +7008,11 @@ html.spaces-page body {
 }
 
 @media (max-width: 360px) {
+  .host__space-invite-details > div {
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 8px;
+  }
+
   .host__email-field {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-2);

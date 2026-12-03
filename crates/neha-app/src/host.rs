@@ -1,9 +1,10 @@
 //! The deployment root: sign in once, list Spaces, and open one.
 
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use reqwest::header::{COOKIE, ORIGIN, REFERER, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -83,6 +84,19 @@ pub struct HostSpace {
     pub name: String,
     /// `active`, `creating`, or another deployment state.
     pub status: String,
+}
+
+/// The public facts a Space invitation reveals before it is accepted.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpaceInvitationInfo {
+    /// The Space's readable name.
+    pub space_name: String,
+    /// The Space's subdomain prefix.
+    pub space_address: String,
+    /// The inviting Owner's display name.
+    pub inviter: String,
+    /// The role the invitation grants.
+    pub role: String,
 }
 
 /// One Space in the Operator's deployment directory.
@@ -508,6 +522,92 @@ pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result
     Ok(())
 }
 
+/// Creates a one-time invitation to an existing deployment Account.
+pub async fn create_space_invitation(credential: &HostCredential, id: &str) -> Result<String> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/spaces/{id}/invitations",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    body["url"]
+        .as_str()
+        .context("the deployment did not answer with an invitation link")
+        .map(str::to_owned)
+}
+
+/// Looks up the public facts behind a Space invitation token.
+pub async fn lookup_space_invitation(
+    credential: &HostCredential,
+    token: &str,
+) -> Result<SpaceInvitationInfo> {
+    let response = client()
+        .post(format!(
+            "{}/api/host/space-invitations/lookup",
+            credential.url.trim_end_matches('/')
+        ))
+        .header(
+            reqwest::header::COOKIE,
+            cookie_header(&credential.url, &credential.token),
+        )
+        .json(&serde_json::json!({"token": token}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Accepts a Space invitation and returns the one-time Space handoff URL.
+pub async fn accept_space_invitation(
+    credential: &HostCredential,
+    token: &str,
+    local_name: Option<&str>,
+) -> Result<String> {
+    let origin = origin(&credential.url)?;
+    let mut body = serde_json::json!({"token": token});
+    if let Some(local_name) = local_name {
+        body["display_name"] = serde_json::json!(local_name);
+    }
+    let response = client()
+        .post(format!(
+            "{}/api/host/space-invitations/accept",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .header(COOKIE, cookie_header(&credential.url, &credential.token))
+        .json(&body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let body: Value = accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    body["url"]
+        .as_str()
+        .context("the deployment did not answer with a handoff")
+        .map(str::to_owned)
+}
+
 /// Opens one Space and returns the credential the Space accepts.
 pub async fn space_credential(
     credential: &HostCredential,
@@ -623,6 +723,34 @@ fn space_cookie(response: &reqwest::Response, space_id: &str) -> Option<String> 
         })
 }
 
+/// A deployment's non-success response, kept typed so a caller can handle a
+/// specific protocol failure without parsing an error's display text.
+#[derive(Debug)]
+pub(crate) struct HostRefusal {
+    status: reqwest::StatusCode,
+    code: String,
+    message: String,
+}
+
+impl HostRefusal {
+    /// Whether the Account must retry with a different Space display name.
+    pub(crate) fn is_space_name_taken(&self) -> bool {
+        self.status == reqwest::StatusCode::CONFLICT && self.code == "name_taken"
+    }
+}
+
+impl fmt::Display for HostRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the deployment refused ({}): {}",
+            self.code, self.message
+        )
+    }
+}
+
+impl std::error::Error for HostRefusal {}
+
 async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
     let status = response.status();
     if status.is_success() {
@@ -634,5 +762,10 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
         .as_str()
         .or(status.canonical_reason())
         .unwrap_or("no message");
-    bail!("the deployment refused ({code}): {message}");
+    Err(HostRefusal {
+        status,
+        code: code.to_owned(),
+        message: message.to_owned(),
+    }
+    .into())
 }

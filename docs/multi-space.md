@@ -115,7 +115,7 @@ NEHA_HOME/
 ```
 
 A deployment upgrading from the first multi-Space build migrates `host.db` from
-version 4 to 5 in place (and older versions to 5); an older binary refuses the newer database by design.
+version 4 or 5 to 6 in place (and older versions to 6); an older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 
@@ -199,6 +199,29 @@ meets the invitation, the invitation is not used and remains valid.
 The page stores only a hash of the token, and the link is shown once. An
 Operator quota invitation does not make its holder an Operator.
 
+## Space invitations
+
+A Space Owner may invite another Account to a Space. The Owner chooses
+**Invite** on the Space in Your Spaces, or runs
+`neha space invite <address>`. The deployment prints a one-time link at
+`/space-invite#<token>`; it lasts seven days and is shown once.
+
+The deployment serves this page at its root rather than at the Space subdomain:
+the subdomain redirects a browser without a Space session to the root, so the
+invitation has to be reachable there first. The root page keeps the secret in
+the fragment and hands the browser to the Space only after acceptance.
+
+The invited person opens the link, signs in to the deployment if needed, and
+chooses **Join Space**. The deployment then creates the Membership, consumes
+the invitation, creates the Space's delegated Member, and hands the browser
+to the Space. If the Space already has a Member with that display name, the
+person chooses another name for this Space; the deployment Account keeps its
+own name. A person who already belongs to the Space joins without using
+the invitation. The link does not grant a Space quota.
+
+This first step admits an existing Account. Creating an Account from the same
+link is not here yet.
+
 ## Operator administration
 
 An Operator opens `/admin` for three metadata views: Invitations, Accounts, and
@@ -228,9 +251,14 @@ The commands are also available as `neha operator accounts`,
 - Freezing a Space guarantees it stops serving. Stopping its Workers is
   best-effort; an unreachable Supervisor may leave a container until the next
   cleanup.
-- A Space has one Account: its Owner. Inviting a Member, removing one, and
-  leaving a Space arrive with the next Slice.
-- Space invitations on a multi-Space deployment are not here yet.
+- A Space invitation cannot yet create a new Account; the person must accept
+  an Account invitation first. Removing a Member and leaving a Space arrive
+  with the next Slice.
+- A hosted Space refuses ownership transfer and role changes: the deployment
+  owns the Account directory and has no way to follow a transfer yet. A
+  single-Space deployment keeps both.
+- A Space invitation cannot yet be revoked; an unused link stays valid for
+  seven days.
 - Deleting a Space and restoring one from backup arrive with later Slices.
 - Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and

@@ -44,6 +44,8 @@ A password-reset page sends a code to the email and sets a new password with it.
 
 The invitation page shows the quota change before accepting and says when no change is needed.
 
+A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. The invited Account signs in, confirms the Space and Member role, and joins. A person who already belongs joins without using the link.
+
 An Operator opens `/admin` for Invitations, Accounts, and Spaces. The Accounts and Spaces views show metadata only and MAY freeze or resume an Account or a Space after a confirmation. An Operator's own row and another Operator's row offer no freeze action.
 
 ## The desktop entry
@@ -841,5 +843,5 @@ A failed command keeps the record the client already shows. The client retries n
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
 - A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
-- A Hosted Space's settings still show controls that belong to a Local Space, including Space → General, Space → Members, Space → Invitations, and Account security controls. It refuses their commands; hiding them and pointing to Your Spaces arrives with memberships.
+- A Hosted Space's settings still show controls that belong to a Local Space, including Space → General, Space → Members, Space → Invitations, and Account security controls. It refuses their commands; hiding them and pointing to Your Spaces arrives with member management.
 - The deployment page opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.

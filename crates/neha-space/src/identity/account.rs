@@ -445,6 +445,10 @@ impl Identity {
             .bind(account.to_string())
             .execute(&mut *transaction)
             .await?;
+        sqlx::query("DELETE FROM account_identities WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&mut *transaction)
+            .await?;
         sqlx::query("DELETE FROM accounts WHERE id = ?")
             .bind(account.to_string())
             .execute(&mut *transaction)
