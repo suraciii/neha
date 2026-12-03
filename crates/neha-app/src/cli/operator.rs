@@ -145,7 +145,7 @@ async fn account_id(credential: &HostCredential, target: &str) -> Result<String>
     let accounts = host::admin_accounts(credential).await?;
     accounts
         .into_iter()
-        .find(|account| account.email == target)
+        .find(|account| account.email.eq_ignore_ascii_case(target.trim()))
         .map(|account| account.id)
         .with_context(|| format!("no Account with email {target}"))
 }
@@ -180,9 +180,15 @@ async fn space(command: SpaceCommand) -> Result<()> {
         SpaceCommand::Disable { space } => (space, true),
         SpaceCommand::Resume { space } => (space, false),
     };
-    let id = match target.parse::<Id>() {
-        Ok(id) => id.to_string(),
-        Err(_) => space_id(&credential, &target).await?,
+    // An address wins over an identifier: an address may itself be a UUID.
+    let spaces = host::admin_spaces(&credential).await?;
+    let id = if let Some(space) = spaces.iter().find(|space| space.address == target) {
+        space.id.clone()
+    } else {
+        target
+            .parse::<Id>()
+            .map(|id| id.to_string())
+            .map_err(|_| anyhow::anyhow!("no Space with address {target}"))?
     };
     let space = host::set_space_disabled(&credential, &id, disabled).await?;
     if disabled {
@@ -199,15 +205,6 @@ async fn space(command: SpaceCommand) -> Result<()> {
         );
     }
     Ok(())
-}
-
-async fn space_id(credential: &HostCredential, target: &str) -> Result<String> {
-    let spaces = host::admin_spaces(credential).await?;
-    spaces
-        .into_iter()
-        .find(|space| space.address == target)
-        .map(|space| space.id)
-        .with_context(|| format!("no Space with address {target}"))
 }
 
 async fn invite(quota: u32) -> Result<()> {

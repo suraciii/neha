@@ -1456,3 +1456,41 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         json!(format!("spaces/{}/workspaces/{computer}", space.id))
     );
 }
+
+#[tokio::test]
+async fn a_frozen_space_still_counts_against_its_owners_quota() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("quota-one@example.com", 1).await;
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"name": "Only Space"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = created.json::<Value>().await.expect("a Space");
+    let id = created["space"]["id"].as_str().expect("an id");
+
+    let disabled = fixture
+        .patch(
+            &format!("/api/host/admin/spaces/{id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+
+    let second = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"name": "Second Space"}),
+        )
+        .await;
+    assert_eq!(second.status(), StatusCode::FORBIDDEN);
+}

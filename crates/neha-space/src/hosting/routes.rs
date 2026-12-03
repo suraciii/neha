@@ -148,6 +148,7 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
             HostingError::RateLimited => Self::rate_limited("too many sign-in attempts"),
+            HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
             other => {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -295,6 +296,20 @@ fn set_cookie(response: &mut Response, cookie: String) {
 }
 
 /// Refuses a browser request whose Origin names another site.
+fn require_admin_origin(headers: &HeaderMap, hosting: &Hosting) -> Result<(), HostApiError> {
+    let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
+        return Err(HostApiError::forbidden(
+            "the request did not come from this deployment",
+        ));
+    };
+    if origin.trim_end_matches('/') == hosting.public_origin().as_str() {
+        return Ok(());
+    }
+    Err(HostApiError::forbidden(
+        "the request did not come from this deployment",
+    ))
+}
+
 fn require_origin(headers: &HeaderMap, hosting: &Hosting) -> Result<(), HostApiError> {
     let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
         return Ok(());
@@ -403,7 +418,7 @@ async fn set_account_disabled(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<SetDisabledRequest>,
 ) -> Result<Json<Value>, HostApiError> {
-    require_origin(&headers, &hosting)?;
+    require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Account"))?;
@@ -432,7 +447,7 @@ async fn set_space_disabled(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<SetDisabledRequest>,
 ) -> Result<Json<Value>, HostApiError> {
-    require_origin(&headers, &hosting)?;
+    require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
@@ -585,6 +600,7 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         || requested == "setup"
         || requested == "login"
         || requested == "invite"
+        || requested == "admin"
         || requested == "admin"
     {
         PathBuf::from("host.html")

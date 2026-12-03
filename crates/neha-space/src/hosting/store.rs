@@ -39,6 +39,9 @@ pub enum HostError {
     /// The Space address is already used.
     #[error("that Space address is taken")]
     AddressTaken,
+    /// The Account is frozen.
+    #[error("this Account is not active")]
+    AccountDisabled,
     /// The Account has no Space left to create.
     #[error("this Account has no Space left to create")]
     Quota,
@@ -692,6 +695,36 @@ impl HostStore {
         Ok(result)
     }
 
+    /// Freezes one Account and removes every root Session atomically.
+    pub async fn disable_account(&self, id: Id) -> Result<Vec<Id>, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let updated = sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        if updated.rows_affected() == 0 {
+            return Err(HostError::Invalid("no such Account".to_owned()));
+        }
+        let rows = sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE account_id = ?")
+            .bind(id.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE account_id = ?")
+            .bind(id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+            })
+            .collect()
+    }
+
     /// Stores one host session and returns it.
     pub async fn create_session(
         &self,
@@ -702,9 +735,10 @@ impl HostStore {
     ) -> Result<HostSession, HostError> {
         let id = Id::new();
         let now = Timestamp::now().as_microseconds();
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             SELECT ?, ?, ?, ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ? AND status = 'active')",
         )
         .bind(id.to_string())
         .bind(token_hash.as_slice())
@@ -713,8 +747,12 @@ impl HostStore {
         .bind(name)
         .bind(now)
         .bind(now)
+        .bind(account.to_string())
         .execute(&self.pool)
         .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(HostError::AccountDisabled);
+        }
 
         Ok(HostSession {
             id,
@@ -884,8 +922,8 @@ impl HostStore {
     /// Returns the Spaces one account owns, newest first.
     pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
-            "SELECT * FROM spaces WHERE owner_account_id = ? AND status = 'active' \
-             ORDER BY created_at DESC",
+            "SELECT * FROM spaces WHERE owner_account_id = ? \
+             AND status IN ('active', 'disabled') ORDER BY created_at DESC",
         )
         .bind(account.to_string())
         .fetch_all(&self.pool)
@@ -1020,7 +1058,7 @@ impl HostStore {
         let result = async {
             let owned: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM spaces \
-                 WHERE owner_account_id = ? AND status IN ('active', 'creating')",
+                 WHERE owner_account_id = ? AND status IN ('active', 'creating', 'disabled')",
             )
             .bind(owner.to_string())
             .fetch_one(&mut *connection)
@@ -1030,7 +1068,7 @@ impl HostStore {
             }
             if let Some(max) = deployment_max {
                 let total: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM spaces WHERE status IN ('active', 'creating')",
+                    "SELECT COUNT(*) FROM spaces WHERE status IN ('active', 'creating', 'disabled')",
                 )
                 .fetch_one(&mut *connection)
                 .await?;
@@ -1130,7 +1168,7 @@ impl HostStore {
     /// Counts the active Spaces one account owns.
     pub async fn active_owned(&self, account: Id) -> Result<u32, HostError> {
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM spaces WHERE owner_account_id = ? AND status = 'active'",
+            "SELECT COUNT(*) FROM spaces WHERE owner_account_id = ? AND status IN ('active', 'disabled')",
         )
         .bind(account.to_string())
         .fetch_one(&self.pool)

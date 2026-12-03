@@ -973,7 +973,7 @@ export default function HostApp() {
                 <h1>{t("host.spaces.title")}</h1>
                 <span class="host__muted">
                   {t("host.spaces.quota", {
-                    used: spaces().filter((space) => space.status === "active").length,
+                    used: spaces().length,
                     total: account()?.space_quota ?? 0,
                   })}
                 </span>

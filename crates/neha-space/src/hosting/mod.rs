@@ -542,6 +542,15 @@ impl Hosting {
             .await;
         match result {
             Ok(runtime) => {
+                let current = self
+                    .store
+                    .space(space.id)
+                    .await
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                if current.is_none_or(|current| current.status != "active") {
+                    self.opening.lock().await.remove(&space.id);
+                    return Err(StatusCode::NOT_FOUND);
+                }
                 self.spaces
                     .lock()
                     .await
@@ -764,18 +773,15 @@ impl Hosting {
                 "Operator Accounts cannot be disabled",
             ));
         }
-        let status = if disabled { "disabled" } else { "active" };
-        if !self.store.set_account_status(account.id, status).await? {
+        if disabled {
+            let sessions = self.store.disable_account(account.id).await?;
+            self.notify_revoked(&sessions).await;
+            account.status = "disabled".to_owned();
+        } else if self.store.set_account_status(account.id, "active").await? {
+            account.status = "active".to_owned();
+        } else {
             return Err(HostingError::NotFound("no such Account"));
         }
-        if disabled {
-            let sessions = self.store.session_ids(account.id).await?;
-            for session in &sessions {
-                self.store.revoke_session(*session).await?;
-            }
-            self.notify_revoked(&sessions).await;
-        }
-        account.status = status.to_owned();
         Ok(account)
     }
 
@@ -795,6 +801,36 @@ impl Hosting {
             spaces.push((space, owner.email));
         }
         Ok(spaces)
+    }
+
+    /// Stops every Hosted Computer worker before a Space stops serving.
+    async fn park_workers(runtime: &SpaceRuntime) {
+        let computers: Vec<Id> = runtime
+            .server
+            .state
+            .lock()
+            .map(|state| {
+                state
+                    .computers
+                    .values()
+                    .filter(|computer| computer.kind == "hosted")
+                    .map(|computer| computer.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(workers) = runtime.server.worker_runtime.clone() else {
+            return;
+        };
+        for computer in computers {
+            if let Err(error) = workers.stop(computer).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    computer = %computer,
+                    error = %error,
+                    "a Hosted Computer worker did not stop for a frozen Space"
+                );
+            }
+        }
     }
 
     /// Disables or restores one Space for an Operator.
@@ -820,6 +856,10 @@ impl Hosting {
                 if !self.store.set_space_status(id, "disabled").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
+                self.opening.lock().await.remove(&id);
+                if let Some(runtime) = self.spaces.lock().await.get(&id).cloned() {
+                    Self::park_workers(&runtime).await;
+                }
                 drop(self.spaces.lock().await.remove(&id));
                 space.status = "disabled".to_owned();
             }
@@ -828,9 +868,11 @@ impl Hosting {
                 if !self.store.set_space_status(id, "active").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
-                let runtime = match self.open_space(&space).await {
+                self.opening.lock().await.remove(&id);
+                let runtime = match self.space(&space.address).await {
                     Ok(runtime) => runtime,
                     Err(error) => {
+                        self.opening.lock().await.remove(&id);
                         if let Err(restore_error) =
                             self.store.set_space_status(id, "disabled").await
                         {
@@ -841,10 +883,10 @@ impl Hosting {
                                 "a Space could not stay disabled after a failed restore"
                             );
                         }
-                        return Err(error);
+                        return Err(HostingError::Unavailable(error.to_string()));
                     }
                 };
-                self.spaces.lock().await.insert(id, runtime);
+                drop(runtime);
                 space.status = "active".to_owned();
             }
         }
@@ -980,7 +1022,11 @@ impl Hosting {
                 tries.remove(index);
             }
         }
-        let token = self.issue_host_session(account.id, "browser", "").await?;
+        let token = match self.issue_host_session(account.id, "browser", "").await {
+            Ok(token) => token,
+            Err(HostingError::Host(HostError::AccountDisabled)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
         Ok(Some((account, token)))
     }
 
@@ -1269,6 +1315,9 @@ pub enum HostingError {
     /// A background task could not start.
     #[error("{0}")]
     Task(String),
+    /// A Space could not be opened.
+    #[error("{0}")]
+    Unavailable(String),
     /// The configuration or request is unusable.
     #[error("{0}")]
     Message(String),

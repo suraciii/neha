@@ -1175,7 +1175,10 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
     );
     assert_eq!(
         take_admin_requests(&admin_requests).await,
-        vec![format!("PATCH /api/host/admin/spaces/{}", work.id)]
+        vec![
+            "GET /api/host/admin/spaces".to_owned(),
+            format!("PATCH /api/host/admin/spaces/{}", work.id),
+        ]
     );
 
     take_admin_requests(&admin_requests).await;
@@ -1206,7 +1209,10 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
     );
     assert_eq!(
         take_admin_requests(&admin_requests).await,
-        vec![format!("PATCH /api/host/admin/spaces/{unknown_id}")]
+        vec![
+            "GET /api/host/admin/spaces".to_owned(),
+            format!("PATCH /api/host/admin/spaces/{unknown_id}"),
+        ]
     );
 }
 

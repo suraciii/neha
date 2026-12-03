@@ -115,7 +115,7 @@ NEHA_HOME/
 ```
 
 A deployment upgrading from the first multi-Space build migrates `host.db` from
-version 1 to 2 in place; an older binary refuses the newer database by design.
+version 2 to 3 in place (and a version 1 database to 3); an older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 
@@ -191,6 +191,10 @@ The commands are also available as `neha operator accounts`,
 
 ## What is not here yet
 
+- A frozen Space leaves Your Spaces, but still counts against its Owner's
+  Space quota.
+- Freezing an Account ends its Sessions but does not yet pause its Standing
+  Work or an already running Worker. Freezing a Space does stop its Workers.
 - A Space has one Account: its Owner. Inviting a Member, removing one, and
   leaving a Space arrive with the next Slice.
 - Space invitations on a multi-Space deployment are not here yet.
