@@ -222,13 +222,8 @@ export default function ChatView(props: ChatViewProps) {
     (group) => {
       setGroupView(group ? readGroupView(group) : "stream");
       const overlay = recordedOverlay(props.conversationId);
-      setThreadId(
-        overlay?.kind === "thread"
-          ? overlay.thread
-          : overlay?.kind === "page" && overlay.thread
-            ? overlay.thread
-            : null,
-      );
+      if (overlay) restoreRecordedOverlay();
+      else setThreadId(null);
       setPinnedMessage(null);
       setSummaries([]);
     },
@@ -501,14 +496,14 @@ export default function ChatView(props: ChatViewProps) {
         <Composer {...props} identity={identity} status={status} composer={composer} />
       </div>
 
-      <Show when={openedThread()}>
+      <Show when={openedThread()} keyed>
         {(thread) => {
           const group = props.group;
           return group ? (
             <ThreadView
               {...props}
               group={group}
-              thread={thread()}
+              thread={thread}
               summaries={summaries()}
               onClose={closeThread}
               onOpenPage={showPage}

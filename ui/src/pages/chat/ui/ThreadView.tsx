@@ -240,7 +240,9 @@ export default function ThreadView(props: ThreadViewProps) {
       get stopped() {
         return null;
       },
-      thread: props.thread,
+      get thread() {
+        return props.thread;
+      },
     },
     status,
   );

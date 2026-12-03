@@ -147,6 +147,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             position={timeline.position()}
             total={status.waiting().length}
             onNavigate={timeline.show}
+            canAnswer={card().can_answer && canPostGroup(props.group, props.account)}
+            pending={props.deciding === card().approval}
+            onDecide={(approval, allow) => props.onDecide(approval, allow, false)}
           />
         )}
       </Show>

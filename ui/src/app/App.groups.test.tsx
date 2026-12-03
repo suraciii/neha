@@ -1,7 +1,14 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Approval, FileSummary, Group, Message, ThreadSummary } from "@/shared/api";
+import type {
+  Approval,
+  ApprovalAudienceView,
+  FileSummary,
+  Group,
+  Message,
+  ThreadSummary,
+} from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { appCard, appFile, appHtml, fileOf, pageOf, serveFiles, space } from "@/test/fakeSpace";
 import {
@@ -818,6 +825,56 @@ describe("App Groups", () => {
     );
   });
 
+  it("remounts ThreadView when switching roots so no draft or reply target leaks", async () => {
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    const beta = groupMessage("b", "Beta", "user", "u1");
+    space.groupThreads = [alpha, beta].map((root) => ({
+      thread: {
+        id: root.id,
+        chat: "g1",
+        author: root.author,
+        preview: root.text,
+        created: root.at,
+        created_seq: root.seq,
+        reply_count: 0,
+        participants: [root.author],
+        last_activity: root.at,
+        last_activity_seq: root.seq,
+      },
+      status: "idle",
+    }));
+    const view = await openGroup([alpha, beta]);
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Alpha"]')));
+    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Alpha"));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('.thread-view [data-message="a"] .chat__reply'),
+      ).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a"] .chat__reply')));
+    const alphaInput = element<HTMLTextAreaElement>(view, ".thread-view .composer__input");
+    flush(() => fireEvent.input(alphaInput, { target: { value: "Alpha draft" } }));
+    expect(alphaInput.value).toBe("Alpha draft");
+
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Beta"]')));
+    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Beta"));
+    await waitFor(() =>
+      expect(view.container.querySelector('.thread-view [data-message="b"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector('.thread-view [data-message="a"]')).toBeNull();
+    expect(view.container.querySelector('.thread-view [data-message="b"]')).toBeTruthy();
+    expect(element<HTMLTextAreaElement>(view, ".thread-view .composer__input").value).toBe("");
+    expect(view.container.querySelector(".thread-view .composer__reply")).toBeNull();
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "Beta reply" },
+      }),
+    );
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).toEqual({ chat: "g1", text: "Beta reply", reply_to: "b" });
+  });
+
   it("renders Thread Messages with the Chat's Files, Pages, Apps, Cards, and identity", async () => {
     serveFiles();
     space.fileContents[appFile.id] = appHtml;
@@ -1153,6 +1210,77 @@ describe("App Groups", () => {
     );
   });
 
+  it("resolves a message-only Group link to its Thread when Threads is remembered", async () => {
+    const root = groupMessage("t1", "Message-only Thread", "user", "u1");
+    const reply = { ...groupMessage("r1", "Message-only reply", "bot", "b1"), thread_id: "t1" };
+    space.groups = [groupFixture()];
+    space.groupMessages = [root, reply];
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 1,
+          latest: {
+            author: reply.author,
+            preview: reply.text,
+            at: reply.at,
+            seq: reply.seq,
+          },
+          participants: [root.author, reply.author],
+          last_activity: reply.at,
+          last_activity_seq: reply.seq,
+        },
+        status: "idle",
+      },
+    ];
+    localStorage.setItem("neha.group_view.g1", "threads");
+    history.replaceState(null, "", "/?chat=g1&message=r1");
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector('.thread-view [data-message="r1"]')).toBeTruthy(),
+    );
+  });
+
+  it("keeps a Group history entry beneath a fresh mobile Thread deep link", async () => {
+    const root = groupMessage("a", "Mobile deep Thread", "user", "u1");
+    space.groups = [groupFixture()];
+    space.groupMessages = [root];
+    space.groupThreads = [
+      {
+        thread: {
+          id: "a",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 0,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      },
+    ];
+    history.replaceState(null, "", "/?chat=g1&thread=a&message=a");
+    mobile();
+    const before = history.length;
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    expect(history.length).toBe(before + 2);
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeNull());
+    expect(element(view, ".chat__name--group").textContent).toContain("Launch");
+    expect(history.state?.chat).toBe("g1");
+  });
+
   it("classifies a run-only live Bot reply and refreshes a Thread read in flight", async () => {
     const root = groupMessage("t1", "Live Thread", "user", "u1");
     root.runs = ["r-live"];
@@ -1244,10 +1372,11 @@ describe("App Groups", () => {
         conversation: "g1",
         bot: "b1",
         tool: "shell",
+        summary: "printf approved",
         cautions: [],
         waiting_on: "u2",
         decided: null,
-        can_answer: false,
+        can_answer: true,
       },
     ];
     space.groupThreads = [
@@ -1275,7 +1404,15 @@ describe("App Groups", () => {
     );
     const thread = element(view, ".thread-view");
     expect(thread.querySelector(".approval--group")?.textContent).toContain("Waiting for Grace");
+    expect(thread.querySelector(".approval__summary")?.textContent).toContain("printf approved");
     expect(thread.querySelector(".question form")).toBeTruthy();
+    const allow = [...thread.querySelectorAll<HTMLButtonElement>(".approval--group button")].find(
+      (known) => known.textContent === "Allow once",
+    );
+    if (!allow) throw new Error("no Allow once control for a Post member");
+    flush(() => fireEvent.click(allow));
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({ approval: "a-audience", allow: true, lasting: false });
     const skip = [...thread.querySelectorAll<HTMLButtonElement>(".question button")].find(
       (known) => known.textContent === "Skip",
     );
@@ -1286,6 +1423,54 @@ describe("App Groups", () => {
       question: "q-other",
       decision: { kind: "skipped" },
     });
+  });
+
+  it("places a multi-Thread audience Approval by its explicit Thread context", async () => {
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    const beta = groupMessage("b", "Beta", "user", "u1");
+    space.groupThreads = [alpha, beta].map((root) => ({
+      thread: {
+        id: root.id,
+        chat: "g1",
+        author: root.author,
+        preview: root.text,
+        created: root.at,
+        created_seq: root.seq,
+        reply_count: 0,
+        participants: [root.author],
+        last_activity: root.at,
+        last_activity_seq: root.seq,
+      },
+      status: "idle" as const,
+    }));
+    space.groupApprovals = [
+      {
+        approval: "a-explicit",
+        conversation: "g1",
+        bot: "b1",
+        tool: "shell",
+        summary: "printf explicit",
+        cautions: [],
+        waiting_on: "u2",
+        decided: null,
+        can_answer: true,
+        thread: "a",
+      } as ApprovalAudienceView & { thread: string },
+    ];
+    const view = await openGroup([alpha, beta]);
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Alpha"]')));
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view .approval--group")).toBeTruthy(),
+    );
+    expect(element(view, ".thread-view .approval__summary").textContent).toContain(
+      "printf explicit",
+    );
+    expect(button(view, "Allow once")).toBeTruthy();
+
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Beta"]')));
+    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Beta"));
+    expect(view.container.querySelector(".thread-view .approval--group")).toBeNull();
   });
 
   it("offers no Leave in a public Group", async () => {

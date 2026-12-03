@@ -3,6 +3,7 @@ import { createEffect, createSignal, untrack } from "solid-js";
 import type {
   Account,
   Approval,
+  ApprovalAudienceView,
   Bot,
   BotCreateResult,
   BotPicture,
@@ -2619,7 +2620,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   // Answers one approval. The card waits for the Space and keeps the verdict.
-  async function decideApproval(approval: Approval, allow: boolean, lasting: boolean) {
+  async function decideApproval(
+    approval: Approval | ApprovalAudienceView,
+    allow: boolean,
+    lasting: boolean,
+  ) {
     if (chatState.deciding) return;
     const generation = runGeneration;
     updateChat({ deciding: approval.approval });
@@ -2628,7 +2633,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const decision = await commands.command<Decision>("approval_decide", {
         approval: approval.approval,
         allow,
-        lasting: isGroupConversation(approval.chat) ? false : lasting,
+        lasting: isGroupConversation(approvalConversation(approval)) ? false : lasting,
       });
       if (generation !== runGeneration) return;
       if (decision.status === "expired") forgetAttention(setChatState, decision.approval);
@@ -3018,16 +3023,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           bot: null,
         });
       }
-      if (requestedThread && target && isGroup(target)) {
-        history.replaceState(
-          {
-            ...(history.state ?? {}),
-            chat: target.id,
-            nehaOverlay: { kind: "thread", thread: requestedThread },
-          },
-          "",
-        );
-      }
       // A notification names the Card it is about: an Approval or a credential
       // request. Both are Cards in the stream, so the Chat's focus path takes
       // either identifier.
@@ -3036,6 +3031,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           target,
           requestedQuestion ?? requestedApproval ?? requestedCredential,
           requestedMessage,
+          requestedThread,
         );
       }
       // Previews fill in behind the initial surface. A slow history read for
@@ -3136,6 +3132,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     conversation: Conversation,
     focus?: string | null,
     message?: string | null,
+    thread?: string | null,
   ) {
     // The Chat on screen keeps its view (and its apps' frames) until they close.
     handOffChat(conversation.id);
@@ -3222,6 +3219,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // the header, the badge and the composer all read the same projection.
       const shown = withCards(conversation.id, messages);
       if (isGroup(answered)) noteThreads(shown);
+      const linked = message ? shown.find((known) => known.id === message) : undefined;
+      const deepThread = thread ?? (linked ? (linked.thread_id ?? linked.id) : null);
+      if (deepThread && isGroup(answered)) {
+        const state = {
+          ...(history.state ?? {}),
+          chat: answered.id,
+          nehaOverlay: { kind: "thread", thread: deepThread },
+        };
+        // The Group entry stays underneath the Thread on a phone, so one Back
+        // closes the Thread and returns to the Group instead of the roster.
+        if (isMobile()) history.pushState(state, "");
+        else history.replaceState(state, "");
+      }
       if (questions) adoptQuestions(questions);
       updateChat({
         ...(isGroup(answered) ? { activeGroup: answered } : { activeChat: answered }),

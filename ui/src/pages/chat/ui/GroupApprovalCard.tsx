@@ -20,6 +20,9 @@ interface GroupApprovalCardProps {
   position?: number;
   total?: number;
   onNavigate?: (position: number) => void;
+  canAnswer?: boolean;
+  pending?: boolean;
+  onDecide?: (approval: ApprovalAudienceView, allow: boolean) => void;
 }
 
 // The Group audience projection: the Bot, tool, cautions, and waiting User. It
@@ -57,6 +60,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
       <div class="approval__action">
         <p class="approval__tool mono">{tool()}</p>
       </div>
+      <Show when={props.canAnswer && props.approval.summary}>
+        {(summary) => <pre class="approval__summary">{escapeControls(summary())}</pre>}
+      </Show>
       <Show when={cautions().length > 0}>
         <ul class="approval__cautions">
           <For each={cautions()}>
@@ -87,6 +93,26 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
             {said()}
           </p>
         )}
+      </Show>
+      <Show when={props.canAnswer && outcome() === null}>
+        <div class="approval__actions">
+          <button
+            class="btn btn--primary"
+            type="button"
+            disabled={props.pending}
+            onClick={() => props.onDecide?.(props.approval, true)}
+          >
+            {t("chat.approval.allowOnce")}
+          </button>
+          <button
+            class="btn btn--danger"
+            type="button"
+            disabled={props.pending}
+            onClick={() => props.onDecide?.(props.approval, false)}
+          >
+            {t("chat.approval.deny")}
+          </button>
+        </div>
       </Show>
       <Show when={total() > 1 && outcome() === null}>
         <div class="approval__stack">

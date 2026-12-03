@@ -8,6 +8,7 @@ import { For, Show } from "solid-js";
 import type {
   Account,
   Approval,
+  ApprovalAudienceView,
   Bot,
   ChatStatus,
   Commands,
@@ -111,7 +112,11 @@ export interface ChatPageProps {
   leaveGroup: (group: Group) => Promise<string | null>;
   deleteGroup: (group: Group) => Promise<string | null>;
   stopRun: () => Promise<void>;
-  decideApproval: (approval: Approval, allow: boolean, lasting: boolean) => Promise<void>;
+  decideApproval: (
+    approval: Approval | ApprovalAudienceView,
+    allow: boolean,
+    lasting: boolean,
+  ) => Promise<void>;
   decideQuestion: (question: QuestionView, decision: QuestionDecision) => Promise<void>;
   saveCredential: (request: VaultRequest, value: string) => Promise<void>;
   declineCredential: (request: VaultRequest) => Promise<void>;
