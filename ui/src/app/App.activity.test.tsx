@@ -1141,7 +1141,7 @@ describe("App run activity", () => {
     space.runs["r1"] = { status: "running", plan: plan(7, 3) };
     space.holdRunShow("r1");
 
-    const view = await openChat();
+    const view = await openChat({ settled: false });
     await waitFor(() => expect(space.runShows).toContain("r1"));
 
     // The plan changes while the answer about the older one is still on its

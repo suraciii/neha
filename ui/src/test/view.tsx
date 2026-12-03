@@ -60,12 +60,17 @@ export function renderApp(): View {
 }
 
 // Renders the client and waits until its first Chat is open, loaded, and followed.
-export async function openChat(): Promise<View> {
+export async function openChat(options: { settled?: boolean } = {}): Promise<View> {
   const view = renderApp();
   await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
   await waitFor(() => expect(space.handlers).not.toBeNull());
   // The header names the Bot only once the Chat's reads have landed.
   await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name));
+  // The first stream is published only after its Run card is ready, so tests
+  // observe the same settled surface a reader sees rather than its loading state.
+  if (options.settled !== false) {
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+  }
   flush();
   return view;
 }

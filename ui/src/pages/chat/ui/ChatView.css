@@ -327,6 +327,7 @@
 /* The stream is one reading column: the groups, the bubbles, the Cards, the
    activity row and the composer all share its width and its centre. */
 .chat__stream {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -334,6 +335,19 @@
   min-height: 0;
   overflow-y: auto;
   padding: 22px var(--chat-gutter) 8px;
+}
+
+.chat__loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.chat__stream--loading > :not(.chat__loading) {
+  visibility: hidden;
 }
 
 .chat-row,

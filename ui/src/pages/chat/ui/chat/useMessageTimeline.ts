@@ -81,6 +81,7 @@ export function createMessageTimeline(
   createEffect(
     () => ({
       conversation: props.conversationId,
+      ready: props.conversationLoaded,
       count: props.messages.length,
       cards:
         status.approvalCards().length +
@@ -94,6 +95,7 @@ export function createMessageTimeline(
       anchored: anchored(),
     }),
     (state) => {
+      if (!state.ready) return;
       if (state.conversation !== landedConversation) {
         landedConversation = state.conversation;
         landed = false;
