@@ -36,6 +36,10 @@ Each Space opens at its own address, so the browser treats it as its own origin.
 
 Opening a Space hands the browser a one-time code at that address; the Space exchanges it for its own host-only cookie and opens the Space.
 
+An Operator sees an Operator panel on the deployment page. It makes Account invitations with a Space quota, shows each invitation's state, and revokes a pending one. An Account opens `/invite#<token>` to create a new Account with that quota or to accept it as the signed-in Account.
+
+The invitation page shows the quota change before accepting and says when no change is needed.
+
 ## The desktop entry
 
 The desktop shell uses the same browser client and the same Space sign-in. It

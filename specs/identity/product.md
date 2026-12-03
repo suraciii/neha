@@ -24,6 +24,10 @@ A hosted Space on that deployment offers no password, passkey, Authenticator, de
 
 An Account's display name supplies the first display name of each Membership. A Membership's role belongs to its Space, and changing it changes no other Space.
 
+An Operator MAY make an Account invitation with a Space quota. It admits one Account for seven days, MAY be revoked until used, and the deployment stores only a hash of its secret. Redeeming it creates the Account with that quota and its first Session together.
+
+An existing Account MAY accept it to raise its quota. An invitation whose quota the Account already meets is not used. A quota invitation never makes its holder an Operator.
+
 Ending the Account's Session ends every Space credential derived from it. A Space refuses a command from a Session the deployment no longer admits.
 
 ## Roles

@@ -137,6 +137,9 @@ _Avoid_: max Spaces, plan limit
 A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. A Rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
 _Avoid_: access (as the term), share (as the term)
 
+**Account invitation**:
+A one-time link an Operator makes to admit one Account to a multi-Space deployment and give it a Space quota. It lasts seven days, may be revoked until used, and the deployment stores only a hash of its secret. Redeeming it creates the Account and its first Session together; an existing Account may accept it to raise its quota. A quota invitation never makes its holder an Operator.
+
 **Invitation**:
 A link that admits exactly one new User to a Space. The Space prints the first one at start while it has no User, and the User who completes sign-up with it becomes Space Owner; the Space Owner or an Admin makes the rest for Members. The Space shows an Invitation an Admin made once and stores only a hash of its secret.
 _Avoid_: invite, invite link, referral

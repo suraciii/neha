@@ -454,6 +454,13 @@ At a terminal, `neha chat send` prints a waiting Question and says that a new `n
 
 Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standing Work. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
 
+## Operator invitations
+
+`neha operator invite [--quota N]` makes an Account invitation with a Space quota. `neha operator invitations` lists the deployment's Account invitations.
+
+`neha operator revoke <id>` revokes a pending one. `neha operator accept <link-or-token>` accepts one as the signed-in Account. Only an Operator MAY run the first three.
+
 ## Gaps
 
-- On a multi-Space deployment, the CLI does not yet administer Accounts, invite a second Member, or change Space quota.
+- On a multi-Space deployment, the CLI does not yet create a new Account from an invitation. It does not invite a second Member or change a quota outside an invitation.
+- The CLI does not yet administer Account or Space freeze.
