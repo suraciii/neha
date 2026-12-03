@@ -67,7 +67,10 @@ export default function GroupMembers(props: GroupMembersProps) {
     return known.role ?? (known.member.kind === "bot" ? "post" : null);
   };
   const roleLabel = (role: GroupRole | null) => (role === null ? "—" : t(`group.role.${role}`));
-  const canRevokeUser = (id: string) => canManage() && id !== props.group.owner;
+  const canRevokeUser = (id: string) =>
+    canManage() &&
+    id !== props.group.owner &&
+    !(id === props.account.id && props.group.everyone !== undefined);
   const canRevokeBot = (id: string) => {
     if (canManage() || botOf(id)?.owner === props.account.id) return true;
     return props.group.members.some(

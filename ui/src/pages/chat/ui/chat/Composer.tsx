@@ -121,7 +121,7 @@ export default function Composer(props: ComposerProps) {
             aria-haspopup="listbox"
             aria-expanded={composer.mentionOpen() ? "true" : "false"}
             aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
-            disabled={props.submitting}
+            disabled={props.submitting || !canPost()}
             onClick={() => {
               composer.setMentionQuery("");
               composer.setMentionActive(0);
@@ -143,7 +143,7 @@ export default function Composer(props: ComposerProps) {
             rows={1}
             placeholder={
               props.group
-                ? t("group.composer.newThread")
+                ? t("group.composer.placeholder", { name: props.group.name })
                 : props.bot
                   ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", {
                       name: props.bot.name,
@@ -232,7 +232,7 @@ export default function Composer(props: ComposerProps) {
         ref={composer.setPicker}
         type="file"
         hidden
-        disabled={(!props.bot && !props.group) || props.submitting}
+        disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
         onChange={composer.pick}
       />
     </form>

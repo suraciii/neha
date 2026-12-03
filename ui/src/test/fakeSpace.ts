@@ -56,7 +56,6 @@ import type {
   StandingWorkView,
   SubscriptionHandlers,
   ThinkingLevel,
-  ThreadSummary,
   Usage,
   User,
 } from "@/shared/api";
@@ -946,8 +945,12 @@ export const space = {
   groupMemberAdds: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupGrants: [] as { group: string; principal: GroupPrincipal; role: GroupRole }[],
+  groupSubscriptions: [] as {
+    group: string;
+    bot: string;
+    subscription: "mentions" | "new_threads";
+  }[],
   groupGrantRevokes: [] as { group: string; principal: GroupPrincipal }[],
-  groupThreads: [] as ThreadSummary[],
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
   notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
@@ -1323,8 +1326,8 @@ export const space = {
     space.groupMemberAdds = [];
     space.groupMemberRemoves = [];
     space.groupGrants = [];
+    space.groupSubscriptions = [];
     space.groupGrantRevokes = [];
-    space.groupThreads = [];
     space.groupLeaves = [];
     space.groupDeletes = [];
     space.notificationMutes = [];
@@ -2029,6 +2032,22 @@ export class FakeCommands {
         emit("neha.group.grant_set", { ...asked });
         return { ...asked, group: known.id, user: account.id } as T;
       }
+      case "group_bot_subscribe": {
+        const asked = args as {
+          group: string;
+          bot: string;
+          subscription: "mentions" | "new_threads";
+        };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        const member = known.members.find(
+          (entry) => entry.member.kind === "bot" && entry.member.id === asked.bot,
+        );
+        if (!member) throw refuseCommand("not_found", "no such Bot");
+        space.groupSubscriptions.push(asked);
+        member.subscription = asked.subscription;
+        return {} as T;
+      }
       case "group_grant_revoke": {
         const asked = args as { group: string; principal: GroupPrincipal };
         const known = space.groups.find((group) => group.id === asked.group);
@@ -2044,14 +2063,6 @@ export class FakeCommands {
         }
         emit("neha.group.grant_revoked", { ...asked });
         return { group: known.id, principal: asked.principal, user: account.id } as T;
-      }
-      case "group_threads_list": {
-        const asked = args as { group: string };
-        return JSON.parse(
-          JSON.stringify(
-            space.groupThreads.filter((summary) => summary.thread.chat === asked.group),
-          ),
-        ) as T;
       }
       case "group_create": {
         const asked = args as { name: string; users?: string[]; bots?: string[]; public?: boolean };
@@ -3903,9 +3914,9 @@ export class FakeCommands {
           | "board_list"
           | "board_show"
           | "group_board_set"
+          | "group_threads_list"
           | "computer_add"
           | "conversation_list"
-          | "group_bot_subscribe"
           | "mcp_sign_in_finish"
           | "plugin_install_pinned"
           | "plugin_preview"

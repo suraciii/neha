@@ -541,6 +541,19 @@ describe("App Groups", () => {
     await waitFor(() =>
       expect(row("Linus")?.querySelector<HTMLSelectElement>("select")?.value).toBe("manage"),
     );
+
+    await waitFor(() =>
+      expect(row("Scout")?.querySelector<HTMLSelectElement>("select")?.disabled).toBe(false),
+    );
+    const currentScout = row("Scout")?.querySelector<HTMLSelectElement>("select");
+    if (!currentScout) throw new Error("no Scout subscription control");
+    flush(() => fireEvent.change(currentScout, { target: { value: "new_threads" } }));
+    await waitFor(() => expect(space.groupSubscriptions).toHaveLength(1));
+    expect(space.groupSubscriptions[0]).toEqual({
+      group: "g1",
+      bot: "b1",
+      subscription: "new_threads",
+    });
   });
 
   it("offers no Leave in a public Group", async () => {
@@ -555,6 +568,51 @@ describe("App Groups", () => {
     };
     const view = await openGroup([], group);
     expect(view.container.querySelector(".chat__group-action")).toBeNull();
+    expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(true);
+    expect(element<HTMLButtonElement>(view, ".composer__mention").disabled).toBe(true);
+  });
+
+  it("lets a manager add a User and make a private Group public", async () => {
+    const group: Group = {
+      ...groupFixture(),
+      owner: "u2",
+      members: [
+        { member: { kind: "user", id: "u2" }, role: "manage" },
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+      ],
+    };
+    const view = await openGroup([], group);
+    flush(() => fireEvent.click(element(view, ".chat__name--group")));
+    const sheet = element<HTMLElement>(view, ".group-sheet");
+    const chooseUser = sheet.querySelector<HTMLSelectElement>('select[aria-label="Choose a User"]');
+    if (!chooseUser) throw new Error("no User chooser");
+    flush(() => fireEvent.change(chooseUser, { target: { value: "u3" } }));
+    const addUser = [...sheet.querySelectorAll<HTMLButtonElement>(".group-members__add button")][0];
+    if (!addUser) throw new Error("no add User control");
+    flush(() => fireEvent.click(addUser));
+    await waitFor(() => expect(space.groupMemberAdds).toHaveLength(1));
+    expect(space.groupMemberAdds[0]).toEqual({
+      group: "g1",
+      member: { kind: "user", id: "u3" },
+    });
+
+    await waitFor(() => {
+      const control = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+        button.textContent?.includes("Make this Group public"),
+      );
+      expect(control?.disabled).toBe(false);
+    });
+    const makePublic = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+      button.textContent?.includes("Make this Group public"),
+    );
+    if (!makePublic) throw new Error("no make-public control");
+    flush(() => fireEvent.click(makePublic));
+    await waitFor(() => expect(space.groupGrants).toHaveLength(1));
+    expect(space.groupGrants[0]).toEqual({
+      group: "g1",
+      principal: { kind: "everyone" },
+      role: "read",
+    });
   });
 
   it("closes the Group members sheet before the Chat on a phone Back", async () => {
