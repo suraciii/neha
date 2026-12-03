@@ -216,7 +216,9 @@ Space management writes use `ApprovalReason::SpaceManagement`. Read calls bypass
 
 The management tools are conditional built-ins: `tools::specs()` keeps its ordinary default set, and an authorized Run extends that set once with the management schemas and the matching prompt guide. A Model call to an unoffered management tool is refused before dispatch.
 
-Each management Action has a deterministic command id derived from the Action id. The tool returns an existing recorded command result after restart instead of executing the write again. Handler events are broadcast in Record order, and the Action result is the handler's recorded result.
+Each management Action has a deterministic command id and a parameter fingerprint derived from the Action id and the call. The handler's own replay returns the recorded result instead of executing the write again.
+
+A restart that lost `ActionFinished` records the committed result as the Action's answer. Handler events are broadcast in Record order, and the Action result is the handler's recorded result.
 
 The tools construct a `CommandContext` through the shared `CommandPlane` and call the same Bot and Group handlers as the command surface. They do not duplicate ownership checks, event validation, or lock ordering.
 

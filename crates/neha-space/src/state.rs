@@ -2392,7 +2392,9 @@ impl State {
                 decided: view.decided,
                 expires_at: view.expires_at,
                 expired: view.expired,
-                can_answer: (if self.groups.contains_key(&conversation) {
+                can_answer: (if view.reason == ApprovalReason::SpaceManagement {
+                    self.may_answer_space_management(view.bot, view.acting, account)
+                } else if self.groups.contains_key(&conversation) {
                     self.group_role(conversation, account)
                         .is_some_and(|role| role.includes(GroupRole::Post))
                 } else {

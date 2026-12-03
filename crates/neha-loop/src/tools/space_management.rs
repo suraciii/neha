@@ -4,7 +4,7 @@ use neha::id::Id;
 use neha::record::{
     ApprovalScope, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole,
 };
-use neha::surface::ThinkingLevel;
+use neha::surface::{BotComputer, ThinkingLevel};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -16,7 +16,7 @@ pub const SPACE_LIST_BOTS: &str = "space_list_bots";
 pub const SPACE_LIST_COMPUTERS: &str = "space_list_computers";
 /// Lists the Groups the acting User may read.
 pub const SPACE_LIST_GROUPS: &str = "space_list_groups";
-/// Lists the Models, Skills, MCP servers, and packages available to this Run.
+/// Lists the Models, Skills, and MCP servers available to this Run.
 pub const SPACE_LIST_CAPABILITIES: &str = "space_list_capabilities";
 /// Creates a Bot on the owner's Space Computer.
 pub const SPACE_CREATE_BOT: &str = "space_create_bot";
@@ -91,7 +91,7 @@ pub fn space_management_lasting_scope(tool: &str, arguments: &Value) -> Option<A
 }
 
 /// What one Space management tool call asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum SpaceManagementCall {
     /// Lists the acting User's Bots without their Chats or private Memory.
     ListBots,
@@ -99,7 +99,7 @@ pub enum SpaceManagementCall {
     ListComputers,
     /// Lists the Groups the acting User may read.
     ListGroups,
-    /// Lists the Models, Skills, MCP servers, and packages available to this Run.
+    /// Lists the Models, Skills, and MCP servers available to this Run.
     ListCapabilities,
     /// Creates a Bot with management off on the owner's Space Computer.
     CreateBot(CreateBotArguments),
@@ -125,7 +125,7 @@ pub enum SpaceManagementCall {
 }
 
 /// The arguments of `space_create_bot`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateBotArguments {
     /// The new Bot's name.
@@ -136,10 +136,13 @@ pub struct CreateBotArguments {
     /// Its thinking level; absent uses the Space default.
     #[serde(default)]
     pub thinking: Option<ThinkingLevel>,
+    /// The Computer to start on; absent uses the owner's Space Computer.
+    #[serde(default)]
+    pub computer: Option<BotComputer>,
 }
 
 /// The arguments of `space_create_group`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateGroupArguments {
     /// The Group's name.
@@ -156,7 +159,7 @@ pub struct CreateGroupArguments {
 }
 
 /// The arguments of `space_update_bot`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateBotArguments {
     /// The owned Bot to change.
@@ -173,7 +176,7 @@ pub struct UpdateBotArguments {
 }
 
 /// The arguments of a Group member write.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupMemberArguments {
     /// The Group to change.
@@ -183,7 +186,7 @@ pub struct GroupMemberArguments {
 }
 
 /// The arguments of a Group grant write.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupGrantArguments {
     /// The Group to change.
@@ -195,7 +198,7 @@ pub struct GroupGrantArguments {
 }
 
 /// The arguments of a Group grant revocation.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupGrantRevokeArguments {
     /// The Group to change.
@@ -205,7 +208,7 @@ pub struct GroupGrantRevokeArguments {
 }
 
 /// The arguments of a Group Bot subscription write.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupSubscriptionArguments {
     /// The Group to change.
@@ -263,20 +266,28 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_LIST_CAPABILITIES.to_owned(),
-            description: "List the Models, Skills, MCP servers, and packages available to this Run."
+            description: "List the Models, Skills, and MCP servers available to this Run."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolSpec {
             name: SPACE_CREATE_BOT.to_owned(),
-            description: "Create a Bot you own on your Space Computer. The new Bot cannot manage Bots or Groups until its owner enables that capability."
+            description: "Create a Bot you own on your Space Computer, or on a Computer you name. The new Bot cannot manage Bots or Groups until its owner enables that capability."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
                     "model": model(),
-                    "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]}
+                    "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]},
+                    "computer": {
+                        "description": "local, hosted, or the id of a Computer you own; absent uses your Space Computer.",
+                        "oneOf": [
+                            {"const": "local"},
+                            {"const": "hosted"},
+                            {"type": "string", "format": "uuid"}
+                        ]
+                    }
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -431,7 +442,15 @@ mod tests {
             )
             .is_err()
         );
-        assert!(parse(SPACE_CREATE_BOT, r#"{"name":"Scout","computer":"hosted"}"#).is_err());
+        assert!(parse(SPACE_CREATE_BOT, r#"{"name":"Scout","computer":"hosted"}"#).is_ok());
+        assert!(
+            parse(
+                SPACE_CREATE_BOT,
+                r#"{"name":"Scout","computer":"elsewhere"}"#
+            )
+            .is_err()
+        );
+        assert!(parse(SPACE_CREATE_BOT, r#"{"name":"Scout","manage_bots":true}"#).is_err());
         assert!(
             parse(
                 SPACE_LIST_BOTS,

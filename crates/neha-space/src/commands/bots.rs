@@ -974,6 +974,12 @@ pub(super) async fn bot_update(
     fingerprint: String,
     update: BotUpdate,
 ) -> Result<Outcome, ApiError> {
+    // Taking the management capability away waits for a management write that
+    // already passed its check, so the two cannot interleave.
+    let _management = match update.manage_bots {
+        Some(false) => Some(context.management.lock().await),
+        _ => None,
+    };
     // Widening access needs the owner's answer at this rule, not just the
     // word "on": a client written before the answer was versioned never sends
     // the version, so it cannot turn full access on. Nothing is recorded.

@@ -331,6 +331,10 @@ pub struct CommandContext<'a> {
     /// Serializes Computer creation and Bot assignment, so an exclusive
     /// Computer cannot take two Bots and a create cannot race a move.
     pub computer_assignments: &'a tokio::sync::Mutex<()>,
+    /// Serializes a management write with the moment its authority is taken
+    /// away. A Bot that loses `manage_bots` cannot finish a write that started
+    /// under the old answer.
+    pub management: &'a tokio::sync::Mutex<()>,
     /// Whether this Space runs Hosted Computers in worker containers. It
     /// changes how a Hosted Computer is created and how its online state is
     /// reported, not the record.

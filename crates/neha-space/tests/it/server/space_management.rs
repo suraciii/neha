@@ -421,6 +421,44 @@ async fn denying_create_fails_the_run_and_writes_no_bot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn revoking_management_refuses_a_waiting_write() {
+    let mut fixture = Fixture::new(vec![
+        tool(SPACE_CREATE_BOT, json!({"name":"After"})),
+        text("done"),
+    ])
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make one", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    // The owner takes the capability away while the card waits.
+    fixture.set_manage(false).await;
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, id, true, false).await;
+
+    // The Model sees a failed action; no management event is written.
+    let finished = wait_run(&mut fixture.socket, run).await;
+    assert_ne!(finished["status"], "failed", "the Run itself still ends");
+    assert_eq!(fixture.bot_count().await, 1);
+    let events = fixture.events().await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::BotCreated)
+            .count(),
+        1
+    );
+    let action = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::ActionFinished
+                && event.data["run"] == json!(run)
+                && event.data["tool"] == json!(SPACE_CREATE_BOT)
+        })
+        .expect("the refused action is recorded");
+    assert_eq!(action.data["status"], "failed");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn always_allow_covers_a_later_create_without_another_card() {
     let mut fixture = Fixture::new(vec![
         tool(SPACE_CREATE_BOT, json!({"name":"First"})),
@@ -716,6 +754,20 @@ async fn another_group_writer_cannot_answer_a_management_approval() {
     let run = run_of(&queued);
     let approval = approval_for_run(&mut fixture.socket, run).await;
     let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    // The card tells a Group writer who cannot answer it the truth.
+    let listed = command(
+        &mut member,
+        Id::new(),
+        CommandCall::ApprovalList { chat: Some(group) },
+    )
+    .await;
+    let card = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["approval"] == json!(id))
+        .expect("the member reads the card");
+    assert_eq!(card["can_answer"], false);
     let refused = try_command(
         &mut member,
         Id::new(),

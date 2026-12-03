@@ -1,11 +1,14 @@
 //! Space management Bot tools backed by the real command handlers.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{GroupMemberRef, GroupPrincipal, McpScope, RunStatus, SkillLibrary};
 use neha::surface::{BotCreate, BotUpdate, GroupCreate};
 use neha_loop::tools::{SpaceManagementCall, is_space_management_read};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::commands::plane::CommandPlane;
 use crate::runs::RunLog;
@@ -13,43 +16,25 @@ use crate::server::ApiError;
 use crate::state::State;
 
 use super::computers::viewed_computer;
-use super::store_error;
 
 /// Serves one management call after rechecking the Run's current authority.
+///
+/// A write holds the management lock from the check to its last event. Taking
+/// the capability away takes the same lock, so a write that passed the check
+/// under the old answer cannot land after the new one.
 pub(crate) async fn tool(
     plane: &CommandPlane,
     log: &RunLog<'_>,
     action: Id,
     call: SpaceManagementCall,
 ) -> Result<Value, ApiError> {
-    {
-        let state = log
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let run = state
-            .runs
-            .get(&log.run)
-            .ok_or_else(|| ApiError::internal("the run is gone"))?;
-        if run.bot != log.bot
-            || run.acting != log.acting
-            || !state.manages_space(run.bot, run.acting)
-        {
-            return Err(ApiError::forbidden(
-                "this Run cannot manage the acting User's Space",
-            ));
-        }
-    }
-    let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
-    let fingerprint = format!("space-tool:{command}");
-    if let Some(record) = log.store.command(command).await.map_err(store_error)? {
-        return record.result.ok_or_else(|| {
-            ApiError::internal("the Space management command has no recorded result")
-        });
-    }
     if is_space_management_read(tool_name(&call)) {
         return read(plane, log, call);
     }
+    let _management = plane.management.lock().await;
+    check_authority(log)?;
+    let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
+    let fingerprint = tool_fingerprint(&call);
     let account = plane.acting_account(log.acting)?;
     let context = plane.context(action);
     let outcome = match call {
@@ -61,7 +46,7 @@ pub(crate) async fn tool(
                 fingerprint,
                 BotCreate {
                     name: arguments.name,
-                    computer: None,
+                    computer: arguments.computer,
                     thinking: arguments.thinking,
                     model: arguments.model,
                     picture: None,
@@ -188,6 +173,35 @@ pub(crate) async fn tool(
     Ok(outcome.result)
 }
 
+/// Fails unless the Run still manages the acting User's Space.
+fn check_authority(log: &RunLog<'_>) -> Result<(), ApiError> {
+    let state = log
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    check_authority_state(&state, log)
+}
+
+fn check_authority_state(state: &State, log: &RunLog<'_>) -> Result<(), ApiError> {
+    let run = state
+        .runs
+        .get(&log.run)
+        .ok_or_else(|| ApiError::internal("the run is gone"))?;
+    if run.bot != log.bot || run.acting != log.acting || !state.manages_space(run.bot, run.acting) {
+        return Err(ApiError::forbidden(
+            "this Run cannot manage the acting User's Space",
+        ));
+    }
+    Ok(())
+}
+
+/// Returns the digest of one management call, stable across a replay.
+fn tool_fingerprint(call: &SpaceManagementCall) -> String {
+    let bytes = serde_json::to_vec(call).unwrap_or_default();
+    let digest = Sha256::digest(bytes);
+    format!("v1:{}", URL_SAFE_NO_PAD.encode(digest))
+}
+
 fn tool_name(call: &SpaceManagementCall) -> &'static str {
     match call {
         SpaceManagementCall::ListBots => neha_loop::tools::SPACE_LIST_BOTS,
@@ -215,6 +229,8 @@ fn read(
         .state
         .lock()
         .map_err(|_| ApiError::internal("state lock"))?;
+    // The check and the answer read the same snapshot.
+    check_authority_state(&state, log)?;
     match call {
         SpaceManagementCall::ListBots => Ok(json!({"bots": list_bots(&state, plane, log.acting)})),
         SpaceManagementCall::ListComputers => {
@@ -372,12 +388,7 @@ fn list_capabilities(state: &State, log: &RunLog<'_>) -> Value {
         .filter(|server| state.plugin_offers(server.plugin))
         .map(|server| json!({"id": server.server, "name": server.name, "scope": server.scope}))
         .collect::<Vec<_>>();
-    let plugins = state
-        .plugins
-        .iter()
-        .map(|plugin| json!({"id": plugin.plugin, "name": plugin.name, "version": plugin.version, "enabled": plugin.enabled}))
-        .collect::<Vec<_>>();
-    json!({"models": models, "skills": skills, "mcp_servers": mcps, "plugins": plugins})
+    json!({"models": models, "skills": skills, "mcp_servers": mcps})
 }
 
 /// Returns a member's stable display name for an Approval summary.
@@ -404,8 +415,12 @@ fn principal_name(state: &State, principal: GroupPrincipal) -> String {
 }
 
 /// Reads names for a management Approval without exposing private content.
+///
+/// A Bot or Group the acting User does not own or manage contributes no name:
+/// the Approval must not tell a reader about an object it cannot see.
 pub(crate) fn summary_names(
     state: &State,
+    acting: Id,
     tool: &str,
     arguments: &Value,
 ) -> (Option<String>, Option<String>) {
@@ -417,39 +432,60 @@ pub(crate) fn summary_names(
     };
     match tool {
         neha_loop::tools::SPACE_UPDATE_BOT | neha_loop::tools::SPACE_DELETE_BOT => {
-            let bot = id("bot").and_then(|bot| state.bots.get(&bot));
+            let bot = id("bot")
+                .and_then(|bot| state.bots.get(&bot))
+                .filter(|bot| bot.owner == acting);
             (bot.map(|bot| bot.name.clone()), None)
         }
         neha_loop::tools::SPACE_ADD_GROUP_MEMBER | neha_loop::tools::SPACE_REMOVE_GROUP_MEMBER => {
+            let group = id("group")
+                .and_then(|group| state.groups.get(&group))
+                .filter(|group| manages_group(state, group.id, acting));
+            let Some(group) = group else {
+                return (None, None);
+            };
             let member = arguments
                 .get("member")
                 .cloned()
                 .and_then(|value| serde_json::from_value(value).ok());
-            let group = id("group").and_then(|group| state.groups.get(&group));
-            (
-                group.map(|group| group.name.clone()),
-                member.map(|member| member_name(state, member)),
-            )
+            let name = group.name.clone();
+            (Some(name), member.map(|member| member_name(state, member)))
         }
         neha_loop::tools::SPACE_SET_GROUP_GRANT | neha_loop::tools::SPACE_REVOKE_GROUP_GRANT => {
+            let group = id("group")
+                .and_then(|group| state.groups.get(&group))
+                .filter(|group| manages_group(state, group.id, acting));
+            let Some(group) = group else {
+                return (None, None);
+            };
             let principal = arguments
                 .get("principal")
                 .cloned()
                 .and_then(|value| serde_json::from_value(value).ok());
-            let group = id("group").and_then(|group| state.groups.get(&group));
+            let name = group.name.clone();
             (
-                group.map(|group| group.name.clone()),
+                Some(name),
                 principal.map(|principal| principal_name(state, principal)),
             )
         }
         neha_loop::tools::SPACE_SUBSCRIBE_GROUP_BOT => {
-            let group = id("group").and_then(|group| state.groups.get(&group));
+            let group = id("group")
+                .and_then(|group| state.groups.get(&group))
+                .filter(|group| manages_group(state, group.id, acting));
+            let Some(group) = group else {
+                return (None, None);
+            };
             let bot = id("bot").and_then(|bot| state.bots.get(&bot));
-            (
-                group.map(|group| group.name.clone()),
-                bot.map(|bot| bot.name.clone()),
-            )
+            let name = group.name.clone();
+            (Some(name), bot.map(|bot| bot.name.clone()))
         }
         _ => (None, None),
     }
+}
+
+/// Returns whether the acting User manages a Group.
+fn manages_group(state: &State, group: Id, acting: Id) -> bool {
+    state
+        .group_role(group, acting)
+        .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
 }

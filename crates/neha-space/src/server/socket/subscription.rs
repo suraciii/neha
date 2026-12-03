@@ -357,12 +357,22 @@ pub(crate) fn event_for_account(
         && let Some(conversation) = conversation_of_event(&event, view)
         && view.known_groups.contains(&conversation)
     {
-        event.data = approval_audience_data(
-            event.kind,
-            &event.data,
-            conversation,
-            view.posting_groups.contains(&conversation),
-        );
+        let management =
+            event.data.get("reason").and_then(Value::as_str) == Some("space_management");
+        let can_answer = if management {
+            let id = |field: &str| {
+                event
+                    .data
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .and_then(|id| id.parse::<Id>().ok())
+            };
+            id("acting") == Some(account)
+                || id("bot").is_some_and(|bot| view.owned_bots.contains(&bot))
+        } else {
+            view.posting_groups.contains(&conversation)
+        };
+        event.data = approval_audience_data(event.kind, &event.data, conversation, can_answer);
     }
     Some(event)
 }
@@ -581,6 +591,8 @@ pub(crate) struct Visibility {
     pub(crate) administers: bool,
     /// The Bots the account may use.
     pub(crate) usable_bots: HashSet<Id>,
+    /// The Bots the account owns.
+    pub(crate) owned_bots: HashSet<Id>,
     /// The Chats the account owns and may still open.
     pub(crate) readable_chats: HashSet<Id>,
     /// The Groups the account currently belongs to.
@@ -616,6 +628,12 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
                 .bots
                 .values()
                 .filter(|bot| bot.access.allows(bot.owner, account))
+                .map(|bot| bot.id)
+                .collect(),
+            owned_bots: state
+                .bots
+                .values()
+                .filter(|bot| bot.owner == account)
                 .map(|bot| bot.id)
                 .collect(),
             readable_chats: state
@@ -677,6 +695,7 @@ fn visibility(server: &SpaceServer, account: Id) -> Visibility {
         Err(_) => Visibility {
             administers: false,
             usable_bots: HashSet::new(),
+            owned_bots: HashSet::new(),
             readable_chats: HashSet::new(),
             readable_groups: HashSet::new(),
             posting_groups: HashSet::new(),

@@ -49,8 +49,8 @@ The Space offers these tools only for a Run that passes both conditions:
 | `space_list_bots` | Read | Metadata for the owner's Bots: identity, name, owner, Primary and management flags, Computer and online state, Model, thinking, access, owner rules, enabled Skills and MCP servers, and Run status |
 | `space_list_computers` | Read | The owner's Computers and their online state |
 | `space_list_groups` | Read | Groups the owner MAY read, with members, roles, and Bot subscriptions |
-| `space_list_capabilities` | Read | Available Models, enabled Skills, MCP servers, and installed packages |
-| `space_create_bot` | Write | Creates an owned Bot on the owner's Space Computer with `manage_bots` off |
+| `space_list_capabilities` | Read | Available Models, enabled Skills, and MCP servers |
+| `space_create_bot` | Write | Creates an owned Bot on the Space Computer, or on a Computer the owner names, with `manage_bots` off |
 | `space_update_bot` | Write | Changes an owned Bot's name, Model, or thinking level |
 | `space_delete_bot` | Write | Deletes an owned Bot other than the Bot running the call |
 | `space_create_group` | Write | Creates a Group with initial Users and Bots |
@@ -459,6 +459,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 ## Gaps
 
 - Cancelling an approval is not yet available.
+- A management tool does not attach Skills or MCP servers, set a job rule, or name a Board; the owner changes those directly.
 - The built-in approval triggers other than the first use of a Local Computer and the first use of a screen are not yet available.
 - A Hosted Computer asks before the first use of its screen and no other action it runs.
 - The Bot's details panel does not show approvals yet.

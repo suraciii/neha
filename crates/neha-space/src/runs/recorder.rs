@@ -2152,7 +2152,7 @@ impl RunRecorder<'_> {
                 bot,
                 lasting_scope,
                 rule,
-                space_management_summary(&state, call),
+                space_management_summary(&state, self.log.acting, call),
             )
         };
         let (run, bot, lasting_scope, rule, summary) = plan;
@@ -2602,7 +2602,7 @@ pub(super) fn approval_summary(call: &LoopCall, cwd: Option<&str>) -> String {
 }
 
 /// The user-facing summary of one Space management Approval.
-fn space_management_summary(state: &State, call: &LoopCall) -> String {
+fn space_management_summary(state: &State, acting: Id, call: &LoopCall) -> String {
     use neha_loop::tools::{
         SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOT,
         SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_SET_GROUP_GRANT,
@@ -2615,8 +2615,12 @@ fn space_management_summary(state: &State, call: &LoopCall) -> String {
             .unwrap_or_default()
             .to_owned()
     };
-    let (named, other) =
-        crate::commands::space_management::summary_names(state, &call.tool, &call.arguments);
+    let (named, other) = crate::commands::space_management::summary_names(
+        state,
+        acting,
+        &call.tool,
+        &call.arguments,
+    );
     let named = named.unwrap_or_else(|| text_argument("bot"));
     let other = other.unwrap_or_else(|| text_argument("member"));
     let group = if named.is_empty() {
@@ -2625,25 +2629,60 @@ fn space_management_summary(state: &State, call: &LoopCall) -> String {
         named
     };
     let text = match call.tool.as_str() {
-        SPACE_CREATE_BOT => format!(
-            "Create Bot {:?} on the Space Computer",
-            text_argument("name")
-        ),
+        SPACE_CREATE_BOT => {
+            let computer = match call.arguments.get("computer").and_then(Value::as_str) {
+                Some("local") => " on the Local Computer",
+                Some("hosted") => " on a new Hosted Computer",
+                Some(other) if !other.is_empty() => {
+                    return clip_summary(&sanitize_text(&format!(
+                        "Create Bot {:?} on Computer {other}",
+                        text_argument("name")
+                    )));
+                }
+                _ => " on the Space Computer",
+            };
+            format!("Create Bot {:?}{computer}", text_argument("name"))
+        }
         SPACE_UPDATE_BOT => {
             let mut changes = Vec::new();
-            for field in ["name", "model", "thinking"] {
-                if call
-                    .arguments
-                    .get(field)
-                    .is_some_and(|value| !value.is_null())
-                {
-                    changes.push(field);
-                }
+            if let Some(name) = call.arguments.get("name").and_then(Value::as_str) {
+                changes.push(format!("name {name:?}"));
             }
-            format!("Update Bot {group:?} ({})", changes.join(", "))
+            if let Some(model) = call.arguments.get("model").and_then(Value::as_str) {
+                changes.push(format!("model {model}"));
+            }
+            if let Some(thinking) = call.arguments.get("thinking").and_then(Value::as_str) {
+                changes.push(format!("thinking {thinking}"));
+            }
+            if changes.is_empty() {
+                format!("Update Bot {group:?}")
+            } else {
+                format!("Update Bot {group:?}: {}", changes.join(", "))
+            }
         }
         SPACE_DELETE_BOT => format!("Delete Bot {group:?}"),
-        SPACE_CREATE_GROUP => format!("Create Group {:?}", text_argument("name")),
+        SPACE_CREATE_GROUP => {
+            let users = call
+                .arguments
+                .get("users")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let bots = call
+                .arguments
+                .get("bots")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let visibility = if call.arguments.get("public").and_then(Value::as_bool) == Some(true)
+            {
+                "public"
+            } else {
+                "private"
+            };
+            format!(
+                "Create {visibility} Group {:?} with {users} User(s) and {bots} Bot(s)",
+                text_argument("name")
+            )
+        }
         SPACE_ADD_GROUP_MEMBER => format!("Add {other:?} to Group {group:?}"),
         SPACE_REMOVE_GROUP_MEMBER => format!("Remove {other:?} from Group {group:?}"),
         SPACE_SET_GROUP_GRANT => format!(

@@ -152,9 +152,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             ? t("chat.approval.reason.firstMcp")
             : props.approval.reason === "grant"
               ? t("chat.approval.reason.grant")
-              : props.approval.ambiguous
-                ? t("chat.approval.reason.ambiguous")
-                : t("chat.approval.reason.rule");
+              : props.approval.reason === "space_management"
+                ? t("chat.approval.reason.spaceManagement")
+                : props.approval.ambiguous
+                  ? t("chat.approval.reason.ambiguous")
+                  : t("chat.approval.reason.rule");
 
   // What an Always allow would cover. A null scope is the Space saying that
   // no lasting rule can come from this action; a missing one is a Space that
@@ -166,7 +168,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         approval.reason !== "grant" &&
         approval.reason !== "first_script_run" &&
         approval.reason !== "first_mcp_call" &&
-        approval.reason !== "first_screen_use") ||
+        approval.reason !== "first_screen_use" &&
+        approval.reason !== "space_management") ||
       approval.lasting_scope === null
     )
       return null;
