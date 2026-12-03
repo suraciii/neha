@@ -1086,11 +1086,13 @@ impl Hosting {
         {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
+            let _ = Self::park_workers(&runtime).await;
         }
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
+            let _ = Self::park_workers(&runtime).await;
         }
     }
 
@@ -1667,32 +1669,17 @@ impl Hosting {
         }
         if disabled {
             if space.status == "active" {
-                self.opening.lock().await.remove(&id);
-                let runtime = {
-                    let mut spaces = self.spaces.lock().await;
+                {
+                    let _spaces = self.spaces.lock().await;
                     if !self.store.set_space_status(id, "disabled").await? {
                         return Err(HostingError::NotFound("no such Space"));
                     }
-                    spaces.remove(&id)
-                };
-                if let Some(runtime) = runtime {
-                    runtime.server.close();
-                    runtime.server.runs.shutdown().await;
-                    if let Err(error) = Self::park_workers(&runtime).await {
-                        tracing::warn!(
-                            target: "neha::hosting",
-                            space = %id,
-                            error = %error,
-                            "a frozen Space could not stop every worker; retrying is safe"
-                        );
-                    }
-                    drop(runtime);
                 }
+                self.stop_space_runtime(id).await;
                 space.status = "disabled".to_owned();
             }
         } else {
             if space.status == "disabled" {
-                self.opening.lock().await.remove(&id);
                 if !self.store.set_space_status(id, "active").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
