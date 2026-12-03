@@ -599,7 +599,7 @@ impl HostStore {
         &self,
         token: &str,
         account_id: Id,
-    ) -> Result<HostAccount, HostError> {
+    ) -> Result<(HostAccount, bool), HostError> {
         let token_hash = hash_token(token);
         let mut transaction = self
             .pool
@@ -630,7 +630,7 @@ impl HostStore {
                 })?;
             let mut account = HostAccount::from_row(&row)?;
             if account.space_quota >= quota {
-                return Ok(account);
+                return Ok((account, false));
             }
             sqlx::query("UPDATE accounts SET space_quota = ? WHERE id = ?")
                 .bind(i64::from(quota))
@@ -653,7 +653,7 @@ impl HostStore {
                 ));
             }
             account.space_quota = quota;
-            Ok(account)
+            Ok((account, true))
         }
         .await?;
         transaction.commit().await?;

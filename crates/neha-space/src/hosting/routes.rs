@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, Query, State};
 use axum::http::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
@@ -30,6 +30,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
             get(list_invitations).post(create_invitation),
         )
         .route("/api/host/invitations/accept", post(accept_invitation))
+        .route("/api/host/invitations/lookup", get(lookup_invitation))
         .route("/api/host/invitations/redeem", post(redeem_invitation))
         .route("/api/host/invitations/{id}", delete(revoke_invitation))
         .route("/api/host/spaces", get(spaces).post(create_space))
@@ -236,6 +237,23 @@ struct AcceptInvitationRequest {
     token: String,
 }
 
+#[derive(Deserialize)]
+struct LookupInvitation {
+    token: String,
+}
+
+async fn lookup_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    Query(request): Query<LookupInvitation>,
+) -> Result<Json<Value>, HostApiError> {
+    match hosting.invitation_quota(&request.token).await? {
+        Some(quota) => Ok(Json(json!({"quota": quota}))),
+        None => Err(HostApiError::not_found(
+            "the invitation is not valid or has expired",
+        )),
+    }
+}
+
 fn account_json(account: &HostAccount) -> Value {
     json!({
         "id": account.id,
@@ -409,10 +427,12 @@ async fn accept_invitation(
     Json(request): Json<AcceptInvitationRequest>,
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
-    let account = hosting
+    let (account, consumed) = hosting
         .accept_invitation(&authed.account, &request.token)
         .await?;
-    Ok(Json(account_json(&account)))
+    Ok(Json(
+        json!({"account": account_json(&account), "consumed": consumed}),
+    ))
 }
 
 async fn spaces(
@@ -477,7 +497,11 @@ async fn static_file(State(hosting): State<Arc<Hosting>>, uri: Uri) -> Response 
         return HostApiError::not_found("the browser client is missing").into_response();
     };
     let requested = uri.path().trim_start_matches('/');
-    let requested = if requested.is_empty() || requested == "setup" || requested == "login" {
+    let requested = if requested.is_empty()
+        || requested == "setup"
+        || requested == "login"
+        || requested == "invite"
+    {
         PathBuf::from("host.html")
     } else {
         PathBuf::from(requested)

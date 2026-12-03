@@ -6323,6 +6323,12 @@ html.spaces-page body {
   font-size: var(--text-md);
 }
 
+.host__join-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
 .host__section-head {
   display: flex;
   align-items: baseline;

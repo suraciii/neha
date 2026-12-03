@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { locale, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import Brand from "@/shared/ui/Brand";
@@ -41,6 +41,11 @@ interface CreatedInvitation {
   invitation: Invitation;
 }
 
+interface AcceptedInvitation {
+  account: Account;
+  consumed: boolean;
+}
+
 type InvitationStatus = "pending" | "used" | "expired";
 
 const invitationStatusKeys = {
@@ -63,7 +68,7 @@ function invitationTime(microseconds: number): string {
 }
 
 function isJoinLocation(): boolean {
-  return window.location.pathname.replace(/\/+$/, "") === "/join";
+  return window.location.pathname.replace(/\/+$/, "") === "/invite";
 }
 
 function inviteTokenFromLocation(): string {
@@ -118,8 +123,13 @@ export default function HostApp() {
   const [email, setEmail] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
+  const [inviteLogin, setInviteLogin] = createSignal(false);
+  const [inviteQuota, setInviteQuota] = createSignal<number | null>(null);
+  const [inviteQuotaFailed, setInviteQuotaFailed] = createSignal(false);
   const [joining, setJoining] = createSignal(isJoinLocation());
   const [inviteToken, setInviteToken] = createSignal(inviteTokenFromLocation());
+
+  const account = () => config()?.account ?? null;
 
   let inviteUrlInput: HTMLInputElement | undefined;
 
@@ -168,11 +178,11 @@ export default function HostApp() {
     };
     window.addEventListener("hashchange", syncInvite);
     window.addEventListener("popstate", syncInvite);
-    onCleanup(() => {
+    void load();
+    return () => {
       window.removeEventListener("hashchange", syncInvite);
       window.removeEventListener("popstate", syncInvite);
-    });
-    void load();
+    };
   });
 
   async function withBusy(action: () => Promise<void>) {
@@ -302,8 +312,18 @@ export default function HostApp() {
     }));
     setPassword("");
     setInviteToken("");
+    setInviteLogin(false);
+    setInviteQuota(null);
+    setInviteQuotaFailed(false);
     setJoining(false);
     window.history.replaceState(null, "", "/");
+  }
+
+  function switchInviteMode(login: boolean) {
+    setError(null);
+    setNotice(null);
+    setPassword("");
+    setInviteLogin(login);
   }
 
   function acceptInvitation(event: SubmitEvent) {
@@ -311,12 +331,15 @@ export default function HostApp() {
     const value = inviteToken();
     if (!value) return;
     void withBusy(async () => {
-      const account = await call<Account>("POST", "/api/host/invitations/accept", { token: value });
-      finishInvite(account);
-      setNotice(t("host.join.accepted"));
+      const answer = await call<AcceptedInvitation>("POST", "/api/host/invitations/accept", {
+        token: value,
+      });
+      if (!answer.account) throw new HostError(t("host.error.generic"));
+      finishInvite(answer.account);
+      setNotice(answer.consumed ? t("host.join.accepted") : t("host.join.not_consumed"));
       await Promise.all([
         loadSpaces(),
-        account.is_operator ? loadInvitations() : Promise.resolve(),
+        answer.account.is_operator ? loadInvitations() : Promise.resolve(),
       ]);
     });
   }
@@ -374,7 +397,50 @@ export default function HostApp() {
     });
   }
 
-  const account = () => config()?.account ?? null;
+  const inviteQuotaTarget = () => {
+    const quota = inviteQuota();
+    return quota === null ? null : Math.max(account()?.space_quota ?? 0, quota);
+  };
+
+  const inviteQuotaEnough = () => {
+    const quota = inviteQuota();
+    return quota !== null && (account()?.space_quota ?? 0) >= quota;
+  };
+
+  let inviteLookupGeneration = 0;
+  createEffect(
+    () => ({
+      accountId: account()?.id ?? null,
+      joining: joining(),
+      value: inviteToken(),
+    }),
+    ({ accountId, joining: isJoining, value }) => {
+      const generation = ++inviteLookupGeneration;
+      if (!isJoining || !accountId || !value) {
+        setInviteQuota(null);
+        setInviteQuotaFailed(false);
+        return;
+      }
+
+      setInviteQuota(null);
+      setInviteQuotaFailed(false);
+      void call<{ quota: number }>(
+        "GET",
+        `/api/host/invitations/lookup?token=${encodeURIComponent(value)}`,
+      )
+        .then((answer) => {
+          if (generation !== inviteLookupGeneration) return;
+          if (!Number.isInteger(answer.quota) || answer.quota < 1) {
+            setInviteQuotaFailed(true);
+            return;
+          }
+          setInviteQuota(answer.quota);
+        })
+        .catch(() => {
+          if (generation === inviteLookupGeneration) setInviteQuotaFailed(true);
+        });
+    },
+  );
 
   return (
     <div class="host">
@@ -426,53 +492,129 @@ export default function HostApp() {
                 <Show
                   when={account()}
                   fallback={
-                    <form onSubmit={redeemInvitation} aria-busy={busy() ? "true" : "false"}>
-                      <label class="field">
-                        <span class="field__label">{t("host.email")}</span>
-                        <input
-                          class="input"
-                          type="email"
-                          value={email()}
-                          onInput={(event) => setEmail(event.currentTarget.value)}
-                          autocomplete="email"
-                          required
-                        />
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("host.display_name")}</span>
-                        <input
-                          class="input"
-                          value={displayName()}
-                          onInput={(event) => setDisplayName(event.currentTarget.value)}
-                          autocomplete="name"
-                          required
-                        />
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("host.password")}</span>
-                        <input
-                          class="input"
-                          type="password"
-                          value={password()}
-                          onInput={(event) => setPassword(event.currentTarget.value)}
-                          autocomplete="new-password"
-                          minlength={8}
-                          required
-                        />
-                      </label>
-                      <button class="btn btn--primary" type="submit" disabled={busy()}>
-                        {busy() ? t("host.join.creating") : t("host.join.create")}
-                      </button>
-                    </form>
+                    <Show
+                      when={!inviteLogin()}
+                      fallback={
+                        <>
+                          <p class="host__muted">{t("host.join.login_hint")}</p>
+                          <form onSubmit={login} aria-busy={busy() ? "true" : "false"}>
+                            <label class="field">
+                              <span class="field__label">{t("host.email")}</span>
+                              <input
+                                class="input"
+                                type="email"
+                                value={email()}
+                                onInput={(event) => setEmail(event.currentTarget.value)}
+                                autocomplete="email"
+                                required
+                              />
+                            </label>
+                            <label class="field">
+                              <span class="field__label">{t("host.password")}</span>
+                              <input
+                                class="input"
+                                type="password"
+                                value={password()}
+                                onInput={(event) => setPassword(event.currentTarget.value)}
+                                autocomplete="current-password"
+                                required
+                              />
+                            </label>
+                            <button class="btn btn--primary" type="submit" disabled={busy()}>
+                              {busy() ? t("host.working") : t("host.login.action")}
+                            </button>
+                          </form>
+                          <div class="host__join-switch">
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              onClick={() => switchInviteMode(false)}
+                              disabled={busy()}
+                            >
+                              {t("host.join.create")}
+                            </button>
+                          </div>
+                        </>
+                      }
+                    >
+                      <form onSubmit={redeemInvitation} aria-busy={busy() ? "true" : "false"}>
+                        <label class="field">
+                          <span class="field__label">{t("host.email")}</span>
+                          <input
+                            class="input"
+                            type="email"
+                            value={email()}
+                            onInput={(event) => setEmail(event.currentTarget.value)}
+                            autocomplete="email"
+                            required
+                          />
+                        </label>
+                        <label class="field">
+                          <span class="field__label">{t("host.display_name")}</span>
+                          <input
+                            class="input"
+                            value={displayName()}
+                            onInput={(event) => setDisplayName(event.currentTarget.value)}
+                            autocomplete="name"
+                            required
+                          />
+                        </label>
+                        <label class="field">
+                          <span class="field__label">{t("host.password")}</span>
+                          <input
+                            class="input"
+                            type="password"
+                            value={password()}
+                            onInput={(event) => setPassword(event.currentTarget.value)}
+                            autocomplete="new-password"
+                            minlength={8}
+                            required
+                          />
+                        </label>
+                        <button class="btn btn--primary" type="submit" disabled={busy()}>
+                          {busy() ? t("host.join.creating") : t("host.join.create")}
+                        </button>
+                      </form>
+                      <div class="host__join-switch">
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          onClick={() => switchInviteMode(true)}
+                          disabled={busy()}
+                        >
+                          {t("host.join.login_switch")}
+                        </button>
+                      </div>
+                    </Show>
                   }
                 >
                   <form onSubmit={acceptInvitation} aria-busy={busy() ? "true" : "false"}>
                     <p class="host__join-account">
                       {t("host.join.current", { email: account()?.email ?? "" })}
                     </p>
-                    <button class="btn btn--primary" type="submit" disabled={busy()}>
-                      {busy() ? t("host.join.accepting") : t("host.join.accept")}
-                    </button>
+                    <Show when={inviteQuota() !== null}>
+                      <p class="host__join-account" role="status">
+                        {t("host.join.quota_preview", {
+                          current: account()?.space_quota ?? 0,
+                          max: inviteQuotaTarget() ?? 0,
+                        })}
+                      </p>
+                    </Show>
+                    <Show when={inviteQuotaFailed()}>
+                      <p class="host__error" role="alert">
+                        {t("host.error.generic")}
+                      </p>
+                    </Show>
+                    <Show when={inviteQuotaEnough()}>
+                      <p class="host__notice" role="status">
+                        {t("host.join.already_enough")}
+                      </p>
+                    </Show>
+                    <Show when={!inviteQuotaEnough()}>
+                      <button class="btn btn--primary" type="submit" disabled={busy()}>
+                        {busy() ? t("host.join.accepting") : t("host.join.accept")}
+                      </button>
+                    </Show>
                   </form>
                 </Show>
               </section>

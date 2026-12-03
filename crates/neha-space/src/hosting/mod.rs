@@ -707,7 +707,10 @@ impl Hosting {
             .store
             .create_account_invitation(operator.id, quota, INVITATION_TTL)
             .await?;
-        Ok((format!("{}/join#{}", self.config.origin, token), invitation))
+        Ok((
+            format!("{}/invite#{}", self.config.origin, token),
+            invitation,
+        ))
     }
 
     /// Returns every Account invitation for an Operator.
@@ -770,12 +773,20 @@ impl Hosting {
         Ok((account, session_token))
     }
 
+    /// Returns one invitation's quota without consuming it.
+    pub async fn invitation_quota(&self, token: &str) -> Result<Option<u32>, HostingError> {
+        if !store::canonical_invitation_token(token) {
+            return Ok(None);
+        }
+        Ok(self.store.live_invitation_quota(token).await?)
+    }
+
     /// Applies one public invitation to an already signed-in Account.
     pub async fn accept_invitation(
         &self,
         account: &HostAccount,
         token: &str,
-    ) -> Result<HostAccount, HostingError> {
+    ) -> Result<(HostAccount, bool), HostingError> {
         Ok(self
             .store
             .accept_account_invitation(token, account.id)

@@ -235,7 +235,7 @@ pub async fn revoke(credential: &HostCredential, id: &str) -> Result<()> {
 }
 
 /// Applies an Account invitation to the signed-in deployment Account.
-pub async fn accept(credential: &HostCredential, token: &str) -> Result<HostAccount> {
+pub async fn accept(credential: &HostCredential, token: &str) -> Result<(HostAccount, bool)> {
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!("{}/api/host/invitations/accept", credential.url))
@@ -246,11 +246,23 @@ pub async fn accept(credential: &HostCredential, token: &str) -> Result<HostAcco
         .await
         .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
-    accepted(response)
+    let value = accepted(response)
         .await?
-        .json()
+        .json::<serde_json::Value>()
         .await
-        .context("the deployment did not answer with JSON")
+        .context("the deployment did not answer with JSON")?;
+    let account = serde_json::from_value(
+        value
+            .get("account")
+            .cloned()
+            .context("the deployment did not return the Account")?,
+    )
+    .context("the deployment returned an invalid Account")?;
+    let consumed = value
+        .get("consumed")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok((account, consumed))
 }
 
 /// Creates one Space.

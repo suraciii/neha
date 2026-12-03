@@ -363,7 +363,7 @@ async fn host_invite(
     let id = invitation.id.clone();
     invitations.push(invitation);
     Json(json!({
-        "url": format!("{}/join#{}", host.origin, token),
+        "url": format!("{}/invite#{}", host.origin, token),
         "invitation": {
             "id": id,
             "quota": quota,
@@ -418,11 +418,14 @@ async fn host_accept(
     invitation.used_at = Some(ACCEPTED_AT);
     invitation.used_by = Some("existing-account".to_owned());
     Json(json!({
-        "id": "existing-account",
-        "email": "member@example.com",
-        "display_name": "Member",
-        "is_operator": is_operator,
-        "space_quota": invitation.quota,
+        "account": {
+            "id": "existing-account",
+            "email": "member@example.com",
+            "display_name": "Member",
+            "is_operator": is_operator,
+            "space_quota": invitation.quota,
+        },
+        "consumed": true,
     }))
     .into_response()
 }
@@ -588,7 +591,7 @@ async fn operators_create_list_revoke_and_accept_account_invitations() {
     assert!(stdout.contains("Quota: 6"), "{stdout}");
     let created = latest_invitation(&invitations).await;
     assert!(
-        stdout.contains(&format!("/join#{}", created.token)),
+        stdout.contains(&format!("/invite#{}", created.token)),
         "{stdout}"
     );
 
@@ -638,7 +641,7 @@ async fn operators_create_list_revoke_and_accept_account_invitations() {
     let stdout = String::from_utf8_lossy(&invited.stdout);
     assert!(stdout.contains("Quota: 3"), "{stdout}");
     let accepted_invitation = latest_invitation(&invitations).await;
-    let link = format!("{}/join#{}", server, accepted_invitation.token);
+    let link = format!("{}/invite#{}", server, accepted_invitation.token);
     let accepted = cli(&credential, &["operator", "accept", &link], None);
     assert!(accepted.status.success(), "{accepted:?}");
     assert!(
@@ -736,7 +739,7 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
     }
     assert_eq!(invitations.lock().await.len(), 1);
 
-    let link = format!("{}/join#{}", server, invitation.token);
+    let link = format!("{}/invite#{}", server, invitation.token);
     let accepted = cli(&member, &["operator", "accept", &link], None);
     assert!(accepted.status.success(), "{accepted:?}");
     assert!(

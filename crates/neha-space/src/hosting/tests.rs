@@ -249,7 +249,7 @@ fn invitation_token(created: &Value) -> String {
         .expect("an invitation URL");
     assert_eq!(url.scheme(), "https");
     assert_eq!(url.host_str(), Some(DOMAIN));
-    assert_eq!(url.path(), "/join");
+    assert_eq!(url.path(), "/invite");
     let token = url.fragment().expect("a token fragment").to_owned();
     assert_eq!(token.len(), 43, "32 random bytes encode without padding");
     assert!(
@@ -439,11 +439,15 @@ async fn an_existing_account_accepts_an_invitation_without_lowering_its_quota() 
         .await;
     assert_eq!(accepted.status(), StatusCode::OK);
     let accepted = accepted.json::<Value>().await.expect("the Account");
-    assert_eq!(accepted["id"], json!(account.id.to_string()));
-    assert_eq!(accepted["space_quota"], json!(4));
+    assert_eq!(accepted["consumed"], json!(true));
+    assert_eq!(accepted["account"]["id"], json!(account.id.to_string()));
+    assert_eq!(accepted["account"]["space_quota"], json!(4));
 
     let listed = fixture.list_invitations(&root_cookie).await;
-    assert_eq!(listed["invitations"][0]["used_by"], accepted["id"]);
+    assert_eq!(
+        listed["invitations"][0]["used_by"],
+        accepted["account"]["id"].clone()
+    );
     assert!(listed["invitations"][0]["used_at"].is_number());
 
     let replay = fixture
@@ -467,7 +471,8 @@ async fn an_existing_account_accepts_an_invitation_without_lowering_its_quota() 
         .await;
     assert_eq!(unchanged.status(), StatusCode::OK);
     let unchanged = unchanged.json::<Value>().await.expect("the Account");
-    assert_eq!(unchanged["space_quota"], json!(4));
+    assert_eq!(unchanged["consumed"], json!(false));
+    assert_eq!(unchanged["account"]["space_quota"], json!(4));
     let lower_id = lower["invitation"]["id"].as_str().expect("an id");
     let listed = fixture.list_invitations(&root_cookie).await;
     let lower = listed["invitations"]

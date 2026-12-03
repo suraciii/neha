@@ -85,12 +85,20 @@ async fn revoke(id: &str) -> Result<()> {
 async fn accept(link_or_token: &str) -> Result<()> {
     let mut credential = HostCredential::load()?;
     let token = invitation_token(link_or_token, &credential.url)?;
-    credential.account = host::accept(&credential, &token).await?;
+    let (account, consumed) = host::accept(&credential, &token).await?;
+    credential.account = account;
     credential.save()?;
-    println!(
-        "Accepted. New Space quota: {}.",
-        credential.account.space_quota
-    );
+    if consumed {
+        println!(
+            "Accepted. New Space quota: {}.",
+            credential.account.space_quota
+        );
+    } else {
+        println!(
+            "The quota is already {}. The invitation was not used and remains valid.",
+            credential.account.space_quota
+        );
+    }
     Ok(())
 }
 
@@ -116,7 +124,7 @@ fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         bail!("the invitation link must start with http:// or https://");
     }
-    if url.path() != "/join"
+    if url.path() != "/invite"
         || url.query().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -218,17 +226,19 @@ mod tests {
         );
         assert_eq!(
             invitation_token(
-                "https://neha.example/join#one-time-token",
+                "https://neha.example/invite#one-time-token",
                 "https://neha.example"
             )
             .unwrap(),
             "one-time-token"
         );
-        assert!(invitation_token("https://neha.example/join", "https://neha.example").is_err());
-        assert!(invitation_token("https://neha.example/join#", "https://neha.example").is_err());
-        assert!(invitation_token("ftp://neha.example/join#token", "https://neha.example").is_err());
+        assert!(invitation_token("https://neha.example/invite", "https://neha.example").is_err());
+        assert!(invitation_token("https://neha.example/invite#", "https://neha.example").is_err());
         assert!(
-            invitation_token("https://other.example/join#token", "https://neha.example").is_err()
+            invitation_token("ftp://neha.example/invite#token", "https://neha.example").is_err()
+        );
+        assert!(
+            invitation_token("https://other.example/invite#token", "https://neha.example").is_err()
         );
         assert!(invitation_token("  ", "https://neha.example").is_err());
     }
