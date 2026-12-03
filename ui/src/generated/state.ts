@@ -79,6 +79,10 @@ approval: string,
  */
 conversation: string, 
 /**
+ * The Thread that holds the waiting Run, when its request came from one.
+ */
+thread?: string, 
+/**
  * The Bot that asked.
  */
 bot: string, 

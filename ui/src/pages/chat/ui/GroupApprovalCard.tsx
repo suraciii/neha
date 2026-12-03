@@ -60,7 +60,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
       <div class="approval__action">
         <p class="approval__tool mono">{tool()}</p>
       </div>
-      <Show when={props.canAnswer && props.approval.summary}>
+      <Show when={props.approval.summary}>
         {(summary) => <pre class="approval__summary">{escapeControls(summary())}</pre>}
       </Show>
       <Show when={cautions().length > 0}>

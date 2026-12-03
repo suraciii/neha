@@ -1248,6 +1248,11 @@ pub struct ApprovalAudienceView {
     pub approval: Id,
     /// The Conversation that holds it.
     pub conversation: Id,
+    /// The Thread that holds the waiting Run, when its request came from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(as = "Option<Id>")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
     /// The Bot that asked.
     pub bot: Id,
     /// The Computer the run works on.
@@ -2378,6 +2383,11 @@ impl State {
             .map(|view| ApprovalAudienceView {
                 approval: view.approval,
                 conversation,
+                thread: self
+                    .runs
+                    .get(&view.run)
+                    .and_then(|run| self.messages.iter().find(|message| message.id == run.message))
+                    .map(|message| message.thread_id.unwrap_or(message.id)),
                 bot: view.bot,
                 computer: view.computer,
                 action: view.action,
