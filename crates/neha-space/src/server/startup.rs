@@ -171,6 +171,64 @@ fn authority_of(value: &str) -> Option<String> {
     })
 }
 
+/// Replays the record into a fresh projection and repairs what a crash left.
+///
+/// A start is the one place that may rewrite the projection, so the order is
+/// the one the record depends on: replay, reconcile Board tasks, reconcile the
+/// identity, flush the invitation notices a crash left, then move any Workspace
+/// written before one root per Computer existed.
+async fn replay_record(
+    home: &Home,
+    store: &Store,
+    identity: &Identity,
+    delegated: bool,
+) -> Result<(SpaceState, Option<Invite>), ServerError> {
+    let mut state = SpaceState::default();
+    store.replay(&mut state).await?;
+    state.reconcile_board_tasks();
+    reconcile_identity(identity, &state).await?;
+    flush_invitation_notices(store, identity).await?;
+    migrate_legacy_hosted_workspaces(home, &mut state)?;
+    let invite = if delegated || identity.has_accounts().await? {
+        None
+    } else {
+        Some(Invite::generate())
+    };
+
+    Ok((state, invite))
+}
+
+/// Opens the services a start needs once the record is readable.
+///
+/// The legacy import runs before any of them serve: a Space that starts with
+/// unimported auxiliary state must say so, not silently serve half of it.
+async fn open_services(
+    home: &Home,
+    store: &Arc<Store>,
+    public_url: Option<&str>,
+) -> Result<(Secrets, Arc<crate::push::Push>, ModelClient), ServerError> {
+    let secrets = Secrets::load(home, Arc::clone(store), store.space_scope().to_owned()).await?;
+    if let Err(error) = crate::legacy::import(home, store, &secrets).await {
+        if !store.legacy_import_done().await.unwrap_or(false) {
+            secrets.mark_legacy_import_pending();
+        }
+        tracing::warn!(
+            target: "neha::startup",
+            event = "legacy.import_failed",
+            error = %error,
+            "legacy auxiliary state remains unresolved; repair or remove the named legacy files"
+        );
+    }
+    warn_legacy_vault_files(home);
+    let push_contact = public_url
+        .map(str::to_owned)
+        .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
+    let push = crate::push::Push::open(Arc::clone(store), &secrets, push_contact).await;
+    let model = ModelClient::new()?;
+
+    Ok((secrets, push, model))
+}
+
 impl SpaceServer {
     /// Opens a home and prepares its invitation when it has no account.
     pub async fn open(home: Home) -> Result<Self, ServerError> {
@@ -282,17 +340,7 @@ impl SpaceServer {
         let home_lock = HomeLock::acquire(&home)?;
         home.prepare_after_lock()?;
         let delegated = auth_mode.is_delegated();
-        let session_cookie = match auth_mode.space_id() {
-            Some(space)
-                if public_url
-                    .as_deref()
-                    .is_some_and(|url| url.starts_with("https://")) =>
-            {
-                format!("__Host-neha_space_{space}")
-            }
-            Some(space) => format!("neha_space_{space}"),
-            None => session_cookie_name(home.root()),
-        };
+        let session_cookie = session_cookie_name_for(&home, &auth_mode, public_url.as_deref());
         let browser_host = public_url
             .as_deref()
             .and_then(|value| reqwest::Url::parse(value).ok())
@@ -318,36 +366,8 @@ impl SpaceServer {
                 });
             }
         }
-        let mut state = SpaceState::default();
-        store.replay(&mut state).await?;
-        state.reconcile_board_tasks();
-        reconcile_identity(&identity, &state).await?;
-        flush_invitation_notices(&store, &identity).await?;
-        migrate_legacy_hosted_workspaces(&home, &mut state)?;
-        let invite = if delegated || identity.has_accounts().await? {
-            None
-        } else {
-            Some(Invite::generate())
-        };
-        let secrets =
-            Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned()).await?;
-        if let Err(error) = crate::legacy::import(&home, &store, &secrets).await {
-            if !store.legacy_import_done().await.unwrap_or(false) {
-                secrets.mark_legacy_import_pending();
-            }
-            tracing::warn!(
-                target: "neha::startup",
-                event = "legacy.import_failed",
-                error = %error,
-                "legacy auxiliary state remains unresolved; repair or remove the named legacy files"
-            );
-        }
-        warn_legacy_vault_files(&home);
-        let push_contact = public_url
-            .clone()
-            .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
-        let push = crate::push::Push::open(Arc::clone(&store), &secrets, push_contact).await;
-        let model = ModelClient::new()?;
+        let (state, invite) = replay_record(&home, &store, &identity, delegated).await?;
+        let (secrets, push, model) = open_services(&home, &store, public_url.as_deref()).await?;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let (stopping, _) = broadcast::channel(1);

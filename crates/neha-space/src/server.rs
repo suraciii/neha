@@ -54,7 +54,7 @@ pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
 pub use client::Authed;
 use client::{
     bearer, browser_request, browser_session, client_file, cookie_token, invite_page,
-    session_client, session_cookie_name,
+    session_client, session_cookie_name_for,
 };
 #[cfg(test)]
 use computer_socket::{allows_unsandboxed, hello_access};
