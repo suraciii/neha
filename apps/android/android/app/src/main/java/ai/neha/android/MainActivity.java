@@ -293,7 +293,10 @@ public class MainActivity extends BridgeActivity {
         String origin = list.activeOrigin();
         if (origin == null) return false;
         if (SpaceAddress.sameOrigin(url, origin)) return true;
-        return SpaceAddress.canonicalLocalRedirect(origin, url) && !list.hasHostnameConflict(url);
+        String target = SpaceAddress.originOf(url);
+        return target != null
+            && SpaceAddress.canonicalLocalRedirect(origin, url)
+            && !list.hasHostnameConflict(target);
     }
 
     boolean isSpaceRequested() {
