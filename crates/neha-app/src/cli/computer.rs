@@ -31,12 +31,10 @@ pub(super) enum ComputerCommand {
     },
     /// Run this container as a Hosted Computer worker.
     Worker,
-    /// Check the Local X11 display in a disposable process.
-    #[cfg(target_os = "linux")]
+    /// Check the Local session's screen in a disposable process.
     #[command(hide = true)]
     ProbeScreen,
     /// Capture a frame on each request from the Local viewer.
-    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     CaptureScreen,
     /// Start this machine's daemon with its saved pairing.
@@ -111,18 +109,8 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         } => computer_runtime::pair(space, ticket_file, workspace, yes).await?,
         ComputerCommand::Run { workspace } => computer_runtime::run(workspace).await?,
         ComputerCommand::Worker => computer_runtime::worker().await?,
-        #[cfg(target_os = "linux")]
-        ComputerCommand::ProbeScreen => {
-            use neha_computer::screen_backend::{LocalScreen, ScreenBackend as _};
-            anyhow::ensure!(
-                LocalScreen::from_environment().supports_screen(),
-                "X11 display unavailable"
-            );
-        }
-        #[cfg(target_os = "linux")]
-        ComputerCommand::CaptureScreen => {
-            neha_computer::screen_backend::LocalScreen::from_environment()
-                .capture_requested_pictures()?
+        ComputerCommand::ProbeScreen | ComputerCommand::CaptureScreen => {
+            unreachable!("synchronous helper")
         }
         ComputerCommand::Add { code } => {
             let credential = Credential::load()?;

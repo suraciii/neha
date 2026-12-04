@@ -252,13 +252,17 @@ The Space projects the current connection's observations as `ComputerView.screen
 
 A client that advertises `computer_changes` receives `computer_changed` with the Computer ID when its channel connects, disconnects, reports different permissions, or gains or loses a Local viewer. Only a client authorized to read that Computer directly or through a Bot receives the notice. Open panels reload their views through the same authorized queries.
 
-An asleep Hosted worker offers a screen so that watching can wake it. The Local backend reports a pixel screen only when the Linux daemon opens the configured X11 display. A Local Computer on Windows or macOS reports no pixel screen.
+An asleep Hosted worker offers a screen so that watching can wake it.
+
+A Local daemon probes the configured X11 display on Linux. On Windows and macOS, it checks that the primary display yields a nonblack picture.
+
+Windows requires an active session and the default input desktop. macOS checks Screen Recording access without prompting and requires an unlocked console session.
 
 The Space admits a Local watch only when the active channel explicitly declares both `supports_screen` and `supports_local_viewing` and the watching account owns both the Computer and the Bot. An omitted `supports_local_viewing` defaults to false, including on v11 daemons that can take a screenshot.
 
 Each viewer uses the authenticated screen WebSocket relay. A Local viewer session runs its RFB 3.8 server in memory in the daemon. It negotiates None security inside the authenticated channel and opens no TCP listener.
 
-The viewer negotiates Raw or JPEG (encoding 21). The daemon requests bounded X11 pictures over private pipes while a viewer needs them. Ending the watch cancels its capture, including a stalled X11 request.
+The viewer negotiates Raw or JPEG (encoding 21). The daemon requests bounded pictures over private pipes while a viewer needs them. Ending the watch cancels its capture, including a stalled native display request.
 
 A capture failure or an all-black frame ends the watch as unavailable. A physical lock or display power change depends on what the X server exposes.
 
@@ -266,7 +270,7 @@ Every Local viewer is read-only. The server consumes and discards RFB key, point
 
 The owner’s Computer view includes the current connection’s `screen_viewers` count. The desktop checks the current Computer ID against its desktop and CLI pairings for the requesting Space origin. A match shows its own screen status without connecting a viewer or loading noVNC.
 
-The Local daemon bounds X11 discovery and native driver readiness independently before opening its channel. A failed X11 probe sets `supports_screen` false.
+The Local daemon bounds screen discovery and application driver readiness independently before opening its channel. A failed screen probe sets `supports_screen` false.
 
 A missing or unready native driver sets `supports_app_control` false. Neither result changes the other.
 
