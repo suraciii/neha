@@ -5686,6 +5686,32 @@ html[lang="zh-CN"] .library__name h3 {
   list-style: none;
 }
 
+.spacelist__group {
+  min-width: 0;
+}
+
+.spacelist__group + .spacelist__group {
+  margin-top: var(--sp-3);
+}
+
+.spacelist__group-title {
+  margin: 0;
+  padding: 0 10px var(--sp-1);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.spacelist__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .spacelist__row {
   display: flex;
   align-items: center;

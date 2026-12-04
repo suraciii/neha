@@ -36,6 +36,8 @@ Each Space opens at its own address, so the browser treats it as its own origin.
 
 Opening a Space hands the browser a one-time code at that address; the Space exchanges it for its own host-only cookie and opens the Space.
 
+A Space with no session sends its page to the deployment root's `/login`, naming that Space. After sign-in the root page returns the browser to the same Space without asking the User to choose it again. A failed return shows an error and stops rather than retrying indefinitely.
+
 An Operator sees an Operator panel on the deployment page. It makes Account invitations with a Space quota, shows each invitation's state, and revokes a pending one. An Account opens `/invite#<token>` to create a new Account with that quota or to accept it as the signed-in Account.
 
 When the deployment sends email, the invitation page asks for a six-digit code before creating the Account. A signed-in Account whose email is unverified sees a prompt to verify it before using password reset.
@@ -74,11 +76,14 @@ On first launch the desktop app opens **Your Spaces**, and the Space chip opens
 Space's label and host. A row also states how many of its Bots wait on the User,
 or that the Space is offline.
 
+When both kinds are present, the list separates **On this computer** from
+**Hosted Spaces**; a list with only one kind shows no heading.
+
 | Item | Where it appears | What it does |
 | --- | --- | --- |
 | A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
-| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app** and that it signs this computer out of the Space |
+| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app** and that it does not leave or delete the Space |
 | **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation link, and opens that Space's sign-in page or invitation page |
 | **This computer** | **Your Spaces** and **Spaces**, while this computer has no Local Space | Starts a Local Space on this computer and opens its invitation or sign-in page |
 
@@ -100,9 +105,14 @@ the Space's record.
 The Local Space's label is fixed at **This computer**. Its row offers neither
 Rename nor Remove.
 
-Removing always forgets the Space on this computer. The app ends this computer's
-session in the Space when the Space answers. A Space that does not answer is
-still forgotten, and the session it holds lasts until it expires.
+Removing forgets the Space on this computer and clears the cookies it can see
+for that Space. It keeps the deployment root session that the other saved Spaces
+share, and it never leaves or deletes the Space.
+
+Remove is not Leave Space and not Delete Space.
+
+The desktop shell permits only the Space's own pages and the one deployment-root
+sign-in page that names it, and keeps the view bound to the Space's cookies.
 
 The window title names the Space's label: `{label} — Neha`. While n Bots in the
 Space wait on the User, the title is `({n}) {label} — Neha`.

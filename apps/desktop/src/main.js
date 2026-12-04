@@ -25,6 +25,7 @@ const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
 
 const selection = require("./selection");
+const { probe } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
 const logs = require("./logs");
@@ -64,7 +65,7 @@ let mainWindow;
 let launcherView;
 let pickerView;
 let localOrigin;
-let localUrl;
+let localUrl = null;
 let localListening;
 let activeKey = null;
 let pickerOpen = false;
@@ -187,11 +188,6 @@ function writeModel(next) {
   return model;
 }
 
-/** The Space's own root, with no trailing slash. */
-function spaceRoot(key) {
-  return selection.probeUrl(key).replace(/\/+$/, "");
-}
-
 function labelFor(key) {
   if (key === selection.LOCAL_KEY) return "This computer";
   const url = selection.addressOf(model, key);
@@ -289,8 +285,8 @@ function createView(url, entry = null) {
     if (isExternalHttp(opened)) void shell.openExternal(opened);
     return { action: "deny" };
   });
-  // A Space page keeps its own origin: no navigation leaves the Space, except
-  // the narrow loopback-to-canonical `*.localhost` redirect a local Space uses.
+  // A Space page keeps its own origin, except the loopback-to-canonical
+  // `*.localhost` redirect and the deployment root's one Space sign-in page.
   const spaceKey = url.startsWith(UI_SCHEME) ? null : selection.originKey(url);
   contents.on("will-navigate", (event, next) => {
     if (!navigationAllowed(spaceKey, next)) {
@@ -309,7 +305,9 @@ function createView(url, entry = null) {
     // consumed, the canonical host a loopback address redirected to.
     const shown = (_event, next) => notePage(entry, next);
     contents.on("did-navigate", shown);
-    contents.on("did-navigate-in-page", shown);
+    contents.on("did-navigate-in-page", (event, next, isMainFrame) => {
+      if (isMainFrame) shown(event, next);
+    });
     contents.on("did-fail-load", (_event, _code, _text, _url, isMainFrame) => {
       if (isMainFrame) setOnline(entry, false);
     });
@@ -319,12 +317,19 @@ function createView(url, entry = null) {
 
 /** Records the origin of the page a Space shows, and settles its saved address. */
 function notePage(entry, url) {
-  entry.origin = selection.originKey(url);
+  const shownOrigin = selection.originKey(url);
+  // The root sign-in page is a page for this Space, but it is not the Space's
+  // origin. Keep the saved address, its cookies, and its saved row bound to the
+  // Space; a root page must never settle into another entry.
+  const ownsPage =
+    shownOrigin === entry.origin || selection.canonicalLocalRedirect(entry.origin, url);
   // Only a navigation that committed reaches here: the error page a failed load
   // draws does not.
   setOnline(entry, true);
+  if (!ownsPage) return;
+  entry.origin = shownOrigin;
   const settled = selection.settledRemoteUrl(model, url);
-  if (settled) settleEntry(entry, settled);
+  if (settled && selection.originKey(settled) === shownOrigin) settleEntry(entry, settled);
 }
 
 /**
@@ -377,7 +382,10 @@ function navigationAllowed(spaceKey, value) {
   if (next.protocol === UI_SCHEME && next.hostname === "ui") return spaceKey === null;
   if (spaceKey === null) return false;
   if (next.origin === spaceKey) return true;
-  return selection.canonicalLocalRedirect(spaceKey, next.href);
+  return (
+    selection.canonicalLocalRedirect(spaceKey, next.href) ||
+    selection.canonicalRootLogin(spaceKey, next.href)
+  );
 }
 
 
@@ -952,11 +960,8 @@ async function addRemoteSpace(input) {
   // Do not follow a redirect here: the Space may redirect to its browser host
   // (`*.localhost`), which Node cannot resolve on Windows. Chromium resolves it
   // when the window loads the address.
-  const response = await fetch(selection.probeUrl(key), {
-    redirect: "manual",
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (!response.ok && !(response.status >= 300 && response.status < 400)) {
+  const response = await probe(key);
+  if (!(response.status >= 200 && response.status < 400)) {
     throw new Error(`the Space did not answer (${response.status})`);
   }
   writeModel(selection.withRemote(model, location));
@@ -964,22 +969,12 @@ async function addRemoteSpace(input) {
   log(`opened the remote Space at ${key}`);
 }
 
-/** The session cookie this browser holds for one Space, if any. */
-async function sessionCookieFor(key) {
-  try {
-    const cookies = await session.defaultSession.cookies.get({ url: key });
-    return cookies.find((cookie) => cookie.name.startsWith("neha_session_")) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Signs out of one Space and forgets it here.
+ * Forgets one Space here.
  *
- * Removing a Space ends this browser's session there rather than leaving it to
- * expire: the Space's own account screen would otherwise list a client nobody
- * can find, and a shared machine would keep a door open.
+ * The browser keeps the deployment's root session, which every saved Space
+ * shares; ending it to remove one Space would sign out the others. Removing a
+ * Space never leaves it or deletes it.
  */
 async function removeSpace(key) {
   if (key === selection.LOCAL_KEY) {
@@ -990,21 +985,14 @@ async function removeSpace(key) {
   // address the User typed: a loopback address redirects to the Space's own
   // host, and that host holds the cookie.
   const origin = entry?.origin ?? key;
-  const cookie = await sessionCookieFor(origin);
-  if (cookie) {
-    try {
-      await fetch(`${spaceRoot(origin)}/api/logout`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${cookie.value}` },
-        signal: AbortSignal.timeout(5_000),
-      });
-    } catch (error) {
-      log("the Space did not answer the sign-out:", error.message);
-    }
-  }
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
-    for (const cookie of cookies) await session.defaultSession.cookies.remove(origin, cookie.name);
+    for (const cookie of cookies) {
+      // The deployment's root sign-in cookie may also be visible here when the
+      // root itself was saved. It belongs to every Space, so Remove keeps it.
+      if (!selection.isSpaceCookie(cookie.name)) continue;
+      await session.defaultSession.cookies.remove(origin, cookie.name);
+    }
   } catch (error) {
     log("could not clear the Space's cookies:", error.message);
   }

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import HostApp from "./HostApp";
 
@@ -114,6 +114,10 @@ function mockHostApi(options: {
   spaceDeleteCode?: string;
   spaceDeleteFailure?: Error;
   spaceDeleteGate?: Promise<void>;
+  spaceEnterUrl?: string;
+  spaceEnterStatus?: number;
+  spaceEnterFailure?: Error;
+  spaceEnterGate?: Promise<void>;
   spaceLeaveStatus?: number;
   spaceLeaveFailure?: Error;
   spaceLeaveGate?: Promise<void>;
@@ -209,6 +213,21 @@ function mockHostApi(options: {
       });
     }
     if (path === "/api/host/spaces") return answer({ spaces });
+    if (path.startsWith("/api/host/spaces/") && path.endsWith("/enter") && method === "POST") {
+      if (options.spaceEnterFailure) throw options.spaceEnterFailure;
+      await options.spaceEnterGate;
+      if (options.spaceEnterStatus) {
+        return failure(
+          options.spaceEnterStatus,
+          "the Space is not available",
+          options.spaceEnterStatus === 404 ? "not_found" : "forbidden",
+        );
+      }
+      const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/enter".length));
+      return answer({
+        url: options.spaceEnterUrl ?? `https://${id}.example.test/__auth?code=handoff-code`,
+      });
+    }
     if (path.startsWith("/api/host/spaces/") && path.endsWith("/delete")) {
       if (options.spaceDeleteFailure) throw options.spaceDeleteFailure;
       await options.spaceDeleteGate;
@@ -434,6 +453,24 @@ function formWithInput(container: HTMLElement, selector: string): HTMLFormElemen
     inputBySelector(container, selector).closest("form"),
     `the form containing ${selector} is missing`,
   );
+}
+
+async function submitLogin(container: HTMLElement, account: TestAccount): Promise<void> {
+  await waitFor(() =>
+    expect(inputBySelector(container, 'input[autocomplete="current-password"]')).toBeTruthy(),
+  );
+  const form = formWithInput(container, 'input[autocomplete="current-password"]');
+  flush(() =>
+    fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+      target: { value: account.email },
+    }),
+  );
+  flush(() =>
+    fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
+      target: { value: "correct horse battery" },
+    }),
+  );
+  flush(() => fireEvent.submit(form));
 }
 
 async function openSpaceRegistration(container: HTMLElement): Promise<HTMLFormElement> {
@@ -2182,6 +2219,160 @@ describe("HostApp password reset", () => {
         "/reset",
       ),
     );
+  });
+});
+
+describe("HostApp Space return", () => {
+  beforeEach(() => window.sessionStorage.clear());
+
+  const account: TestAccount = {
+    id: "account-1",
+    email: "owner@example.test",
+    email_verified: true,
+    display_name: "Owner",
+    is_operator: true,
+    space_quota: 2,
+  };
+  const space: TestAdminSpace = {
+    id: "space-1",
+    owner_account_id: account.id,
+    address: "work",
+    name: "Work",
+    owner_email: account.email,
+    status: "active",
+  };
+  const handoffUrl = "https://work.example.test/__auth?code=handoff-code";
+
+  it("returns to the requested Space after sign-in before loading account lists", async () => {
+    window.history.replaceState(null, "", "/login?space=space-1");
+    const assign = mockLocationAssign();
+    let releaseEnter = () => {};
+    const enterGate = new Promise<void>((resolve) => {
+      releaseEnter = resolve;
+    });
+    const fetchSpy = mockHostApi({
+      account: null,
+      loginAccount: account,
+      quota: 1,
+      spaces: [space],
+      spaceEnterUrl: handoffUrl,
+      spaceEnterGate: enterGate,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "After you sign in, you will return to the Space you opened.",
+      ),
+    );
+    await submitLogin(view.container, account);
+
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
+      ).toBe(true),
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/invitations")).toBe(
+      false,
+    );
+
+    releaseEnter();
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/host/config",
+      "/api/host/login",
+      "/api/host/spaces",
+      "/api/host/spaces/space-1/enter",
+    ]);
+  });
+
+  it("enters the requested Space directly when the Account is already signed in", async () => {
+    window.history.replaceState(null, "", "/login?space=space-1");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceEnterUrl: handoffUrl,
+    });
+    render(() => <HostApp />);
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/host/config",
+      "/api/host/spaces",
+      "/api/host/spaces/space-1/enter",
+    ]);
+  });
+
+  it("shows an error and loads Your Spaces when the requested Space is unavailable", async () => {
+    window.history.replaceState(null, "", "/login?space=space-1");
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("alert").textContent).toContain(
+      "This Space is not available to your Account.",
+    );
+    expect(window.location.search).toBe("");
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
+    ).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/invitations",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("stops when a return was just attempted and the page came back", async () => {
+    window.history.replaceState(null, "", "/login?space=space-1");
+    window.sessionStorage.setItem("neha.return.space-1", String(Date.now()));
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("alert").textContent).toContain(
+      "The Space could not finish signing you in.",
+    );
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
+    ).toBe(false);
+    expect(window.location.search).toBe("");
+  });
+
+  it("stops after a failed handoff instead of entering the Space again", async () => {
+    window.history.replaceState(null, "", "/login?space=space-1&failed=1");
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("alert").textContent).toContain(
+      "The Space could not finish signing you in.",
+    );
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
+    ).toBe(false);
+    expect(window.location.search).toBe("");
+  });
+
+  it("loads Your Spaces normally after sign-in without a Space return parameter", async () => {
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: null,
+      loginAccount: account,
+      quota: 1,
+      spaces: [space],
+    });
+    const view = render(() => <HostApp />);
+
+    await submitLogin(view.container, account);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(spaceRowByText(view.container, space.name).textContent).toContain(space.address),
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/enter"))).toBe(false);
   });
 });
 
