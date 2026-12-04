@@ -189,7 +189,7 @@ On a Local Computer, the Workspace root is `~/.neha/workspaces` by default; `--w
 
 The directory is created when the Bot first runs an action. Every action of the Bot starts in its own directory, or in the directory `--cwd` names for that run: a relative path names a file inside it, and `pwd` prints it. The `Workspace root:` line from `neha computer run` names the root the daemon actually serves.
 
-The file tools check every write path. In granted mode a run writes its own directory, the granted folders, and the `--cwd` directory it named, and a file written in that directory stays on the machine; a `..` climb or a symlink out is refused, and no file is created. [File access and a run's directory](#file-access-and-a-runs-directory) covers a write outside that range and what full access changes.
+The file tools check every write path. In granted mode a run writes its own directory, the granted folders, and the `--cwd` directory it named, and a file written in that directory stays on the machine; a `..` climb or a symlink out is refused, and no file is created. Those are file-tool write roots: a Linux shell includes them in its sandbox, while the Windows shell fence covers only the Bot folder and private temporary directory. [File access and a run's directory](#file-access-and-a-runs-directory) covers a write outside that range and what full access changes.
 
 The file tools read with the rights of the machine's user and reach files outside the Workspace root, including files of another Bot on the machine. On Linux a file read follows a symlink as the machine user's own tools do. On Windows a reparse point or hard link is refused, and the opened handle's final path is checked against hidden and denied roots. A FIFO or a device is not read.
 

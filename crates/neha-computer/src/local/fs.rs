@@ -135,13 +135,9 @@ impl LocalRuntime {
                     let root = std::fs::File::open(&self.root).map_err(|error| {
                         ByteError::Failed(format!("cannot open {}: {error}", self.root.display()))
                     })?;
-                    write_machine_file(
-                        &root,
-                        &self.root,
-                        &relative.to_string_lossy(),
-                        bytes,
-                        mode,
-                    )?;
+                    write_machine_file(&root, &relative.to_string_lossy(), bytes, mode, &|_| {
+                        Ok(())
+                    })?;
                 }
                 #[cfg(not(unix))]
                 {
@@ -196,18 +192,21 @@ impl LocalRuntime {
                     let root = open_directory_path(&root_path).map_err(|error| {
                         ByteError::Failed(format!("cannot open the machine root: {error}"))
                     })?;
-                    write_machine_file(
-                        &root,
-                        &root_path,
-                        &relative.to_string_lossy(),
-                        bytes,
-                        mode,
-                    )?;
+                    write_machine_file(&root, &relative.to_string_lossy(), bytes, mode, &|_| {
+                        Ok(())
+                    })?;
                     return Ok(shown.to_owned());
                 }
                 let written = if let Some(relative) = relative_to(&target, &self.root) {
                     let relative = relative.to_string_lossy();
-                    write_machine_file(folder, &self.root, &relative, bytes, mode)?;
+                    let validate = |opened: &Path| {
+                        if self.is_hidden(opened) || self.is_denied(opened) {
+                            Err(ByteError::Failed(hidden_error(&shown)))
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    write_machine_file(folder, &relative, bytes, mode, &validate)?;
                     shown.to_owned()
                 } else if let Some((root, write_root)) = self
                     .write_roots
@@ -218,7 +217,14 @@ impl LocalRuntime {
                         ByteError::Failed("the path left its write root".to_owned())
                     })?;
                     let relative = relative.to_string_lossy();
-                    write_machine_file(write_root, root, &relative, bytes, mode)?;
+                    let validate = |opened: &Path| {
+                        if self.is_hidden(opened) || self.is_denied(opened) {
+                            Err(ByteError::Failed(hidden_error(&shown)))
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    write_machine_file(write_root, &relative, bytes, mode, &validate)?;
                     shown.to_owned()
                 } else if path.is_absolute() {
                     return Err(ByteError::Failed(format!(
@@ -1317,10 +1323,10 @@ pub(super) fn open_write_root(_directory: &str) -> std::io::Result<(PathBuf, std
 #[cfg(unix)]
 fn write_machine_file(
     folder: &std::fs::File,
-    _root_path: &Path,
     input: &str,
     bytes: &[u8],
     mode: Option<u32>,
+    _validate: &dyn Fn(&Path) -> Result<(), ByteError>,
 ) -> Result<(), ByteError> {
     use std::io::Write as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -1361,12 +1367,12 @@ fn write_machine_file(
 #[cfg(windows)]
 fn write_machine_file(
     folder: &std::fs::File,
-    root_path: &Path,
     input: &str,
     bytes: &[u8],
     mode: Option<u32>,
+    validate: &dyn Fn(&Path) -> Result<(), ByteError>,
 ) -> Result<(), ByteError> {
-    win::write_machine_file(folder, root_path, input, bytes, mode)
+    win::write_machine_file(folder, input, bytes, mode, validate)
 }
 
 /// Writes bytes to a relative path inside a real machine's folder on a
@@ -1374,10 +1380,10 @@ fn write_machine_file(
 #[cfg(not(any(unix, windows)))]
 fn write_machine_file(
     _folder: &std::fs::File,
-    _root_path: &Path,
     _input: &str,
     _bytes: &[u8],
     _mode: Option<u32>,
+    _validate: &dyn Fn(&Path) -> Result<(), ByteError>,
 ) -> Result<(), ByteError> {
     Err(ByteError::Failed(
         "a real Computer writes only on Unix".to_owned(),

@@ -156,6 +156,39 @@ async fn a_windows_denied_verbatim_path_is_compared_in_dos_form() {
 }
 
 #[tokio::test]
+async fn a_windows_hidden_short_name_is_refused_before_a_write() {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let hidden = workspace.path().join("hidden-configuration");
+    std::fs::create_dir(&hidden).unwrap();
+    let file = hidden.join("secret.txt");
+    std::fs::write(&file, "secret").unwrap();
+    let wide = hidden.as_os_str().encode_wide().collect::<Vec<_>>();
+    let mut buffer = vec![0_u16; 32_768];
+    // SAFETY: the input is terminated and the output buffer has the recorded capacity.
+    let length =
+        unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
+    assert!(length > 0 && length as usize <= buffer.len());
+    let short = std::path::PathBuf::from(String::from_utf16(&buffer[..length as usize]).unwrap());
+    if short
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&hidden.to_string_lossy())
+    {
+        return;
+    }
+    let alias = short.join("secret.txt");
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), vec![hidden]).unwrap();
+    let write = runtime.execute(Action::WriteFile {
+        path: alias.to_string_lossy().into_owned(),
+        content: "changed".to_owned(),
+    });
+    assert_eq!(write.await.status, ActionStatus::Failed);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "secret");
+}
+
+#[tokio::test]
 async fn windows_full_access_reads_writes_and_shells_outside_the_bot_folder() {
     let workspace = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

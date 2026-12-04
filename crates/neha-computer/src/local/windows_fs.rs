@@ -1,62 +1,114 @@
 //! Windows handle-backed machine filesystem operations.
 //!
-//! Every directory is opened with `FILE_FLAG_BACKUP_SEMANTICS |
-//! FILE_FLAG_OPEN_REPARSE_POINT`; the handle is checked before it is used and
-//! its final path is read back through `GetFinalPathNameByHandleW`. Writes walk
-//! from the opened root, refuse reparse points and hard links, and re-check the
-//! opened target before truncating it.
+//! Directory children are opened and created relative to an already verified
+//! parent handle through `NtCreateFile(RootDirectory)`. Directory enumeration
+//! uses `NtQueryDirectoryFile` on the opened handle. Writes validate the final
+//! handle path before truncation and remove newly created objects through the
+//! same handles when validation fails.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
-use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::AsRawHandle as _;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, RawHandle};
 use std::path::{Component, Path, PathBuf};
 
 use neha::folder::{PathStyle, normalize_recorded_for};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
+    HANDLE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FileDispositionInfo, FindClose,
-    FindFirstFileW,
-    FindNextFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL,
-    SetFileInformationByHandle, WIN32_FIND_DATAW,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_DISK, FileDispositionInfo,
+    FileDispositionInfoEx, FileStandardInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, ReOpenFile,
+    SetFileInformationByHandle,
 };
 
-use super::fs::{
-    MAX_LIST_ENTRIES, MAX_SCAN_DEPTH, MAX_SCAN_ENTRIES, is_hard_link, is_reparse_point,
-};
-use super::{RuntimeError, windows_sandbox};
+use super::fs::{MAX_LIST_ENTRIES, MAX_SCAN_DEPTH, MAX_SCAN_ENTRIES, is_reparse_point};
+use super::{ByteError, RuntimeError};
+
+const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
+const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+const FILE_OPEN: u32 = 1;
+const FILE_CREATE: u32 = 2;
+const FILE_CREATED: usize = 2;
+const FILE_ID_BOTH_DIRECTORY_INFORMATION: i32 = 37;
+const STATUS_SUCCESS: i32 = 0;
+const STATUS_NO_MORE_FILES: i32 = 0x8000_0006_u32 as i32;
+const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root_directory: HANDLE,
+    object_name: *mut UNICODE_STRING,
+    attributes: u32,
+    security_descriptor: *mut core::ffi::c_void,
+    security_quality_of_service: *mut core::ffi::c_void,
+}
+
+#[repr(C)]
+struct IoStatusBlock {
+    status: i32,
+    information: usize,
+}
+
+unsafe extern "system" {
+    #[link_name = "NtCreateFile"]
+    fn NtCreateFile(
+        file_handle: *mut HANDLE,
+        desired_access: u32,
+        object_attributes: *const ObjectAttributes,
+        io_status_block: *mut IoStatusBlock,
+        allocation_size: *const i64,
+        file_attributes: u32,
+        share_access: u32,
+        create_disposition: u32,
+        create_options: u32,
+        ea_buffer: *const core::ffi::c_void,
+        ea_length: u32,
+    ) -> i32;
+
+    #[link_name = "NtQueryDirectoryFile"]
+    fn NtQueryDirectoryFile(
+        file_handle: HANDLE,
+        event: HANDLE,
+        apc_routine: *const core::ffi::c_void,
+        apc_context: *mut core::ffi::c_void,
+        io_status_block: *mut IoStatusBlock,
+        file_information: *mut core::ffi::c_void,
+        length: u32,
+        file_information_class: i32,
+        return_single_entry: u8,
+        file_name: *const UNICODE_STRING,
+        restart_scan: u8,
+    ) -> i32;
+}
 
 /// Opens one ordinary directory without following a reparse point.
 pub(super) fn open_directory_path(path: &Path) -> std::io::Result<File> {
-    open_directory_with_access(path, FILE_GENERIC_READ)
-}
-
-fn open_directory_with_access(path: &Path, final_access: u32) -> std::io::Result<File> {
     if !path.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("the directory path is not absolute: {}", path.display()),
         ));
     }
-    let mut current = PathBuf::new();
-    let mut components = path.components().peekable();
-    let mut opened = None;
-    while let Some(component) = components.next() {
+    let mut current = open_volume_root(path)?;
+    for component in path.components() {
         match component {
-            Component::Prefix(_) => {
-                current.push(component);
-                if matches!(components.peek(), Some(Component::RootDir)) {
-                    current.push(components.next().expect("the peeked root component"));
-                }
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
+            Component::Normal(name) => {
+                current = open_relative_directory(&current, name, FILE_GENERIC_READ)?;
             }
-            Component::RootDir | Component::Normal(_) => current.push(component),
-            Component::CurDir => continue,
             Component::ParentDir => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
@@ -64,39 +116,24 @@ fn open_directory_with_access(path: &Path, final_access: u32) -> std::io::Result
                 ));
             }
         }
-        let access = if components.peek().is_none() {
-            final_access
-        } else {
-            0
-        };
-        opened = Some(open_directory_component(&current, access)?);
     }
-    opened.ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the directory path is empty",
-        )
-    })
+    Ok(current)
 }
 
-fn open_directory_component(path: &Path, final_access: u32) -> std::io::Result<File> {
+fn open_volume_root(path: &Path) -> std::io::Result<File> {
+    let mut root = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => root.push(component),
+            _ => break,
+        }
+    }
     let file = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL | final_access)
+        .access_mode(FILE_GENERIC_READ)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    verify_directory(&file, path)?;
+        .open(root)?;
+    verify_directory(&file)?;
     Ok(file)
-}
-
-fn verify_directory(file: &File, path: &Path) -> std::io::Result<()> {
-    let metadata = file.metadata()?;
-    if is_reparse_point(&metadata) || !metadata.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{} is not an ordinary directory", path.display()),
-        ));
-    }
-    Ok(())
 }
 
 /// Reads the final DOS path of an opened file or directory.
@@ -124,22 +161,19 @@ pub(super) fn opened_path(file: &File) -> std::io::Result<PathBuf> {
     let path = String::from_utf16(&buffer[..length as usize]).map_err(|_| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path is not UTF-16")
     })?;
-    Ok(PathBuf::from(dos_path(&path)))
-}
-
-fn dos_path(path: &str) -> String {
-    if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
-        format!("\\\\{unc}")
-    } else if let Some(stripped) = path.strip_prefix("\\\\?\\") {
-        stripped.to_owned()
-    } else {
-        path.to_owned()
-    }
+    Ok(normalize_dos_path(Path::new(&path)))
 }
 
 /// Converts a verbatim Windows path to the DOS spelling used by path comparisons.
 pub(super) fn normalize_dos_path(path: &Path) -> PathBuf {
-    PathBuf::from(dos_path(&path.to_string_lossy()))
+    let path = path.to_string_lossy();
+    if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
+        PathBuf::from(format!("\\\\{unc}"))
+    } else if let Some(stripped) = path.strip_prefix("\\\\?\\") {
+        PathBuf::from(stripped)
+    } else {
+        path.into_owned().into()
+    }
 }
 
 /// Opens an absolute grant or run directory, checking every component.
@@ -164,36 +198,24 @@ pub(super) fn open_or_create_machine_folder(
     name: &OsStr,
     _folder_path: &Path,
 ) -> Result<File, RuntimeError> {
-    let workspace = opened_path(workspace).map_err(RuntimeError::Io)?;
-    let folder = windows_sandbox::create_verified_directory(&workspace.join(name))
-        .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))?;
-    open_directory_path(&folder).map_err(RuntimeError::Io)
+    match open_relative_directory(workspace, name, FILE_GENERIC_READ) {
+        Ok(folder) => Ok(folder),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = reopen_for_write(workspace).map_err(RuntimeError::Io)?;
+            create_relative_directory(&parent, name).map_err(RuntimeError::Io)
+        }
+        Err(error) => Err(RuntimeError::Io(error)),
+    }
 }
 
 /// Scans a Bot folder for links and special files before it becomes writable.
 pub(super) fn scan_bot_folder(folder: &File, folder_path: &Path) -> Result<(), RuntimeError> {
     let mut budget = MAX_SCAN_ENTRIES;
-    let root = open_directory_path(folder_path).map_err(RuntimeError::Io)?;
-    if !same_file(folder, &root).map_err(RuntimeError::Io)? {
-        return Err(RuntimeError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the Bot folder changed before it was scanned",
-        )));
-    }
-    let directory_path = normalize_dos_path(folder_path);
-    scan_directory(
-        &root,
-        &directory_path,
-        folder_path,
-        Path::new(""),
-        0,
-        &mut budget,
-    )
+    scan_directory(folder, folder_path, Path::new(""), 0, &mut budget)
 }
 
 fn scan_directory(
     directory: &File,
-    directory_path: &Path,
     folder_path: &Path,
     relative: &Path,
     depth: usize,
@@ -208,14 +230,15 @@ fn scan_directory(
             ),
         ));
     }
-    let entries = find_entries(directory, MAX_SCAN_ENTRIES + 1).map_err(RuntimeError::Io)?;
+    let entries =
+        query_directory_entries(directory, MAX_SCAN_ENTRIES + 1).map_err(RuntimeError::Io)?;
     if entries.len() > MAX_SCAN_ENTRIES {
         return Err(super::fs::unsafe_folder(
             folder_path,
             format!("it has more than {MAX_SCAN_ENTRIES} entries"),
         ));
     }
-    for (name, attributes) in entries {
+    for entry in entries {
         if *budget == 0 {
             return Err(super::fs::unsafe_folder(
                 folder_path,
@@ -223,36 +246,48 @@ fn scan_directory(
             ));
         }
         *budget -= 1;
-        let path = directory_path.join(&name);
-        let child = relative.join(&name);
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let child = relative.join(&entry.name);
+        if entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(super::fs::unsafe_folder(
                 folder_path,
                 format!("it contains a reparse point: {}", child.display()),
             ));
         }
-        if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            let opened = open_directory_path(&path).map_err(RuntimeError::Io)?;
-            let actual = opened_path(&opened).map_err(RuntimeError::Io)?;
-            if !actual
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&path.to_string_lossy())
-            {
+        if entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            let opened = open_relative_directory(directory, &entry.name, FILE_GENERIC_READ)
+                .map_err(RuntimeError::Io)?;
+            if file_id(&opened).map_err(RuntimeError::Io)? != entry.file_id {
                 return Err(RuntimeError::Io(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "a workspace directory changed while it was scanned",
                 )));
             }
-            scan_directory(&opened, &path, folder_path, &child, depth + 1, budget)?;
+            scan_directory(&opened, folder_path, &child, depth + 1, budget)?;
         } else {
-            let metadata = std::fs::symlink_metadata(&path).map_err(RuntimeError::Io)?;
-            if !metadata.is_file() {
+            let opened =
+                open_relative_file_metadata(directory, &entry.name).map_err(RuntimeError::Io)?;
+            if file_id(&opened).map_err(RuntimeError::Io)? != entry.file_id {
+                return Err(RuntimeError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "a workspace file changed while it was scanned",
+                )));
+            }
+            if is_reparse_point(&opened.metadata().map_err(RuntimeError::Io)?) {
+                return Err(super::fs::unsafe_folder(
+                    folder_path,
+                    format!("it contains a reparse point: {}", child.display()),
+                ));
+            }
+            let information = file_standard_info(&opened).map_err(RuntimeError::Io)?;
+            if information.Directory
+                || file_type(&opened).map_err(RuntimeError::Io)? != FILE_TYPE_DISK
+            {
                 return Err(super::fs::unsafe_folder(
                     folder_path,
                     format!("it contains a special file: {}", child.display()),
                 ));
             }
-            if is_hard_link(&path, &metadata) {
+            if information.NumberOfLinks > 1 {
                 return Err(super::fs::unsafe_folder(
                     folder_path,
                     format!("it contains a hard link: {}", child.display()),
@@ -265,32 +300,73 @@ fn scan_directory(
 
 /// Opens one regular machine file without following a reparse point.
 pub(super) fn open_machine_read(path: &Path) -> std::io::Result<(File, std::fs::Metadata)> {
-    verify_parent_chain(path)?;
-    refuse_unsafe_target(path)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    verify_regular_file(&file, path)?;
+    let file = open_absolute_file(path)?;
+    verify_regular_file(&file)?;
     let metadata = file.metadata()?;
     Ok((file, metadata))
 }
 
-/// Lists one opened ordinary directory.
-pub(super) fn list_opened_directory(directory: &File) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    for (name, attributes) in
-        find_entries(directory, MAX_LIST_ENTRIES).map_err(|error| error.to_string())?
-    {
-        let kind = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            "link"
-        } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            "dir"
-        } else {
-            "file"
-        };
-        lines.push(format!("{kind} {name}"));
+fn open_absolute_file(path: &Path) -> std::io::Result<File> {
+    if !path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the file path is not absolute",
+        ));
     }
+    let names = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(OsString::from("..")),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let (last, parents) = names.split_last().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "the file path is empty")
+    })?;
+    let mut current = open_volume_root(path)?;
+    for name in parents {
+        if name == ".." {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the file path contains `..`",
+            ));
+        }
+        current = open_relative_directory(&current, name, FILE_GENERIC_READ)?;
+    }
+    if last == ".." {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the file path contains `..`",
+        ));
+    }
+    open_relative(
+        &current,
+        last,
+        FILE_GENERIC_READ,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_ATTRIBUTE_NORMAL,
+    )
+    .map(|(file, _)| file)
+}
+
+/// Lists one opened ordinary directory through its handle.
+pub(super) fn list_opened_directory(directory: &File) -> Result<Vec<String>, String> {
+    let mut lines = query_directory_entries(directory, MAX_LIST_ENTRIES)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|entry| {
+            let kind = if entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                "link"
+            } else if entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                "dir"
+            } else {
+                "file"
+            };
+            format!("{kind} {}", entry.name.to_string_lossy())
+        })
+        .collect::<Vec<_>>();
     lines.sort();
     if lines.is_empty() {
         lines.push("(empty)".to_owned());
@@ -298,339 +374,563 @@ pub(super) fn list_opened_directory(directory: &File) -> Result<Vec<String>, Str
     Ok(lines)
 }
 
-fn find_entries(directory: &File, limit: usize) -> std::io::Result<Vec<(String, u32)>> {
-    let path = opened_path(directory)?;
-    let pattern = wide_path(&path.join("*"));
-    let mut data = WIN32_FIND_DATAW::default();
-    // SAFETY: the pattern is terminated and `data` is a valid output buffer.
-    let search = unsafe { FindFirstFileW(pattern.as_ptr(), &mut data) };
-    if search == INVALID_HANDLE_VALUE {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
-            return Ok(Vec::new());
-        }
-        return Err(error);
-    }
-    let mut entries = Vec::new();
-    let mut current = data;
-    loop {
-        if entries.len() >= limit {
-            break;
-        }
-        let name_length = current
-            .cFileName
-            .iter()
-            .position(|unit| *unit == 0)
-            .unwrap_or(current.cFileName.len());
-        let name = String::from_utf16_lossy(&current.cFileName[..name_length]);
-        if name != "." && name != ".." {
-            entries.push((name, current.dwFileAttributes));
-        }
-        // SAFETY: the search handle is live and `current` is a valid output buffer.
-        if unsafe { FindNextFileW(search, &mut current) } == 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
-                // SAFETY: the search handle is owned here and closed exactly once.
-                unsafe { FindClose(search) };
-                return Err(error);
-            }
-            break;
-        }
-    }
-    // SAFETY: the search handle is owned here and closed exactly once.
-    unsafe { FindClose(search) };
-    let after = opened_path(directory)?;
-    if !after
-        .to_string_lossy()
-        .eq_ignore_ascii_case(&path.to_string_lossy())
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the directory changed while it was listed",
-        ));
-    }
-    let reopened = open_directory_path(&path)?;
-    if !same_file(directory, &reopened)? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the directory was replaced while it was listed",
-        ));
-    }
-    Ok(entries)
-}
-
-fn wide_path(path: &Path) -> Vec<u16> {
-    let mut wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
-    wide.push(0);
-    wide
-}
-
 /// Writes one relative file below an opened root without following links.
 pub(super) fn write_machine_file(
     folder: &File,
-    root_path: &Path,
     input: &str,
     bytes: &[u8],
     _mode: Option<u32>,
-) -> Result<(), super::ByteError> {
-    use super::ByteError;
-
+    validate: &dyn Fn(&Path) -> Result<(), ByteError>,
+) -> Result<(), ByteError> {
     let (shown, components) = write_components(input).map_err(ByteError::Failed)?;
     let Some((last, parents)) = components.split_last() else {
         return Err(ByteError::Failed(format!(
             "the path does not name a file: {shown}"
         )));
     };
-    let root = open_directory_path(root_path)
-        .map_err(|error| ByteError::Failed(format!("cannot open the write root: {error}")))?;
-    if !same_file(folder, &root).map_err(|error| ByteError::Failed(error.to_string()))? {
-        return Err(ByteError::Failed(
-            "the write root changed before the file was opened".to_owned(),
-        ));
-    }
-    let mut current = root_path.to_path_buf();
+    verify_directory(folder).map_err(|error| ByteError::Failed(error.to_string()))?;
+    validate(&opened_path(folder).map_err(|error| ByteError::Failed(error.to_string()))?)?;
+    let mut handles = vec![
+        folder
+            .try_clone()
+            .map_err(|error| ByteError::Failed(format!("cannot use the write root: {error}")))?,
+    ];
     let mut created_dirs = Vec::new();
     for name in parents {
-        let parent = open_directory_path(&current).map_err(|error| {
-            ByteError::Failed(format!("cannot open {}: {error}", current.display()))
-        })?;
-        let _ = parent;
-        current.push(name);
-        match open_directory_path(&current) {
-            Ok(directory) => {
-                let _ = directory;
-            }
+        let parent = handles.last().expect("the root handle is present");
+        match open_relative_directory(parent, name, FILE_GENERIC_READ) {
+            Ok(directory) => handles.push(directory),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match std::fs::create_dir(&current) {
-                    Ok(()) => created_dirs.push(current.clone()),
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                let writable = match reopen_for_write(parent) {
+                    Ok(writable) => writable,
                     Err(error) => {
-                        remove_created_dirs(&mut created_dirs);
-                        return Err(ByteError::Failed(format!(
-                            "cannot create {}: {error}",
-                            current.display()
-                        )));
+                        drop(handles);
+                        cleanup_dirs(created_dirs);
+                        return Err(ByteError::Failed(error.to_string()));
                     }
+                };
+                let directory = match create_relative_directory(&writable, name) {
+                    Ok(directory) => directory,
+                    Err(error) => {
+                        drop(handles);
+                        cleanup_dirs(created_dirs);
+                        return Err(ByteError::Failed(error.to_string()));
+                    }
+                };
+                let directory_path = match opened_path(&directory) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        drop(handles);
+                        cleanup_dirs(vec![directory]);
+                        return Err(ByteError::Failed(error.to_string()));
+                    }
+                };
+                if let Err(error) = validate(&directory_path) {
+                    drop(handles);
+                    cleanup_dirs(vec![directory]);
+                    return Err(error);
                 }
-                if let Err(error) = open_directory_path(&current) {
-                    remove_created_dirs(&mut created_dirs);
-                    return Err(ByteError::Failed(format!(
-                        "cannot open {}: {error}",
-                        current.display()
-                    )));
-                }
+                let duplicate = match directory.try_clone() {
+                    Ok(duplicate) => duplicate,
+                    Err(error) => {
+                        drop(handles);
+                        cleanup_dirs(vec![directory]);
+                        return Err(ByteError::Failed(error.to_string()));
+                    }
+                };
+                handles.push(duplicate);
+                created_dirs.push(directory);
             }
             Err(error) => {
+                drop(handles);
+                cleanup_dirs(created_dirs);
                 return Err(ByteError::Failed(format!(
                     "cannot open {}: {error}",
-                    current.display()
+                    Path::new(name).display()
                 )));
             }
         }
     }
-    current.push(last);
-    let parent_path = current
-        .parent()
-        .ok_or_else(|| ByteError::Failed(format!("the path does not name a file: {shown}")))?;
-    let parent = open_directory_path(parent_path).map_err(|error| {
-        ByteError::Failed(format!("cannot open {}: {error}", parent_path.display()))
-    })?;
-    let (mut file, created, can_delete) = match open_target_file(&current) {
+    let parent = handles.last().expect("the root handle is present");
+    let parent_path = match opened_path(parent) {
+        Ok(path) => path,
+        Err(error) => {
+            drop(handles);
+            cleanup_dirs(created_dirs);
+            return Err(ByteError::Failed(error.to_string()));
+        }
+    };
+    if let Err(error) = validate(&parent_path) {
+        drop(handles);
+        cleanup_dirs(created_dirs);
+        return Err(error);
+    }
+    let (mut file, created) = match open_target_file(parent, last) {
         Ok(opened) => opened,
         Err(error) => {
-            remove_created_dirs(&mut created_dirs);
+            drop(handles);
+            cleanup_dirs(created_dirs);
             return Err(ByteError::Failed(error));
         }
     };
-    let validation = (|| -> std::io::Result<()> {
-        let opened = opened_path(&file)?;
-        if !super::path_within(&opened, root_path) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "the path left its write root",
-            ));
+    let target_path = match opened_path(&file) {
+        Ok(path) => path,
+        Err(error) => {
+            if created {
+                delete_open_file(&file);
+            }
+            drop(file);
+            drop(handles);
+            cleanup_dirs(created_dirs);
+            return Err(ByteError::Failed(error.to_string()));
         }
-        let parent_after = open_directory_path(parent_path)?;
-        if !same_file(&parent, &parent_after)? {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "the parent directory changed before the write",
-            ));
-        }
-        Ok(())
-    })();
-    if let Err(error) = validation {
+    };
+    if let Err(error) = validate(&target_path) {
         if created {
             delete_open_file(&file);
-            if !can_delete {
-                let _ = std::fs::remove_file(&current);
-            }
         }
-        remove_created_dirs(&mut created_dirs);
-        return Err(ByteError::Failed(format!("cannot write {shown}: {error}")));
+        drop(file);
+        drop(handles);
+        cleanup_dirs(created_dirs);
+        return Err(error);
     }
-    file.set_len(0)
+    let written = file
+        .set_len(0)
         .and_then(|()| file.write_all(bytes))
-        .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))
-}
-
-fn remove_created_dirs(directories: &mut Vec<PathBuf>) {
-    while let Some(path) = directories.pop() {
-        let _ = std::fs::remove_dir(path);
+        .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")));
+    if written.is_err() && created {
+        delete_open_file(&file);
     }
+    drop(file);
+    if written.is_err() {
+        drop(handles);
+        cleanup_dirs(created_dirs);
+    }
+    written
 }
 
-fn open_target_file(path: &Path) -> Result<(File, bool, bool), String> {
-    verify_parent_chain(path).map_err(|error| error.to_string())?;
-    refuse_unsafe_target(path).map_err(|error| error.to_string())?;
-    let mut options = OpenOptions::new();
-    options
-        .truncate(false)
-        .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    let mut delete_options = options.clone();
-    delete_options.access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE);
-    let (file, created, can_delete) = match open_target_with(&delete_options, path, true) {
-        Ok(file) => (file, true, true),
+fn open_target_file(parent: &File, name: &OsStr) -> Result<(File, bool), String> {
+    refuse_unsafe_target(parent, name).map_err(|error| error.to_string())?;
+    let options = FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
+    match open_relative(
+        parent,
+        name,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+        FILE_OPEN,
+        options,
+        FILE_ATTRIBUTE_NORMAL,
+    ) {
+        Ok((file, _)) => {
+            verify_regular_file(&file).map_err(|error| error.to_string())?;
+            return Ok((file, false));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            match open_target_with(&options, path, true) {
-                Ok(file) => (file, true, false),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    open_target_with(&options, path, false)
-                        .map(|file| (file, false, false))
-                        .map_err(|error| format!("cannot write {}: {error}", path.display()))?
-                }
-                Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
+            let file = open_relative(
+                parent,
+                name,
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                FILE_OPEN,
+                options,
+                FILE_ATTRIBUTE_NORMAL,
+            )
+            .map_err(|error| error.to_string())?
+            .0;
+            verify_regular_file(&file).map_err(|error| error.to_string())?;
+            return Ok((file, false));
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(error.to_string());
+        }
+        Err(_) => {}
+    }
+    let writable = reopen_for_write(parent).map_err(|error| error.to_string())?;
+    let file = open_relative(
+        &writable,
+        name,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+        FILE_CREATE,
+        options,
+        FILE_ATTRIBUTE_NORMAL,
+    )
+    .map_err(|error| error.to_string())?
+    .0;
+    if let Err(error) = verify_regular_file(&file) {
+        delete_open_file(&file);
+        return Err(error.to_string());
+    }
+    Ok((file, true))
+}
+
+fn refuse_unsafe_target(parent: &File, name: &OsStr) -> std::io::Result<()> {
+    let opened = match open_relative_file_metadata(parent, name) {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let metadata = opened.metadata()?;
+    if is_reparse_point(&metadata) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the target is a reparse point",
+        ));
+    }
+    let information = file_standard_info(&opened)?;
+    if information.Directory || file_type(&opened)? != FILE_TYPE_DISK {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the target is not a regular file",
+        ));
+    }
+    if information.NumberOfLinks > 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the target is a hard link",
+        ));
+    }
+    Ok(())
+}
+
+fn open_relative_directory(parent: &File, name: &OsStr, access: u32) -> std::io::Result<File> {
+    let file = open_relative(
+        parent,
+        name,
+        access,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_ATTRIBUTE_DIRECTORY,
+    )
+    .map(|(file, _)| file)?;
+    verify_directory(&file)?;
+    Ok(file)
+}
+
+fn create_relative_directory(parent: &File, name: &OsStr) -> std::io::Result<File> {
+    match open_relative(
+        parent,
+        name,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+        FILE_CREATE,
+        FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_ATTRIBUTE_DIRECTORY,
+    ) {
+        Ok((directory, _)) => {
+            if let Err(error) = verify_directory(&directory) {
+                cleanup_dirs(vec![directory]);
+                return Err(error);
             }
+            Ok(directory)
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            match open_target_with(&delete_options, path, false) {
-                Ok(file) => (file, false, true),
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                    open_target_with(&options, path, false)
-                        .map(|file| (file, false, false))
-                        .map_err(|error| format!("cannot write {}: {error}", path.display()))?
-                }
-                Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
-            }
+            let directory = open_relative_directory(parent, name, FILE_GENERIC_READ)?;
+            verify_directory(&directory)?;
+            Ok(directory)
         }
-        Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
-    };
-    if let Err(error) = verify_regular_file(&file, path) {
-        if created {
-            delete_open_file(&file);
-            if !can_delete {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-        return Err(format!("cannot write {}: {error}", path.display()));
+        Err(error) => Err(error),
     }
-    Ok((file, created, can_delete))
 }
 
-fn open_target_with(options: &OpenOptions, path: &Path, create_new: bool) -> std::io::Result<File> {
-    if create_new {
-        options.clone().create_new(true).open(path)
-    } else {
-        options.open(path)
+fn open_relative_file_metadata(parent: &File, name: &OsStr) -> std::io::Result<File> {
+    open_relative(
+        parent,
+        name,
+        FILE_READ_ATTRIBUTES,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_ATTRIBUTE_NORMAL,
+    )
+    .map(|(file, _)| file)
+}
+
+fn open_relative(
+    parent: &File,
+    name: &OsStr,
+    access: u32,
+    disposition: u32,
+    options: u32,
+    attributes: u32,
+) -> std::io::Result<(File, bool)> {
+    let mut components = Path::new(name).components();
+    let Some(Component::Normal(_)) = components.next() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a relative child must be one normal component",
+        ));
+    };
+    if components.next().is_some() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a relative child must be one normal component",
+        ));
     }
+    let mut wide = name.encode_wide().collect::<Vec<_>>();
+    wide.push(0);
+    let mut object_name = UNICODE_STRING {
+        Length: (name.encode_wide().count() * 2) as u16,
+        MaximumLength: (wide.len() * 2) as u16,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let object_attributes = ObjectAttributes {
+        length: std::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: parent.as_raw_handle(),
+        object_name: &mut object_name,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: std::ptr::null_mut(),
+        security_quality_of_service: std::ptr::null_mut(),
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut status = IoStatusBlock {
+        status: STATUS_SUCCESS,
+        information: 0,
+    };
+    // SAFETY: the parent handle is live, the relative name and attribute
+    // structures stay alive for the call, and both out-pointers are valid.
+    let result = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access,
+            &object_attributes,
+            &mut status,
+            std::ptr::null(),
+            attributes,
+            SHARE_ALL,
+            disposition,
+            options,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if result != STATUS_SUCCESS {
+        return Err(nt_error(result, name.to_string_lossy().as_ref()));
+    }
+    if handle.is_null() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "NtCreateFile returned no handle",
+        ));
+    }
+    // SAFETY: `handle` is a fresh owned handle returned by NtCreateFile.
+    let file = unsafe { File::from_raw_handle(handle as RawHandle) };
+    Ok((file, status.information == FILE_CREATED))
+}
+
+fn reopen_for_write(file: &File) -> std::io::Result<File> {
+    // SAFETY: the original handle is live. ReOpenFile returns a new handle to
+    // the same object with the requested directory write access.
+    let handle = unsafe {
+        ReOpenFile(
+            file.as_raw_handle(),
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_DELETE_CHILD,
+            SHARE_ALL,
+            0,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `handle` is a fresh owned handle returned by ReOpenFile.
+    Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
+}
+
+fn nt_error(status: i32, context: &str) -> std::io::Error {
+    // SAFETY: this function only converts an NTSTATUS value and takes no pointers.
+    let code = unsafe { RtlNtStatusToDosError(status) };
+    std::io::Error::new(
+        std::io::Error::from_raw_os_error(code as i32).kind(),
+        format!(
+            "{context}: NTSTATUS 0x{:08x} (Win32 error {code})",
+            status as u32
+        ),
+    )
+}
+
+struct DirectoryEntry {
+    name: OsString,
+    attributes: u32,
+    file_id: i64,
+}
+
+fn query_directory_entries(directory: &File, limit: usize) -> std::io::Result<Vec<DirectoryEntry>> {
+    let mut buffer = vec![0_usize; 128 * 1024 / std::mem::size_of::<usize>()];
+    let mut entries = Vec::new();
+    let mut restart_scan = 1_u8;
+    loop {
+        if entries.len() >= limit {
+            break;
+        }
+        let mut status = IoStatusBlock {
+            status: STATUS_SUCCESS,
+            information: 0,
+        };
+        // SAFETY: the directory handle is live and synchronized, and the
+        // aligned buffer has the recorded capacity for one directory entry.
+        let result = unsafe {
+            NtQueryDirectoryFile(
+                directory.as_raw_handle(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                &mut status,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * std::mem::size_of::<usize>()) as u32,
+                FILE_ID_BOTH_DIRECTORY_INFORMATION,
+                1,
+                std::ptr::null(),
+                restart_scan,
+            )
+        };
+        if result == STATUS_NO_MORE_FILES {
+            break;
+        }
+        if result != STATUS_SUCCESS {
+            return Err(nt_error(result, "NtQueryDirectoryFile"));
+        }
+        if status.information == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "NtQueryDirectoryFile returned no directory entry",
+            ));
+        }
+        restart_scan = 0;
+        // SAFETY: NtQueryDirectoryFile wrote one FILE_ID_BOTH_DIR_INFO into the
+        // aligned buffer; the name is bounded by the returned byte length.
+        let information = unsafe { &*(buffer.as_ptr().cast::<FILE_ID_BOTH_DIR_INFO>()) };
+        let name_offset = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+        let name_length = information.FileNameLength as usize / 2;
+        if name_offset + name_length * 2 > buffer.len() * std::mem::size_of::<usize>() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "NtQueryDirectoryFile returned an invalid file name",
+            ));
+        }
+        let name = unsafe {
+            std::slice::from_raw_parts(
+                (buffer.as_ptr().cast::<u8>())
+                    .add(name_offset)
+                    .cast::<u16>(),
+                name_length,
+            )
+        };
+        let name = OsString::from_wide(name);
+        if name != "." && name != ".." {
+            entries.push(DirectoryEntry {
+                name,
+                attributes: information.FileAttributes,
+                file_id: information.FileId,
+            });
+        }
+    }
+    Ok(entries)
+}
+
+fn verify_directory(file: &File) -> std::io::Result<()> {
+    let metadata = file.metadata()?;
+    if is_reparse_point(&metadata) || !metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the opened path is not an ordinary directory",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_regular_file(file: &File) -> std::io::Result<()> {
+    let metadata = file.metadata()?;
+    if is_reparse_point(&metadata) || !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the opened path is not an ordinary regular file",
+        ));
+    }
+    let information = file_standard_info(file)?;
+    if information.NumberOfLinks > 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the opened path is a hard link",
+        ));
+    }
+    Ok(())
+}
+
+fn file_standard_info(file: &File) -> std::io::Result<FILE_STANDARD_INFO> {
+    let mut information = FILE_STANDARD_INFO::default();
+    // SAFETY: the file handle is live and the output buffer has the recorded size.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            std::ptr::from_mut(&mut information).cast(),
+            std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(information)
+}
+
+fn file_type(file: &File) -> std::io::Result<u32> {
+    // SAFETY: the file handle is live and GetFileType only reads it.
+    let kind = unsafe { GetFileType(file.as_raw_handle()) };
+    if kind == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(kind)
+}
+
+fn file_id(file: &File) -> std::io::Result<i64> {
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file handle is live and the output buffer has the recorded size.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(((information.nFileIndexHigh as u64) << 32 | information.nFileIndexLow as u64) as i64)
 }
 
 fn delete_open_file(file: &File) {
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: the file handle is live and the disposition structure has the
-    // recorded size. The handle closes immediately after this best-effort call.
-    unsafe {
+    // SAFETY: the handle is live and the disposition structure has the recorded size.
+    let deleted = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
             FileDispositionInfo,
             std::ptr::from_ref(&disposition).cast(),
             std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } != 0;
+    if !deleted {
+        tracing::error!(
+            target: "neha::computer",
+            event = "computer.fs.cleanup_failed",
+            error = %std::io::Error::last_os_error(),
+            "could not delete a newly created Windows file"
         );
     }
 }
 
-fn verify_parent_chain(path: &Path) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        let _ = open_directory_with_access(parent, 0)?;
-    }
-    Ok(())
-}
-
-fn refuse_unsafe_target(path: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if is_reparse_point(&metadata) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!(
-                        "the path uses a reparse point, which is not followed: {}",
-                        path.display()
-                    ),
-                ));
-            }
-            if !metadata.is_file() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("{} is not a regular file", path.display()),
-                ));
-            }
-            if is_hard_link(path, &metadata) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!(
-                        "the path is a hard link, which is not followed: {}",
-                        path.display()
-                    ),
-                ));
-            }
-            Ok(())
+fn cleanup_dirs(directories: Vec<File>) {
+    for directory in directories.into_iter().rev() {
+        let disposition = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: the directory handle is live and the disposition structure
+        // has the recorded size. Children were removed before their parent.
+        let deleted = unsafe {
+            SetFileInformationByHandle(
+                directory.as_raw_handle(),
+                FileDispositionInfoEx,
+                std::ptr::from_ref(&disposition).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        } != 0;
+        if !deleted {
+            tracing::error!(
+                target: "neha::computer",
+                event = "computer.fs.cleanup_failed",
+                error = %std::io::Error::last_os_error(),
+                "could not delete a newly created Windows directory"
+            );
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
     }
-}
-
-fn verify_regular_file(file: &File, path: &Path) -> std::io::Result<()> {
-    let metadata = file.metadata()?;
-    if is_reparse_point(&metadata) || !metadata.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{} is not an ordinary regular file", path.display()),
-        ));
-    }
-    let mut information = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the file owns a live handle and `information` is a valid output
-    // buffer of the recorded size.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if information.nNumberOfLinks > 1 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!(
-                "the path is a hard link, which is not followed: {}",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-fn same_file(left: &File, right: &File) -> std::io::Result<bool> {
-    let mut left_info = BY_HANDLE_FILE_INFORMATION::default();
-    let mut right_info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: both handles are live and each output buffer has the recorded size.
-    if unsafe { GetFileInformationByHandle(left.as_raw_handle(), &mut left_info) } == 0
-        || unsafe { GetFileInformationByHandle(right.as_raw_handle(), &mut right_info) } == 0
-    {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(
-        left_info.dwVolumeSerialNumber == right_info.dwVolumeSerialNumber
-            && left_info.nFileIndexHigh == right_info.nFileIndexHigh
-            && left_info.nFileIndexLow == right_info.nFileIndexLow,
-    )
 }
 
 fn write_components(input: &str) -> Result<(String, Vec<OsString>), String> {
