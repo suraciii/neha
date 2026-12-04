@@ -14,6 +14,17 @@ import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { call, HostError } from "../model/hostApi";
 import { invitationTime } from "../model/hostFormat";
+import {
+  inviteTokenFromLocation,
+  isAdminLocation,
+  isJoinLocation,
+  isResetLocation,
+  isSpaceInviteLocation,
+  spaceInviteTokenFromLocation,
+  spaceReturnFailedFromLocation,
+  spaceReturnFromLocation,
+  tookReturnAttempt,
+} from "../model/hostLocation";
 import type {
   Account,
   AdminAccount,
@@ -23,6 +34,7 @@ import type {
   SpaceMember,
 } from "../model/hostTypes";
 import AdminView from "./AdminView";
+import ResetView from "./ResetView";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
 import SpaceMembersDialog from "./SpaceMembersDialog";
 
@@ -142,65 +154,6 @@ function isSpaceInvitationSummary(value: unknown): value is SpaceInvitationSumma
 
 function spaceInvitationStatusLabel(status: SpaceInvitationStatus): string {
   return t(spaceInvitationStatusKeys[status]);
-}
-
-function isJoinLocation(): boolean {
-  return window.location.pathname.replace(/\/+$/, "") === "/invite";
-}
-
-function isSpaceInviteLocation(): boolean {
-  return window.location.pathname.replace(/\/+$/, "") === "/space-invite";
-}
-
-function isAdminLocation(): boolean {
-  return window.location.pathname.replace(/\/+$/, "") === "/admin";
-}
-
-function isResetLocation(): boolean {
-  return window.location.pathname.replace(/\/+$/, "") === "/reset";
-}
-
-function spaceReturnFromLocation(): string {
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
-  if (path !== "/" && path !== "/login") return "";
-  return new URLSearchParams(window.location.search).get("space")?.trim() ?? "";
-}
-
-function spaceReturnFailedFromLocation(): boolean {
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
-  if (path !== "/" && path !== "/login") return false;
-  return new URLSearchParams(window.location.search).get("failed") === "1";
-}
-
-/** Whether this browser just tried the same automatic return. */
-function tookReturnAttempt(spaceId: string): boolean {
-  const key = `neha.return.${spaceId}`;
-  try {
-    const previous = Number(window.sessionStorage.getItem(key) ?? "0");
-    if (Number.isFinite(previous) && Date.now() - previous < 15_000) return true;
-    window.sessionStorage.setItem(key, String(Date.now()));
-  } catch {
-    // Storage can be unavailable; the server-side failure page still stops.
-  }
-  return false;
-}
-
-function hashTokenFromLocation(): string {
-  const token = window.location.hash.slice(1);
-  if (!token) return "";
-  try {
-    return decodeURIComponent(token);
-  } catch {
-    return token;
-  }
-}
-
-function inviteTokenFromLocation(): string {
-  return isJoinLocation() ? hashTokenFromLocation() : "";
-}
-
-function spaceInviteTokenFromLocation(): string {
-  return isSpaceInviteLocation() ? hashTokenFromLocation() : "";
 }
 
 interface SpaceInvitationsDialogProps {
@@ -534,7 +487,19 @@ export default function HostApp() {
   const [password, setPassword] = createSignal("");
   const [inviteCode, setInviteCode] = createSignal("");
   const [inviteCodeSent, setInviteCodeSent] = createSignal(false);
-  const [sendingCode, setSendingCode] = createSignal<"invite" | "reset" | "space" | null>(null);
+  const [sendingCode, setSendingCode] = createSignal<"invite" | "space" | null>(null);
+  const [resetEmail, setResetEmail] = createSignal("");
+  const [resetCode, setResetCode] = createSignal("");
+  const [resetNewPassword, setResetNewPassword] = createSignal("");
+  const [resetConfirmPassword, setResetConfirmPassword] = createSignal("");
+  const [resetCodeSent, setResetCodeSent] = createSignal(false);
+  const [resetDone, setResetDone] = createSignal(false);
+  const [resetSending, setResetSending] = createSignal(false);
+  const resetRefs: {
+    code?: HTMLInputElement;
+    confirm?: HTMLInputElement;
+    back?: HTMLAnchorElement;
+  } = {};
   const [inviteLogin, setInviteLogin] = createSignal(false);
   const [inviteQuota, setInviteQuota] = createSignal<number | null>(null);
   const [inviteQuotaFailed, setInviteQuotaFailed] = createSignal(false);
@@ -556,13 +521,6 @@ export default function HostApp() {
   const [spaceInviteMode, setSpaceInviteMode] = createSignal<SpaceInviteMode>("login");
   const [spaceRegisterCode, setSpaceRegisterCode] = createSignal("");
   const [spaceRegisterCodeSent, setSpaceRegisterCodeSent] = createSignal(false);
-
-  const [resetEmail, setResetEmail] = createSignal("");
-  const [resetCode, setResetCode] = createSignal("");
-  const [resetNewPassword, setResetNewPassword] = createSignal("");
-  const [resetConfirmPassword, setResetConfirmPassword] = createSignal("");
-  const [resetCodeSent, setResetCodeSent] = createSignal(false);
-  const [resetDone, setResetDone] = createSignal(false);
 
   const [emailCode, setEmailCode] = createSignal("");
   const [emailCodeSent, setEmailCodeSent] = createSignal(false);
@@ -586,9 +544,6 @@ export default function HostApp() {
   let spaceRegisterCodeInput: HTMLInputElement | undefined;
   let inviteCodeInput: HTMLInputElement | undefined;
   let emailCodeInput: HTMLInputElement | undefined;
-  let resetCodeInput: HTMLInputElement | undefined;
-  let resetConfirmInput: HTMLInputElement | undefined;
-  let resetBackLink: HTMLAnchorElement | undefined;
   let spacesHeading: HTMLHeadingElement | undefined;
   let spaceDeleteTrigger: HTMLButtonElement | undefined;
   let spaceLeaveTrigger: HTMLButtonElement | undefined;
@@ -1103,61 +1058,6 @@ export default function HostApp() {
       } finally {
         setSendingCode(null);
       }
-    });
-  }
-
-  function updateResetEmail(value: string) {
-    setResetEmail(value);
-    setResetCode("");
-    setResetNewPassword("");
-    setResetConfirmPassword("");
-    setResetCodeSent(false);
-    setResetDone(false);
-    setError(null);
-    setNotice(null);
-  }
-
-  function requestReset(event: SubmitEvent) {
-    event.preventDefault();
-    void withBusy(async () => {
-      setSendingCode("reset");
-      try {
-        const address = resetEmail().trim();
-        await call("POST", "/api/host/password/request", { email: address });
-        setResetCode("");
-        setResetNewPassword("");
-        setResetConfirmPassword("");
-        setResetCodeSent(true);
-        setResetDone(false);
-        setNotice(t("host.reset.sent"));
-        queueMicrotask(() => resetCodeInput?.focus());
-      } finally {
-        setSendingCode(null);
-      }
-    });
-  }
-
-  function resetPassword(event: SubmitEvent) {
-    event.preventDefault();
-    if (resetNewPassword() !== resetConfirmPassword()) {
-      setNotice(null);
-      setError(t("host.reset.password_mismatch"));
-      resetConfirmInput?.focus();
-      return;
-    }
-    void withBusy(async () => {
-      await call("POST", "/api/host/password/reset", {
-        email: resetEmail().trim(),
-        code: resetCode().trim(),
-        password: resetNewPassword(),
-      });
-      setResetEmail("");
-      setResetCode("");
-      setResetNewPassword("");
-      setResetConfirmPassword("");
-      setResetCodeSent(false);
-      setResetDone(true);
-      queueMicrotask(() => resetBackLink?.focus());
     });
   }
 
@@ -2446,120 +2346,28 @@ export default function HostApp() {
           </Show>
 
           <Show when={resetting()}>
-            <Show
-              when={resetDone()}
-              fallback={
-                <section class="host__card host__reset">
-                  <h1>{t("host.reset.title")}</h1>
-                  <p class="host__muted">{t("host.reset.hint")}</p>
-                  <form onSubmit={requestReset} aria-busy={busy() ? "true" : "false"}>
-                    <div class="host__email-field">
-                      <label class="field">
-                        <span class="field__label">{t("host.email")}</span>
-                        <input
-                          class="input"
-                          type="email"
-                          value={resetEmail()}
-                          onInput={(event) => updateResetEmail(event.currentTarget.value)}
-                          autocomplete="email"
-                          disabled={busy()}
-                          required
-                        />
-                      </label>
-                      <button
-                        class="btn btn--quiet host__send-code"
-                        type="submit"
-                        disabled={busy()}
-                        aria-controls={resetCodeSent() ? "host-reset-code" : undefined}
-                      >
-                        {sendingCode() === "reset"
-                          ? t("host.reset.sending_code")
-                          : resetCodeSent()
-                            ? t("host.reset.resend_code")
-                            : t("host.reset.send_code")}
-                      </button>
-                    </div>
-                  </form>
-                  <Show when={resetCodeSent()}>
-                    <form onSubmit={resetPassword} aria-busy={busy() ? "true" : "false"}>
-                      <label class="field" for="host-reset-code">
-                        <span class="field__label">{t("host.reset.code")}</span>
-                        <input
-                          id="host-reset-code"
-                          ref={(element) => {
-                            resetCodeInput = element;
-                          }}
-                          class="input host__code"
-                          type="text"
-                          inputmode="numeric"
-                          pattern="[0-9]{6}"
-                          maxlength={6}
-                          value={resetCode()}
-                          onInput={(event) => setResetCode(event.currentTarget.value)}
-                          autocomplete="one-time-code"
-                          aria-describedby="host-reset-code-hint"
-                          disabled={busy()}
-                          required
-                        />
-                        <span id="host-reset-code-hint" class="field__hint">
-                          {t("host.reset.code_hint")}
-                        </span>
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("host.reset.new_password")}</span>
-                        <input
-                          class="input"
-                          type="password"
-                          value={resetNewPassword()}
-                          onInput={(event) => setResetNewPassword(event.currentTarget.value)}
-                          autocomplete="new-password"
-                          minlength={8}
-                          disabled={busy()}
-                          required
-                        />
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("host.reset.confirm_password")}</span>
-                        <input
-                          ref={(element) => {
-                            resetConfirmInput = element;
-                          }}
-                          class="input"
-                          type="password"
-                          value={resetConfirmPassword()}
-                          onInput={(event) => setResetConfirmPassword(event.currentTarget.value)}
-                          autocomplete="new-password"
-                          minlength={8}
-                          disabled={busy()}
-                          required
-                        />
-                      </label>
-                      <button class="btn btn--primary" type="submit" disabled={busy()}>
-                        {busy() ? t("host.reset.resetting") : t("host.reset.action")}
-                      </button>
-                    </form>
-                  </Show>
-                </section>
-              }
-            >
-              <section class="host__card host__reset">
-                <h1>{t("host.reset.title")}</h1>
-                <p class="host__notice" role="status">
-                  {t("host.reset.done")}
-                </p>
-                <a
-                  ref={(element) => {
-                    resetBackLink = element;
-                  }}
-                  class="btn btn--primary"
-                  href="/"
-                >
-                  {t("host.reset.back")}
-                </a>
-              </section>
-            </Show>
+            <ResetView
+              email={resetEmail()}
+              setEmail={setResetEmail}
+              code={resetCode()}
+              setCode={setResetCode}
+              newPassword={resetNewPassword()}
+              setNewPassword={setResetNewPassword}
+              confirmPassword={resetConfirmPassword()}
+              setConfirmPassword={setResetConfirmPassword}
+              codeSent={resetCodeSent()}
+              setCodeSent={setResetCodeSent}
+              done={resetDone()}
+              setDone={setResetDone}
+              refs={resetRefs}
+              sending={resetSending()}
+              setSending={setResetSending}
+              busy={busy}
+              withBusy={withBusy}
+              setError={setError}
+              setNotice={setNotice}
+            />
           </Show>
-
           <Show
             when={
               !joining() && !spaceJoining() && !resetting() && config() && !config()?.initialized
