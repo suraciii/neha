@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 
 use crate::client;
-use crate::host::{self, HostCredential, HostSpace};
+use crate::host::{self, HostCredential, HostSpace, HostSpaceMember};
 
 #[derive(Subcommand)]
 pub(super) enum SpaceCommand {
@@ -29,6 +29,16 @@ pub(super) enum SpaceCommand {
     Invite {
         /// The Space address or identifier from `neha space list`.
         space: String,
+    },
+    /// List the active Members of a Space you own.
+    Members {
+        /// The Space address or identifier from `neha space list`.
+        space: String,
+    },
+    /// Manage the Members of a Space you own.
+    Member {
+        #[command(subcommand)]
+        command: MemberCommand,
     },
     /// Accept a Space invitation and print the browser handoff URL.
     Accept {
@@ -82,12 +92,28 @@ pub(super) enum SpaceCommand {
     Logout,
 }
 
+#[derive(Subcommand)]
+pub(super) enum MemberCommand {
+    /// Remove a non-Owner Member from a Space you own.
+    Remove {
+        /// The Space address or identifier from `neha space list`.
+        space: String,
+        /// The Member's email or deployment Account identifier.
+        member: String,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 pub(super) async fn run(command: SpaceCommand) -> Result<()> {
     match command {
         SpaceCommand::List => list().await,
         SpaceCommand::Create { name, address } => create(&name, address.as_deref()).await,
         SpaceCommand::Use { space } => open(&space).await,
         SpaceCommand::Invite { space } => invite(&space).await,
+        SpaceCommand::Members { space } => members(&space).await,
+        SpaceCommand::Member { command } => member(command).await,
         SpaceCommand::Accept {
             link_or_token,
             name,
@@ -170,6 +196,162 @@ async fn invite(target: &str) -> Result<()> {
         "The link admits one deployment Account to {} and is shown only once.",
         crate::cli::escape_text(&space.name)
     );
+    Ok(())
+}
+
+async fn members(target: &str) -> Result<()> {
+    let credential = HostCredential::load()?;
+    let spaces = host::spaces(&credential).await?;
+    let space = owned_space(&credential, &spaces, target)?;
+    let members = host::space_members(&credential, &space.id).await?;
+    println!(
+        "{:<40} {:<30} {:<24} {:<9} {:<5}",
+        "ACCOUNT", "EMAIL", "DISPLAY", "ROLE", "OWNER"
+    );
+    for member in members {
+        println!(
+            "{:<40} {:<30} {:<24} {:<9} {:<5}",
+            crate::cli::escape_text(&member.account_id),
+            crate::cli::escape_text(&member.email),
+            crate::cli::escape_text(&member.display_name),
+            crate::cli::escape_text(&member.role),
+            if member.account_id == space.owner_account_id {
+                "yes"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(())
+}
+
+async fn member(command: MemberCommand) -> Result<()> {
+    let MemberCommand::Remove { space, member, yes } = command;
+    if !yes && !std::io::stdin().is_terminal() {
+        bail!(
+            "Member removal is not confirmed: stdin is not a terminal; pass --yes to remove without a prompt"
+        );
+    }
+    let credential = HostCredential::load()?;
+    let spaces = host::spaces(&credential).await?;
+    let space = owned_space(&credential, &spaces, &space)?;
+    let members = host::space_members(&credential, &space.id).await?;
+    let member = pick_member(&members, &member)?;
+    if member.account_id == space.owner_account_id {
+        bail!("the Space Owner cannot be removed");
+    }
+    if !yes {
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock();
+        let stdout = std::io::stdout();
+        let mut output = stdout.lock();
+        confirm_space_member_remove(space, member, &mut input, &mut output)?;
+    }
+    let cleanup_pending =
+        host::remove_space_member(&credential, &space.id, &member.account_id).await?;
+    println!(
+        "Removed {} ({}) from {} ({}).",
+        crate::cli::escape_text(&member.display_name),
+        crate::cli::escape_text(&member.email),
+        crate::cli::escape_text(&space.name),
+        crate::cli::escape_text(&space.address)
+    );
+    println!(
+        "Their access and sessions in this Space have ended; their Account and other Spaces are unchanged."
+    );
+    if cleanup_pending {
+        println!("成员已移除，清理将在后台完成");
+        return Ok(());
+    }
+    println!(
+        "Their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers were cleaned up."
+    );
+    println!("Groups chose in-Group successors.");
+    println!("Shared Pages moved to the Space Owner as read-only; private Pages were deleted.");
+    println!("Returning to this Space requires a new invitation.");
+    Ok(())
+}
+
+/// Rejects a Space the signed-in Account does not own before reading its roster.
+fn owned_space<'a>(
+    credential: &HostCredential,
+    spaces: &'a [HostSpace],
+    target: &str,
+) -> Result<&'a HostSpace> {
+    let space = pick(spaces, target)?;
+    if space.owner_account_id != credential.account.id {
+        bail!(
+            "only the Space Owner can manage Members in {} ({}); this Account is not its Owner",
+            crate::cli::escape_text(&space.name),
+            crate::cli::escape_text(&space.address)
+        );
+    }
+    Ok(space)
+}
+
+/// Resolves an explicit Account identifier before a case-insensitive email.
+fn pick_member<'a>(members: &'a [HostSpaceMember], target: &str) -> Result<&'a HostSpaceMember> {
+    let target = target.trim();
+    if target.is_empty() {
+        bail!("the Member email or Account identifier is empty");
+    }
+    if let Some(member) = members.iter().find(|member| member.account_id == target) {
+        return Ok(member);
+    }
+    let matching: Vec<_> = members
+        .iter()
+        .filter(|member| member.email.eq_ignore_ascii_case(target))
+        .collect();
+    match matching.as_slice() {
+        [member] => Ok(member),
+        [] => bail!(
+            "no Member with email or Account identifier {}; run `neha space members` to choose one",
+            crate::cli::escape_text(target)
+        ),
+        _ => bail!(
+            "more than one Member uses the email {}; use an Account identifier",
+            crate::cli::escape_text(target)
+        ),
+    }
+}
+
+/// Prints what removal disposes of and accepts only the Member's exact email.
+fn confirm_space_member_remove(
+    space: &HostSpace,
+    member: &HostSpaceMember,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    writeln!(
+        output,
+        "Remove {} ({}) from {} ({})?",
+        crate::cli::escape_text(&member.display_name),
+        crate::cli::escape_text(&member.email),
+        crate::cli::escape_text(&space.name),
+        crate::cli::escape_text(&space.address)
+    )?;
+    writeln!(
+        output,
+        "Their access and sessions in this Space end immediately. Their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
+    )?;
+    writeln!(
+        output,
+        "Shared Pages move to the Space Owner as read-only; private Pages are deleted. Their Account and other Spaces are unchanged. This cannot be undone; they need a new invitation to return."
+    )?;
+    write!(output, "Type the Member's email to confirm: ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+        bail!("Member removal is not confirmed: no email was entered");
+    }
+    let answer = answer.strip_suffix('\n').unwrap_or(&answer);
+    let answer = answer.strip_suffix('\r').unwrap_or(answer);
+    if answer != member.email {
+        bail!(
+            "Member removal is not confirmed: type the exact email {}",
+            crate::cli::escape_text(&member.email)
+        );
+    }
     Ok(())
 }
 
@@ -664,7 +846,8 @@ mod tests {
     use clap::Parser as _;
 
     use super::{
-        HostSpace, SpaceCommand, confirm_space_delete, confirm_space_leave, invitation_token,
+        HostSpace, HostSpaceMember, MemberCommand, SpaceCommand, confirm_space_delete,
+        confirm_space_leave, confirm_space_member_remove, invitation_token, pick_member,
     };
     use crate::cli::{Cli, Top};
 
@@ -742,6 +925,133 @@ mod tests {
             assert!(
                 confirm_space_leave(&space, &mut answer.as_bytes(), &mut Vec::new()).is_err(),
                 "{answer:?} must not confirm leaving"
+            );
+        }
+    }
+
+    #[test]
+    fn space_member_commands_parse() {
+        let command = Cli::try_parse_from(["neha", "space", "members", "work"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Members { space }
+            } if space == "work"
+        ));
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "space",
+            "member",
+            "remove",
+            "work",
+            "member@example.com",
+            "--yes",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Member {
+                    command: MemberCommand::Remove { space, member, yes }
+                }
+            } if space == "work" && member == "member@example.com" && yes
+        ));
+    }
+
+    #[test]
+    fn a_member_target_resolves_an_account_id_before_a_case_insensitive_email() {
+        let members = vec![
+            HostSpaceMember {
+                account_id: "owner-account".to_owned(),
+                email: "owner@example.com".to_owned(),
+                display_name: "Owner".to_owned(),
+                role: "owner".to_owned(),
+            },
+            HostSpaceMember {
+                account_id: "member-account".to_owned(),
+                email: "member@example.com".to_owned(),
+                display_name: "Member".to_owned(),
+                role: "member".to_owned(),
+            },
+        ];
+        assert_eq!(
+            pick_member(&members, " member-account ")
+                .unwrap()
+                .account_id,
+            "member-account"
+        );
+        assert_eq!(
+            pick_member(&members, " MEMBER@EXAMPLE.COM ")
+                .unwrap()
+                .account_id,
+            "member-account"
+        );
+        for target in ["missing@example.com", "missing-account", "   "] {
+            assert!(pick_member(&members, target).is_err(), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn member_removal_requires_the_exact_email_and_explains_the_resources() {
+        let space = HostSpace {
+            id: "space-id".to_owned(),
+            address: "work".to_owned(),
+            name: "Work".to_owned(),
+            owner_account_id: "owner-account".to_owned(),
+            status: "active".to_owned(),
+        };
+        let member = HostSpaceMember {
+            account_id: "member-account".to_owned(),
+            email: "member@example.com".to_owned(),
+            display_name: "Member".to_owned(),
+            role: "member".to_owned(),
+        };
+        let mut output = Vec::new();
+        confirm_space_member_remove(
+            &space,
+            &member,
+            &mut "member@example.com\r\n".as_bytes(),
+            &mut output,
+        )
+        .unwrap();
+        let prompted = String::from_utf8(output).unwrap();
+        assert!(
+            prompted.contains("Remove Member (member@example.com) from Work (work)?"),
+            "{prompted}"
+        );
+        assert!(
+            prompted.contains("Type the Member's email to confirm"),
+            "{prompted}"
+        );
+        assert!(
+            prompted.contains("access and sessions in this Space end immediately"),
+            "{prompted}"
+        );
+        assert!(
+            prompted.contains("other Spaces are unchanged"),
+            "{prompted}"
+        );
+
+        for answer in [
+            "MEMBER@example.com\n",
+            " member@example.com \n",
+            "yes\n",
+            "\n",
+            "",
+        ] {
+            assert!(
+                confirm_space_member_remove(
+                    &space,
+                    &member,
+                    &mut answer.as_bytes(),
+                    &mut Vec::new(),
+                )
+                .is_err(),
+                "{answer:?} must not confirm removal"
             );
         }
     }

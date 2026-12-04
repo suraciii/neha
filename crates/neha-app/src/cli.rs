@@ -79,7 +79,7 @@ enum Top {
         #[arg(long)]
         device_code: bool,
     },
-    /// Manage deployment Spaces and their invitations.
+    /// Manage deployment Spaces, their Members, and invitations.
     Space {
         #[command(subcommand)]
         command: spaces::SpaceCommand,

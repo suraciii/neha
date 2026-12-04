@@ -6542,12 +6542,116 @@ html.spaces-page body {
 .host__rename {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
 }
 
+.host__space-actions {
+  justify-content: flex-end;
+}
+
 .host__rename .input {
   width: min(220px, 40vw);
+}
+
+.host__space-members {
+  width: min(100%, 720px);
+  height: auto;
+  max-height: min(100%, 640px);
+}
+
+.host__space-members__body {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-3);
+  min-height: 0;
+  padding: var(--sp-5);
+  overflow-y: auto;
+}
+
+.host__space-members-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.host__space-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.host__space-member:last-child {
+  border-bottom: 0;
+}
+
+.host__space-member-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.host__space-member-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.host__space-member-name strong {
+  min-width: 0;
+  font-size: var(--text-base);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.host__space-member-email {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.host__space-member-side {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.host__space-member-role {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.host__space-member .inline-confirm {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
+.host__space-members__error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.host__space-members__error p {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 900px) {
+  .host__space-members {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+  }
 }
 
 .host__operator {
@@ -6888,6 +6992,23 @@ html.spaces-page body {
 
   .host__space-delete-actions .btn,
   .host__space-leave-actions .btn {
+    flex: 1 1 140px;
+  }
+
+  .host__space-members__body {
+    padding: var(--sp-4);
+    padding-bottom: calc(var(--sp-5) + var(--safe-bottom));
+  }
+
+  .host__space-member {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .host__space-member-side {
+    justify-content: space-between;
+  }
+
+  .host__space-members .inline-confirm__actions .btn {
     flex: 1 1 140px;
   }
 

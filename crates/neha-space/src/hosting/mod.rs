@@ -41,8 +41,8 @@ use crate::proxy::TrustedProxies;
 use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerError, SpaceServer};
 
 pub use store::{
-    HostAccount, HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation, HostStore,
-    SpaceLeave,
+    HostAccount, HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
+    HostSpaceMember, HostStore, SpaceLeave,
 };
 
 use address::validate;
@@ -164,6 +164,10 @@ pub struct RunningHosting {
 }
 
 /// The deployment's hosting state.
+type MemberCleanupLock = Arc<tokio::sync::Mutex<()>>;
+type MemberCleanupLocks =
+    tokio::sync::Mutex<HashMap<(Id, Id), std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
 pub struct Hosting {
     config: Config,
     store: HostStore,
@@ -171,7 +175,7 @@ pub struct Hosting {
     spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     opening: tokio::sync::Mutex<Opening>,
     shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
-    member_cleanups: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    member_cleanups: MemberCleanupLocks,
     member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
     login_failures: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
@@ -671,16 +675,86 @@ impl Hosting {
         if !self.store.space_membership_exists(id, account.id).await? {
             return Err(HostingError::NotFound("no such Space"));
         }
-        let cleanup_lock = {
-            let mut cleanups = self.member_cleanups.lock().await;
-            Arc::clone(
-                cleanups
-                    .entry(id)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
+        self.depart_member(id, account.id, true).await
+    }
+
+    /// Removes one active Member from a Space its Owner owns. The root Account
+    /// and its Memberships in every other Space stay signed in.
+    pub async fn remove_space_member(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+        id: Id,
+        target_id: Id,
+    ) -> Result<(), HostingError> {
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .filter(|space| {
+                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.owner_account_id != owner.id {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        if target_id == space.owner_account_id {
+            return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
+        }
+        self.depart_member(id, target_id, false).await
+    }
+
+    /// Returns the active Members of a Space, but only to its Owner.
+    pub async fn space_members(
+        &self,
+        owner: &HostAccount,
+        id: Id,
+    ) -> Result<Vec<HostSpaceMember>, HostingError> {
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .filter(|space| {
+                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.owner_account_id != owner.id {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        self.store.space_members(id).await.map_err(Into::into)
+    }
+
+    /// Returns the lifecycle lock for one Membership, dropping entries no
+    /// caller holds so arbitrary identifiers cannot grow the table.
+    async fn member_lifecycle_lock(&self, space_id: Id, account_id: Id) -> MemberCleanupLock {
+        let mut locks = self.member_cleanups.lock().await;
+        if let Some(lock) = locks
+            .get(&(space_id, account_id))
+            .and_then(std::sync::Weak::upgrade)
+        {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert((space_id, account_id), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Commits one Membership departure, then disposes of its Space-local
+    /// resources. Self-leave and Owner removal differ only in authorization and
+    /// repeat semantics; both use the same lifecycle lock and cleanup retry.
+    async fn depart_member(
+        self: &Arc<Self>,
+        space_id: Id,
+        target_id: Id,
+        self_leave: bool,
+    ) -> Result<(), HostingError> {
+        let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
         let _cleanup = cleanup_lock.lock().await;
-        let leave: SpaceLeave = self.store.leave_space(id, account.id).await?;
+        let leave = if self_leave {
+            self.store.leave_space(space_id, target_id).await?
+        } else {
+            self.store.remove_space_member(space_id, target_id).await?
+        };
         if leave.cleaned {
             return Ok(());
         }
@@ -688,35 +762,45 @@ impl Hosting {
         // recovery just to dispose of a Member. Its host credentials are
         // already gone; the Space-side cleanup stays pending until restore.
         if leave.space.status == "disabled" {
-            return Err(HostingError::CleanupPending);
+            return Err(departure_cleanup_pending(self_leave));
         }
         let runtime = match self.open_runtime(&leave.space.address).await {
             Ok(runtime) => runtime,
             Err(error) => {
+                let event = if self_leave {
+                    "hosting.space.leave_cleanup_pending"
+                } else {
+                    "hosting.space.remove_cleanup_pending"
+                };
                 tracing::warn!(
                     target: "neha::hosting",
-                    event = "hosting.space.leave_cleanup_pending",
-                    space = %id,
-                    account = %account.id,
+                    event,
+                    space = %space_id,
+                    account = %target_id,
                     error = %error,
-                    "the Member left; Space cleanup will be retried"
+                    "the Member departed; Space cleanup will be retried"
                 );
-                return Err(HostingError::CleanupPending);
+                return Err(departure_cleanup_pending(self_leave));
             }
         };
         if let Err(error) = self
-            .cleanup_space_member(id, account.id, leave.generation, &runtime)
+            .cleanup_space_member(space_id, target_id, leave.generation, &runtime)
             .await
         {
+            let event = if self_leave {
+                "hosting.space.leave_cleanup_pending"
+            } else {
+                "hosting.space.remove_cleanup_pending"
+            };
             tracing::warn!(
                 target: "neha::hosting",
-                event = "hosting.space.leave_cleanup_pending",
-                space = %id,
-                account = %account.id,
+                event,
+                space = %space_id,
+                account = %target_id,
                 error = %error,
                 "the Member left; Space cleanup will be retried"
             );
-            return Err(HostingError::CleanupPending);
+            return Err(departure_cleanup_pending(self_leave));
         }
         Ok(())
     }
@@ -729,6 +813,16 @@ impl Hosting {
         generation: i64,
         runtime: &Arc<SpaceRuntime>,
     ) -> Result<(), HostingError> {
+        // A delayed retry must never clean up a newer Membership created
+        // after this generation finished or was replaced by a re-invitation.
+        if self
+            .store
+            .pending_member_cleanup_generation(space_id, account_id)
+            .await?
+            != Some(generation)
+        {
+            return Ok(());
+        }
         let subject = self.subject(space_id, account_id);
         let local = runtime
             .server
@@ -763,16 +857,9 @@ impl Hosting {
         space_id: Id,
         runtime: &Arc<SpaceRuntime>,
     ) -> Result<(), HostingError> {
-        let cleanup_lock = {
-            let mut cleanups = self.member_cleanups.lock().await;
-            Arc::clone(
-                cleanups
-                    .entry(space_id)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
-        let _cleanup = cleanup_lock.lock().await;
         for (account_id, generation) in self.store.pending_space_member_cleanups(space_id).await? {
+            let cleanup_lock = self.member_lifecycle_lock(space_id, account_id).await;
+            let _cleanup = cleanup_lock.lock().await;
             if let Err(error) = self
                 .cleanup_space_member(space_id, account_id, generation, runtime)
                 .await
@@ -853,14 +940,7 @@ impl Hosting {
         if space.deleted_at.is_some() || space.status != "active" {
             return Err(HostingError::NotFound("no such Space"));
         }
-        let lifecycle_lock = {
-            let mut locks = self.member_cleanups.lock().await;
-            Arc::clone(
-                locks
-                    .entry(id)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
+        let lifecycle_lock = self.member_lifecycle_lock(space.id, account.id).await;
         let _lifecycle = lifecycle_lock.lock().await;
         let Some(role) = self.store.space_membership(space.id, account.id).await? else {
             return Err(HostingError::NotFound("no such Space"));
@@ -2464,7 +2544,12 @@ impl DelegatedAuth for Hosting {
             };
             let token = self
                 .store
-                .issue_space_session(space.id, account.id, handoff.host_session_id)
+                .issue_space_session_from_handoff(
+                    space.id,
+                    account.id,
+                    handoff.host_session_id,
+                    &hash,
+                )
                 .await
                 .map_err(|error| error.to_string())?;
 
@@ -2640,6 +2725,9 @@ pub enum HostingError {
     /// The Membership is already left; only idempotent Space cleanup remains.
     #[error("你已离开，清理将在后台完成")]
     CleanupPending,
+    /// The Owner removed the Membership; only idempotent Space cleanup remains.
+    #[error("成员已移除，清理将在后台完成")]
+    MemberRemovalCleanupPending,
     /// Another Space Member already uses the requested display name.
     #[error("display name is taken")]
     SpaceNameTaken,
@@ -2658,6 +2746,14 @@ pub enum HostingError {
     /// Too many sign-in attempts.
     #[error("too many sign-in attempts")]
     RateLimited,
+}
+
+fn departure_cleanup_pending(self_leave: bool) -> HostingError {
+    if self_leave {
+        HostingError::CleanupPending
+    } else {
+        HostingError::MemberRemovalCleanupPending
+    }
 }
 
 fn prune_failures(failures: &mut HashMap<String, Vec<Instant>>) {

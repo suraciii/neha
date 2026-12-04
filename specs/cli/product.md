@@ -456,6 +456,8 @@ Only the creator and the Bot's owner MAY pause, resume, run, or delete a Standin
 
 `neha email verify` sends a code to the signed-in deployment Account's email and verifies it. `neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the saved deployment and Space credentials because every Session ends.
 
+`neha space members <address>` lists an owned Space's active Members. `neha space member remove <address> <email>` removes a non-Owner Member after confirmation.
+
 `neha space leave <address>` leaves a joined Space after confirmation. A `503 cleanup_pending` answer is a successful leave: the CLI removes the saved Space and prints “你已离开，清理将在后台完成”. `neha space delete <address> --name <name>` deletes an owned Space after an exact-name check.
 
 `neha space invite <address>` prints a one-time Space invitation link. `neha space accept <link-or-token> [--name <local-name>]` shows the Space and inviter, accepts, and points to the deployment root where Your Spaces opens it. A name already used in the Space MUST be replaced with another local name.

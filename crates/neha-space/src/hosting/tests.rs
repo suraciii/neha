@@ -442,6 +442,30 @@ impl Fixture {
         )
         .await
     }
+
+    async fn list_space_members(&self, cookie: &str, space_id: &str) -> reqwest::Response {
+        self.get(
+            &format!("/api/host/spaces/{space_id}/members"),
+            DOMAIN,
+            Some(cookie),
+        )
+        .await
+    }
+
+    async fn remove_space_member(
+        &self,
+        cookie: &str,
+        space_id: &str,
+        account_id: Id,
+    ) -> reqwest::Response {
+        self.post(
+            &format!("/api/host/spaces/{space_id}/members/{account_id}/remove"),
+            DOMAIN,
+            Some(cookie),
+            json!({}),
+        )
+        .await
+    }
 }
 
 type SpaceSocket =
@@ -4895,6 +4919,539 @@ async fn a_failed_purge_keeps_the_row_and_retries_after_the_path_is_repaired() {
 }
 
 #[tokio::test]
+async fn an_owner_lists_active_space_members_and_a_member_cannot_read_them() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let owner = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Owner");
+    let space = fixture.create_space(&root_cookie, "Roster").await;
+    let space_id = space["id"].as_str().expect("the Space id");
+
+    let (member, member_cookie) = fixture
+        .account_cookie_named("roster-member@example.com", "Roster Member", 1)
+        .await;
+    let (other, other_cookie) = fixture
+        .account_cookie_named("roster-other@example.com", "Roster Other", 1)
+        .await;
+    let (left, left_cookie) = fixture
+        .account_cookie_named("roster-left@example.com", "Roster Left", 1)
+        .await;
+    for cookie in [&member_cookie, &other_cookie, &left_cookie] {
+        let invitation = fixture
+            .create_space_invitation(&root_cookie, space_id)
+            .await;
+        let accepted = fixture
+            .accept_space_invitation(cookie, &space_invitation_token(&invitation))
+            .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+    }
+    let departed = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/leave"),
+            DOMAIN,
+            Some(&left_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(departed.status(), StatusCode::NO_CONTENT);
+
+    let listed = fixture.list_space_members(&root_cookie, space_id).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = listed.json::<Value>().await.expect("the Member roster");
+    let members = listed["members"].as_array().expect("Members");
+    assert_eq!(members.len(), 3);
+    assert_eq!(members[0]["account_id"], owner["id"]);
+    assert_eq!(members[0]["email"], json!("owner@example.com"));
+    assert_eq!(members[0]["display_name"], json!("Owner"));
+    assert_eq!(members[0]["role"], json!("owner"));
+    assert!(members[0]["joined_at"].as_i64().is_some());
+    for (account, email, display_name) in [
+        (member.id, "roster-member@example.com", "Roster Member"),
+        (other.id, "roster-other@example.com", "Roster Other"),
+    ] {
+        let entry = members
+            .iter()
+            .find(|entry| entry["account_id"] == account.to_string())
+            .expect("the active Member");
+        assert_eq!(entry["email"], json!(email));
+        assert_eq!(entry["display_name"], json!(display_name));
+        assert_eq!(entry["role"], json!("member"));
+        assert!(entry["joined_at"].as_i64().is_some());
+    }
+    assert!(
+        members
+            .iter()
+            .all(|entry| entry["account_id"] != left.id.to_string())
+    );
+
+    for cookie in [&member_cookie, &other_cookie, &left_cookie] {
+        assert_eq!(
+            fixture.list_space_members(cookie, space_id).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        fixture
+            .list_space_members(&root_cookie, "not-a-space")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .get(
+                &format!("/api/host/spaces/{space_id}/members"),
+                DOMAIN,
+                None,
+            )
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn an_owner_removes_one_member_without_touching_other_spaces() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let owner = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Owner");
+    let owner_id: Id = owner["id"].as_str().expect("the Owner id").parse().unwrap();
+    let first = fixture.create_space(&root_cookie, "Remove First").await;
+    let second = fixture.create_space(&root_cookie, "Keep Second").await;
+    let first_id = first["id"].as_str().expect("the first Space id");
+    let first_address = first["address"].as_str().expect("the first address");
+    let second_id = second["id"].as_str().expect("the second Space id");
+    let second_address = second["address"].as_str().expect("the second address");
+
+    let (member, member_cookie) = fixture
+        .account_cookie_named("removed@example.com", "Removed Member", 2)
+        .await;
+    let (successor, successor_cookie) = fixture
+        .account_cookie_named("successor@example.com", "Successor", 1)
+        .await;
+    let (outsider, outsider_cookie) = fixture
+        .account_cookie_named("other-space@example.com", "Other Space", 1)
+        .await;
+    for (space_id, cookie) in [
+        (first_id, &member_cookie),
+        (second_id, &member_cookie),
+        (first_id, &successor_cookie),
+        (second_id, &outsider_cookie),
+    ] {
+        let invitation = fixture
+            .create_space_invitation(&root_cookie, space_id)
+            .await;
+        let accepted = fixture
+            .accept_space_invitation(cookie, &space_invitation_token(&invitation))
+            .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+    }
+    let (first_host, first_cookie) = fixture
+        .enter_space(&member_cookie, first_id, first_address)
+        .await;
+    let (second_host, second_cookie) = fixture
+        .enter_space(&member_cookie, second_id, second_address)
+        .await;
+    let (_, successor_space_cookie) = fixture
+        .enter_space(&successor_cookie, first_id, first_address)
+        .await;
+    let (_, outsider_space_cookie) = fixture
+        .enter_space(&outsider_cookie, second_id, second_address)
+        .await;
+    let mut socket = authenticated_space_socket(&fixture, &first_host, &first_cookie).await;
+
+    let entered = fixture
+        .post(
+            &format!("/api/host/spaces/{first_id}/enter"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    let old_handoff = entered.json::<Value>().await.expect("an old handoff");
+    let old_handoff = reqwest::Url::parse(old_handoff["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let before = fixture
+        .get("/api/host/me", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Member before removal");
+    let root_sessions = fixture
+        ._running
+        .hosting
+        .store()
+        .session_ids(member.id)
+        .await
+        .expect("the root Sessions");
+
+    assert_eq!(
+        fixture
+            .remove_space_member(&root_cookie, first_id, owner_id)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fixture
+            .remove_space_member(&member_cookie, first_id, successor.id)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .remove_space_member(&root_cookie, first_id, outsider.id)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .remove_space_member(&root_cookie, first_id, Id::new())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let wrong_origin = fixture
+        .client
+        .post(format!(
+            "{}/api/host/spaces/{first_id}/members/{}/remove",
+            fixture.base, member.id
+        ))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, "https://evil.test")
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("the cross-origin removal");
+    assert_eq!(wrong_origin.status(), StatusCode::FORBIDDEN);
+
+    let stale_invitation = fixture
+        .create_space_invitation(&root_cookie, first_id)
+        .await;
+    let removed = fixture
+        .remove_space_member(&root_cookie, first_id, member.id)
+        .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        fixture
+            .accept_space_invitation(&member_cookie, &space_invitation_token(&stale_invitation))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_space_session_revoked(&mut socket).await;
+    assert_eq!(
+        fixture
+            .list_space_members(&member_cookie, first_id)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/spaces/{first_id}/enter"),
+                DOMAIN,
+                Some(&member_cookie),
+                json!({}),
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &first_host, Some(&first_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let old_code = old_handoff
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .expect("the old code");
+    let refused = fixture
+        .get(&format!("/__auth?code={old_code}"), &first_host, None)
+        .await;
+    assert!(refused.status().is_redirection());
+    assert!(
+        refused
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("auth=failed"))
+    );
+
+    assert_eq!(
+        fixture
+            .get("/api/me", &second_host, Some(&second_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &second_host, Some(&outsider_space_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &first_host, Some(&successor_space_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/spaces/{second_id}/enter"),
+                DOMAIN,
+                Some(&member_cookie),
+                json!({}),
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let after = fixture
+        .get("/api/host/me", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Member after removal");
+    assert_eq!(after["space_quota"], before["space_quota"]);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .session_ids(member.id)
+            .await
+            .expect("the root Sessions after removal"),
+        root_sessions
+    );
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&root_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let listed = fixture.list_space_members(&root_cookie, first_id).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = listed.json::<Value>().await.expect("the remaining Members");
+    let members = listed["members"].as_array().expect("Members");
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["account_id"], owner["id"]);
+    assert_eq!(members[1]["account_id"], successor.id.to_string());
+    assert_eq!(
+        fixture
+            .remove_space_member(&root_cookie, first_id, member.id)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let reinvitation = fixture
+        .create_space_invitation(&root_cookie, first_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&reinvitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the new handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (_, new_cookie) = fixture.exchange_handoff(&handoff, first_address).await;
+    assert_eq!(
+        fixture
+            .get("/api/me", &first_host, Some(&new_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &first_host, Some(&first_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &second_host, Some(&second_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let listed = fixture.list_space_members(&root_cookie, first_id).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = listed.json::<Value>().await.expect("the restored roster");
+    assert!(
+        listed["members"]
+            .as_array()
+            .expect("Members")
+            .iter()
+            .any(|entry| entry["account_id"] == member.id.to_string())
+    );
+}
+
+#[tokio::test]
+async fn concurrent_removals_are_safe_and_revoke_access_before_cleanup_finishes() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture
+        .create_space(&root_cookie, "Concurrent Remove")
+        .await;
+    let space_id = space["id"].as_str().expect("the Space id").to_owned();
+    let address = space["address"].as_str().expect("the Space address");
+    let space_key: Id = space_id.parse().expect("the Space key");
+    let (member, member_cookie) = fixture
+        .account_cookie_named("concurrent-remove@example.com", "Concurrent Remove", 1)
+        .await;
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, &space_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&invitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (space_host, space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+    let member_local = {
+        let runtime = fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space_key)
+            .cloned()
+            .expect("the open Space");
+        runtime
+            .server
+            .identity
+            .delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                &fixture._running.hosting.subject(space_key, member.id),
+            )
+            .await
+            .expect("the Member identity")
+            .expect("the local Member")
+    };
+    let (reached, release) =
+        crate::commands::member_leave::pause_member_leave_for_test(member_local.id);
+    let path = format!("/api/host/spaces/{space_id}/members/{}/remove", member.id);
+    let first = {
+        let client = fixture.client.clone();
+        let base = fixture.base.clone();
+        let cookie = root_cookie.clone();
+        let path = path.clone();
+        tokio::spawn(async move {
+            client
+                .post(format!("{base}{path}"))
+                .header(reqwest::header::HOST, DOMAIN)
+                .header(reqwest::header::ORIGIN, ORIGIN)
+                .header(reqwest::header::COOKIE, cookie)
+                .json(&json!({}))
+                .send()
+                .await
+                .expect("the first removal")
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the removal pauses inside Space cleanup");
+    let spaces = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Member's remaining Spaces");
+    assert_eq!(
+        fixture
+            .list_space_members(&member_cookie, &space_id)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        spaces["spaces"]
+            .as_array()
+            .expect("Spaces")
+            .iter()
+            .all(|space| space["id"] != space_id)
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let second = {
+        let client = fixture.client.clone();
+        let base = fixture.base.clone();
+        let cookie = root_cookie.clone();
+        tokio::spawn(async move {
+            client
+                .post(format!("{base}{path}"))
+                .header(reqwest::header::HOST, DOMAIN)
+                .header(reqwest::header::ORIGIN, ORIGIN)
+                .header(reqwest::header::COOKIE, cookie)
+                .json(&json!({}))
+                .send()
+                .await
+                .expect("the second removal")
+        })
+    };
+    release.notify_one();
+    let first = first.await.expect("the first removal task");
+    let second = second.await.expect("the second removal task");
+    let mut statuses = [first.status(), second.status()];
+    statuses.sort_by_key(|status| status.as_u16());
+    assert_eq!(statuses, [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND]);
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/spaces/{space_id}/enter"),
+                DOMAIN,
+                Some(&member_cookie),
+                json!({}),
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&root_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn a_member_leaves_one_space_without_revoking_other_spaces() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
@@ -5395,6 +5952,15 @@ async fn append_test_page(
 
 #[tokio::test]
 async fn leaving_disposes_member_resources_and_replays_the_same_state() {
+    member_departure_disposes_resources_and_replays_the_same_state(false).await;
+}
+
+#[tokio::test]
+async fn removing_disposes_member_resources_and_replays_the_same_state() {
+    member_departure_disposes_resources_and_replays_the_same_state(true).await;
+}
+
+async fn member_departure_disposes_resources_and_replays_the_same_state(owner_removes: bool) {
     let deleted_workers = Arc::new(Mutex::new(Vec::<String>::new()));
     let recorded = Arc::clone(&deleted_workers);
     let supervisor = Router::new()
@@ -5928,18 +6494,29 @@ async fn leaving_disposes_member_resources_and_replays_the_same_state() {
             });
         let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
 
-        let left = fixture
-            .post(
-                &format!("/api/host/spaces/{space_id}/leave"),
-                DOMAIN,
-                Some(&member_cookie),
-                json!({}),
-            )
-            .await;
+        let left = if owner_removes {
+            fixture
+                .remove_space_member(&root_cookie, space_id, member.id)
+                .await
+        } else {
+            fixture
+                .post(
+                    &format!("/api/host/spaces/{space_id}/leave"),
+                    DOMAIN,
+                    Some(&member_cookie),
+                    json!({}),
+                )
+                .await
+        };
         assert_eq!(left.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let pending_message = if owner_removes {
+            "成员已移除，清理将在后台完成"
+        } else {
+            "你已离开，清理将在后台完成"
+        };
         assert_eq!(
             left.json::<Value>().await.expect("the pending cleanup"),
-            json!({"code": "cleanup_pending", "message": "你已离开，清理将在后台完成"})
+            json!({"code": "cleanup_pending", "message": pending_message})
         );
         assert_space_session_revoked(&mut socket).await;
         assert!(

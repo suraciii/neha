@@ -157,5 +157,10 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
   Cleanup retries when the Space opens and in the background. A new invitation returns `409 membership_cleanup_pending` until the previous cleanup finishes.
 - A disabled Space is never opened just to clean up a departing Member.
-- A multi-Space deployment does not yet remove a Member, restore a deleted Space during its retention, or restore one from a backup.
-- The leave confirmation does not yet preview resource counts, and the creators of Standing Work on a shared Bot are not yet notified when the Bot owner leaves; both follow this backend slice.
+- A Space Owner MAY remove another Member from the Space. Removal ends that Member's access and sessions at once and disposes of their personal Space resources like leaving; it leaves their Account and other Spaces untouched.
+
+  The Owner cannot be removed.
+
+- A multi-Space deployment does not yet restore a deleted Space during its retention or restore one from a backup.
+- The leave and removal confirmations do not yet preview resource counts, and the creators of Standing Work on a shared Bot are not yet notified when the Bot owner leaves or is removed.
+- Departure does not yet reassign or close the Member's Tasks, Threads, or Board cards.

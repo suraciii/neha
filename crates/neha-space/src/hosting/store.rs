@@ -188,6 +188,34 @@ pub struct HostSpace {
     pub deleted_at: Option<i64>,
 }
 
+/// One active Member of a Space, with the Account facts its Owner may read.
+#[derive(Clone, Debug, Serialize)]
+pub struct HostSpaceMember {
+    /// The Member's host Account.
+    pub account_id: Id,
+    /// The email the Member signs in with.
+    pub email: String,
+    /// The name the Member shows in this deployment.
+    pub display_name: String,
+    /// The Member's role in this Space.
+    pub role: String,
+    /// When this Membership began.
+    pub joined_at: i64,
+}
+
+impl HostSpaceMember {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+        let account_id: String = row.try_get("account_id")?;
+        Ok(Self {
+            account_id: account_id.parse().map_err(|_| sqlx::Error::RowNotFound)?,
+            email: row.try_get("email")?,
+            display_name: row.try_get("display_name")?,
+            role: row.try_get("role")?,
+            joined_at: row.try_get("joined_at")?,
+        })
+    }
+}
+
 /// One invitation to join a Space, without its token.
 #[derive(Clone, Debug, Serialize)]
 pub struct HostSpaceInvitation {
@@ -1257,6 +1285,24 @@ impl HostStore {
         Ok(active.is_some())
     }
 
+    /// Returns the generation of a leave whose cleanup is still pending.
+    pub async fn pending_member_cleanup_generation(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<Option<i64>, HostError> {
+        sqlx::query_scalar(
+            "SELECT left_at FROM space_members \
+             WHERE space_id = ? AND account_id = ? \
+               AND left_at IS NOT NULL AND cleanup_completed_at IS NULL",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
     /// Returns whether a Membership row exists, including one already left.
     pub async fn space_membership_exists(
         &self,
@@ -1402,6 +1448,26 @@ impl HostStore {
     /// credential deletion one decision. A concurrent second leave sees the
     /// retained Membership and can finish the same idempotent cleanup.
     pub async fn leave_space(&self, space_id: Id, account_id: Id) -> Result<SpaceLeave, HostError> {
+        self.depart_space_member(space_id, account_id, true).await
+    }
+
+    /// Marks one active non-Owner Membership removed and revokes only this
+    /// Space's credentials. Unlike self-leave, a repeated removal is a miss:
+    /// the retained Membership proves the target already left.
+    pub async fn remove_space_member(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<SpaceLeave, HostError> {
+        self.depart_space_member(space_id, account_id, false).await
+    }
+
+    async fn depart_space_member(
+        &self,
+        space_id: Id,
+        account_id: Id,
+        self_leave: bool,
+    ) -> Result<SpaceLeave, HostError> {
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -1433,6 +1499,9 @@ impl HostStore {
                 return Err(HostError::SpaceNotFound);
             };
             if let Some(generation) = left_at {
+                if !self_leave {
+                    return Err(HostError::SpaceNotFound);
+                }
                 return Ok(SpaceLeave {
                     space,
                     host_sessions: Vec::new(),
@@ -1600,6 +1669,36 @@ impl HostStore {
     ) -> Result<Option<String>, HostError> {
         let mut connection = self.pool.acquire().await?;
         space_membership_in(&mut connection, space_id, account_id).await
+    }
+
+    /// Returns the active Members of one Space, Owner first. The Owner fallback
+    /// keeps Spaces made before explicit Memberships readable.
+    pub async fn space_members(&self, space_id: Id) -> Result<Vec<HostSpaceMember>, HostError> {
+        let rows = sqlx::query(
+            "WITH members AS (\
+                 SELECT m.account_id, m.role, m.created_at AS joined_at, s.owner_account_id \
+                 FROM space_members m JOIN spaces s ON s.id = m.space_id \
+                 WHERE m.space_id = ? AND m.left_at IS NULL \
+                 UNION ALL \
+                 SELECT s.owner_account_id, 'owner', s.created_at, s.owner_account_id \
+                 FROM spaces s \
+                 WHERE s.id = ? AND NOT EXISTS (\
+                       SELECT 1 FROM space_members m \
+                       WHERE m.space_id = s.id AND m.account_id = s.owner_account_id \
+                         AND m.left_at IS NULL)) \
+             SELECT members.account_id, a.email, a.display_name, members.role, members.joined_at \
+             FROM members JOIN accounts a ON a.id = members.account_id \
+             ORDER BY CASE WHEN members.account_id = members.owner_account_id THEN 0 ELSE 1 END, \
+                      members.joined_at, members.account_id",
+        )
+        .bind(space_id.to_string())
+        .bind(space_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(HostSpaceMember::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
     }
 
     /// Returns every Account that belongs to one Space, including the legacy
@@ -1846,11 +1945,19 @@ impl HostStore {
             if previous.is_some_and(|(left_at, cleaned)| left_at.is_some() && cleaned.is_none()) {
                 return Err(HostError::MembershipCleanupPending);
             }
+            if previous.is_some_and(|(left_at, _)| {
+                left_at.is_some_and(|left_at| invitation.created_at <= left_at)
+            }) {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
             sqlx::query(
                 "INSERT INTO space_members (space_id, account_id, role, created_at) \
                  VALUES (?, ?, 'member', ?) \
                  ON CONFLICT(space_id, account_id) DO UPDATE SET \
-                     role = 'member', left_at = NULL, cleanup_completed_at = NULL",
+                      role = 'member', created_at = excluded.created_at, \
+                      left_at = NULL, cleanup_completed_at = NULL",
             )
             .bind(invitation.space_id.to_string())
             .bind(account_id.to_string())
@@ -2561,6 +2668,42 @@ impl HostStore {
         .bind(Timestamp::now().as_microseconds())
         .bind(space.to_string())
         .bind(account.to_string())
+        .execute(&self.pool)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(HostError::SpaceNotFound);
+        }
+
+        Ok(token)
+    }
+
+    /// Stores a Space credential only while the consumed handoff that
+    /// admitted it still exists, so a removal between the two steps wins.
+    pub async fn issue_space_session_from_handoff(
+        &self,
+        space: Id,
+        account: Id,
+        host_session: Id,
+        code_hash: &[u8; 32],
+    ) -> Result<String, HostError> {
+        let token = random_token();
+        let token_hash = hash_token(&token);
+        let inserted = sqlx::query(
+            "INSERT INTO space_sessions              (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen)              SELECT ?, ?, ?, ?, ?, ?, ?              WHERE EXISTS (SELECT 1 FROM space_members                            WHERE space_id = ? AND account_id = ? AND left_at IS NULL)                AND EXISTS (SELECT 1 FROM handoffs                            WHERE code_hash = ? AND space_id = ? AND account_id = ?                              AND host_session_id = ? AND consumed_at IS NOT NULL)",
+        )
+        .bind(Id::new().to_string())
+        .bind(token_hash.as_slice())
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(host_session.to_string())
+        .bind(Timestamp::now().as_microseconds())
+        .bind(Timestamp::now().as_microseconds())
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(code_hash.as_slice())
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .bind(host_session.to_string())
         .execute(&self.pool)
         .await?;
         if inserted.rows_affected() == 0 {

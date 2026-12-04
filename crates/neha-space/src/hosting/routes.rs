@@ -16,6 +16,18 @@ use serde_json::{Value, json};
 
 use super::{HostAccount, HostSession, Hosting, HostingError, SpaceInvitationRegistration};
 
+/// Keeps account, invitation, and Member data out of shared HTTP caches.
+async fn no_store_api(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let api = request.uri().path().starts_with("/api/host/");
+    let mut response = next.run(request).await;
+    if api {
+        response
+            .headers_mut()
+            .insert("cache-control", HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
 pub(super) fn router(hosting: Arc<Hosting>) -> Router {
     Router::new()
         .route("/healthz", get(health))
@@ -45,6 +57,11 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
         .route("/api/host/spaces/{id}/leave", post(leave))
+        .route("/api/host/spaces/{id}/members", get(list_space_members))
+        .route(
+            "/api/host/spaces/{id}/members/{account_id}/remove",
+            post(remove_space_member),
+        )
         .route("/api/host/spaces/{id}/delete", post(delete_space))
         .route(
             "/api/host/spaces/{id}/invitations",
@@ -75,6 +92,7 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .fallback(get(static_file))
+        .layer(axum::middleware::from_fn(no_store_api))
         .with_state(hosting)
 }
 
@@ -214,6 +232,11 @@ impl From<HostingError> for HostApiError {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "cleanup_pending",
                 message: "你已离开，清理将在后台完成".to_owned(),
+            },
+            HostingError::MemberRemovalCleanupPending => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "cleanup_pending",
+                message: "成员已移除，清理将在后台完成".to_owned(),
             },
             HostingError::Host(super::HostError::Token) => {
                 Self::invalid("the setup token is not valid or has expired")
@@ -816,6 +839,37 @@ async fn leave(
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     hosting.leave_space(&authed.account, id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn list_space_members(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, HostApiError> {
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let members = hosting.space_members(&authed.account, id).await?;
+    Ok(Json(json!({"members": members})))
+}
+
+async fn remove_space_member(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath((id, account_id)): AxumPath<(String, String)>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let account_id: Id = account_id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Member"))?;
+    hosting
+        .remove_space_member(&authed.account, id, account_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
