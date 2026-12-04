@@ -58,11 +58,17 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.owner_account_id != owner.id {
+        let caller_role = self.store.space_role(id, owner.id).await?;
+        if !matches!(caller_role.as_deref(), Some("owner" | "admin")) {
             return Err(HostingError::NotFound("no such Space"));
         }
         if target_id == space.owner_account_id {
             return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
+        }
+        if caller_role.as_deref() == Some("admin")
+            && self.store.space_role(id, target_id).await?.as_deref() != Some("member")
+        {
+            return Err(HostingError::Forbidden("an Admin removes only a Member"));
         }
         self.depart_member(id, target_id, false).await
     }
@@ -111,7 +117,10 @@ impl Hosting {
                 return Err(HostingError::NotFound("no such Space"));
             }
         } else {
-            if space.owner_account_id != caller {
+            if !matches!(
+                self.store.space_role(id, caller).await?.as_deref(),
+                Some("owner" | "admin")
+            ) {
                 return Err(HostingError::NotFound("no such Space"));
             }
             if target_id == space.owner_account_id {
@@ -138,13 +147,13 @@ impl Hosting {
         Ok(runtime.server.departure_impact(local.id))
     }
 
-    /// Returns the active Members of a Space, but only to its Owner.
+    /// Returns the active Members of a Space, but only to its Owner or Admin.
     pub async fn space_members(
         &self,
         owner: &HostAccount,
         id: Id,
     ) -> Result<Vec<HostSpaceMember>, HostingError> {
-        let space = self
+        let _space = self
             .store
             .space(id)
             .await?
@@ -152,7 +161,10 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.owner_account_id != owner.id {
+        if !matches!(
+            self.store.space_role(id, owner.id).await?.as_deref(),
+            Some("owner" | "admin")
+        ) {
             return Err(HostingError::NotFound("no such Space"));
         }
         self.store.space_members(id).await.map_err(Into::into)

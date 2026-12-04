@@ -1728,6 +1728,62 @@ impl HostStore {
         space_membership_in(&mut connection, space_id, account_id).await
     }
 
+    /// Replaces the host's cached role rows and Owner for one Space from the
+    /// Space Record. Only roles and the Owner change; an existing Membership
+    /// row keeps its joined time and left state.
+    pub async fn apply_space_directory(
+        &self,
+        space_id: Id,
+        owner: Id,
+        roles: &[(Id, &str)],
+    ) -> Result<(), HostError> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("UPDATE spaces SET owner_account_id = ? WHERE id = ?")
+            .bind(owner.to_string())
+            .bind(space_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        for (account, role) in roles {
+            if !matches!(*role, "owner" | "admin" | "member") {
+                return Err(HostError::Invalid("unknown Space role".to_owned()));
+            }
+            sqlx::query(
+                "INSERT INTO space_members (space_id, account_id, role, created_at) \
+                 VALUES (?, ?, ?, ?) ON CONFLICT(space_id, account_id) \
+                 DO UPDATE SET role = excluded.role",
+            )
+            .bind(space_id.to_string())
+            .bind(account.to_string())
+            .bind(*role)
+            .bind(Timestamp::now().as_microseconds())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Returns the cached role of one Account in one Space. The Owner row is
+    /// authoritative when the explicit Membership row is absent.
+    pub async fn space_role(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<Option<String>, HostError> {
+        let role: Option<String> = sqlx::query_scalar(
+            "SELECT CASE WHEN s.owner_account_id = ? THEN 'owner' ELSE m.role END \
+             FROM spaces s LEFT JOIN space_members m \
+               ON m.space_id = s.id AND m.account_id = ? AND m.left_at IS NULL \
+             WHERE s.id = ?",
+        )
+        .bind(account_id.to_string())
+        .bind(account_id.to_string())
+        .bind(space_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(role)
+    }
+
     /// Returns the active Members of one Space, Owner first. The Owner fallback
     /// keeps Spaces made before explicit Memberships readable.
     pub async fn space_members(&self, space_id: Id) -> Result<Vec<HostSpaceMember>, HostError> {
@@ -1819,7 +1875,10 @@ impl HostStore {
             "INSERT INTO space_invitations \
              (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at) \
              SELECT ?, ?, ?, ?, ?, ?, NULL \
-             WHERE EXISTS (SELECT 1 FROM spaces WHERE id = ? AND owner_account_id = ?)",
+             WHERE EXISTS (SELECT 1 FROM spaces s WHERE s.id = ? AND (s.owner_account_id = ? \
+                   OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = s.id \
+                         AND m.account_id = ? AND m.left_at IS NULL \
+                         AND m.role IN ('owner', 'admin'))))",
         )
         .bind(id.to_string())
         .bind(token_hash.as_slice())
@@ -1828,6 +1887,7 @@ impl HostStore {
         .bind(created_at)
         .bind(expires_at)
         .bind(space_id.to_string())
+        .bind(created_by.to_string())
         .bind(created_by.to_string())
         .execute(&self.pool)
         .await?;

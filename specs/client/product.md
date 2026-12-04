@@ -673,7 +673,7 @@ The table distinguishes Local and Standalone Settings from Hosted Settings on a 
 | Space | [General](#general) | First Bot and the Standing Work pause | The Space Owner or an Admin |
 | Space | [Models](#models) | Providers, the default Model, thinking levels, and the Catalog | An Admin |
 | Space | [Space Computers](#space-computers) | Desktop quotas and managed Computers | The Space Owner or an Admin |
-| Space | [Members](#members) | Users and roles; read-only on a Delegated Space | The Space Owner on a Local or Standalone Space |
+| Space | [Members](#members) | Users and roles | The Space Owner on a Local, Standalone, or Delegated Space |
 | Space | [Invitations](#invitations) | Pending invitations on a Local or Standalone Space | The Space Owner or an Admin on a Local or Standalone Space |
 
 Every User reads Preferences, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Space Computers and, on a Local or Standalone Space, Invitations. A Delegated Space has no Invitations section.
@@ -971,5 +971,4 @@ A failed command keeps the record the client already shows. The client retries n
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
 - A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
-- A Delegated Space's Members section remains read-only. Membership role changes and Space transfer remain unavailable until Membership management.
 - The deployment page opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.

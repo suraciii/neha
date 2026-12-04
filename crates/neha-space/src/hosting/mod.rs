@@ -446,6 +446,89 @@ impl Hosting {
         })
     }
 
+    /// Reconciles the host's cached Space directory from every open Space's
+    /// Record. A hosted role change or ownership transfer is authoritative in
+    /// the Record, so each host read refreshes the rows it authorizes from.
+    pub(crate) async fn sync_open_directories(&self) {
+        let runtimes = self
+            .spaces
+            .lock()
+            .await
+            .iter()
+            .map(|(space, runtime)| (*space, Arc::clone(runtime)))
+            .collect::<Vec<_>>();
+        for (space, runtime) in runtimes {
+            if let Err(error) = self.sync_directory(space, &runtime.server).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.directory_sync_failed",
+                    space = %space,
+                    error = %error,
+                    "the Space directory will be refreshed on the next host read"
+                );
+            }
+        }
+    }
+
+    /// Writes one Space's current Owner and roles from its Record into the
+    /// host database. The delegated subject is the only local-to-host key.
+    async fn sync_directory(
+        &self,
+        space: Id,
+        server: &Arc<crate::server::SpaceServer>,
+    ) -> Result<(), HostingError> {
+        let roles = {
+            let state = server
+                .state
+                .lock()
+                .map_err(|_| HostingError::Message("the Space state is unavailable".to_owned()))?;
+            state
+                .users
+                .values()
+                .map(|user| (user.id, user.role))
+                .collect::<Vec<_>>()
+        };
+        // The Record is authoritative. A role append could have committed
+        // while the identity write failed; repair that local copy before the
+        // host directory is built from it.
+        for (account, role) in &roles {
+            server
+                .identity
+                .set_role(*account, *role)
+                .await
+                .map_err(HostingError::Identity)?;
+        }
+        let accounts = self.store.all_accounts().await?;
+        let mut directory = Vec::new();
+        let mut owner = None;
+        for account in accounts {
+            let subject = self.subject(space, account.id);
+            let Some(local) = server
+                .identity
+                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .await?
+            else {
+                continue;
+            };
+            let Some((_, role)) = roles.iter().find(|(id, _)| *id == local.id) else {
+                continue;
+            };
+            if role.owns() {
+                owner = Some(account.id);
+            }
+            directory.push((account.id, role.as_str()));
+        }
+        let Some(owner) = owner else {
+            return Err(HostingError::Message(
+                "the Space Record has no Owner".to_owned(),
+            ));
+        };
+        self.store
+            .apply_space_directory(space, owner, &directory)
+            .await?;
+        Ok(())
+    }
+
     /// Returns the deployment's data root.
     #[must_use]
     pub fn root(&self) -> &Path {
@@ -532,7 +615,15 @@ impl Hosting {
             .space(space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.owner_account_id != account.id || space.status != "active" {
+        if space.status != "active"
+            || !matches!(
+                self.store
+                    .space_role(space_id, account.id)
+                    .await?
+                    .as_deref(),
+                Some("owner" | "admin")
+            )
+        {
             return Err(HostingError::NotFound("no such Space"));
         }
         let (token, invitation) = self
@@ -545,14 +636,22 @@ impl Hosting {
         ))
     }
 
-    /// Returns one Space's invitation metadata to its Owner.
+    /// Returns one Space's invitation metadata to its Owner or Admin.
     pub async fn list_space_invitations(
         &self,
         account: &HostAccount,
         space_id: Id,
     ) -> Result<Vec<HostSpaceInvitationSummary>, HostingError> {
-        let space = self.owned_space(account, space_id).await?;
-        Ok(self.store.list_space_invitations(space.id).await?)
+        if !matches!(
+            self.store
+                .space_role(space_id, account.id)
+                .await?
+                .as_deref(),
+            Some("owner" | "admin")
+        ) {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        Ok(self.store.list_space_invitations(space_id).await?)
     }
 
     /// Revokes one unused Space invitation for its Owner.
@@ -562,33 +661,24 @@ impl Hosting {
         space_id: Id,
         invitation_id: Id,
     ) -> Result<(), HostingError> {
-        let space = self.owned_space(account, space_id).await?;
+        if !matches!(
+            self.store
+                .space_role(space_id, account.id)
+                .await?
+                .as_deref(),
+            Some("owner" | "admin")
+        ) {
+            return Err(HostingError::NotFound("no such Space"));
+        }
         if self
             .store
-            .revoke_space_invitation(space.id, invitation_id)
+            .revoke_space_invitation(space_id, invitation_id)
             .await?
         {
             Ok(())
         } else {
             Err(HostingError::NotFound("no such invitation"))
         }
-    }
-
-    /// Returns a Space only when the Account owns it and it is not deleted.
-    async fn owned_space(
-        &self,
-        account: &HostAccount,
-        space_id: Id,
-    ) -> Result<HostSpace, HostingError> {
-        self.store
-            .space(space_id)
-            .await?
-            .filter(|space| {
-                space.owner_account_id == account.id
-                    && space.deleted_at.is_none()
-                    && space.status != "deleted"
-            })
-            .ok_or(HostingError::NotFound("no such Space"))
     }
 
     /// Returns the public facts a live Space invitation reveals.

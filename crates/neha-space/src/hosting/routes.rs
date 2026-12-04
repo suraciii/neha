@@ -705,6 +705,7 @@ async fn admin_spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await;
     let spaces = hosting.admin_spaces(&authed.account).await?;
     let spaces: Vec<Value> = spaces
         .iter()
@@ -882,6 +883,7 @@ async fn enter(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -898,6 +900,7 @@ async fn leave_impact(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -942,6 +945,7 @@ async fn list_space_members(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
@@ -955,6 +959,7 @@ async fn remove_space_member(
     authed: HostAuthed,
     AxumPath((id, account_id)): AxumPath<(String, String)>,
 ) -> Result<Response, HostApiError> {
+    hosting.sync_open_directories().await;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -991,6 +996,7 @@ async fn create_space_invitation(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -1005,6 +1011,7 @@ async fn list_space_invitations(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -1019,6 +1026,7 @@ async fn revoke_space_invitation(
     authed: HostAuthed,
     AxumPath((id, invitation_id)): AxumPath<(String, String)>,
 ) -> Result<Response, HostApiError> {
+    hosting.sync_open_directories().await;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()

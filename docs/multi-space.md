@@ -382,9 +382,6 @@ The commands are also available as `neha operator accounts`,
 - Freezing a Space guarantees it stops serving. Stopping its Workers is
   best-effort; an unreachable Supervisor may leave a container until the next
   cleanup.
-- A hosted Space refuses ownership transfer and role changes: the deployment
-  owns the Account directory and has no way to follow a transfer yet. A
-  single-Space deployment keeps both.
 - Self-service restore during the seven-day retention is not here yet; an
   Operator restores it from `/admin` or the CLI.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or

@@ -478,6 +478,9 @@ impl Hosting {
         server
             .provision_delegated_owner(&self.subject(space.id, owner.id), &owner.display_name)
             .await?;
+        // The Record may be ahead of the host cache after an ownership
+        // transfer committed while this Space was closed.
+        self.sync_directory(space.id, &server).await?;
         server.catalog.clone().spawn_background();
         // Take the cursor before recovery: a Run this recovery fails must be
         // seen by the push follower too.

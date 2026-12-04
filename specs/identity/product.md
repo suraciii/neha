@@ -38,7 +38,7 @@ An Operator MAY make an Account invitation with a Space quota. It admits one Acc
 
 An existing Account MAY accept it to raise its quota. An invitation whose quota the Account already meets is not used. A quota invitation never makes its holder an Operator.
 
-A Delegated Space refuses ownership transfer and role changes until the deployment can follow them. Its Members list stays read-only.
+A Delegated Space applies ownership transfer and role changes from its Record. The deployment follows them into its Account directory: the new Owner gains the Space even when its own Space quota is zero, and the previous Owner becomes an Admin. A crash or restart reconciles the directory from the Record.
 
 From the deployment root, a Space Owner MAY make a Space invitation for one Account. It admits that Account as a Member, lasts seven days, and is used once; a person who already belongs joins without using it. It grants no Space quota.
 
@@ -154,5 +154,4 @@ The Space gives each of a Bot's Runs its own credential, which lets the Run act 
 - A Local Space does not yet remove a User or demote one as removal; a multi-Space deployment removes Members as [Space](../space/product.md#gaps) describes.
 - Changing a forgotten password, or resetting another User's account.
 - Recovering an account whose Authenticator is lost when no other Admin can reset it.
-- A Delegated Space's Members section remains read-only. Membership role changes and Space transfer remain unavailable until Membership management.
 - A multi-Space deployment does not yet change an Account's email or password, or recover an Account.
