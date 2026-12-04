@@ -4,7 +4,10 @@
 
 ## Authority
 
-Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.md) join through this topic, and every client signs in through it.
+Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.md)
+join through this topic, and every client signs in through it. A Local or
+Standalone Space owns its Accounts; a Delegated Space binds each root Account to
+a local Membership.
 
 ## Laws
 
@@ -15,9 +18,11 @@ Owned by identity. [CLI](../cli/product.md) and [Computer](../computer/product.m
 5. The Space stores only a hash of a token, never its plaintext.
 
 6. A client that loads the Space's own pages keeps its session token only in an HttpOnly cookie. Any other client sends its session token in the Authorization header.
-7. An invitation admits one User, and the Space stores only a hash of its secret.
+7. An invitation admits one Account or User, and its issuer stores only a hash of its secret.
 
 ## Passkey
+
+This section applies to a Local or Standalone Space. A Delegated Space offers no passkey ceremony.
 
 A Space offers a passkey when its browser origin is one a browser treats as secure: HTTPS, or the loopback `.localhost` address a Local Space serves. Both ceremonies use that origin as their expected origin, and the RP ID is its exact DNS hostname.
 
@@ -28,17 +33,38 @@ Each ceremony starts with a challenge the Space holds for five minutes and binds
 | Registration | a signed-in User asks | the response covers the challenge, matches the origin and the relying party, and shows user verification |
 | Sign-in | a display name asks | the credential belongs to that account, the response covers the challenge and matches origin and relying party, its signature verifies with the stored key, and user verification is present |
 
-A registration stores four things, and no private key: the credential's identifier, its public key, the account it belongs to, and the counter the authenticator reports. The Space never receives a private key, so the record cannot sign anything.
+A registration stores the credential's identifier, public key, account, counter, and optional name, and no private key. The Space never receives a private key, so the record cannot sign anything.
+
+Registration and renaming apply the name rules in [product.md](product.md#signing-in) before storage. The 64-character limit counts Unicode scalar values. An empty name is stored as `NULL`.
+
+| Request | Name contract |
+| --- | --- |
+| `POST /api/passkey/register/finish` | Accepts an optional `name`; an omitted or null name stores no name |
+| `PATCH /api/passkey/{id}` | Sets or clears the name of one of the caller's passkeys and answers `204 No Content` |
+
+An invalid name is refused with `400 invalid_argument`. An invalid identifier, a missing passkey, or another account's passkey is not found.
+
+`GET /api/passkey` returns `id`, `createdAt`, nullable `name`, `currentSession`, and `sessionCount`. A newly registered passkey answers with `currentSession` false and `sessionCount` zero.
+
+`currentSession` is true only when the passkey signed in the caller's current HTTP session. `sessionCount` includes that session and counts only live rows in `sessions` whose `passkey_id` matches.
+
+Passkey session details come from the existing `sessions.passkey_id` and the Session lifetime filters. `SessionView` stays unchanged.
+
+A registration finish that omits `name` remains valid, and a client that reads only `id` and `createdAt` keeps working. When a client reads an older answer, a missing `name` means no name, and missing `currentSession` or `sessionCount` mean `false` or `0`.
 
 A sign-in inserts the session the password path inserts, under the same lifetime. A failed assertion counts against the same display-name and source budgets as a failed password.
 
 A verified passkey completes the sign-in on its own; the Authenticator code stays the password path's second step. A registration adds a passkey while the account holds fewer than ten. A User removes one at a time from a signed-in session, and the sessions it signed in end with it.
 
+Removing the current session's passkey closes its socket and makes its next request unauthorized.
+
 Attestation is none. A credential that has only ever reported zero is accepted; any other counter MUST move past the one the record holds.
 
 ## Sessions
 
-A signed-in client is one row of the `sessions` table. The row holds the identifier the wire carries, the session token's digest, the account, the client's kind, the name it supplied, when it signed in, and when it last acted. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.
+A signed-in client is one row of the `sessions` table. The row holds the identifier the wire carries, the session token's digest, the account, the client's kind, and the name it supplied.
+
+The row also holds when it signed in, when it last acted, and the nullable `passkey_id` of the passkey that signed it in, when one did. The table replaces the older token table, and an upgrade copies its rows as sessions of an unknown client.
 
 Login and join name the client. A browser is named by its user agent's family, and the CLI sends its machine name. No session stores an address.
 
@@ -46,19 +72,27 @@ Login and join name the client. A browser is named by its user agent's family, a
 
 The session's times are read with it, and every reader of a session filters on them: authentication, a socket's check before each command, the push dispatch, the list of sessions, and the broadcast of live sessions. An expired client therefore never authenticates, receives, or lists, and no timer sweeps the table.
 
-The session commands are identity commands: `session_list`, `session_revoke`, `session_revoke_all`, and `password_change`. Each write records its redacted answer in the same immediate transaction as its effect, as invitation commands do, so a retry answers from the record.
+On a Local or Standalone Space, the session commands are identity commands: `session_list`, `session_revoke`, `session_revoke_all`, and `password_change`. Each write records its redacted answer in the same immediate transaction as its effect, as invitation commands do, so a retry answers from the record.
 
-Revoke only matches a session of the caller (`WHERE id = ? AND account_id = ?`); another account's session is not found.
+A Delegated Space refuses those session and password commands over the Command surface.
+
+On a Local or Standalone Space, revoke only matches a session of the caller (`WHERE id = ? AND account_id = ?`); another account's session is not found.
 
 A revoked session's identifier is broadcast to the Space's open sockets. A socket whose own session is revoked sends one `unauthorized` error and closes, so a removed client stops acting instead of retrying a dead session.
 
 Before each command the socket checks that its session is still live, so a removal whose broadcast a crash lost cannot leave a removed session acting.
 
-Signing out through `POST /api/logout` ends the current session, or every session of the account with `{ "all": true }`. The Space broadcasts the ended sessions and clears the browser's session cookie.
+Signing out through `POST /api/logout` ends the current session, or every session of the account with `{ "all": true }`. `POST /api/logout/space` ends only the current Space's delegated credential and keeps the deployment root session, so one Space can be forgotten without signing out its siblings.
 
-Changing a password verifies the current password, stores the new Argon2id hash, ends the account's other sessions, and answers with their identifiers so their sockets close. The calling session stays.
+The separate path lets a client notice an older deployment that lacks it and fall back to local removal instead of a full sign-out.
 
-A password command's fingerprint is keyed by the Space's own secret, so a retry with the same payload matches while the command table holds nothing a password guess could confirm.
+The Space broadcasts the ended sessions and clears the browser's session cookie.
+
+On a Delegated Space, the request revokes the root Session or every root Session of the Account. The hosting layer then removes every derived Space credential.
+
+On a Local or Standalone Space, changing a password verifies the current password, stores the new Argon2id hash, ends the account's other sessions, and answers with their identifiers so their sockets close. The calling session stays.
+
+A Local or Standalone Space keys a password command's fingerprint by its own secret, so a retry with the same payload matches while the command table holds nothing a password guess could confirm.
 
 ## Display names
 
@@ -67,6 +101,8 @@ The record keeps one account per display name, comparing names with the case of 
 A database whose names already collide under that comparison is refused rather than opened with one of the accounts chosen by chance.
 
 ## Authenticator
+
+This section applies to a Local or Standalone Space. A Delegated Space refuses Authenticator commands.
 
 The seed is 160 random bits. The Space seals it with its own key and stores it beside the account, unconfirmed until one code confirms it. The answer that creates the seed is the only place it appears.
 
@@ -88,11 +124,16 @@ The Users list names which accounts carry a confirmed seed.
 
 ## Local Space and Hosted Space
 
-Every Space holds Accounts and signs Users in. Where a Space runs changes only its defaults.
+A Local or Standalone Space holds Accounts and signs Users in. A Delegated Space
+holds Membership projections and accepts sign-in only from its deployment root.
 
 A Local Space listens on its own machine until its Admin opens it to the network. A Hosted Space listens on its server from its first start.
 
-Every Space offers invitations; the deployment mode changes only the reach of a Local Space's link.
+Both modes keep the same Record, roles, and Space settings. The Account authority and sign-in boundary differ.
+
+Every Local or Standalone Space offers invitations. A Delegated Space refuses invitation and local Account-security commands.
+
+A Delegated Space accepts a one-use handoff only at `/__auth` from its configured root origin. The code belongs to one Account, one Space, and one root Session.
 
 ## Signing in on the Space's own machine
 
@@ -102,13 +143,17 @@ A Local Space's first User joins through the invitation page, in a browser or th
 
 ## Roles
 
-The record gives an account its role: a role change is a `neha.user.updated` Event and a transfer is a `neha.user.transferred` Event. [Space](../space/design.md#user-events) states their data.
+On a Local or Standalone Space, the record gives an account its role: a role change is a `neha.user.updated` Event and a transfer is a `neha.user.transferred` Event. [Space](../space/design.md#user-events) states their data.
+
+A Delegated Space reads the Membership role but refuses role-change and transfer commands.
 
 The Space records a role before it writes the account's role, and a startup sync reads every role again. A crash between the two therefore leaves no account out of step.
 
 The record enforces one Space Owner on replay. A role change and the transfer serialize on one lock, so the Owner each checks and the Event it writes cannot interleave with another such command.
 
 ## Invitations
+
+This section applies to a Local or Standalone Space. A Delegated Space refuses invitation commands; the deployment root issues Account and Space invitations.
 
 An invitation admits one new User to a Space as a Member. Any number of invitations MAY wait at once, and each stands on its own. The invitation lives in the Space, which stores only a hash of its secret and returns the secret once, in the live answer that creates it.
 
@@ -144,9 +189,11 @@ A Local Computer started on another machine uses a pairing code. The machine sho
 
 A pairing code is eight letters shown as `XXXX-XXXX`, and it expires after fifteen minutes. The machine polls the Space for its answer; an approved code records the Computer, and an expired or replaced code answers no poll.
 
-A CLI signing in without a session uses the same code shape and lifetime. The CLI generates its session token and polling secret, the Space stores only their digests, and approving the code inserts the session token's hash as that User's ordinary session in the same transaction that claims the code.
+On a Local or Standalone Space, a CLI signing in without a session uses the same code shape and lifetime. The CLI generates its session token and polling secret, the Space stores only their digests, and approving the code inserts the session token's hash as that User's ordinary session in the same transaction that claims the code.
 
-A retry of the approving command answers the account already bound instead of minting a second session.
+A Delegated Space refuses `device_approve`.
+
+On a Local or Standalone Space, a retry of the approving command answers the account already bound instead of minting a second session.
 
 The Space bounds how many pairings wait at once and how many one source address MAY start, and refuses a start when a bound is reached.
 

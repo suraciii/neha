@@ -141,7 +141,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | CommandSnippet | Selectable command, Copy control, copy result | Ready, copied, copy failed; 40px minimum target | [CommandSnippet.tsx](../../ui/src/pages/settings/ui/CommandSnippet.tsx) |
 | Settings row action | Visible action label inside a hairline row | Ready, working, disabled; 40px minimum target | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx), [ComputersSection.tsx](../../ui/src/pages/settings/ui/settings/ComputersSection.tsx) |
 | Account section | Identity line, Passkeys, Authenticator, Sessions, terminal sign-in, and password forms | Ready, loading, empty, failed; full-screen sheet | [AccountSection.tsx](../../ui/src/pages/settings/ui/settings/AccountSection.tsx) |
-| Passkeys | Quiet heading, Add control, hairline rows with addition time and inline removal | Loading, empty, failed, working | [AccountPasskeys.tsx](../../ui/src/pages/settings/ui/AccountPasskeys.tsx) |
+| Passkeys | Quiet heading, optional-name Add form, hairline rows with name or generic label, addition time, current-session badge, active-session count, inline rename and removal | Loading, empty, failed, working, renaming | [AccountPasskeys.tsx](../../ui/src/pages/settings/ui/AccountPasskeys.tsx) |
 | Terminal sign-in | Device-code field, Account/role/code review, inline confirmation | Ready, armed, working, refused | [TerminalLoginSection.tsx](../../ui/src/pages/settings/ui/settings/TerminalLoginSection.tsx) |
 | Authenticator setup | QR code, selectable secret, Copy control, one-time note, six-digit confirmation | Ready, working, failed | [AccountAuthenticator.tsx](../../ui/src/pages/settings/ui/AccountAuthenticator.tsx) |
 | Preferences section | Language, Appearance, and Sending in one section; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
@@ -195,14 +195,21 @@ The Account section keeps one quiet identity line with the signed-in Account's d
 | Sessions | Loading and ready-empty replace the rows with one quiet line. A failed read keeps the section in place and pairs its error with Retry. |
 | Terminal sign-in | The code field precedes an inline confirmation with room for the Account, current role, and code. |
 | Authenticator setup | The QR code and selectable secret share one enrollment block. Copy stays beside the secret, with the one-time note. |
-| Passkeys | Loading and ready-empty replace the rows. A failed read pairs its error with Retry. Each row keeps the generic Passkey label and its addition time. |
+| Passkeys | Loading and ready-empty replace the rows. A failed read pairs its error with Retry. Each row shows its name or generic label, addition time, current-session badge, and active-session count. |
 | Password | Current password takes a full row. New password and confirmation share the next row when width permits. At 560 CSS pixels and narrower, all three fields stack; the submit action stays end-aligned. |
+
+#### Passkeys
+
+- The Add form uses a persistent optional-name label and an example placeholder. A saved row leads with the name or generic Passkey label; addition time, current-session badge, and active-session count stay secondary.
+- Rename edits the name in place. Enter saves and Escape cancels; either close returns focus to Rename, while a refused save keeps the draft and focus.
+- The removal hint states the active-session count. For the current session's passkey, it also states that this device signs out immediately.
 
 #### Inline Settings editors
 
 | Editor | Focus on open | Focus after close |
 | --- | --- | --- |
 | Computer Rename | Name input | Rename trigger |
+| Passkey Rename | Name input | Rename trigger |
 | Desktop quotas | Per User input | Change quotas trigger |
 | Authenticator setup or removal | Six-digit code input | Authenticator action control |
 

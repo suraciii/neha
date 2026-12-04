@@ -85,6 +85,13 @@ pub trait DelegatedAuth: Send + Sync {
     /// Ends one host session, and with it every Space it reached.
     fn revoke_session<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<(), String>>;
 
+    /// Ends one host session's credentials in this Space only.
+    fn revoke_space_session<'a>(
+        &'a self,
+        space_id: &'a str,
+        host_session_id: Id,
+    ) -> BoxFuture<'a, Result<(), String>>;
+
     /// Ends every session of one Account subject from one live caller.
     fn revoke_all<'a>(
         &'a self,

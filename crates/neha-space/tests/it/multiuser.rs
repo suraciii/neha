@@ -2600,6 +2600,8 @@ async fn group_fixture_with_presence(
                 sandbox: true,
                 supports_grants: Some(true),
                 supports_full_access: Some(true),
+                supports_cwd: Some(true),
+                path_style: Some(Default::default()),
                 origin: None,
             })
             .unwrap()

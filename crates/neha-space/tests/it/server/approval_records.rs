@@ -344,6 +344,90 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
     running.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_keeps_the_raw_path_while_the_card_shows_escaped_text() {
+    let (_dir, running, invite) = running().await;
+    let raw = "logs/a\tb";
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("read_file", json!({"path": "logs/a.txt"})),
+            text("first"),
+            tool("read_file", json!({"path": format!("{raw}/file.txt")})),
+            text("second"),
+        ],
+    )
+    .await;
+    let first = run_of(&submit(&mut local.socket, local.chat, "start", None).await);
+    let first_approval: Id = serde_json::from_value(
+        approval_for_run(&mut local.socket, first).await["approval"].clone(),
+    )
+    .unwrap();
+    decide_approval(&mut local.socket, first_approval, true, false).await;
+    answer_next_action(&mut local.device, "read").await;
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "read_file",
+            None,
+            Some("logs"),
+        ),
+    )
+    .await;
+
+    let second = run_of(&submit(&mut local.socket, local.chat, "read", None).await);
+    let card = approval_for_run(&mut local.socket, second).await;
+    assert_eq!(card["reason"], "rule", "{card}");
+    assert_eq!(card["lasting_scope"]["files"]["path"], json!(raw));
+    assert_eq!(
+        card["lasting_scope_display"]["files"]["path"],
+        json!(r"logs/a\tb")
+    );
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, true).await;
+    answer_next_action(&mut local.device, "read").await;
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let added: Vec<&Value> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RuleAdded)
+        .map(|event| &event.data)
+        .collect();
+    assert!(
+        added.iter().any(|rule| rule["path_prefix"] == json!(raw)),
+        "the rule stores the raw tab path: {added:?}"
+    );
+    assert!(
+        added
+            .iter()
+            .all(|rule| rule["path_prefix"] != json!(r"logs/a\tb")),
+        "the display escape never becomes a different directory: {added:?}"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 /// A database written before schema version 12 holds an approval's lasting
 /// scope as one sentence. Startup migrates the database and then replays its
 /// events, so the decoder has to read that sentence: an old answered approval
@@ -424,8 +508,12 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
         .execute(&mut connection)
         .await
         .unwrap();
-    // A version 11 database has no invitation label, nor a passkey binding.
+    // A version 11 database has no invitation label, passkey binding, or name.
     sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -492,8 +580,12 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
         sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
             .await
             .unwrap();
-    // A version 12 database has no invitation label.
+    // A version 12 database has no invitation label or passkey name.
     sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
         .execute(&mut connection)
         .await
         .unwrap();

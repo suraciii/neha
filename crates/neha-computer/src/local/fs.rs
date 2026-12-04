@@ -13,6 +13,7 @@ use std::ffi::{OsStr, OsString};
 
 use crate::action::{ActionResult, ByteError, ToolOutput};
 use crate::output::{HEAD_BYTES, TAIL_BYTES, truncate};
+use neha::folder::{PathStyle, action_path_for, has_safe_components};
 
 use super::{LocalRuntime, MAX_WRITE_BYTES, Mode, RuntimeError};
 
@@ -26,11 +27,8 @@ pub(super) const MAX_SCAN_DEPTH: usize = 8;
 impl LocalRuntime {
     /// The path a model asked for, before any mode's rules apply.
     fn requested(&self, input: &str) -> Result<PathBuf, String> {
-        let input = input.trim();
-        if input.is_empty() {
-            return Err("the path is empty".to_owned());
-        }
-        let requested = Path::new(input);
+        let input = requested_input(input, runtime_path_style())?;
+        let requested = Path::new(&input);
         Ok(if requested.is_absolute() {
             requested.to_path_buf()
         } else {
@@ -158,8 +156,9 @@ impl LocalRuntime {
                 Ok(self.relative(&path))
             }
             Mode::Machine { folder, .. } => {
-                let shown = input.trim();
-                let path = Path::new(shown);
+                let shown =
+                    requested_input(input, runtime_path_style()).map_err(ByteError::Failed)?;
+                let path = Path::new(&shown);
                 if !path.is_absolute()
                     && path
                         .components()
@@ -588,6 +587,33 @@ impl LocalRuntime {
     }
 }
 
+/// The path style the daemon's local runtime speaks.
+const fn runtime_path_style() -> PathStyle {
+    if cfg!(windows) {
+        PathStyle::Windows
+    } else {
+        PathStyle::Posix
+    }
+}
+
+/// Normalizes one raw file argument at the same edge as the Space.
+///
+/// POSIX trims the User's input once. Windows keeps it exact, folds its
+/// separators and drive case, and refuses component names its filesystem would
+/// silently rewrite.
+fn requested_input(input: &str, style: PathStyle) -> Result<String, String> {
+    if input.is_empty() || (style == PathStyle::Posix && input.trim().is_empty()) {
+        return Err("the path is empty".to_owned());
+    }
+    let normalized = action_path_for(input, style)
+        .ok_or_else(|| "the path is not valid for this Computer".to_owned())?;
+    if style == PathStyle::Windows && !has_safe_components(&normalized, style) {
+        return Err("the path contains a component this Computer cannot name safely".to_owned());
+    }
+
+    Ok(normalized)
+}
+
 /// Returns whether one hidden root is a file rather than a directory.
 pub(super) fn hidden_is_file(root: &Path) -> bool {
     std::fs::metadata(root).is_ok_and(|metadata| metadata.is_file())
@@ -600,7 +626,7 @@ pub(super) fn hidden_is_file(root: &Path) -> bool {
 /// managed file tools. The attribute check also covers a link without a
 /// recognisable symlink tag.
 #[cfg(windows)]
-fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+pub(super) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt as _;
 
     metadata.file_attributes() & 0x400 != 0
@@ -1532,5 +1558,36 @@ fn join_head_and_tail(head: &[u8], tail: &[u8], length: u64) -> ToolOutput {
         truncated: true,
         omitted_bytes: omitted,
         shell: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathStyle, requested_input};
+
+    #[test]
+    fn file_arguments_share_the_spaces_path_style_boundary() {
+        assert_eq!(
+            requested_input("c:/Work//Repo/./notes.txt", PathStyle::Windows).as_deref(),
+            Ok(r"C:\Work\Repo\notes.txt")
+        );
+        assert_eq!(
+            requested_input("  /data//work/./notes.txt  ", PathStyle::Posix).as_deref(),
+            Ok("/data/work/notes.txt")
+        );
+        for refused in [
+            r" C:\Work\notes.txt",
+            r"C:\Work\notes.txt ",
+            r"C:\Work\notes.txt.",
+            r"\\server\share\notes.txt",
+            r"\\.\C:\Work\notes.txt",
+            r"C:Work\notes.txt",
+            r"C:\Work\..\notes.txt",
+        ] {
+            assert!(
+                requested_input(refused, PathStyle::Windows).is_err(),
+                "{refused:?}"
+            );
+        }
     }
 }

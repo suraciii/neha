@@ -125,6 +125,9 @@ pub(crate) async fn approval_decide(
     // interleave with a run start's read and start event: hold the Bot's admit
     // lock in the same order a Bot update takes it.
     let _admit = context.runs.admit(view.bot).await;
+    // Global lock order: Bot admit, then Computer assignments. A move takes
+    // both in this order, so the final Computer cannot change below.
+    let _assignment = context.computer_assignments.lock().await;
     // The answer is recorded under the Bot's gate, so a stop that ended the
     // run first is seen here: a stopped run never resumes from an answer that
     // landed after it.
@@ -200,6 +203,32 @@ pub(crate) async fn approval_decide(
     } else {
         None
     };
+    if lasting && view.path_style.is_none() {
+        return Err(ApiError::invalid_argument(
+            "this approval was recorded before path styles; allow this action once",
+        ));
+    }
+    if lasting && view.lasting_scope.is_some() && view.lasting_scope_display.is_none() {
+        return Err(ApiError::invalid_argument(
+            "this approval was recorded before raw scopes; allow this action once",
+        ));
+    }
+    let path_style = view.path_style.unwrap_or_default();
+    if lasting && view.server.is_none() {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let bot = state
+            .bots
+            .get(&view.bot)
+            .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
+        if bot.computer != view.computer {
+            return Err(ApiError::invalid_argument(
+                "the Bot moved to another Computer; this approval can only allow this action once",
+            ));
+        }
+    }
     if lasting && view.reason == ApprovalReason::Grant && view.lasting_scope.is_none() {
         return Err(ApiError::invalid_argument(
             "this grant cannot become lasting",
@@ -211,7 +240,7 @@ pub(crate) async fn approval_decide(
         ));
     }
     if let Some(folder) = &lasting_grant
-        && !persistable_grant(folder)
+        && !persistable_grant_for(folder, path_style)
     {
         // A card written before the folder rule was checked can name a folder
         // no grant may carry; only the one action is allowed then.
@@ -250,6 +279,11 @@ pub(crate) async fn approval_decide(
         if !access.grants {
             return Err(ApiError::invalid_argument(
                 "this Local Computer does not support granted folders, so the approval cannot become a lasting grant",
+            ));
+        }
+        if access.path_style != path_style {
+            return Err(ApiError::invalid_argument(
+                "this Computer's path style changed, so the approval cannot become a lasting grant",
             ));
         }
     }
@@ -328,14 +362,7 @@ pub(crate) async fn approval_decide(
             );
         }
     } else if let Some(rule) = lasting_rule {
-        let cwd = {
-            let state = context
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state.runs.get(&view.run).and_then(|run| run.cwd.clone())
-        };
-        let derived = derived_rule(&view, cwd.as_deref())?;
+        let derived = recorded_derived_rule(&view, path_style)?;
         result["rule"] = json!(rule);
         // The ask rule the User just answered is obsolete only when the
         // derived allow rule covers everything the ask rule covered; a
@@ -352,7 +379,7 @@ pub(crate) async fn approval_decide(
             view.rule
                 .and_then(|rule| state.rules.iter().find(|view| view.rule == rule))
                 .filter(|ask| ask.effect == RuleEffect::Ask)
-                .filter(|ask| rule_covers(&derived, ask))
+                .filter(|ask| rule_covers_for(&derived, ask, path_style))
                 .map(|ask| ask.rule)
         } else {
             None
@@ -398,7 +425,7 @@ pub(crate) async fn approval_decide(
                 .bots
                 .get(&view.bot)
                 .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-            grants_with(&bot.grants, folder)?
+            grants_with_for(&bot.grants, folder, path_style)?
         };
         result["grant"] = json!(folder);
         drafts.push(EventDraft::new(

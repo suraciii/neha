@@ -52,6 +52,7 @@ fn main() {
         neha::record::ComputerDeleted,
         neha::record::Event,
         neha::record::EventKind,
+        neha::folder::PathStyle,
         neha::record::FileAdded,
         neha::record::GroupBotSubscription,
         neha::record::GroupBotSubscriptionSet,

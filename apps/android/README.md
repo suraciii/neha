@@ -28,7 +28,7 @@ Space's session and a provider sign-in still work.
   the same hostname is refused rather than silently replacing the saved origin.
   Switch and Remove accept only the exact saved origin. Only the origin is
   saved; an invitation page is used once. Remove signs this device out with a
-  best-effort `POST /api/logout` and clears the host-only `Path=/` cookies it can
+  best-effort `POST /api/logout/space` and clears the Space session cookies it can
   see, but the local entry is removed even if sign-out fails or cannot be
   confirmed. Cookies on other paths, such as an MCP sign-in nonce, may remain.
   Remove never leaves or deletes the Space. Removing the active Space returns to

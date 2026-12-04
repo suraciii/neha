@@ -82,8 +82,11 @@ The desktop shell serves the same built client. A private `neha://ui` protocol
 serves the start page and the Spaces page from the client directory; no remote
 content is loaded there. Those two pages are the only trusted pages.
 
+A deployment root loads in a separate remote view. The root view is untrusted,
+gets no Space-list bridge, and creates no saved Space entry.
+
 Only a trusted page reads or changes the saved Space list. A Space page loads
-over its own origin with the same sandbox and no Node integration. It gets three
+over its own origin with the same sandbox and no Node integration. It gets five
 methods and never the list:
 
 | Method | What the Space page gets |
@@ -91,12 +94,21 @@ methods and never the list:
 | `openSpaces(rect)` | Opens the Spaces page beside the chip, whose rectangle `rect` is in CSS pixels |
 | `getSpaceLabel()` | Resolves the label of the Space on this computer |
 | `onSpaceAttention(callback)` | Calls back with the number of Bots waiting in the other Spaces, and returns a function that ends the subscription |
+| `hostedRoot()` | Resolves the normalized deployment-root origin for this Space, or `null` when no same-deployment root can be derived |
+| `openYourSpaces()` | Opens that root in the shell's root view and resolves `{ok:true}` or `{ok:false,message?}` |
 
 The shell exposes these methods only to a page whose origin belongs to a saved
 Space. A Space page learns no other Space's name or address. Until the saved
 list loads, `getSpaceLabel()` resolves the Space's host.
 
-At most four views stay alive. Each Space the shell opens gets a view of its own,
+The root view shares the Electron session, so one host-only root Session serves
+that deployment's root pages and catalog reads. The root view never becomes a
+saved Space or the last Space.
+
+At most four Space views stay alive. The root view is separate and does not
+consume this limit.
+
+Each Space the shell opens gets a view of its own,
 and a view other than the active one is detached from the window. Its page keeps
 running.
 
@@ -112,18 +124,50 @@ The shell starts the bundled Space only for the Local Space. Every other Space
 loads over its own `https://` origin, or a loopback `http://` origin for
 development. The shell opens no sidecar for them.
 
+A root view MUST stay on its deployment-root origin. Its only cross-origin
+navigation is a same-deployment Space `/__auth` URL with exactly one nonempty
+`code`, no fragment, no userinfo, and the same validated deployment root.
+
 A Space page MUST NOT navigate outside its Space's origin, except the narrow
 loopback-to-canonical-`*.localhost` redirect a local Space uses for its browser
-host, and the deployment root's `/login` page that names that Space.
+host, and the deployment root's `/login` page that names that Space. The shell
+opens that root page in the root view rather than in the Space view.
 
-**Remove** removes the saved entry and clears the Space cookies visible for its
-origin, keeping the deployment root session every saved Space shares. It never
-sends a Space logout, because the delegated logout ends the root session for all
-Spaces, and it never leaves or deletes the Space.
+A validated handoff opens the saved Space at its `/__auth` URL. The saved entry
+keeps the Space's root URL, and the code enters neither the saved model nor
+logs.
+
+Every return from the root view to a Space synchronizes the Account catalog and
+refreshes the launcher and Spaces lists. A failed return performs neither.
+
+**Remove** sends `POST /api/logout/space`, which ends only this Space's
+credential, then removes the saved entry and clears the Space cookies visible for
+its origin. It keeps the deployment root session every saved
+Space shares, and it never leaves or deletes the Space.
 
 The shell MAY read the local Space's `HttpOnly` cookie from its own Electron
 session to ask the Space for a Local Computer ticket after sign-in. It sends the
 ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
+
+## Settings discovery
+
+Every signed-in User reads `space_settings`. The answer keeps `welcome_bot` and
+`standing_work_paused` and adds the deployment fields below.
+
+Local means the Space owns its Accounts, whether on a desktop or a Standalone
+server. Delegated means sign-in belongs to a multi-Space deployment root.
+
+| Field | JSON type | Local | Delegated |
+| --- | --- | --- | --- |
+| `hosted` | boolean | `false` | `true` |
+| `your_spaces_url` | string or null | `null` | The root origin from `DelegatedAuth::root_origin(space_id)`, or `null` when unavailable |
+
+The client selects Settings behavior from `hosted` and MUST NOT infer it from
+the hostname. The Account shape and `/api/me` stay unchanged.
+
+When `your_spaces_url` is `null`, browser guidance states that Your Spaces is
+unavailable and renders no link. The desktop bridge MAY still open a root it
+derives for the saved Space.
 
 ## Sessions
 

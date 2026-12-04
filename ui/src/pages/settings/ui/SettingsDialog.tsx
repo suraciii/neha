@@ -88,6 +88,8 @@ interface SettingsDialogProps {
   // Every vendor the catalog knows that this Space can connect.
   vendors: CatalogVendor[];
   catalog: CatalogStatus | null;
+  hosted: boolean | null;
+  yourSpacesUrl: string | null;
   // The Space's Users, in the order they joined, and the invitations that still
   // admit a User. A Member reads the Users; only the Space Owner and the Admins
   // read the invitations.
@@ -96,6 +98,8 @@ interface SettingsDialogProps {
   // Whether a User receives the initial Bot. Every User reads it; only the
   // Space Owner and the Admins change it.
   welcomeBot: boolean;
+  // A completed policy read supplies actual values, which stay readable while
+  // a reread waits or fails.
   spaceSettingsLoaded: boolean;
   // Whether an Admin paused all Standing Work. Every User reads it; only the
   // Space Owner and the Admins change it.
@@ -111,11 +115,17 @@ interface SettingsDialogProps {
   catalogLoadStatus: SettingsReadStatus;
   usersStatus: SettingsReadStatus;
   providersStatus: SettingsReadStatus;
+  policiesStatus: SettingsReadStatus;
+  invitationsStatus: SettingsReadStatus;
+  vaultStatus: SettingsReadStatus;
   onRefreshComputers: () => Promise<void>;
   onRefreshAdminComputers: () => Promise<void>;
   onRefreshCatalog: () => Promise<void>;
   onRefreshPeople: () => Promise<void>;
   onRefreshProviders: () => Promise<void>;
+  onRefreshPolicies: () => Promise<void>;
+  onRefreshInvitations: () => Promise<void>;
+  onRefreshVault: () => Promise<void>;
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
   sessionsStatus: SessionsStatus;
@@ -266,7 +276,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // administer the Space.
   const reads = (section: SettingsSection) =>
     SETTINGS_GROUPS.some(({ sections }) => sections.includes(section)) &&
-    ((section !== "space-computers" && section !== "invitations") || administers());
+    ((section !== "space-computers" && section !== "invitations") || administers()) &&
+    (section !== "invitations" || props.hosted === false);
 
   // The same sections under the group that names their context. A group whose
   // only rows this User may not read draws no heading.
@@ -448,10 +459,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 welcomeBot={props.welcomeBot}
                 standingWorkPaused={standingPaused()}
                 loaded={props.spaceSettingsLoaded}
-                loading={props.busy}
-                failed={props.error !== null}
+                status={props.policiesStatus}
                 canManage={administers()}
                 busy={props.busy}
+                onRefresh={props.onRefreshPolicies}
                 onWelcomeBot={props.onWelcomeBot}
                 onStandingWorkPaused={chooseStandingWorkPaused}
               />
@@ -505,8 +516,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 shown={shown() === "vault"}
                 vault={props.vault}
                 bots={props.bots}
+                status={props.vaultStatus}
                 busy={props.busy}
                 error={props.error}
+                onRefresh={props.onRefreshVault}
                 onVaultRemove={props.onVaultRemove}
                 onVaultUpdate={props.onVaultUpdate}
                 onVaultReplace={props.onVaultReplace}
@@ -517,9 +530,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 state={sections.members}
                 shown={shown() === "members"}
                 account={props.account}
+                hosted={props.hosted}
                 users={props.users}
                 status={props.usersStatus}
-                canManage={administers()}
+                canManage={administers() && props.hosted === false}
                 busy={props.busy}
                 onSetRole={props.onSetRole}
                 onTransfer={props.onTransfer}
@@ -532,9 +546,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   so no other User reads this section or its navigation row. */}
               <InvitationsSection
                 state={sections.invitations}
-                shown={shown() === "invitations" && administers()}
+                shown={shown() === "invitations" && administers() && props.hosted === false}
                 invitations={props.invitations}
+                status={props.invitationsStatus}
                 busy={props.busy}
+                onRefresh={props.onRefreshInvitations}
                 onInvite={props.onInvite}
                 onRevokeInvitation={props.onRevokeInvitation}
                 onNote={showNote}
@@ -544,6 +560,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 state={sections.account}
                 shown={shown() === "account"}
                 account={props.account}
+                hosted={props.hosted}
+                yourSpacesUrl={props.yourSpacesUrl}
                 users={props.users}
                 sessions={props.sessions}
                 sessionsStatus={props.sessionsStatus}

@@ -121,6 +121,8 @@ pub(super) async fn computer_add(
         starting: false,
         supports_grants: true,
         supports_full_access: true,
+        supports_cwd: true,
+        path_style: Default::default(),
         sandboxed: None,
     };
     let result = json!(viewed_computer(&added, context.links, context.worker));
@@ -309,6 +311,8 @@ fn new_hosted(
         // A Hosted Computer serves neither granted folders nor full access.
         supports_grants: false,
         supports_full_access: false,
+        supports_cwd: false,
+        path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox.
         sandboxed: Some(true),
     })
@@ -1578,6 +1582,8 @@ pub(super) fn viewed_computer(
         let access = known.unwrap_or(AccessCapabilities::UNSUPPORTED);
         computer.supports_grants = access.grants;
         computer.supports_full_access = access.full_access;
+        computer.supports_cwd = access.supports_cwd;
+        computer.path_style = access.path_style;
         // Unknown is not the same as an unsandboxed machine: a client shows
         // that it waits for the Computer instead of explaining user rights.
         computer.sandboxed = known.map(|access| access.sandboxed);

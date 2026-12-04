@@ -7,46 +7,24 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { locale, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { dateTimeLabel } from "@/shared/lib/format";
 import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
-
-interface Account {
-  id: string;
-  email: string;
-  email_verified: boolean;
-  display_name: string;
-  is_operator: boolean;
-  space_quota: number;
-}
-
-interface AdminAccount extends Account {
-  status: string;
-}
-
-interface Space {
-  id: string;
-  owner_account_id: string;
-  address: string;
-  name: string;
-  status: string;
-}
-
-interface SpaceMember {
-  account_id: string;
-  email: string;
-  display_name: string;
-  role: string;
-  joined_at: number;
-}
-
-interface AdminSpace extends Space {
-  owner_email: string;
-  deleted_at?: number;
-}
+import { call, HostError } from "../model/hostApi";
+import { invitationTime } from "../model/hostFormat";
+import type {
+  Account,
+  AdminAccount,
+  AdminSpace,
+  AdminTab,
+  Space,
+  SpaceMember,
+} from "../model/hostTypes";
+import AdminView from "./AdminView";
+import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
+import SpaceMembersDialog from "./SpaceMembersDialog";
 
 interface Config {
   initialized: boolean;
@@ -79,6 +57,17 @@ interface SpaceInvitation {
   expires_at: number;
   used_at: number | null;
   used_by: string | null;
+  revoked_at: number | null;
+}
+
+interface SpaceInvitationSummary {
+  id: string;
+  created_by: string;
+  created_at: number;
+  expires_at: number;
+  used_at: number | null;
+  revoked_at: number | null;
+  status: SpaceInvitationStatus;
 }
 
 interface CreatedSpaceInvitation {
@@ -108,16 +97,8 @@ interface AcceptedInvitation {
 }
 
 type InvitationStatus = "pending" | "used" | "expired";
-type AdminTab = "invitations" | "accounts" | "spaces";
+type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked";
 type SpaceInviteMode = "login" | "register";
-
-const adminTabs: AdminTab[] = ["invitations", "accounts", "spaces"];
-
-const adminTabKeys = {
-  invitations: "host.admin.tabs.invitations",
-  accounts: "host.admin.tabs.accounts",
-  spaces: "host.admin.tabs.spaces",
-} as const;
 
 const invitationStatusKeys = {
   pending: "host.operator.status.pending",
@@ -125,17 +106,12 @@ const invitationStatusKeys = {
   expired: "host.operator.status.expired",
 } as const;
 
-class HostError extends Error {
-  constructor(
-    message: string,
-    readonly status = 0,
-    readonly code = "",
-    readonly account: Account | null = null,
-  ) {
-    super(message);
-    this.name = "HostError";
-  }
-}
+const spaceInvitationStatusKeys = {
+  pending: "host.space_invitations.status.pending",
+  used: "host.space_invitations.status.used",
+  expired: "host.space_invitations.status.expired",
+  revoked: "host.space_invitations.status.revoked",
+} as const;
 
 function invitationStatus(invitation: Invitation): InvitationStatus {
   if (invitation.used_at !== null) return "used";
@@ -143,37 +119,29 @@ function invitationStatus(invitation: Invitation): InvitationStatus {
   return "pending";
 }
 
-function invitationTime(microseconds: number): string {
-  const date = new Date(Math.floor(microseconds / 1_000));
-  return Number.isNaN(date.getTime()) ? "" : dateTimeLabel(date.toISOString(), locale());
-}
-
-function statusLabel(status: string): string {
-  if (status === "active") return t("host.admin.status.active");
-  if (status === "disabled") return t("host.admin.status.disabled");
-  if (status === "deleted") return t("host.admin.status.deleted");
-  if (status === "creating") return t("host.admin.status.creating");
-  return status;
-}
-
-function isSpaceMember(value: unknown): value is SpaceMember {
+function isSpaceInvitationSummary(value: unknown): value is SpaceInvitationSummary {
   if (!value || typeof value !== "object") return false;
-  const member = value as Partial<SpaceMember>;
+  const invitation = value as Partial<SpaceInvitationSummary>;
   return (
-    typeof member.account_id === "string" &&
-    typeof member.email === "string" &&
-    typeof member.display_name === "string" &&
-    typeof member.role === "string" &&
-    typeof member.joined_at === "number" &&
-    Number.isFinite(member.joined_at)
+    typeof invitation.id === "string" &&
+    typeof invitation.created_by === "string" &&
+    typeof invitation.created_at === "number" &&
+    Number.isFinite(invitation.created_at) &&
+    typeof invitation.expires_at === "number" &&
+    Number.isFinite(invitation.expires_at) &&
+    (invitation.used_at === null ||
+      (typeof invitation.used_at === "number" && Number.isFinite(invitation.used_at))) &&
+    (invitation.revoked_at === null ||
+      (typeof invitation.revoked_at === "number" && Number.isFinite(invitation.revoked_at))) &&
+    (invitation.status === "pending" ||
+      invitation.status === "used" ||
+      invitation.status === "expired" ||
+      invitation.status === "revoked")
   );
 }
 
-function spaceMemberRole(role: string): string {
-  if (role === "owner") return t("host.space_members.role.owner");
-  if (role === "admin") return t("host.space_members.role.admin");
-  if (role === "member") return t("host.space_members.role.member");
-  return role;
+function spaceInvitationStatusLabel(status: SpaceInvitationStatus): string {
+  return t(spaceInvitationStatusKeys[status]);
 }
 
 function isJoinLocation(): boolean {
@@ -235,382 +203,20 @@ function spaceInviteTokenFromLocation(): string {
   return isSpaceInviteLocation() ? hashTokenFromLocation() : "";
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (body !== undefined) headers["content-type"] = "application/json";
-  if (method !== "GET" && method !== "HEAD" && window.location.origin) {
-    headers.Origin = window.location.origin;
-  }
-  const response = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    headers: Object.keys(headers).length > 0 ? headers : undefined,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await response.text();
-  let value: unknown = null;
-  try {
-    value = text ? JSON.parse(text) : null;
-  } catch {
-    value = null;
-  }
-  if (!response.ok) {
-    let code = "";
-    let account: Account | null = null;
-    const message =
-      value && typeof value === "object" && "message" in value
-        ? String((value as { message?: unknown }).message ?? "")
-        : "";
-    if (value && typeof value === "object" && "code" in value) {
-      code = String((value as { code?: unknown }).code ?? "");
-    }
-    if (value && typeof value === "object" && "account" in value) {
-      const candidate = (value as { account?: unknown }).account;
-      if (
-        candidate &&
-        typeof candidate === "object" &&
-        "id" in candidate &&
-        typeof candidate.id === "string" &&
-        "email" in candidate &&
-        typeof candidate.email === "string" &&
-        "display_name" in candidate &&
-        typeof candidate.display_name === "string"
-      ) {
-        account = candidate as Account;
-      }
-    }
-    throw new HostError(message || t("host.error.generic"), response.status, code, account);
-  }
-  return value as T;
-}
-
-interface SpaceDeleteDialogProps {
+interface SpaceInvitationsDialogProps {
   space: Space;
+  viewerId: string | undefined;
   restoreFocus: HTMLButtonElement | undefined;
   onClose: () => void;
-  onDeleted: (space: Space) => void;
+  onRevoked: (invitation: SpaceInvitationSummary) => void;
 }
 
-function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
-  const [confirmation, setConfirmation] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  const [notFound, setNotFound] = createSignal(false);
-  let panel: HTMLDivElement | undefined;
-  let nameInput: HTMLInputElement | undefined;
-  let refreshButton: HTMLButtonElement | undefined;
-  const titleId = createUniqueId();
-  const descriptionId = createUniqueId();
-  const hintId = createUniqueId();
-  const errorId = createUniqueId();
-  const restore = props.restoreFocus;
-
-  function close() {
-    if (!busy()) props.onClose();
-  }
-
-  function keydown(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    close();
-  }
-
-  onSettled(() => {
-    nameInput?.focus();
-    return holdFocusIn({ panel: () => panel, fallback: () => nameInput });
-  });
-
-  onCleanup(() => {
-    if (restore?.isConnected) restore.focus();
-  });
-
-  function refuseConfirmation() {
-    setError(
-      t("host.space_delete.name_mismatch", {
-        name: props.space.name,
-      }),
-    );
-    queueMicrotask(() => {
-      nameInput?.focus();
-      nameInput?.select();
-    });
-  }
-
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy()) return;
-    if (confirmation() !== props.space.name) {
-      refuseConfirmation();
-      return;
-    }
-
-    setBusy(true);
-    setError(null);
-    setNotFound(false);
-    try {
-      await call("POST", `/api/host/spaces/${encodeURIComponent(props.space.id)}/delete`, {
-        name: confirmation(),
-      });
-      props.onDeleted(props.space);
-    } catch (reason) {
-      if (
-        reason instanceof HostError &&
-        reason.status === 400 &&
-        reason.code === "confirmation_mismatch"
-      ) {
-        refuseConfirmation();
-        return;
-      }
-      if (reason instanceof HostError && reason.status === 404) {
-        setNotFound(true);
-        setError(t("host.space_delete.not_found"));
-        queueMicrotask(() => refreshButton?.focus());
-        return;
-      }
-      setError(t("host.space_delete.failed"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div class="dialog-layer">
-      <div
-        class="dialog confirm-dialog host__space-delete"
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        aria-busy={busy() ? "true" : "false"}
-        onKeyDown={keydown}
-      >
-        <div class="dialog__head">
-          <h2 class="dialog__title" id={titleId}>
-            {t("host.space_delete.title", { name: props.space.name })}
-          </h2>
-          <button
-            class="dialog__close"
-            type="button"
-            aria-label={t("host.space_delete.close")}
-            disabled={busy()}
-            onClick={close}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </div>
-        <div class="confirm-dialog__body">
-          <p class="confirm-dialog__text" id={descriptionId}>
-            {t("host.space_delete.description")}
-          </p>
-          <form class="host__space-delete-form" onSubmit={submit}>
-            <label class="field" for="host-space-delete-name">
-              <span class="field__label">{t("host.space_delete.name")}</span>
-              <input
-                id="host-space-delete-name"
-                ref={(element) => {
-                  nameInput = element;
-                }}
-                class="input"
-                type="text"
-                value={confirmation()}
-                onInput={(event) => {
-                  setConfirmation(event.currentTarget.value);
-                  setError(null);
-                }}
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck={false}
-                aria-describedby={`${hintId}${error() ? ` ${errorId}` : ""}`}
-                aria-invalid={error() ? "true" : undefined}
-                disabled={busy() || notFound()}
-                required
-              />
-              <span class="field__hint" id={hintId}>
-                {t("host.space_delete.name_hint", { name: props.space.name })}
-              </span>
-            </label>
-            <Show when={error()}>
-              {(message) => (
-                <p class="field__error" id={errorId} role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
-            <div class="confirm-dialog__actions host__space-delete-actions">
-              <button class="btn btn--quiet" type="button" disabled={busy()} onClick={close}>
-                {t("common.cancel")}
-              </button>
-              <Show
-                when={notFound()}
-                fallback={
-                  <button class="btn btn--danger" type="submit" disabled={busy()}>
-                    {busy() ? t("host.space_delete.deleting") : t("host.space_delete.action")}
-                  </button>
-                }
-              >
-                <button
-                  ref={(element) => {
-                    refreshButton = element;
-                  }}
-                  class="btn btn--primary"
-                  type="button"
-                  onClick={() => window.location.reload()}
-                >
-                  {t("host.space_delete.refresh")}
-                </button>
-              </Show>
-            </div>
-          </form>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-interface SpaceLeaveDialogProps {
-  space: Space;
-  restoreFocus: HTMLButtonElement | undefined;
-  onClose: () => void;
-  onLeft: (space: Space, cleanupPending?: boolean) => void;
-}
-
-function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  let panel: HTMLDivElement | undefined;
-  let cancelButton: HTMLButtonElement | undefined;
-  let confirmButton: HTMLButtonElement | undefined;
-  const titleId = createUniqueId();
-  const descriptionId = createUniqueId();
-  const errorId = createUniqueId();
-  const restore = props.restoreFocus;
-
-  function close() {
-    if (!busy()) props.onClose();
-  }
-
-  function keydown(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    close();
-  }
-
-  onSettled(() => {
-    cancelButton?.focus();
-    return holdFocusIn({ panel: () => panel, fallback: () => cancelButton });
-  });
-
-  onCleanup(() => {
-    if (restore?.isConnected) restore.focus();
-  });
-
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy()) return;
-    setBusy(true);
-    setError(null);
-    let refused = false;
-    try {
-      await call("POST", `/api/host/spaces/${encodeURIComponent(props.space.id)}/leave`);
-      props.onLeft(props.space);
-    } catch (reason) {
-      if (
-        reason instanceof HostError &&
-        reason.status === 503 &&
-        reason.code === "cleanup_pending"
-      ) {
-        props.onLeft(props.space, true);
-        return;
-      }
-      refused = true;
-      if (reason instanceof HostError && reason.status === 403) {
-        setError(t("host.space_leave.forbidden"));
-      } else if (reason instanceof HostError && reason.status === 404) {
-        setError(t("host.space_leave.not_found"));
-      } else {
-        setError(t("host.space_leave.failed"));
-      }
-    } finally {
-      setBusy(false);
-      if (refused) queueMicrotask(() => confirmButton?.focus());
-    }
-  }
-
-  return (
-    <div class="dialog-layer">
-      <div
-        class="dialog confirm-dialog host__space-leave"
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={`${descriptionId}${error() ? ` ${errorId}` : ""}`}
-        aria-busy={busy() ? "true" : "false"}
-        onKeyDown={keydown}
-      >
-        <div class="dialog__head">
-          <h2 class="dialog__title" id={titleId}>
-            {t("host.space_leave.title", { name: props.space.name })}
-          </h2>
-          <button
-            class="dialog__close"
-            type="button"
-            aria-label={t("host.space_leave.close")}
-            disabled={busy()}
-            onClick={close}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </div>
-        <div class="confirm-dialog__body">
-          <p class="confirm-dialog__text" id={descriptionId}>
-            {t("host.space_leave.description")}
-          </p>
-          <form class="host__space-leave-form" onSubmit={submit}>
-            <Show when={error()}>
-              {(message) => (
-                <p class="field__error" id={errorId} role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
-            <div class="confirm-dialog__actions host__space-leave-actions">
-              <button
-                ref={cancelButton}
-                class="btn btn--quiet"
-                type="button"
-                disabled={busy()}
-                onClick={close}
-              >
-                {t("common.cancel")}
-              </button>
-              <button ref={confirmButton} class="btn btn--danger" type="submit" disabled={busy()}>
-                {busy() ? t("host.space_leave.leaving") : t("host.space_leave.action")}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-interface SpaceMembersDialogProps {
-  space: Space;
-  restoreFocus: HTMLButtonElement | undefined;
-  onClose: () => void;
-  onRemoved: (space: Space, member: SpaceMember, cleanupPending?: boolean) => void;
-}
-
-function SpaceMembersDialog(props: SpaceMembersDialogProps) {
-  const [members, setMembers] = createSignal<SpaceMember[] | null>(null);
+function SpaceInvitationsDialog(props: SpaceInvitationsDialogProps) {
+  const [invitations, setInvitations] = createSignal<SpaceInvitationSummary[] | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [loadFailed, setLoadFailed] = createSignal(false);
-  const [armedMember, setArmedMember] = createSignal<SpaceMember | null>(null);
-  const [removingId, setRemovingId] = createSignal<string | null>(null);
+  const [armedInvitation, setArmedInvitation] = createSignal<string | null>(null);
+  const [revokingId, setRevokingId] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal<string | null>(null);
   let panel: HTMLDivElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
@@ -623,21 +229,17 @@ function SpaceMembersDialog(props: SpaceMembersDialogProps) {
   const errorId = createUniqueId();
   const restore = props.restoreFocus;
 
-  function isOwner(member: SpaceMember): boolean {
-    return member.role === "owner" || member.account_id === props.space.owner_account_id;
-  }
-
   function close() {
-    if (removingId() === null) props.onClose();
+    if (revokingId() === null) props.onClose();
   }
 
   function keydown(event: KeyboardEvent) {
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
-    if (removingId() !== null) return;
-    if (armedMember()) {
-      cancelRemoval();
+    if (revokingId() !== null) return;
+    if (armedInvitation()) {
+      cancelRevoke();
       return;
     }
     close();
@@ -645,7 +247,7 @@ function SpaceMembersDialog(props: SpaceMembersDialogProps) {
 
   onSettled(() => {
     closeButton?.focus();
-    void loadMembers();
+    void loadInvitations();
     return holdFocusIn({ panel: () => panel, fallback: () => closeButton });
   });
 
@@ -654,19 +256,23 @@ function SpaceMembersDialog(props: SpaceMembersDialogProps) {
     if (restore?.isConnected) restore.focus();
   });
 
-  async function loadMembers() {
+  async function loadInvitations() {
     setLoading(true);
     setLoadFailed(false);
     try {
-      const answer = await call<{ members: unknown }>(
+      const answer = await call<{ invitations: unknown }>(
         "GET",
-        `/api/host/spaces/${encodeURIComponent(props.space.id)}/members`,
+        `/api/host/spaces/${encodeURIComponent(props.space.id)}/space-invitations`,
       );
       if (!alive) return;
-      if (!answer || !Array.isArray(answer.members) || !answer.members.every(isSpaceMember)) {
+      if (
+        !answer ||
+        !Array.isArray(answer.invitations) ||
+        !answer.invitations.every(isSpaceInvitationSummary)
+      ) {
         throw new HostError(t("host.error.generic"));
       }
-      setMembers(answer.members);
+      setInvitations(answer.invitations);
     } catch {
       if (alive) setLoadFailed(true);
     } finally {
@@ -674,18 +280,18 @@ function SpaceMembersDialog(props: SpaceMembersDialogProps) {
     }
   }
 
-  function armRemoval(member: SpaceMember, trigger: HTMLButtonElement) {
-    if (loading() || removingId() !== null || isOwner(member)) return;
+  function armRevoke(invitation: SpaceInvitationSummary, trigger: HTMLButtonElement) {
+    if (loading() || revokingId() !== null || invitation.status !== "pending") return;
     armedTrigger = trigger;
     setActionError(null);
-    setArmedMember(member);
+    setArmedInvitation(invitation.id);
     queueMicrotask(() => cancelButton?.focus());
   }
 
-  function cancelRemoval() {
-    if (removingId() !== null) return;
+  function cancelRevoke() {
+    if (revokingId() !== null) return;
     const trigger = armedTrigger;
-    setArmedMember(null);
+    setArmedInvitation(null);
     setActionError(null);
     queueMicrotask(() => {
       if (trigger?.isConnected && !trigger.disabled) trigger.focus();
@@ -693,143 +299,155 @@ function SpaceMembersDialog(props: SpaceMembersDialogProps) {
     });
   }
 
-  function finishRemoval(member: SpaceMember, cleanupPending: boolean) {
-    setMembers(
-      (current) => current?.filter((entry) => entry.account_id !== member.account_id) ?? current,
-    );
-    setArmedMember(null);
-    props.onRemoved(props.space, member, cleanupPending);
-    queueMicrotask(() => closeButton?.focus());
-  }
-
-  async function remove(member: SpaceMember) {
-    if (removingId() !== null || armedMember()?.account_id !== member.account_id) return;
-    setRemovingId(member.account_id);
+  async function revoke(invitation: SpaceInvitationSummary) {
+    if (revokingId() !== null || armedInvitation() !== invitation.id) return;
+    setRevokingId(invitation.id);
     setActionError(null);
     try {
       await call(
         "POST",
-        `/api/host/spaces/${encodeURIComponent(props.space.id)}/members/${encodeURIComponent(member.account_id)}/remove`,
+        `/api/host/spaces/${encodeURIComponent(props.space.id)}/space-invitations/${encodeURIComponent(invitation.id)}/revoke`,
       );
-      finishRemoval(member, false);
+      if (!alive) return;
+      setInvitations(
+        (current) =>
+          current?.map((entry) =>
+            entry.id === invitation.id
+              ? { ...entry, status: "revoked", revoked_at: Date.now() * 1_000 }
+              : entry,
+          ) ?? current,
+      );
+      setArmedInvitation(null);
+      props.onRevoked(invitation);
+      queueMicrotask(() => closeButton?.focus());
     } catch (reason) {
-      if (
-        reason instanceof HostError &&
-        reason.status === 503 &&
-        reason.code === "cleanup_pending"
-      ) {
-        finishRemoval(member, true);
-        return;
-      }
+      if (!alive) return;
       if (reason instanceof HostError && reason.status === 403) {
-        setActionError(t("host.space_members.forbidden"));
+        setActionError(t("host.space_invitations.forbidden"));
       } else if (reason instanceof HostError && reason.status === 404) {
-        setActionError(t("host.space_members.not_found"));
+        setArmedInvitation(null);
+        setActionError(t("host.space_invitations.not_found"));
+        void loadInvitations();
+      } else if (
+        reason instanceof HostError &&
+        reason.status === 409 &&
+        reason.code === "invitation_not_pending"
+      ) {
+        setArmedInvitation(null);
+        setActionError(t("host.space_invitations.not_pending"));
+        void loadInvitations();
       } else {
-        setActionError(t("host.space_members.failed"));
+        setActionError(t("host.space_invitations.failed"));
       }
-      queueMicrotask(() => confirmButton?.focus());
+      queueMicrotask(() => {
+        if (armedInvitation() === null) closeButton?.focus();
+        else confirmButton?.focus();
+      });
     } finally {
-      setRemovingId(null);
+      if (alive) setRevokingId(null);
     }
   }
 
   return (
     <div class="dialog-layer">
       <div
-        class="dialog host__space-members"
+        class="dialog host__space-invitations"
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        aria-busy={loading() || removingId() !== null ? "true" : "false"}
+        aria-busy={loading() || revokingId() !== null ? "true" : "false"}
         onKeyDown={keydown}
       >
         <div class="dialog__head">
           <h2 class="dialog__title" id={titleId}>
-            {t("host.space_members.title", { name: props.space.name })}
+            {t("host.space_invitations.title", { name: props.space.name })}
           </h2>
           <button
             ref={closeButton}
             class="dialog__close"
             type="button"
-            aria-label={t("host.space_members.close")}
-            disabled={removingId() !== null}
+            aria-label={t("host.space_invitations.close")}
+            disabled={revokingId() !== null}
             onClick={close}
           >
             <Icon name="x" size="sm" />
           </button>
         </div>
-        <div class="host__space-members__body">
-          <Show when={loading() && members() === null}>
+        <div class="host__space-invitations__body">
+          <Show when={loading() && invitations() === null}>
             <p class="host__muted" role="status">
-              {t("host.space_members.loading")}
+              {t("host.space_invitations.loading")}
             </p>
           </Show>
           <Show when={loadFailed()}>
-            <div class="host__space-members__error">
-              <p role="alert">{t("host.space_members.load_failed")}</p>
+            <div class="host__space-invitations__error">
+              <p role="alert">{t("host.space_invitations.load_failed")}</p>
               <button
                 class="btn btn--quiet"
                 type="button"
-                onClick={() => void loadMembers()}
+                onClick={() => void loadInvitations()}
                 disabled={loading()}
               >
-                {t("host.space_members.retry")}
+                {t("host.space_invitations.retry")}
               </button>
             </div>
           </Show>
-          <Show
-            when={members()}
-            fallback={
-              <Show when={!loading() && !loadFailed()}>
-                <p class="host__muted">{t("host.space_members.empty")}</p>
-              </Show>
-            }
-          >
-            {(roster) => (
+          <Show when={!loading() && !loadFailed() && invitations()?.length === 0}>
+            <p class="host__muted">{t("host.space_invitations.empty")}</p>
+          </Show>
+          <Show when={invitations()?.length ? invitations() : null}>
+            {(rows) => (
               <ul
-                class="host__space-members-list"
-                aria-label={t("host.space_members.title", { name: props.space.name })}
+                class="host__space-invitations-list"
+                aria-label={t("host.space_invitations.title", { name: props.space.name })}
               >
-                <For each={roster()}>
-                  {(member) => (
-                    <li class="host__space-member">
-                      <div class="host__space-member-main">
-                        <div class="host__space-member-name">
-                          <strong>{member.display_name}</strong>
-                          <Show when={isOwner(member)}>
-                            <span class="host__badge">{t("host.space_members.role.owner")}</span>
-                          </Show>
-                        </div>
-                        <span class="host__space-member-email">{member.email}</span>
-                      </div>
-                      <Show when={!isOwner(member)}>
-                        <div class="host__space-member-side">
-                          <span class="host__space-member-role">
-                            {spaceMemberRole(member.role)}
+                <For each={rows()}>
+                  {(invitation) => (
+                    <li class="host__space-invitation">
+                      <div class="host__space-invitation-main">
+                        <div class="host__space-invitation-heading">
+                          <strong class="mono">{invitation.id}</strong>
+                          <span class="host__badge">
+                            {spaceInvitationStatusLabel(invitation.status)}
                           </span>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            aria-label={t("host.space_members.remove_aria", {
-                              name: props.space.name,
-                              email: member.email,
-                            })}
-                            disabled={loading() || removingId() !== null}
-                            onClick={(event) => armRemoval(member, event.currentTarget)}
-                          >
-                            {t("host.space_members.remove")}
-                          </button>
                         </div>
+                        <span class="host__space-invitation-time">
+                          {t("host.space_invitations.created", {
+                            time: invitationTime(invitation.created_at),
+                          })}
+                        </span>
+                        <span class="host__space-invitation-time">
+                          {t("host.space_invitations.creator", {
+                            creator:
+                              invitation.created_by === props.viewerId
+                                ? t("host.space_invitations.you")
+                                : invitation.created_by,
+                          })}
+                        </span>
+                        <span class="host__space-invitation-time">
+                          {t("host.space_invitations.expires", {
+                            time: invitationTime(invitation.expires_at),
+                          })}
+                        </span>
+                      </div>
+                      <Show when={invitation.status === "pending"}>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("host.space_invitations.revoke_aria", {
+                            id: invitation.id,
+                          })}
+                          disabled={loading() || revokingId() !== null}
+                          onClick={(event) => armRevoke(invitation, event.currentTarget)}
+                        >
+                          {t("host.space_invitations.revoke")}
+                        </button>
                       </Show>
-                      <Show when={armedMember()?.account_id === member.account_id}>
+                      <Show when={armedInvitation() === invitation.id}>
                         <fieldset class="inline-confirm">
                           <legend class="inline-confirm__hint" id={hintId}>
-                            {t("host.space_members.remove_hint", {
-                              name: props.space.name,
-                              email: member.email,
-                            })}
+                            {t("host.space_invitations.revoke_hint")}
                           </legend>
                           <div class="inline-confirm__actions">
                             <button
@@ -837,8 +455,8 @@ function SpaceMembersDialog(props: SpaceMembersDialogProps) {
                               class="btn btn--quiet"
                               type="button"
                               aria-describedby={hintId}
-                              disabled={removingId() !== null}
-                              onClick={cancelRemoval}
+                              disabled={revokingId() !== null}
+                              onClick={cancelRevoke}
                             >
                               {t("common.cancel")}
                             </button>
@@ -846,17 +464,17 @@ function SpaceMembersDialog(props: SpaceMembersDialogProps) {
                               ref={confirmButton}
                               class="btn btn--danger"
                               type="button"
-                              aria-label={t("host.space_members.remove_confirm_aria", {
-                                email: member.email,
+                              aria-label={t("host.space_invitations.revoke_confirm_aria", {
+                                id: invitation.id,
                               })}
                               aria-describedby={`${hintId}${actionError() ? ` ${errorId}` : ""}`}
-                              disabled={removingId() !== null}
-                              onClick={() => void remove(member)}
+                              disabled={revokingId() !== null}
+                              onClick={() => void revoke(invitation)}
                             >
                               <Icon name="alert" size="sm" />
-                              {removingId() === member.account_id
-                                ? t("host.space_members.removing")
-                                : t("host.space_members.remove_confirm")}
+                              {revokingId() === invitation.id
+                                ? t("host.space_invitations.revoking")
+                                : t("host.space_invitations.revoke_confirm")}
                             </button>
                           </div>
                         </fieldset>
@@ -971,11 +589,11 @@ export default function HostApp() {
   let resetCodeInput: HTMLInputElement | undefined;
   let resetConfirmInput: HTMLInputElement | undefined;
   let resetBackLink: HTMLAnchorElement | undefined;
-  let adminTabsElement: HTMLDivElement | undefined;
   let spacesHeading: HTMLHeadingElement | undefined;
   let spaceDeleteTrigger: HTMLButtonElement | undefined;
   let spaceLeaveTrigger: HTMLButtonElement | undefined;
   let spaceMembersTrigger: HTMLButtonElement | undefined;
+  let spaceInvitationsTrigger: HTMLButtonElement | undefined;
 
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddress] = createSignal("");
@@ -984,6 +602,7 @@ export default function HostApp() {
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
   const [viewingMembers, setViewingMembers] = createSignal<Space | null>(null);
+  const [viewingInvitations, setViewingInvitations] = createSignal<Space | null>(null);
 
   function resetEmailVerification() {
     setEmailCode("");
@@ -1011,6 +630,8 @@ export default function HostApp() {
         setAdminSpaces([]);
         setArmedAccount(null);
         setArmedSpace(null);
+        setViewingMembers(null);
+        setViewingInvitations(null);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t("host.error.generic"));
@@ -1197,8 +818,12 @@ export default function HostApp() {
       setArmedRevoke(null);
       setAdminAccounts([]);
       setAdminSpaces([]);
+      setViewingMembers(null);
+      setViewingInvitations(null);
       setArmedAccount(null);
       setArmedSpace(null);
+      setViewingMembers(null);
+      setViewingInvitations(null);
     });
   }
 
@@ -1322,21 +947,6 @@ export default function HostApp() {
     setAdminTab(tab);
     setArmedAccount(null);
     setArmedSpace(null);
-  }
-
-  function adminTabsKeydown(event: KeyboardEvent) {
-    const current = adminTabs.indexOf(adminTab());
-    let next = current;
-    if (event.key === "ArrowRight") next = (current + 1) % adminTabs.length;
-    else if (event.key === "ArrowLeft") next = (current - 1 + adminTabs.length) % adminTabs.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = adminTabs.length - 1;
-    else return;
-    event.preventDefault();
-    const nextTab = adminTabs[next];
-    if (!nextTab) return;
-    selectAdminTab(nextTab);
-    adminTabsElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
 
   function protectedAccount(value: AdminAccount): boolean {
@@ -1948,6 +1558,20 @@ export default function HostApp() {
     if (busy() || !ownsSpace(space)) return;
     spaceMembersTrigger = trigger;
     setViewingMembers(space);
+  }
+
+  function requestSpaceInvitations(space: Space, trigger: HTMLButtonElement) {
+    if (busy() || !ownsSpace(space)) return;
+    spaceInvitationsTrigger = trigger;
+    setViewingInvitations(space);
+  }
+
+  function spaceInvitationRevoked(invitation: SpaceInvitationSummary) {
+    if (generatedSpaceInvitation()?.invitation.id === invitation.id) {
+      setGeneratedSpaceInvitation(null);
+      setSpaceInvitationCopied(false);
+    }
+    setNotice(t("host.space_invitations.revoked", { id: invitation.id }));
   }
 
   function spaceMemberRemoved(space: Space, member: SpaceMember, cleanupPending = false) {
@@ -3199,6 +2823,19 @@ export default function HostApp() {
                                 <button
                                   class="btn btn--quiet"
                                   type="button"
+                                  onClick={(event) =>
+                                    requestSpaceInvitations(space, event.currentTarget)
+                                  }
+                                  disabled={busy()}
+                                  aria-label={t("host.space_invitations.aria", {
+                                    name: space.name,
+                                  })}
+                                >
+                                  {t("host.space_invitations.action")}
+                                </button>
+                                <button
+                                  class="btn btn--quiet"
+                                  type="button"
                                   onClick={(event) => generateSpaceInvitation(space, event)}
                                   disabled={busy() || space.status !== "active"}
                                   aria-label={t("host.space_invite.invite_aria", {
@@ -3381,341 +3018,22 @@ export default function HostApp() {
                 </section>
               }
             >
-              <section class="host__admin" aria-busy={busy() ? "true" : "false"}>
-                <div class="host__admin-head">
-                  <div>
-                    <h1>{t("host.admin.title")}</h1>
-                    <p class="host__muted">{t("host.admin.hint")}</p>
-                  </div>
-                  <a class="btn btn--quiet" href="/">
-                    {t("host.admin.back")}
-                  </a>
-                </div>
-
-                <div
-                  ref={(element) => {
-                    adminTabsElement = element;
-                  }}
-                  class="host__tabs"
-                  role="tablist"
-                  aria-label={t("host.admin.tabs_label")}
-                  onKeyDown={adminTabsKeydown}
-                >
-                  <For each={adminTabs}>
-                    {(tab) => (
-                      <button
-                        class="host__tab"
-                        type="button"
-                        role="tab"
-                        id={`host-admin-tab-${tab}`}
-                        aria-selected={adminTab() === tab ? "true" : "false"}
-                        aria-controls={`host-admin-panel-${tab}`}
-                        tabindex={adminTab() === tab ? 0 : -1}
-                        onClick={() => selectAdminTab(tab)}
-                      >
-                        {t(adminTabKeys[tab])}
-                      </button>
-                    )}
-                  </For>
-                </div>
-
-                <Show when={adminTab() === "invitations"}>
-                  <div
-                    id="host-admin-panel-invitations"
-                    role="tabpanel"
-                    aria-labelledby="host-admin-tab-invitations"
-                    tabindex={0}
-                  >
-                    <section class="host__section host__operator">
-                      <h2>{t("host.admin.invitations.title")}</h2>
-                      <p class="host__muted">{t("host.admin.invitations.hint")}</p>
-                      {invitationControls(false)}
-                    </section>
-                  </div>
-                </Show>
-
-                <Show when={adminTab() === "accounts"}>
-                  <div
-                    id="host-admin-panel-accounts"
-                    role="tabpanel"
-                    aria-labelledby="host-admin-tab-accounts"
-                    tabindex={0}
-                  >
-                    <section class="host__section" aria-labelledby="host-admin-accounts-title">
-                      <h2 id="host-admin-accounts-title">{t("host.admin.accounts.title")}</h2>
-                      <p class="host__muted">{t("host.admin.accounts.hint")}</p>
-                      <Show
-                        when={adminAccounts().length > 0}
-                        fallback={<p class="host__muted">{t("host.admin.accounts.empty")}</p>}
-                      >
-                        <div class="host__table-wrap">
-                          <table class="host__table">
-                            <thead>
-                              <tr>
-                                <th scope="col">{t("host.admin.accounts.id")}</th>
-                                <th scope="col">{t("host.admin.accounts.email")}</th>
-                                <th scope="col">{t("host.admin.accounts.name")}</th>
-                                <th scope="col">{t("host.admin.accounts.role")}</th>
-                                <th scope="col">{t("host.admin.accounts.status")}</th>
-                                <th scope="col">{t("host.admin.accounts.quota")}</th>
-                                <th scope="col">{t("host.admin.accounts.action")}</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              <For each={adminAccounts()}>
-                                {(entry) => {
-                                  const resuming = entry.status === "disabled";
-                                  return (
-                                    <tr>
-                                      <td data-label={t("host.admin.accounts.id")}>
-                                        <code class="host__id">{entry.id}</code>
-                                      </td>
-                                      <td data-label={t("host.admin.accounts.email")}>
-                                        <span class="host__email">{entry.email}</span>
-                                      </td>
-                                      <td data-label={t("host.admin.accounts.name")}>
-                                        {entry.display_name}
-                                      </td>
-                                      <td data-label={t("host.admin.accounts.role")}>
-                                        {t(
-                                          entry.is_operator
-                                            ? "host.admin.role.operator"
-                                            : "host.admin.role.account",
-                                        )}
-                                      </td>
-                                      <td data-label={t("host.admin.accounts.status")}>
-                                        <span class={`host__status host__status--${entry.status}`}>
-                                          {statusLabel(entry.status)}
-                                        </span>
-                                      </td>
-                                      <td data-label={t("host.admin.accounts.quota")}>
-                                        {entry.space_quota}
-                                      </td>
-                                      <td data-label={t("host.admin.accounts.action")}>
-                                        <Show
-                                          when={protectedAccount(entry)}
-                                          fallback={
-                                            <Show
-                                              when={
-                                                entry.status === "active" ||
-                                                entry.status === "disabled"
-                                              }
-                                            >
-                                              <button
-                                                class={`btn ${resuming ? "btn--quiet" : "btn--danger"}`}
-                                                type="button"
-                                                onClick={() => toggleAccount(entry)}
-                                                disabled={busy()}
-                                                aria-label={
-                                                  armedAccount() === entry.id
-                                                    ? t(
-                                                        resuming
-                                                          ? "host.admin.accounts.resume_confirm_aria"
-                                                          : "host.admin.accounts.disable_confirm_aria",
-                                                        { email: entry.email },
-                                                      )
-                                                    : t(
-                                                        resuming
-                                                          ? "host.admin.accounts.resume_aria"
-                                                          : "host.admin.accounts.disable_aria",
-                                                        { email: entry.email },
-                                                      )
-                                                }
-                                              >
-                                                {busy()
-                                                  ? t("host.admin.working")
-                                                  : armedAccount() === entry.id
-                                                    ? t(
-                                                        resuming
-                                                          ? "host.admin.accounts.resume_armed"
-                                                          : "host.admin.accounts.disable_armed",
-                                                      )
-                                                    : t(
-                                                        resuming
-                                                          ? "host.admin.accounts.resume"
-                                                          : "host.admin.accounts.disable",
-                                                      )}
-                                              </button>
-                                            </Show>
-                                          }
-                                        >
-                                          <span class="host__protected">
-                                            {t(
-                                              entry.id === account()?.id
-                                                ? "host.admin.accounts.protected_self"
-                                                : "host.admin.accounts.protected",
-                                            )}
-                                          </span>
-                                        </Show>
-                                      </td>
-                                    </tr>
-                                  );
-                                }}
-                              </For>
-                            </tbody>
-                          </table>
-                        </div>
-                      </Show>
-                    </section>
-                  </div>
-                </Show>
-
-                <Show when={adminTab() === "spaces"}>
-                  <div
-                    id="host-admin-panel-spaces"
-                    role="tabpanel"
-                    aria-labelledby="host-admin-tab-spaces"
-                    tabindex={0}
-                  >
-                    <section class="host__section" aria-labelledby="host-admin-spaces-title">
-                      <h2 id="host-admin-spaces-title">{t("host.admin.spaces.title")}</h2>
-                      <p class="host__muted">{t("host.admin.spaces.hint")}</p>
-                      <Show
-                        when={adminSpaces().length > 0}
-                        fallback={<p class="host__muted">{t("host.admin.spaces.empty")}</p>}
-                      >
-                        <div class="host__table-wrap">
-                          <table class="host__table">
-                            <thead>
-                              <tr>
-                                <th scope="col">{t("host.admin.spaces.id")}</th>
-                                <th scope="col">{t("host.admin.spaces.address")}</th>
-                                <th scope="col">{t("host.admin.spaces.name")}</th>
-                                <th scope="col">{t("host.admin.spaces.owner")}</th>
-                                <th scope="col">{t("host.admin.spaces.status")}</th>
-                                <th scope="col">{t("host.admin.spaces.action")}</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              <For each={adminSpaces()}>
-                                {(entry) => {
-                                  const resuming = entry.status === "disabled";
-                                  const restoreHintId = createUniqueId();
-                                  return (
-                                    <tr>
-                                      <td data-label={t("host.admin.spaces.id")}>
-                                        <code class="host__id">{entry.id}</code>
-                                      </td>
-                                      <td data-label={t("host.admin.spaces.address")}>
-                                        <span class="host__address">
-                                          {entry.address}.{config()?.domain}
-                                        </span>
-                                      </td>
-                                      <td data-label={t("host.admin.spaces.name")}>{entry.name}</td>
-                                      <td data-label={t("host.admin.spaces.owner")}>
-                                        <span class="host__email">{entry.owner_email}</span>
-                                      </td>
-                                      <td data-label={t("host.admin.spaces.status")}>
-                                        <span class={`host__status host__status--${entry.status}`}>
-                                          {statusLabel(entry.status)}
-                                        </span>
-                                        <Show
-                                          when={
-                                            entry.status === "deleted" &&
-                                            entry.deleted_at !== undefined
-                                          }
-                                        >
-                                          <span class="host__delete-time">
-                                            {t("host.admin.spaces.delete_time", {
-                                              time: invitationTime(entry.deleted_at ?? 0),
-                                            })}
-                                          </span>
-                                        </Show>
-                                      </td>
-                                      <td data-label={t("host.admin.spaces.action")}>
-                                        <Show
-                                          when={entry.status === "deleted"}
-                                          fallback={
-                                            <Show
-                                              when={
-                                                entry.status === "active" ||
-                                                entry.status === "disabled"
-                                              }
-                                            >
-                                              <button
-                                                class={`btn ${resuming ? "btn--quiet" : "btn--danger"}`}
-                                                type="button"
-                                                onClick={() => toggleSpace(entry)}
-                                                disabled={busy()}
-                                                aria-busy={busy() ? "true" : "false"}
-                                                aria-label={
-                                                  armedSpace() === entry.id
-                                                    ? t(
-                                                        resuming
-                                                          ? "host.admin.spaces.resume_confirm_aria"
-                                                          : "host.admin.spaces.disable_confirm_aria",
-                                                        { name: entry.name },
-                                                      )
-                                                    : t(
-                                                        resuming
-                                                          ? "host.admin.spaces.resume_aria"
-                                                          : "host.admin.spaces.disable_aria",
-                                                        { name: entry.name },
-                                                      )
-                                                }
-                                              >
-                                                {busy()
-                                                  ? t("host.admin.working")
-                                                  : armedSpace() === entry.id
-                                                    ? t(
-                                                        resuming
-                                                          ? "host.admin.spaces.resume_armed"
-                                                          : "host.admin.spaces.disable_armed",
-                                                      )
-                                                    : t(
-                                                        resuming
-                                                          ? "host.admin.spaces.resume"
-                                                          : "host.admin.spaces.disable",
-                                                      )}
-                                              </button>
-                                            </Show>
-                                          }
-                                        >
-                                          <div class="host__space-admin-action">
-                                            <button
-                                              class="btn btn--quiet"
-                                              type="button"
-                                              onClick={() => restoreSpace(entry)}
-                                              disabled={busy()}
-                                              aria-busy={busy() ? "true" : "false"}
-                                              aria-label={t(
-                                                armedSpace() === entry.id
-                                                  ? "host.admin.spaces.restore_confirm_aria"
-                                                  : "host.admin.spaces.restore_aria",
-                                                { name: entry.name },
-                                              )}
-                                              aria-describedby={
-                                                armedSpace() === entry.id
-                                                  ? restoreHintId
-                                                  : undefined
-                                              }
-                                            >
-                                              {busy()
-                                                ? t("host.admin.working")
-                                                : armedSpace() === entry.id
-                                                  ? t("host.admin.spaces.restore_armed")
-                                                  : t("host.admin.spaces.restore")}
-                                            </button>
-                                            <Show when={armedSpace() === entry.id}>
-                                              <p class="host__restore-hint" id={restoreHintId}>
-                                                {t("host.admin.spaces.restore_hint")}
-                                              </p>
-                                            </Show>
-                                          </div>
-                                        </Show>
-                                      </td>
-                                    </tr>
-                                  );
-                                }}
-                              </For>
-                            </tbody>
-                          </table>
-                        </div>
-                      </Show>
-                    </section>
-                  </div>
-                </Show>
-              </section>
+              <AdminView
+                adminTab={adminTab()}
+                onTab={selectAdminTab}
+                adminAccounts={adminAccounts()}
+                adminSpaces={adminSpaces()}
+                busy={busy()}
+                domain={config()?.domain}
+                accountId={account()?.id}
+                armedAccount={armedAccount()}
+                armedSpace={armedSpace()}
+                protectedAccount={protectedAccount}
+                toggleAccount={toggleAccount}
+                toggleSpace={toggleSpace}
+                restoreSpace={restoreSpace}
+                invitationControls={invitationControls}
+              />
             </Show>
           </Show>
         </Show>
@@ -3747,6 +3065,17 @@ export default function HostApp() {
             restoreFocus={spaceMembersTrigger}
             onClose={() => setViewingMembers(null)}
             onRemoved={spaceMemberRemoved}
+          />
+        )}
+      </Show>
+      <Show when={viewingInvitations()}>
+        {(space) => (
+          <SpaceInvitationsDialog
+            space={space()}
+            viewerId={account()?.id}
+            restoreFocus={spaceInvitationsTrigger}
+            onClose={() => setViewingInvitations(null)}
+            onRevoked={spaceInvitationRevoked}
           />
         )}
       </Show>

@@ -968,6 +968,8 @@ async fn admin_inventory_lists_every_managed_computer() {
         starting: false,
         supports_grants: true,
         supports_full_access: true,
+        supports_cwd: true,
+        path_style: Default::default(),
         sandboxed: None,
     };
     running
@@ -1207,6 +1209,8 @@ async fn desktops_can_be_renamed() {
         starting: false,
         supports_grants: true,
         supports_full_access: true,
+        supports_cwd: true,
+        path_style: Default::default(),
         sandboxed: None,
     };
     running

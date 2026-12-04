@@ -22,7 +22,7 @@ use neha::record::{Author, EventDraft, EventKind};
 
 use crate::commands;
 use crate::diagnostics::sanitize_value;
-use crate::identity::{Account, IdentityError, Login, SessionClient};
+use crate::identity::{Account, IdentityError, Login, SessionClient, normalize_passkey_name};
 use crate::store::{AppendRequest, Projection};
 
 use super::{
@@ -345,22 +345,42 @@ fn browser_session_client(session: &crate::identity::Session) -> SessionClient {
 /// Lists the passkeys the caller's account holds.
 pub(super) async fn passkey_list(
     State(server): State<Arc<SpaceServer>>,
-    Authed { account, .. }: Authed,
+    Authed { account, session }: Authed,
 ) -> Result<Json<Vec<crate::passkey::PasskeyView>>, ApiError> {
-    let rows = server
+    let views = server
         .identity
-        .passkeys(account.id)
+        .passkey_views(account.id, session.id)
         .await
         .map_err(identity_error)?;
 
-    Ok(Json(
-        rows.into_iter()
-            .map(|(id, _, created_at)| crate::passkey::PasskeyView {
-                id: URL_SAFE_NO_PAD.encode(id),
-                created_at,
-            })
-            .collect(),
-    ))
+    Ok(Json(views))
+}
+
+/// Names one of the caller's passkeys.
+#[derive(Deserialize)]
+pub(super) struct PasskeyRename {
+    name: String,
+}
+
+pub(super) async fn passkey_rename(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, session }: Authed,
+    PathParams(id): PathParams<String>,
+    Json(request): Json<PasskeyRename>,
+) -> Result<StatusCode, ApiError> {
+    let Ok(credential_id) = URL_SAFE_NO_PAD.decode(&id) else {
+        return Err(ApiError::not_found("no such passkey"));
+    };
+    let renamed = server
+        .identity
+        .rename_passkey(account.id, session.id, &credential_id, Some(&request.name))
+        .await
+        .map_err(identity_error)?;
+    if !renamed {
+        return Err(ApiError::not_found("no such passkey"));
+    }
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Removes one of the caller's passkeys.
@@ -403,6 +423,9 @@ pub(super) struct PasskeyOptions<T> {
 pub(super) struct PasskeyRegisterFinish {
     challenge: String,
     credential: webauthn_rs::prelude::RegisterPublicKeyCredential,
+    /// The optional name the User gives the credential. Older clients omit it.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -445,6 +468,7 @@ pub(super) async fn passkey_register_finish(
     Authed { account, session }: Authed,
     Json(request): Json<PasskeyRegisterFinish>,
 ) -> Result<Json<crate::passkey::PasskeyView>, ApiError> {
+    let name = normalize_passkey_name(request.name.as_deref()).map_err(identity_error)?;
     let ceremonies = passkeys(&server)?;
     let passkey = ceremonies
         .finish_registration(
@@ -462,7 +486,13 @@ pub(super) async fn passkey_register_finish(
     // timestamp the row holds.
     let created_at = server
         .identity
-        .add_passkey(account.id, session.id, &credential_id, &state)
+        .add_passkey(
+            account.id,
+            session.id,
+            &credential_id,
+            &state,
+            name.as_deref(),
+        )
         .await
         .map_err(|error| match error {
             IdentityError::PasskeyTaken => ApiError::conflict("that passkey is already registered"),
@@ -480,6 +510,9 @@ pub(super) async fn passkey_register_finish(
     Ok(Json(crate::passkey::PasskeyView {
         id: URL_SAFE_NO_PAD.encode(&credential_id),
         created_at,
+        name,
+        current_session: false,
+        session_count: 0,
     }))
 }
 
@@ -854,23 +887,59 @@ async fn finish_login(
 }
 
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub(super) struct LogoutRequest {
     /// End every session of the account, not only this one.
     #[serde(default)]
     all: bool,
 }
 
-/// Signs the caller out, or every client of the caller out.
+/// Signs the caller out of this Space only.
+///
+/// This is a separate path from `/api/logout` so an older deployment, whose
+/// logout always ends the host session, never treats it as a full sign-out.
+pub(super) async fn logout_space(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    Authed { account, session }: Authed,
+    Json(request): Json<LogoutRequest>,
+) -> Result<Response, ApiError> {
+    if request.all {
+        return Err(ApiError::invalid_argument(
+            "a Space-only sign-out cannot end every session",
+        ));
+    }
+    if server.auth_mode.is_delegated() {
+        server.revoke_space_session(session.id).await?;
+    }
+    server
+        .identity
+        .end_session(account.id, session.id)
+        .await
+        .map_err(identity_error)?;
+    let _ = server.revocations.send(session.id);
+    let mut response = Json(serde_json::json!({"signed_out": true})).into_response();
+    if browser_request(&server, &headers) {
+        for (name, value) in server.clear_session_headers() {
+            if let Some(name) = name {
+                response.headers_mut().append(name, value);
+            }
+        }
+    }
+    Ok(response)
+}
+
+/// Signs the caller out of one Space, or every client of the caller out.
 pub(super) async fn logout(
     State(server): State<Arc<SpaceServer>>,
     headers: HeaderMap,
     Authed { account, session }: Authed,
     Json(request): Json<LogoutRequest>,
 ) -> Result<Response, ApiError> {
-    // A delegated Space ends the host session first: the host is the
-    // authority, and its revocation broadcast already removes the local rows.
-    // Ending them again would ask whether the caller is still live after the
-    // host just ended it and turn a successful sign-out into a 401.
+    // An ordinary delegated sign-out ends the host session first: the host is
+    // the authority, and its revocation broadcast already removes the local
+    // rows. Ending them again would ask whether the caller is still live after
+    // the host just ended it and turn a successful sign-out into a 401.
     let delegated = server.auth_mode.is_delegated();
     let mut host_ended = false;
     if request.all {

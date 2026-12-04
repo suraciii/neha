@@ -156,7 +156,7 @@ describe("the Spaces picker", () => {
       "Remove Acme from this app?",
     );
     expect(confirm?.querySelector(".spacelist__confirm-text")?.textContent).toBe(
-      "This only removes the Space from this app. It does not leave or delete the Space.",
+      "This removes the Space from this app and signs this computer out when the Space answers. It does not leave or delete the Space.",
     );
 
     flush(() => fireEvent.click(button(view, "Remove from this app")));

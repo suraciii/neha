@@ -142,7 +142,9 @@ impl From<BlobsError> for ApiError {
 
 pub(crate) fn identity_error(error: IdentityError) -> ApiError {
     match error {
-        IdentityError::InvalidName | IdentityError::WeakPassword => ApiError::new(
+        IdentityError::InvalidName
+        | IdentityError::InvalidPasskeyName
+        | IdentityError::WeakPassword => ApiError::new(
             StatusCode::BAD_REQUEST,
             ErrorCode::InvalidArgument,
             error.to_string(),

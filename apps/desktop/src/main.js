@@ -25,7 +25,7 @@ const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
 
 const selection = require("./selection");
-const { probe } = require("./probe");
+const { probe, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
 const logs = require("./logs");
@@ -64,6 +64,10 @@ let loginWatcher;
 let mainWindow;
 let launcherView;
 let pickerView;
+let rootView;
+let rootOrigin = null;
+let rootActive = false;
+let rootReturnKey = null;
 let localOrigin;
 let localUrl = null;
 let localListening;
@@ -84,6 +88,18 @@ function log(...args) {
   const text = args.map((value) => logs.redactText(value));
   desktopLog.info(...text);
   console.error("[neha-desktop]", ...text);
+}
+
+function navigationError(error) {
+  const name = error?.name;
+  return ["Error", "TypeError", "RangeError", "AbortError"].includes(name) ? name : "Error";
+}
+
+/** Load failures name only the public origin and the error type, never a URL. */
+function logLoadError(message, origin, error) {
+  const place =
+    origin === selection.LOCAL_KEY ? "this computer" : logs.redactUrl(origin);
+  log(`${message} at ${place}:`, navigationError(error));
 }
 
 function userDataDir() {
@@ -151,17 +167,11 @@ function computerEnv() {
   return env;
 }
 
-function spaceEnv(useLocalComputer) {
+function spaceEnv() {
   const env = { ...process.env, NEHA_HOME: spaceHome() };
   // The bundled Space is private. A shell configured for a public proxy must
   // not change its origin or cookie host.
   delete env.NEHA_PUBLIC_URL;
-  if (process.platform === "win32" && useLocalComputer) {
-    // The explicit Windows Local Computer has no OS sandbox. The launcher
-    // records the owner's choice and this is the only place that turns the
-    // Space's opt-in on.
-    env.NEHA_ALLOW_UNSANDBOXED_COMPUTERS = "1";
-  }
   return env;
 }
 
@@ -278,13 +288,19 @@ function createWindow() {
 }
 
 /** A view that runs one page, with the shell's preload and no Node. */
-function createView(url, entry = null) {
+function createView(
+  url,
+  entry = null,
+  kind = url.startsWith(UI_SCHEME) ? "trusted" : "space",
+) {
   const view = new WebContentsView({
     webPreferences: {
+      session: session.defaultSession,
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
       preload: path.join(__dirname, "preload.js"),
+      additionalArguments: kind === "trusted" ? [] : [`--neha-${kind}`],
     },
   });
   const contents = view.webContents;
@@ -294,19 +310,39 @@ function createView(url, entry = null) {
   });
   // A Space page keeps its own origin, except the loopback-to-canonical
   // `*.localhost` redirect and the deployment root's one Space sign-in page.
-  const spaceKey = url.startsWith(UI_SCHEME) ? null : selection.originKey(url);
-  contents.on("will-navigate", (event, next) => {
-    if (!navigationAllowed(spaceKey, next)) {
-      event.preventDefault();
-      log(`blocked a navigation to ${logs.redactUrl(next)}`);
+  // The root page has its own view and may only return through one handoff.
+  const spaceKey = kind === "space" ? selection.originKey(url) : null;
+  const viewRoot = kind === "root" ? selection.normalizedRoot(url) : null;
+  const guardNavigation = (event, next, redirect) => {
+    if (viewRoot !== null) {
+      const handoff = selection.rootHandoff(viewRoot, next);
+      if (handoff) {
+        event.preventDefault();
+        void openRootHandoff(handoff).catch((error) =>
+          logLoadError("could not open the Space from Your Spaces", handoff.key, error),
+        );
+        return;
+      }
     }
-  });
-  contents.on("will-redirect", (event, next) => {
-    if (!navigationAllowed(spaceKey, next)) {
+    if (spaceKey !== null && selection.canonicalRootLogin(spaceKey, next)) {
       event.preventDefault();
-      log(`blocked a redirect to ${logs.redactUrl(next)}`);
+      const root = selection.hostedRootFor(spaceKey);
+      if (root !== null && entry?.loading) {
+        entry.rootRedirect = next;
+      } else if (root !== null && activeKey === spaceKey) {
+        void openRoot(root, next, spaceKey).catch((error) =>
+          logLoadError("could not open Your Spaces", root, error),
+        );
+        return;
+      }
     }
-  });
+    if (!navigationAllowed(spaceKey, next, viewRoot)) {
+      event.preventDefault();
+      log(`blocked a ${redirect ? "redirect" : "navigation"} to ${logs.redactUrl(next)}`);
+    }
+  };
+  contents.on("will-navigate", (event, next) => guardNavigation(event, next, false));
+  contents.on("will-redirect", (event, next) => guardNavigation(event, next, true));
   if (entry) {
     // The page a Space shows is what the shell remembers: the invitation it
     // consumed, the canonical host a loopback address redirected to.
@@ -382,7 +418,8 @@ function isExternalHttp(value) {
   }
 }
 
-function navigationAllowed(spaceKey, value) {
+function navigationAllowed(spaceKey, value, viewRoot = null) {
+  if (viewRoot !== null) return selection.rootNavigationAllowed(viewRoot, value);
   let next;
   try {
     next = new URL(value);
@@ -397,7 +434,6 @@ function navigationAllowed(spaceKey, value) {
     selection.canonicalRootLogin(spaceKey, next.href)
   );
 }
-
 
 /** Places the active view and the picker at the window's own size. */
 function layout() {
@@ -423,6 +459,7 @@ function pickerBounds(width, height) {
 }
 
 function activeView() {
+  if (rootActive) return rootView ?? null;
   if (activeKey === LAUNCHER_KEY) return launcherView ?? null;
   const entry = spaces.get(activeKey);
   return entry ? entry.view : null;
@@ -450,6 +487,7 @@ function removeView(view) {
 function allViews() {
   const views = [];
   if (launcherView) views.push(launcherView);
+  if (rootView) views.push(rootView);
   for (const entry of spaces.values()) views.push(entry.view);
   if (pickerView) views.push(pickerView);
   return views;
@@ -458,6 +496,7 @@ function allViews() {
 function showLauncher() {
   if (!mainWindow) throw new Error("the desktop window is not open");
   if (!launcherView) launcherView = createView(LAUNCHER_URL);
+  rootActive = false;
   activeKey = LAUNCHER_KEY;
   log("loading the Space chooser");
   attach(launcherView);
@@ -489,7 +528,7 @@ function startSpace(useLocalComputer) {
     let browser;
     let settled = false;
     const child = spawn(binary, ["serve", "--port", "0", "--ui", ui], {
-      env: spaceEnv(useLocalComputer),
+      env: spaceEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -590,10 +629,70 @@ function resumeLocalComputer() {
   watchForLocalLogin(localOrigin, localListening);
 }
 
-/** Shows the Space `key` names, loading it when no live view holds it. */
-async function showSpace(key) {
+/** Shows one deployment root outside the saved Space list and view cap. */
+async function openRoot(value, url = `${value}/`, returnKey = null) {
   if (!mainWindow) throw new Error("the desktop window is not open");
-  const address = key === selection.LOCAL_KEY ? null : selection.addressOf(model, key);
+  const root = selection.normalizedRoot(value);
+  if (root === null) throw new Error("this Space has no deployment root");
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    throw new Error("the deployment root address is not valid");
+  }
+  if (target.origin !== root || target.username || target.password) {
+    throw new Error("the deployment root address is not allowed");
+  }
+  if (returnKey !== null && selection.hostedRootFor(returnKey) !== root) {
+    throw new Error("the return Space belongs to another deployment");
+  }
+  rememberRoot(root);
+  if (!rootView || rootOrigin !== root || rootView.webContents.isDestroyed()) {
+    if (rootView) rootView.webContents.close();
+    rootView = createView(`${root}/`, null, "root");
+    rootOrigin = root;
+  }
+  rootReturnKey = returnKey;
+  rootActive = true;
+  activeKey = null;
+  attach(rootView);
+  applyWindowTitle();
+  installMenu();
+  try {
+    await rootView.webContents.loadURL(target.href);
+  } catch (error) {
+    // The root client canonicalizes its login URL with history.replaceState
+    // while the first document is still loading. Electron reports that
+    // same-document navigation as an aborted load, not a failed root view.
+    if (error?.code !== "ERR_ABORTED") throw error;
+  }
+  maybeCapture();
+}
+
+/** Consumes a validated root handoff in its Space, keeping the code out of the model. */
+async function openRootHandoff(handoff) {
+  await showSpace(handoff.key, handoff.url, true);
+}
+
+/** The native menu's way back from Your Spaces to the Space that opened it. */
+async function returnToRootSpace() {
+  if (rootReturnKey === null) return;
+  await showSpace(rootReturnKey, null, true);
+}
+
+/** Shows the Space `key` names, loading it when no live view holds it. */
+async function showSpace(key, handoffUrl = null, fromRoot = false) {
+  if (!mainWindow) throw new Error("the desktop window is not open");
+  const returningFromRoot = fromRoot || rootActive;
+  const handoff = handoffUrl === null ? null : selection.rememberedRemoteUrl(handoffUrl);
+  if (handoffUrl !== null && (handoff === null || selection.originKey(handoff) !== key)) {
+    throw new Error("the Space handoff address is not allowed");
+  }
+  if (handoffUrl !== null && selection.hostedRootFor(key) === null) {
+    throw new Error("the Space handoff has no deployment root");
+  }
+  const address =
+    key === selection.LOCAL_KEY ? null : (handoff ?? selection.addressOf(model, key));
   if (key !== selection.LOCAL_KEY && address === null) {
     throw new Error("that Space is not in the saved list");
   }
@@ -614,22 +713,71 @@ async function showSpace(key) {
     watchTitle(entry);
     spaces.set(key, entry);
     fresh = true;
+  } else if (handoff !== null) {
+    entry.url = handoff;
+    entry.origin = key;
   }
   entry.lastUsed = Date.now();
+  rootActive = false;
   activeKey = key;
   attach(entry.view);
+  // A hidden Space may have reached the root sign-in while another Space was
+  // on screen. Returning to it moves that sign-in into the independent root
+  // view before the root can hand a code back.
+  if (!fresh && handoff === null) {
+    const current = entry.view.webContents.getURL();
+    if (selection.canonicalRootLogin(entry.origin, current)) {
+      writeModel({ ...model, last: entry.key });
+      const root = selection.hostedRootFor(entry.origin);
+      if (root !== null) {
+        await openRoot(root, current, entry.key);
+        return;
+      }
+    }
+  }
   // A live view keeps the page it reached. Loading its address again would
   // revisit the invitation that page consumed, or drop what the User typed. A
   // Space whose last load failed is the exception: coming back is the retry.
-  if (fresh || !entry.online) await entry.view.webContents.loadURL(entry.url);
+  if (fresh || !entry.online || handoff !== null) {
+    entry.loading = true;
+    try {
+      await entry.view.webContents.loadURL(
+        handoffUrl ?? entry.url,
+        handoffUrl === null ? undefined : { httpReferrer: `${selection.hostedRootFor(key)}/` },
+      );
+    } catch (error) {
+      // The root redirect was prevented before the Space loaded it. The root
+      // view owns the rest of that navigation now.
+      if (!entry.rootRedirect) throw error;
+    } finally {
+      entry.loading = false;
+    }
+  }
+  const rootRedirect = entry.rootRedirect;
+  delete entry.rootRedirect;
+  if (rootRedirect) {
+    writeModel({ ...model, last: entry.key });
+    const root = selection.hostedRootFor(entry.origin);
+    if (root !== null) {
+      await openRoot(root, rootRedirect, entry.key);
+      return;
+    }
+  }
   evictBeyondCap();
   // Loading the page may have settled the address to the host the Space serves,
   // which moves the entry's key: the saved last choice follows the entry.
-  writeModel({ ...model, last: entry.key });
+  writeModel(
+    handoff === null ? { ...model, last: entry.key } : selection.withRemote(model, handoff),
+  );
   applyWindowTitle();
   installMenu();
   pushAttention();
   maybeCapture();
+  if (returningFromRoot) {
+    rootReturnKey = null;
+    refreshSpaceLists();
+    void syncCatalog(true).then(() => refreshSpaceLists());
+  }
 }
 
 function localComputerWanted() {
@@ -650,6 +798,10 @@ function watchTitle(entry) {
 
 function applyWindowTitle() {
   if (!mainWindow) return;
+  if (rootActive) {
+    mainWindow.setTitle("Your Spaces — Neha");
+    return;
+  }
   if (activeKey === LAUNCHER_KEY) {
     mainWindow.setTitle("Neha");
     return;
@@ -716,14 +868,25 @@ function evictBeyondCap() {
 let catalogSync = null;
 let lastCatalogSync = 0;
 
-/** One catalog pass at a time, and at most one every fifteen seconds. */
-function syncCatalog() {
-  if (catalogSync !== null) return catalogSync;
-  if (Date.now() - lastCatalogSync < 15_000) return Promise.resolve(false);
+/** One pass at a time; ordinary callers are throttled, root returns are not. */
+function syncCatalog(force = false) {
+  if (catalogSync !== null) {
+    if (!force) return catalogSync;
+    // A return from Your Spaces must read the catalog after any pass already in
+    // flight, even when that pass started before the root session changed.
+    catalogSync = catalogSync.then(() => startCatalogSync());
+    return catalogSync;
+  }
+  if (!force && Date.now() - lastCatalogSync < 15_000) return Promise.resolve(false);
+  return startCatalogSync();
+}
+
+function startCatalogSync() {
   lastCatalogSync = Date.now();
-  catalogSync = syncCatalogNow().finally(() => {
-    catalogSync = null;
+  const running = syncCatalogNow().finally(() => {
+    if (catalogSync === running) catalogSync = null;
   });
+  catalogSync = running;
   return catalogSync;
 }
 
@@ -784,6 +947,7 @@ async function syncCatalogNow() {
 /** Forgets a Space the catalog no longer lists, including its page and cookies. */
 async function dropCatalogSpace(key) {
   const entry = spaces.get(key);
+  if (rootReturnKey === key) rootReturnKey = null;
   if (entry) {
     const wasActive = activeKey === entry.key;
     spaces.delete(entry.key);
@@ -792,13 +956,13 @@ async function dropCatalogSpace(key) {
   }
   await clearSpaceCookies(entry?.origin ?? key);
   installMenu();
-  if (activeKey === null && !pickerOpen) {
+  if (activeKey === null && !rootActive && !pickerOpen) {
     try {
       const next = selection.nextAfterRemoval(model);
       if (next) await showSpace(next);
       else await showLauncher();
     } catch (error) {
-      log("the next Space did not open:", error.message);
+      logLoadError("the next Space did not open", next, error);
       await showLauncher();
     }
     applyWindowTitle();
@@ -807,11 +971,12 @@ async function dropCatalogSpace(key) {
 }
 
 /** Clears the cookies one Space holds, keeping the deployment root session. */
-async function clearSpaceCookies(origin) {
+async function clearSpaceCookies(origin, onlyName = null) {
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
     for (const cookie of cookies) {
       if (!selection.isSpaceCookie(cookie.name)) continue;
+      if (onlyName !== null && cookie.name !== onlyName) continue;
       await session.defaultSession.cookies.remove(origin, cookie.name);
     }
   } catch (error) {
@@ -1109,12 +1274,52 @@ async function removeSpace(key) {
   if (key === selection.LOCAL_KEY) {
     return { ok: false, message: "the Local Space cannot be removed from this app" };
   }
+  if (selection.addressOf(model, key) === null) {
+    return { ok: false, message: "that Space is not saved here" };
+  }
+  if (rootReturnKey === key) rootReturnKey = null;
   const entry = spaces.get(key);
   // The session lives on the page the Space served, which is not always the
   // address the User typed: a loopback address redirects to the Space's own
   // host, and that host holds the cookie.
   const origin = entry?.origin ?? key;
-  await clearSpaceCookies(origin);
+  // Cookies are scoped by hostname, not port or scheme. When another saved
+  // view on the same hostname exists, a cookie seen for this origin may belong
+  // to it; forget this row without touching any credential.
+  const ambiguous = selection.hasOtherViewOnHost(
+    [...spaces.values(), ...selection.savedViews(model, localOrigin)],
+    key,
+    origin,
+  );
+  let cookieName = null;
+  try {
+    const cookies = ambiguous
+      ? []
+      : await session.defaultSession.cookies.get({ url: origin });
+    const candidates = cookies.filter((item) => selection.isSpaceCookie(item.name) && item.value);
+    // Without one unambiguous Space credential, leave the server session and
+    // every cookie alone.
+    if (candidates.length === 1) {
+      cookieName = candidates[0].name;
+      const response = await send(origin, {
+        method: "POST",
+        path: "/api/logout/space",
+        headers: {
+          cookie: `${cookieName}=${candidates[0].value}`,
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        body: "{}",
+        timeout: 5_000,
+      });
+      if (!(response.status >= 200 && response.status < 300)) {
+        throw new Error(`the Space refused the sign-out (${response.status})`);
+      }
+    }
+  } catch (error) {
+    log("the Space did not confirm the sign-out:", error.message);
+  }
+  if (cookieName !== null) await clearSpaceCookies(origin, cookieName);
   if (entry) {
     const wasActive = activeKey === entry.key;
     spaces.delete(entry.key);
@@ -1124,13 +1329,13 @@ async function removeSpace(key) {
   writeModel(selection.withoutRemote(model, key));
   // Forgetting the Space is done here; showing the next one is not part of it,
   // so a Space that cannot be reached leaves the removal reported as it is.
-  if (activeKey === null) {
+  if (activeKey === null && !rootActive) {
     const next = selection.nextAfterRemoval(model);
     try {
       if (next) await showSpace(next);
       else await showLauncher();
     } catch (error) {
-      log("the next Space did not open:", error.message);
+      logLoadError("the next Space did not open", next, error);
       await showLauncher();
     }
   }
@@ -1166,7 +1371,7 @@ async function openSavedSpace() {
   try {
     await showSpace(key);
   } catch (error) {
-    log("the saved Space could not open:", error.message);
+    logLoadError("the saved Space could not open", key, error);
     if (key === selection.LOCAL_KEY) showLocalStartFailure(error);
     await showLauncher();
   }
@@ -1204,7 +1409,7 @@ function closePicker() {
     return;
   }
   const next = selection.nextAfterRemoval(model);
-  if (next) void showSpace(next).catch((error) => log("cannot open that Space:", error.message));
+  if (next) void showSpace(next).catch((error) => logLoadError("cannot open that Space", next, error));
   else void showLauncher();
 }
 
@@ -1218,7 +1423,7 @@ function installMenu() {
       label: `${labelFor(key)}${known?.waiting ? ` (${known.waiting})` : ""}`,
       type: "radio",
       checked: activeKey === key,
-      click: () => void showSpace(key).catch((error) => log("cannot open that Space:", error.message)),
+      click: () => void showSpace(key).catch((error) => logLoadError("cannot open that Space", key, error)),
     };
   });
   if (model.local) {
@@ -1232,12 +1437,34 @@ function installMenu() {
       }),
     });
   }
+  const rootItems = [];
+  if (rootActive && rootReturnKey !== null) {
+    rootItems.push({
+      label: `Back to ${labelFor(rootReturnKey)}`,
+      click: () =>
+        void returnToRootSpace().catch((error) =>
+          logLoadError("cannot return to the Space", rootReturnKey, error),
+        ),
+    });
+  } else if (!rootActive && activeKey !== null && activeKey !== LAUNCHER_KEY) {
+    const root = selection.hostedRootFor(activeKey);
+    if (root !== null) {
+      rootItems.push({
+        label: "Your Spaces",
+        click: () =>
+          void openRoot(root, `${root}/`, activeKey).catch((error) =>
+            logLoadError("cannot open Your Spaces", root, error),
+          ),
+      });
+    }
+  }
   const template = [
     ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
     {
       label: "Neha",
       submenu: [
         { label: "Spaces…", accelerator: "CommandOrControl+Shift+K", click: () => void openPicker(null) },
+        ...rootItems,
         ...(spaceItems.length
           ? [{ type: "separator" }, ...spaceItems]
           : []),
@@ -1266,6 +1493,14 @@ function keyOf(sender) {
   return null;
 }
 
+/** The deployment root a sender's saved Space owns, never a renderer claim. */
+function rootForSender(sender) {
+  const key = keyOf(sender);
+  if (key === null) return null;
+  const root = selection.hostedRootFor(key);
+  return root === null ? null : { key, root };
+}
+
 function isTrustedPage(sender) {
   if (launcherView && launcherView.webContents === sender) return true;
   if (pickerView && pickerView.webContents === sender) return true;
@@ -1273,6 +1508,21 @@ function isTrustedPage(sender) {
 }
 
 function registerIpc() {
+  ipcMain.handle("desktop:hosted-root", async (event) => {
+    return rootForSender(event.sender)?.root ?? null;
+  });
+
+  ipcMain.handle("desktop:open-your-spaces", async (event) => {
+    const source = rootForSender(event.sender);
+    if (source === null) return { ok: false, message: "this page has no deployment root" };
+    try {
+      await openRoot(source.root, `${source.root}/`, source.key);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) };
+    }
+  });
+
   ipcMain.handle("desktop:choose-local", async (event, useLocalComputer) => {
     if (!isTrustedPage(event.sender)) return { ok: false };
     const enabled = useLocalComputer === true;
@@ -1280,7 +1530,7 @@ function registerIpc() {
       await openLocalSpace(enabled);
       return { ok: true };
     } catch (error) {
-      log(error?.stack || String(error));
+      logLoadError("the local Space did not open", selection.LOCAL_KEY, error);
       stopLocalComputer();
       await stopSpace();
       localUrl = null;
@@ -1293,11 +1543,12 @@ function registerIpc() {
 
   ipcMain.handle("desktop:connect-remote", async (event, url) => {
     if (!isTrustedPage(event.sender)) return { ok: false };
+    const target = String(url);
     try {
-      await addRemoteSpace(String(url));
+      await addRemoteSpace(target);
       return { ok: true };
     } catch (error) {
-      log(error?.stack || String(error));
+      logLoadError("could not connect to the Space", selection.originKey(target), error);
       return { ok: false, message: error?.message || String(error) };
     }
   });
@@ -1315,10 +1566,11 @@ function registerIpc() {
   ipcMain.handle("desktop:spaces-open", async (event, key) => {
     if (!isTrustedPage(event.sender)) return;
     closePicker();
+    const target = String(key);
     try {
-      await showSpace(String(key));
+      await showSpace(target);
     } catch (error) {
-      log("cannot open that Space:", error.message);
+      logLoadError("cannot open that Space", target, error);
       await showLauncher();
     }
   });

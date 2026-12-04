@@ -9,8 +9,6 @@ import type {
   Bot,
   BotAccess,
   Card,
-  CatalogStatus,
-  CatalogVendor,
   Chat,
   ChatStatus,
   CommandCall,
@@ -30,7 +28,6 @@ import type {
   MemoryKind,
   MemoryList,
   Message,
-  Model,
   NotificationList,
   NotificationScope,
   PackageBrowseView,
@@ -42,7 +39,6 @@ import type {
   PageSummary,
   PageView,
   PlanEntry,
-  Provider,
   QuestionDecision,
   QuestionView,
   RecordEvent,
@@ -53,7 +49,6 @@ import type {
   Session,
   Skill,
   StandingWorkFireView,
-  StandingWorkUpdate,
   StandingWorkView,
   SubscriptionHandlers,
   TaskView,
@@ -62,6 +57,16 @@ import type {
   Usage,
   User,
 } from "@/shared/api";
+import { providerCommand, providerState, resetProviders } from "./fakeSpace/providers";
+import {
+  resetStandingWork,
+  standingWorkHistory,
+  standingWorkList,
+  standingWorkRemove,
+  standingWorkRun,
+  standingWorkState,
+  standingWorkUpdate,
+} from "./fakeSpace/standingWork";
 import { createVaultDomain, emptyVaultState, resetVault } from "./fakeSpace/vault";
 
 type DesktopCapability = {
@@ -276,6 +281,8 @@ const computer = {
   starting: false,
   supports_grants: true,
   supports_full_access: true,
+  supports_cwd: true,
+  path_style: "posix" as const,
   // The daemon fences this machine's commands, and it has said so. A test may
   // take the word away, or leave the Computer yet to give it.
   sandboxed: true as boolean | null,
@@ -295,6 +302,8 @@ const otherComputer = {
   starting: false,
   supports_grants: true,
   supports_full_access: true,
+  supports_cwd: true,
+  path_style: "posix" as const,
   sandboxed: true as boolean | null,
 };
 // The Computer the Space runs itself, which every User gets when they first
@@ -314,6 +323,8 @@ const hostedComputer = {
   starting: false,
   supports_grants: false,
   supports_full_access: false,
+  supports_cwd: false,
+  path_style: "posix" as const,
   sandboxed: true,
 };
 // A fresh Chat carries only what its creation events name: a test that wants
@@ -1343,10 +1354,7 @@ export const space = {
   expiredCommands: [] as string[],
   // Decisions that settled in the fake Space.
   decidesDone: 0,
-  // The Providers the Space has connected, like provider_list answers.
-  providers: [] as Provider[],
-  // The Models the Space offers, like model_list answers.
-  models: [] as Model[],
+  ...providerState(),
   // The Computers the Space knows, like computer_list answers. A Bot may move
   // between the paired Local ones.
   computers: computers,
@@ -1354,29 +1362,13 @@ export const space = {
   rules: [] as Rule[],
   // Whether this fake Space speaks the Standing Work protocol. A test clears
   // it to model an older Space whose panel must hide the tab.
-  standingWorkSupported: true,
-  standingWork: [] as StandingWorkView[],
-  standingHistory: {} as Record<string, StandingWorkFireView[]>,
-  standingUpdates: [] as StandingWorkUpdate[],
-  standingRemoves: [] as string[],
-  standingRuns: [] as string[],
-  standingHistoryReads: [] as { work: string; limit?: number | null }[],
-  standingRunResult: null as null | {
-    work: string;
-    outcome?: StandingWorkFireView["outcome"];
-    run?: string;
-    status?: string;
-  },
+  ...standingWorkState(),
   // The memory each Bot holds, by Bot, like memory_list answers. The command's
   // rows name no Bot, so the fake keeps the entries under the Bot they belong
   // to. A test sets them directly; a removal takes one away.
   memories: {} as Record<string, MemoryEntry[]>,
   // The room each kind of memory one Bot has, like memory_list answers.
   memoryLimits: { ...MEMORY_LIMITS } as Record<MemoryKind, number>,
-  // Every vendor the catalog knows, like catalog_list answers.
-  vendors: [] as CatalogVendor[],
-  // What the catalog's cache holds, like catalog_status answers.
-  catalog: null as CatalogStatus | null,
   // The Users the Space lists, and the invitations that still admit one User
   // each. A create adds a pending invitation; its secret appears only in that
   // answer.
@@ -1389,8 +1381,6 @@ export const space = {
   primaryBot: null as string | null,
   // Whether the Space offered its one initial Bot to this account.
   primaryBotInitialized: false,
-  // Whether an Admin paused all Standing Work, like `space_settings` answers.
-  standingWorkPaused: false,
   // Whether this Space runs managed Desktops. The fake starts without them so
   // the many Settings tests keep their Computers section.
   computersCapability: {
@@ -1451,22 +1441,8 @@ export const space = {
   // with `releaseMemoryRead`, so two reads can land out of the order they were
   // asked for.
   memoryHolds: [] as { release: () => void }[],
-  // The Providers the Space connected and refreshed, the keys it replaced, the
-  // Providers it removed, the Models made default, and every manual Provider
-  // added with the complete arguments it sent.
-  connects: [] as unknown[],
-  providerAdds: [] as unknown[],
-  refreshes: [] as string[],
-  replaces: [] as { provider: string; api_key: string }[],
-  removals: [] as string[],
-  defaults: [] as string[],
   // The gates a test holds one command behind, by name, until it releases them.
   holds: {} as Record<string, Promise<void>[]>,
-  // The catalog reads the Space was asked for.
-  catalogRefreshes: 0,
-  // Whether the next refresh replaced the catalog. An unchanged refresh still
-  // leaves the directory available to read again.
-  catalogRefreshChanged: true,
   // A command the Space refuses, with the error it answers. A test sets one to
   // see what the page does when the Space says no.
   refuse: {} as Record<string, Error | undefined>,
@@ -1640,38 +1616,11 @@ export const space = {
     space.questionDecisions = [];
     space.expiredCommands = [];
     space.decidesDone = 0;
-    space.providers = [
-      { id: "v1", protocol: "chat_completions", base_url: "http://provider", vendor: null },
-    ];
-    space.removals = [];
-    space.models = [
-      {
-        id: "m1",
-        provider: "v1",
-        name: "Atlas",
-        context_limit: 128_000,
-        max_output: 8_192,
-        reads_images: false,
-        thinks: false,
-        tools: true,
-        thinking: null,
-        thinking_levels: [],
-        is_default: true,
-      },
-    ];
+    resetProviders(space);
     space.rules = [];
-    space.standingWorkSupported = true;
-    space.standingWork = [];
-    space.standingHistory = {};
-    space.standingUpdates = [];
-    space.standingRemoves = [];
-    space.standingRuns = [];
-    space.standingHistoryReads = [];
-    space.standingRunResult = null;
+    resetStandingWork(space);
     space.memories = {};
     space.memoryLimits = { ...MEMORY_LIMITS };
-    space.vendors = [];
-    space.catalog = null;
     space.updates = [];
     space.sharings = [];
     space.chatOpens = [];
@@ -1694,12 +1643,6 @@ export const space = {
     space.ruleAdds = [];
     space.ruleRemoves = [];
     space.memoryRemoves = [];
-    space.connects = [];
-    space.providerAdds = [];
-    space.refreshes = [];
-    space.defaults = [];
-    space.catalogRefreshes = 0;
-    space.catalogRefreshChanged = true;
     space.account.is_admin = true;
     space.account.role = "owner";
     space.users = defaultUsers();
@@ -1709,7 +1652,6 @@ export const space = {
     space.primaryBot = null;
     space.primaryBotInitialized = false;
     initialBots = 0;
-    space.standingWorkPaused = false;
     space.computersCapability = {
       desktops: false,
       limit: 3,
@@ -2212,65 +2154,16 @@ export class FakeCommands {
         space.presenceReports.push(asked);
         return {} as T;
       }
-      case "standing_work_list": {
-        const asked = args as { bot: string };
-        return JSON.parse(
-          JSON.stringify(space.standingWork.filter((work) => work.bot === asked.bot)),
-        ) as T;
-      }
-      case "standing_work_history": {
-        const asked = args as { work: string; limit?: number | null };
-        space.standingHistoryReads.push(asked);
-        return JSON.parse(
-          JSON.stringify((space.standingHistory[asked.work] ?? []).slice(0, asked.limit ?? 20)),
-        ) as T;
-      }
-      case "standing_work_update": {
-        const asked = args as StandingWorkUpdate;
-        space.standingUpdates.push(asked);
-        const current = space.standingWork.find((work) => work.work === asked.work);
-        if (!current) throw refuseCommand("not_found", "no such Standing Work");
-        const next: StandingWorkView = {
-          ...current,
-          ...(asked.name !== undefined && asked.name !== null ? { name: asked.name } : {}),
-          ...(asked.trigger !== undefined && asked.trigger !== null
-            ? { trigger: asked.trigger }
-            : {}),
-          ...(asked.prompt !== undefined && asked.prompt !== null ? { prompt: asked.prompt } : {}),
-          ...(asked.paused !== undefined && asked.paused !== null
-            ? { paused: asked.paused, next_due: asked.paused ? null : current.next_due }
-            : {}),
-        };
-        space.standingWork = space.standingWork.map((work) =>
-          work.work === asked.work ? next : work,
-        );
-        emit("neha.standing_work.updated", { ...asked });
-        return { user: account.id, work: next } as T;
-      }
-      case "standing_work_remove": {
-        const asked = args as { work: string };
-        space.standingRemoves.push(asked.work);
-        space.standingWork = space.standingWork.filter((work) => work.work !== asked.work);
-        emit("neha.standing_work.removed", { work: asked.work });
-        return { user: account.id, work: asked.work, removed: true } as T;
-      }
-      case "standing_work_run": {
-        const asked = args as { work: string };
-        space.standingRuns.push(asked.work);
-        const result = space.standingRunResult ?? {
-          work: asked.work,
-          outcome: { kind: "started", run: "sr1" } as StandingWorkFireView["outcome"],
-        };
-        if (result.outcome) {
-          emit("neha.standing_work.fired", {
-            work: asked.work,
-            scheduled_at: "2026-01-08T09:00:00.000Z",
-            manual: true,
-            outcome: result.outcome,
-          });
-        }
-        return result as T;
-      }
+      case "standing_work_list":
+        return standingWorkList<T>(space, args);
+      case "standing_work_history":
+        return standingWorkHistory<T>(space, args);
+      case "standing_work_update":
+        return standingWorkUpdate<T>(space, account.id, emit, refuseCommand, args);
+      case "standing_work_remove":
+        return standingWorkRemove<T>(space, account.id, emit, args);
+      case "standing_work_run":
+        return standingWorkRun<T>(space, emit, args);
       case "group_show": {
         const asked = args as { group: string };
         const known = space.groups.find((group) => group.id === asked.group);
@@ -3125,6 +3018,8 @@ export class FakeCommands {
           starting: false,
           supports_grants: false,
           supports_full_access: false,
+          supports_cwd: false,
+          path_style: "posix" as const,
           sandboxed: true,
         };
         space.computers = [...space.computers, created];
@@ -3534,201 +3429,16 @@ export class FakeCommands {
       case "vault_decline":
         return vault.command<T>(name, args);
       case "catalog_list":
-        return space.vendors.map((known) => ({ ...known })) as T;
       case "catalog_status":
-        return space.catalog ? ({ ...space.catalog } as T) : (null as T);
-      case "catalog_refresh": {
-        // A refresh reads the catalog again, which replaces the cache it holds.
-        space.catalogRefreshes += 1;
-        space.catalog = {
-          ...(space.catalog ?? {
-            source: "https://models.dev/api.json",
-            builtin: false,
-            etag: null,
-            fetched_at: null,
-            checked_at: null,
-            age_seconds: null,
-            stale: false,
-            provider_count: 0,
-            cache_path: "/home/catalog.json",
-            model_count: 0,
-          }),
-          source: "https://models.dev/api.json",
-          builtin: false,
-          fetched_at: 1_764_000_000,
-          checked_at: 1_764_000_000,
-          age_seconds: 1,
-          stale: false,
-        };
-        return { status: { ...space.catalog }, changed: space.catalogRefreshChanged } as T;
-      }
-      case "provider_add": {
-        // The browser's onboarding connects a manual Provider: a current Space
-        // records each Model with an explicit null mapping until an Admin sets
-        // one.
-        const asked = args as {
-          protocol: string;
-          base_url: string;
-          api_key: string;
-          models: {
-            name: string;
-            context_limit: number;
-            max_output: number;
-            reads_images?: boolean;
-          }[];
-          default_model?: string | null;
-        };
-        space.providerAdds.push(asked);
-        const defaultIndex =
-          asked.default_model === undefined || asked.default_model === null
-            ? 0
-            : asked.models.findIndex((spec) => spec.name === asked.default_model);
-        const provider: Provider = {
-          id: `v${space.providers.length + 1}`,
-          protocol: asked.protocol,
-          base_url: asked.base_url,
-          vendor: null,
-        };
-        const added: Model[] = asked.models.map((spec, index) => ({
-          id: `m${space.models.length + index + 1}`,
-          provider: provider.id,
-          name: spec.name,
-          context_limit: spec.context_limit,
-          max_output: spec.max_output,
-          reads_images: spec.reads_images ?? false,
-          thinks: false,
-          tools: true,
-          thinking: null,
-          thinking_levels: [],
-          is_default: index === defaultIndex,
-        }));
-        // A Provider write makes one of its Models the Space default, so the
-        // previous default loses that marker in the same answer.
-        space.providers = [...space.providers, provider];
-        space.models = [
-          ...space.models.map((known) =>
-            known.is_default ? { ...known, is_default: false } : known,
-          ),
-          ...added,
-        ];
-        // The fake answers reads synchronously. Let the first-Bot offer change
-        // the lists before this event asks the client to read them, so its
-        // workspace read sees the same state an asynchronous Space would.
-        ensureInitialBot();
-        emit("neha.provider.added", { provider: provider.id });
-        return { provider: provider.id, protocol: provider.protocol, models: added } as T;
-      }
-      case "provider_connect": {
-        const asked = args as Record<string, unknown> & { vendor: string; api_key: string };
-        space.connects.push(asked);
-        const vendor = space.vendors.find((known) => known.id === asked.vendor);
-        const provider: Provider = {
-          id: `v${space.providers.length + 1}`,
-          protocol:
-            vendor?.protocol ?? (asked.protocol as Provider["protocol"]) ?? "chat_completions",
-          base_url: (asked.base_url as string) ?? vendor?.api ?? "http://vendor",
-          vendor: asked.vendor,
-        };
-        space.providers = [...space.providers, provider];
-        const model: Model = {
-          id: `m-${provider.id}`,
-          provider: provider.id,
-          name: "Atlas",
-          context_limit: 128_000,
-          max_output: 8_192,
-          reads_images: false,
-          thinks: false,
-          tools: true,
-          thinking: null,
-          thinking_levels: [],
-          is_default: true,
-        };
-        space.models = [...space.models, model];
-        emit("neha.provider.added", { provider: provider.id });
-        ensureInitialBot();
-        return { provider, models: [model] } as T;
-      }
-      case "provider_update": {
-        const asked = args as { provider: string; api_key: string };
-        space.replaces.push({ provider: asked.provider, api_key: asked.api_key });
-        emit("neha.provider.key_replaced", { provider: asked.provider });
-        return { provider: asked.provider } as T;
-      }
-      case "provider_remove": {
-        const asked = args as { provider: string };
-        space.removals.push(asked.provider);
-        space.providers = space.providers.filter((known) => known.id !== asked.provider);
-        space.models = space.models.filter((known) => known.provider !== asked.provider);
-        emit("neha.provider.removed", { provider: asked.provider });
-        return { provider: asked.provider } as T;
-      }
-      case "provider_refresh": {
-        const asked = args as { provider: string };
-        space.refreshes.push(asked.provider);
-        emit("neha.provider.models_updated", { provider: asked.provider });
-        return { provider: asked.provider, models: [] } as T;
-      }
-      case "model_default": {
-        const asked = args as { model: string };
-        space.defaults.push(asked.model);
-        space.models = space.models.map((known) => ({
-          ...known,
-          is_default: known.id === asked.model,
-        }));
-        const chosen = space.models.find((known) => known.id === asked.model);
-        const provider = chosen?.provider ?? "";
-        // The Provider's Models changed, so the page hears about it.
-        emit("neha.provider.models_updated", { provider });
-        // A Space that gains its first default Model offers the initial Bot.
-        ensureInitialBot();
-        return {
-          provider,
-          models: space.models
-            .filter((known) => known.provider === provider)
-            .map((known) => ({ ...known })),
-          default_model: asked.model,
-        } as T;
-      }
-      case "model_thinking_set": {
-        const asked = args as {
-          model: string;
-          levels?: { level: ThinkingLevel; api?: string | null }[];
-        };
-        const known = space.models.find((entry) => entry.id === asked.model);
-        if (known) {
-          // A reset restores a mapping only for a Model that had one; a Model
-          // the Space records without one stays a nonthinking Model.
-          known.thinking =
-            asked.levels === undefined
-              ? known.thinking === null
-                ? null
-                : {
-                    levels: (["off", "minimal", "low", "medium", "high", "max"] as const).map(
-                      (level) => ({ level, api: level === "off" ? null : level }),
-                    ),
-                  }
-              : {
-                  levels: asked.levels.map(({ level, api }) => ({
-                    level,
-                    api: api ?? null,
-                  })),
-                };
-          known.thinks = known.thinking?.levels.some((option) => option.level !== "off") ?? false;
-          known.thinking_levels =
-            known.thinking?.levels
-              .map((option) => option.level)
-              .filter((level) => level !== "off") ?? [];
-          space.models = [...space.models];
-          emit("neha.provider.models_updated", { provider: known.provider });
-        }
-        return {
-          provider: known?.provider ?? "",
-          models: space.models
-            .filter((entry) => entry.provider === known?.provider)
-            .map((entry) => ({ ...entry })),
-          default_model: space.models.find((entry) => entry.is_default)?.id ?? null,
-        } as T;
-      }
+      case "catalog_refresh":
+      case "provider_add":
+      case "provider_connect":
+      case "provider_update":
+      case "provider_remove":
+      case "provider_refresh":
+      case "model_default":
+      case "model_thinking_set":
+        return providerCommand<T>(space, emit, ensureInitialBot, name, args);
       case "message_send": {
         if (sendGate) await sendGate;
         try {

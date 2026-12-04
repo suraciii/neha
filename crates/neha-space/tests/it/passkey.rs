@@ -1,5 +1,6 @@
 //! Passkey ceremonies, as the browser reaches them.
 
+use base64::Engine as _;
 use neha_space::server::start_with_ui_public;
 use serde_json::{Value, json};
 use webauthn_authenticator_rs::AuthenticatorBackend;
@@ -241,6 +242,17 @@ async fn register(
     cookie: &str,
     authenticator: &mut SoftPasskey,
 ) -> Value {
+    register_with_name(client, running, cookie, authenticator, None).await
+}
+
+/// Answers a registration with an optional name, as a new client sends it.
+async fn register_with_name(
+    client: &reqwest::Client,
+    running: &crate::Running,
+    cookie: &str,
+    authenticator: &mut SoftPasskey,
+    name: Option<&str>,
+) -> Value {
     let started: Value = client
         .post(format!("{}/api/passkey/register/start", running.url()))
         .header("host", "chat.example.org")
@@ -258,17 +270,40 @@ async fn register(
     let credential = authenticator
         .perform_register(ceremony_origin(), options.public_key, 60_000)
         .expect("the software authenticator makes a credential");
+    let mut request = json!({"challenge": challenge, "credential": credential});
+    if let Some(name) = name {
+        request["name"] = json!(name);
+    }
     let finished = client
         .post(format!("{}/api/passkey/register/finish", running.url()))
         .header("host", "chat.example.org")
         .header("origin", "https://chat.example.org")
         .header("cookie", cookie)
-        .json(&json!({"challenge": challenge, "credential": credential}))
+        .json(&request)
         .send()
         .await
         .unwrap();
     assert_eq!(finished.status(), reqwest::StatusCode::OK);
     finished.json().await.unwrap()
+}
+
+/// Lists the passkeys as the signed-in browser sees them.
+async fn listed_passkeys(
+    client: &reqwest::Client,
+    running: &crate::Running,
+    cookie: &str,
+) -> Value {
+    client
+        .get(format!("{}/api/passkey", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
 }
 
 /// Answers a sign-in the Space started with a software authenticator.
@@ -330,6 +365,9 @@ async fn a_passkey_signs_in_and_can_be_removed() {
     let mut authenticator = SoftPasskey::new(true);
 
     let stored = register(&client, &running, &cookie, &mut authenticator).await;
+    assert_eq!(stored["name"], Value::Null, "an older client gives no name");
+    assert_eq!(stored["currentSession"], false);
+    assert_eq!(stored["sessionCount"], 0);
     let stored_id = stored["id"].as_str().unwrap().to_owned();
     let listed: Value = client
         .get(format!("{}/api/passkey", running.url()))
@@ -427,6 +465,223 @@ async fn a_passkey_signs_in_and_can_be_removed() {
         .await
         .unwrap();
     assert_eq!(password.status(), reqwest::StatusCode::OK);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passkey_names_and_session_counts_follow_the_signed_in_device() {
+    let (_dir, running, invite) = public_space().await;
+    let cookie = join_from_public(&running, &invite).await;
+    let client = public_client();
+    let mut named_authenticator = SoftPasskey::new(true);
+    let mut unnamed_authenticator = SoftPasskey::new(true);
+    let named = register_with_name(
+        &client,
+        &running,
+        &cookie,
+        &mut named_authenticator,
+        Some("  Phone  "),
+    )
+    .await;
+    let named_id = named["id"].as_str().unwrap().to_owned();
+    assert_eq!(named["name"], "Phone");
+    assert_eq!(named["currentSession"], false);
+    assert_eq!(named["sessionCount"], 0);
+    // The established request shape still works: omitting the name stores no
+    // name rather than inventing a default.
+    let unnamed = register(&client, &running, &cookie, &mut unnamed_authenticator).await;
+    assert_eq!(unnamed["name"], Value::Null);
+    assert_eq!(unnamed["currentSession"], false);
+    assert_eq!(unnamed["sessionCount"], 0);
+
+    let listed = listed_passkeys(&client, &running, &cookie).await;
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|view| { view["currentSession"] == false && view["sessionCount"] == 0 }),
+        "the password session belongs to no passkey: {listed}"
+    );
+
+    let patch = |id: &str, name: &str| {
+        let client = client.clone();
+        let running = &running;
+        let cookie = &cookie;
+        let id = id.to_owned();
+        let name = name.to_owned();
+        async move {
+            client
+                .patch(format!("{}/api/passkey/{id}", running.url()))
+                .header("host", "chat.example.org")
+                .header("origin", "https://chat.example.org")
+                .header("cookie", cookie)
+                .json(&json!({"name": name}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    for invalid in ["a\0b".to_owned(), "a\u{202E}b".to_owned(), "x".repeat(65)] {
+        let refused = patch(&named_id, &invalid).await;
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused.json::<Value>().await.unwrap()["code"],
+            "invalid_argument"
+        );
+    }
+    assert_eq!(
+        patch("not!base64", "Name").await.status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    let missing = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"missing");
+    assert_eq!(
+        patch(&missing, "Name").await.status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        patch(&named_id, "  ").await.status(),
+        reqwest::StatusCode::NO_CONTENT,
+        "a blank name clears it"
+    );
+    assert_eq!(
+        listed_passkeys(&client, &running, &cookie)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|view| view["id"] == named_id)
+            .unwrap()["name"],
+        Value::Null
+    );
+    assert_eq!(
+        patch(&named_id, "  Work phone  ").await.status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
+
+    // The password session leaves; the passkey sign-in is the current device.
+    client
+        .post(format!("{}/api/logout", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", &cookie)
+        .json(&json!({"all": false}))
+        .send()
+        .await
+        .unwrap();
+    let (status, first, refusal) =
+        sign_in(&client, &running, "Ada", &mut named_authenticator).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{refusal}");
+    let first = first.expect("the passkey signs the browser in");
+    let listed = listed_passkeys(&client, &running, &first).await;
+    let used = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == named_id)
+        .unwrap();
+    assert_eq!(used["name"], "Work phone");
+    assert_eq!(used["currentSession"], true);
+    assert_eq!(used["sessionCount"], 1);
+
+    // A second device raises the count, and each sees itself as current.
+    let (status, second, refusal) =
+        sign_in(&client, &running, "Ada", &mut named_authenticator).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{refusal}");
+    let second = second.expect("the second passkey sign-in sets a cookie");
+    let listed = listed_passkeys(&client, &running, &second).await;
+    let used = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == named_id)
+        .unwrap();
+    assert_eq!(used["currentSession"], true);
+    assert_eq!(used["sessionCount"], 2);
+
+    // Removing the current device's credential ends its session immediately.
+    let removed = client
+        .delete(format!("{}/api/passkey/{named_id}", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", &second)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), reqwest::StatusCode::NO_CONTENT);
+    for ended in [&first, &second] {
+        let response = client
+            .get(format!("{}/api/me", running.url()))
+            .header("host", "chat.example.org")
+            .header("origin", "https://chat.example.org")
+            .header("cookie", ended)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invalid_registration_name_does_not_spend_the_ceremony() {
+    let (_dir, running, invite) = public_space().await;
+    let cookie = join_from_public(&running, &invite).await;
+    let client = public_client();
+    let started: Value = client
+        .post(format!("{}/api/passkey/register/start", running.url()))
+        .header("host", "chat.example.org")
+        .header("origin", "https://chat.example.org")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let challenge = started["challenge"].as_str().unwrap().to_owned();
+    let options: CreationChallengeResponse =
+        serde_json::from_value(started["options"].clone()).unwrap();
+    let mut authenticator = SoftPasskey::new(true);
+    let credential = authenticator
+        .perform_register(ceremony_origin(), options.public_key, 60_000)
+        .unwrap();
+    let finish = |name: &str| {
+        let client = client.clone();
+        let running = &running;
+        let cookie = &cookie;
+        let challenge = challenge.clone();
+        let name = name.to_owned();
+        let credential = credential.clone();
+        async move {
+            client
+                .post(format!("{}/api/passkey/register/finish", running.url()))
+                .header("host", "chat.example.org")
+                .header("origin", "https://chat.example.org")
+                .header("cookie", cookie)
+                .json(&json!({"challenge": challenge, "credential": credential, "name": name}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let refused = finish("a\u{202E}b").await;
+    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["code"],
+        "invalid_argument"
+    );
+    // Validation belongs before the one-shot ceremony: the User can correct
+    // the name without making another credential.
+    let accepted = finish("  Phone  ").await;
+    assert_eq!(accepted.status(), reqwest::StatusCode::OK);
+    let accepted: Value = accepted.json().await.unwrap();
+    assert_eq!(accepted["name"], "Phone");
+    assert_eq!(accepted["currentSession"], false);
+    assert_eq!(accepted["sessionCount"], 0);
 
     running.shutdown().await;
 }

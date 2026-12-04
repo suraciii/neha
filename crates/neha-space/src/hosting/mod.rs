@@ -43,8 +43,8 @@ use crate::server::{DelegatedAuth, DelegatedIdentity, DelegatedSignIn, ServerErr
 
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, HostAccount, HostError, HostInvitation, HostSession,
-    HostSpace, HostSpaceInvitation, HostSpaceMember, HostStore,
-    SCHEMA_VERSION as HOST_SCHEMA_VERSION, SpaceLeave,
+    HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, HostStore,
+    SCHEMA_VERSION as HOST_SCHEMA_VERSION, SpaceInvitationStatus, SpaceLeave,
 };
 
 use address::validate;
@@ -543,6 +543,52 @@ impl Hosting {
         ))
     }
 
+    /// Returns one Space's invitation metadata to its Owner.
+    pub async fn list_space_invitations(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+    ) -> Result<Vec<HostSpaceInvitationSummary>, HostingError> {
+        let space = self.owned_space(account, space_id).await?;
+        Ok(self.store.list_space_invitations(space.id).await?)
+    }
+
+    /// Revokes one unused Space invitation for its Owner.
+    pub async fn revoke_space_invitation(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+        invitation_id: Id,
+    ) -> Result<(), HostingError> {
+        let space = self.owned_space(account, space_id).await?;
+        if self
+            .store
+            .revoke_space_invitation(space.id, invitation_id)
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(HostingError::NotFound("no such invitation"))
+        }
+    }
+
+    /// Returns a Space only when the Account owns it and it is not deleted.
+    async fn owned_space(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+    ) -> Result<HostSpace, HostingError> {
+        self.store
+            .space(space_id)
+            .await?
+            .filter(|space| {
+                space.owner_account_id == account.id
+                    && space.deleted_at.is_none()
+                    && space.status != "deleted"
+            })
+            .ok_or(HostingError::NotFound("no such Space"))
+    }
+
     /// Returns the public facts a live Space invitation reveals.
     pub async fn lookup_space_invitation(
         &self,
@@ -704,6 +750,9 @@ impl Hosting {
             name => name,
         };
         let now = Timestamp::now().as_microseconds();
+        if invitation.revoked_at.is_some() {
+            return Err(HostError::Invitation("the invitation is not valid or has expired").into());
+        }
         if invitation.expires_at <= now {
             return Err(HostError::Invitation("the invitation is not valid or has expired").into());
         }
@@ -1728,6 +1777,22 @@ impl DelegatedAuth for Hosting {
     ) -> crate::server::BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             Hosting::revoke_session(self, session)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn revoke_space_session<'a>(
+        &'a self,
+        space_id: &'a str,
+        host_session_id: Id,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let space_id = space_id
+                .parse::<Id>()
+                .map_err(|_| "invalid Space id".to_owned())?;
+            self.store
+                .revoke_space_session(space_id, host_session_id)
                 .await
                 .map_err(|error| error.to_string())
         })

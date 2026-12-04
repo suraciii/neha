@@ -336,6 +336,9 @@ pub struct CommandContext<'a> {
     pub board_attachments: &'a tokio::sync::Mutex<()>,
     /// Serializes Computer creation and Bot assignment, so an exclusive
     /// Computer cannot take two Bots and a create cannot race a move.
+    ///
+    /// Global lock order for commands that also need a Bot's queue lock:
+    /// acquire the Bot admit lock first, then `computer_assignments`.
     pub computer_assignments: &'a tokio::sync::Mutex<()>,
     /// Serializes a management write with the moment its authority is taken
     /// away. A Bot that loses `manage_bots` cannot finish a write that started
@@ -1194,7 +1197,7 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::SpaceSettings => space_settings(context),
+        CommandCall::SpaceSettings => space_settings(context).await,
         CommandCall::SpaceUpdate {
             welcome_bot,
             standing_work_paused,
@@ -1369,17 +1372,35 @@ fn warned_replay(mut outcome: Outcome, failures: &[String]) -> Outcome {
 /// grant removed, and a whole list the owner sends. The CLI normalizes the raw
 /// path where the owner typed it, so the value that crosses the wire keeps its
 /// component names exactly (a last component may end in a space).
-fn checked_grant(grant: &str) -> Result<String, ApiError> {
-    neha::folder::normalize_recorded(grant).map_err(|error| match error {
-        neha::folder::FolderError::Empty => ApiError::invalid_argument("a grant cannot be empty"),
-        neha::folder::FolderError::Relative => {
-            ApiError::invalid_argument("a grant must be an absolute folder path")
-        }
-        neha::folder::FolderError::ParentDir => {
-            ApiError::invalid_argument("a grant cannot contain `..`")
-        }
-        neha::folder::FolderError::Nul => ApiError::invalid_argument("a grant cannot contain NUL"),
-    })
+fn checked_grant(grant: &str, style: neha::folder::PathStyle) -> Result<String, ApiError> {
+    let normalized =
+        neha::folder::normalize_recorded_for(grant, style).map_err(|error| match error {
+            neha::folder::FolderError::Empty => {
+                ApiError::invalid_argument("a grant cannot be empty")
+            }
+            neha::folder::FolderError::Relative => {
+                ApiError::invalid_argument("a grant must be an absolute folder path")
+            }
+            neha::folder::FolderError::ParentDir => {
+                ApiError::invalid_argument("a grant cannot contain `..`")
+            }
+            neha::folder::FolderError::Nul => {
+                ApiError::invalid_argument("a grant cannot contain NUL")
+            }
+            neha::folder::FolderError::Unsupported => ApiError::invalid_argument(
+                "a grant must use a drive-letter absolute path, not a UNC or device path",
+            ),
+            neha::folder::FolderError::InvalidComponent => {
+                ApiError::invalid_argument("a grant component cannot end in a space or dot")
+            }
+            neha::folder::FolderError::DriveRoot => {
+                ApiError::invalid_argument("a grant cannot be a drive root")
+            }
+        })?;
+    if style.is_drive_root(&normalized) {
+        return Err(ApiError::invalid_argument("a grant cannot be a drive root"));
+    }
+    Ok(normalized)
 }
 
 /// Returns a Bot's grants in the one form a new grant is compared against.
@@ -1389,14 +1410,29 @@ fn checked_grant(grant: &str) -> Result<String, ApiError> {
 /// names themselves are kept exactly: trimming a last component that ends in a
 /// space would compare — and record — another folder. A value that cannot be
 /// normalized at all is left as recorded, so a write never silently drops it.
-fn normalized_grants(grants: &[String]) -> Vec<String> {
+fn normalized_grants_for(grants: &[String], style: neha::folder::PathStyle) -> Vec<String> {
     let mut grants: Vec<String> = grants
         .iter()
-        .map(|grant| neha::folder::normalize_recorded(grant).unwrap_or_else(|_| grant.clone()))
+        .map(|grant| {
+            neha::folder::normalize_recorded_for(grant, style).unwrap_or_else(|_| grant.clone())
+        })
         .collect();
-    grants.sort();
-    grants.dedup();
+    grants.sort_by_key(|grant| grant_key(grant, style));
+    grants.dedup_by(|left, right| neha::folder::paths_equal(left, right, style));
     grants
+}
+
+#[cfg(test)]
+fn normalized_grants(grants: &[String]) -> Vec<String> {
+    normalized_grants_for(grants, neha::folder::PathStyle::Posix)
+}
+
+fn grant_key(grant: &str, style: neha::folder::PathStyle) -> String {
+    if style == neha::folder::PathStyle::Windows {
+        grant.to_ascii_lowercase()
+    } else {
+        grant.to_owned()
+    }
 }
 
 /// Returns a Bot's grants with one lasting grant added.
@@ -1404,15 +1440,27 @@ fn normalized_grants(grants: &[String]) -> Vec<String> {
 /// A folder no grant may carry is refused here, before the answer records
 /// anything: a lasting answer that cannot widen access must not report that it
 /// did.
-fn grants_with(grants: &[String], folder: &str) -> Result<Vec<String>, ApiError> {
-    let mut grants = normalized_grants(grants);
-    let folder = checked_grant(folder)?;
-    if !grants.contains(&folder) {
+fn grants_with_for(
+    grants: &[String],
+    folder: &str,
+    style: neha::folder::PathStyle,
+) -> Result<Vec<String>, ApiError> {
+    let mut grants = normalized_grants_for(grants, style);
+    let folder = checked_grant(folder, style)?;
+    if !grants
+        .iter()
+        .any(|grant| neha::folder::paths_equal(grant, &folder, style))
+    {
         grants.push(folder);
         grants.sort();
     }
 
     Ok(grants)
+}
+
+#[cfg(test)]
+fn grants_with(grants: &[String], folder: &str) -> Result<Vec<String>, ApiError> {
+    grants_with_for(grants, folder, neha::folder::PathStyle::Posix)
 }
 
 /// Refuses a command for a Bot the account may not use now.

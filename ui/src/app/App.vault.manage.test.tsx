@@ -88,6 +88,103 @@ async function openEditor(view: View, form: "edit" | "replace") {
 }
 
 describe("App Vault entry management", () => {
+  it("keeps a failed Vault read distinct from empty and retries it", async () => {
+    space.vaultEntries = [];
+    space.refuse.vault_list = new ProtocolError("internal", "the Space refused the read");
+    const view = await openVault();
+
+    await waitFor(() => expect(button(view, "Try again")).toBeTruthy());
+    expect(panelText(view, "Vault")).toContain("This could not be read.");
+    expect(panelText(view, "Vault")).not.toContain("No Vault entries");
+
+    space.refuse.vault_list = undefined;
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("No Vault entries"));
+    expect(panelText(view, "Vault")).not.toContain("This could not be read.");
+  });
+
+  it("keeps the last Vault rows while a failed refresh offers Retry", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+
+    space.refuse.vault_list = new ProtocolError("internal", "the Space refused the read");
+    record("neha.vault.updated", {
+      entry: "e1",
+      owner: "u1",
+      label: "Site API key",
+      hint: "Sign in to the site.",
+      bots: "all",
+      value_replaced: false,
+    });
+    await waitFor(() => expect(panelText(view, "Vault")).toContain("This could not be read."));
+    expect(panelText(view, "Vault")).toContain("Site API key");
+    expect(panelText(view, "Vault")).not.toContain("No Vault entries");
+
+    space.refuse.vault_list = undefined;
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(panelText(view, "Vault")).not.toContain("This could not be read."));
+    expect(panelText(view, "Vault")).toContain("Site API key");
+  });
+
+  it("reports a saved removal even when its follow-up read fails", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+
+    space.refuse.vault_list = new ProtocolError("internal", "the Space refused the read");
+    flush(() => fireEvent.click(button(view, "Remove")));
+    await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Remove entry?")));
+
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe(
+        "Your change was saved, but the list could not be refreshed.",
+      ),
+    );
+    expect(space.vaultRemoves).toEqual(["e1"]);
+    expect(button(view, "Try again")).toBeTruthy();
+    expect(element(view, ".dialog__note").textContent).not.toBe("Entry removed");
+  });
+
+  it("reports a saved metadata update even when its follow-up read fails", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+    await openEditor(view, "edit");
+    typed(view, "vault_label", "Deploy key");
+
+    space.refuse.vault_list = new ProtocolError("internal", "the Space refused the read");
+    flush(() => fireEvent.click(button(view, "Save")));
+
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe(
+        "Your change was saved, but the list could not be refreshed.",
+      ),
+    );
+    expect(space.vaultUpdates).toEqual([{ entry: "e1", label: "Deploy key" }]);
+    expect(panelText(view, "Vault")).toContain("Site API key");
+    expect(view.container.querySelector(".row__editor")).toBeNull();
+    expect(element(view, ".dialog__note").textContent).not.toBe("Entry updated");
+  });
+
+  it("clears a saved replacement's draft even when its follow-up read fails", async () => {
+    space.vaultEntries = [{ ...siteKey }];
+    const view = await openVault();
+    await openEditor(view, "replace");
+    typed(view, "vault_value", "saved-secret");
+
+    space.refuse.vault_list = new ProtocolError("internal", "the Space refused the read");
+    flush(() => fireEvent.click(button(view, "Replace")));
+
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe(
+        "Your change was saved, but the list could not be refreshed.",
+      ),
+    );
+    expect(space.vaultReplacements).toEqual([{ entry: "e1", value: "saved-secret" }]);
+    expect(view.container.querySelector(".row__editor")).toBeNull();
+    expect(view.container.textContent).not.toContain("saved-secret");
+    expect(element(view, ".dialog__note").textContent).not.toBe("Value replaced");
+  });
+
   it("edits a label and sends only the field that changed", async () => {
     space.vaultEntries = [{ ...siteKey }];
     const view = await openVault();
@@ -367,6 +464,7 @@ describe("App Vault entry management", () => {
     flush(() => fireEvent.click(button(view, "Save")));
     await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
     expect(space.vaultUpdates[0]).toEqual({ entry: "e1", bots: { chosen: ["b1"] } });
+    await waitFor(() => expect(view.container.querySelector(".row__editor")).toBeNull());
 
     // A label-only edit sends the label and nothing else.
     await openEditor(view, "edit");

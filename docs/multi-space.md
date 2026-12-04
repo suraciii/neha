@@ -98,6 +98,8 @@ Space and makes it the one later commands use; `neha --target <address>` or
 `NEHA_TARGET=<address>` uses another saved Space for one command.
 
 `neha space rename <address> <name>` changes the name; the address stays.
+`neha space invite <address> --list` prints Space invitation metadata and state,
+and `neha space invite <address> --revoke <id>` revokes an unused invitation.
 `neha space logout` ends the deployment session and forgets every saved Space.
 `neha logout` on a selected Space also ends the deployment session, so every
 Space it opened loses access.
@@ -114,8 +116,8 @@ NEHA_HOME/
     └── <space-id>/    One Space home: record, secrets, and workspaces
 ```
 
-A deployment upgrading from the first multi-Space build migrates `host.db` from
-version 4, 5, or 6 to 7 in place (and older versions to 7); an older binary refuses the newer database by design.
+A deployment migrates `host.db` in place to the current schema (version 9); an
+older binary refuses the newer database by design.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
 same home a single-Space deployment has.
 
@@ -206,6 +208,14 @@ A Space Owner may invite another Account to a Space. The Owner chooses
 `neha space invite <address>`. The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
 
+**Invitations** on the same Space row lists each invitation's identifier,
+creator, creation and expiry times, and whether it is pending, used, expired,
+or revoked. The list never shows the token. The Owner can revoke a pending
+invitation after a confirmation; the link stops working immediately. The CLI
+reads the same metadata with `--list` and revokes with `--revoke <id>`. An
+expired but unused invitation can also be marked revoked; a used or already
+revoked invitation is refused.
+
 The deployment serves this page at its root rather than at the Space subdomain:
 the subdomain redirects a browser without a Space session to the root, so the
 invitation has to be reachable there first. The root page keeps the secret in
@@ -226,16 +236,6 @@ Space quota; the deployment's Space limit still applies to every Member.
 `neha space accept` joins an existing Account and `neha space register <link>
 --email <email> --name <name> [--local-name <name>] [--code <code>]` creates
 one.
-
-## Leaving a Space
-
-A Member may leave a joined Space from Your Spaces or with
-`neha space leave <address>`. Leaving ends access and every session in that
-Space at once; other Spaces keep their sessions. The Member's Bots, Standing
-Work, Vault entries, personal MCP credentials, and Computers are cleaned up.
-Shared Pages move to the Space Owner as read-only, private Pages are deleted,
-and Groups choose an in-Group successor. The Owner cannot leave. Returning
-requires a new invitation.
 
 ## Backing up and restoring a deployment
 
@@ -279,6 +279,34 @@ that runs more than one deployment. Let the Supervisor recreate them after
 the deployment starts, following
 [container.md](container.md#clean-up-orphan-workers).
 
+## Leaving a Space
+
+A non-Owner Member may leave a joined Space from Your Spaces or with
+`neha space leave <address>`. Access and every Session in that Space end
+immediately. The root Account, its quota, and the Account's other Spaces and
+Sessions stay unchanged. The Space disappears from Your Spaces even when
+cleanup is still pending. The Owner cannot leave. Returning requires a new
+invitation.
+
+Space-side cleanup deletes the Member's Bots, Standing Work, Vault entries,
+personal MCP server and credential slots, and Computers. Shared Pages move to
+the Space Owner as read-only while keeping their People, Space, or Group
+audience; private Pages are deleted. Pages another Member owns through a shared
+Bot are archived read-only instead of disappearing with the Bot. Groups remove
+the Member, choose the earliest remaining User manager (or earliest remaining
+User) when their Owner leaves, and delete an Ownerless Group without erasing its
+message history.
+
+Active and queued Runs stop before that cleanup starts, including Runs another
+Member started on a Bot the departing Member owns.
+
+Cleanup is idempotent and retried when the Space opens and in the background.
+If it cannot finish, the leave endpoint answers `503` with code
+`cleanup_pending` and “你已离开，清理将在后台完成”; a client treats that as a
+successful leave. Until cleanup finishes, accepting a new invitation answers
+`409` with code `membership_cleanup_pending`. A disabled Space is not opened
+just to clean up a departing Member; its cleanup waits for restore or deletion.
+
 ## Removing a Member
 
 The Space Owner sees every active Member in **Members** and may remove one,
@@ -314,32 +342,6 @@ answers 404. An Operator may release a sealed address with
 the address, release does not make it reusable; after purge it does. Releasing
 an address does not restore anything.
 
-## Leaving a Space
-
-A non-Owner Member can leave a joined Space. Access and every Session in that
-Space end immediately; the root Account, its quota, and its other Spaces stay
-unchanged. The Space disappears from Your Spaces even when cleanup is still
-pending.
-
-Space-side cleanup deletes the Member's Bots, Standing Work, Vault entries,
-personal MCP server and credential slots, and Computers. Shared Pages move to
-the Space Owner as read-only while keeping their People, Space, or Group
-audience; private Pages are deleted. Pages another Member owns through a shared
-Bot are archived read-only instead of disappearing with the Bot. Groups remove
-the Member, choose the earliest remaining User manager (or earliest remaining
-User) when their Owner leaves, and delete an Ownerless Group without erasing its
-message history.
-
-Active and queued Runs stop before that cleanup starts, including Runs another
-Member started on a Bot the departing Member owns.
-
-Cleanup is idempotent and retried when the Space opens and in the background.
-If it cannot finish, the leave endpoint answers `503` with code
-`cleanup_pending` and “你已离开，清理将在后台完成”; a client treats that as a
-successful leave. Until cleanup finishes, accepting a new invitation answers
-`409` with code `membership_cleanup_pending`. A disabled Space is not opened
-just to clean up a departing Member; its cleanup waits for restore or deletion.
-
 ## Operator administration
 
 An Operator opens `/admin` for three metadata views: Invitations, Accounts, and
@@ -373,8 +375,6 @@ The commands are also available as `neha operator accounts`,
 - A hosted Space refuses ownership transfer and role changes: the deployment
   owns the Account directory and has no way to follow a transfer yet. A
   single-Space deployment keeps both.
-- A Space invitation cannot yet be revoked; an unused link stays valid for
-  seven days.
 - Self-service restore during the seven-day retention is not here yet; an
   Operator restores it from `/admin` or the CLI.
 - Leaving and removing a Member do not yet preview affected Bot and Standing

@@ -1,11 +1,18 @@
-// The two bridges the shell exposes.
+// The shell's page bridges.
 //
 // The launcher and the Spaces picker are the shell's own pages, so they may read
 // the saved Space list and act on it. A Space page gets three methods and never
-// the list: it can ask for the picker, learn its own label, and hear how much
-// work waits elsewhere. Every call is authorized again in the main process
-// against the view it came from.
+// the list: it can ask for the picker, learn its own label, hear how much work
+// waits elsewhere, and open its deployment's Your Spaces page. A root page gets
+// no bridge. Every call is authorized again in the main process against the
+// view it came from.
 const { contextBridge, ipcRenderer } = require("electron");
+
+const pageKind = process.argv.includes("--neha-root")
+  ? "root"
+  : process.argv.includes("--neha-space")
+    ? "space"
+    : "trusted";
 
 if (window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
@@ -27,10 +34,12 @@ if (window.location.protocol === "neha:") {
       return () => ipcRenderer.removeListener("desktop:spaces-changed", listener);
     },
   });
-} else {
+} else if (pageKind === "space") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
     openSpaces: (rect) => ipcRenderer.invoke("desktop:space-open-picker", rect),
     getSpaceLabel: () => ipcRenderer.invoke("desktop:space-label"),
+    hostedRoot: () => ipcRenderer.invoke("desktop:hosted-root"),
+    openYourSpaces: () => ipcRenderer.invoke("desktop:open-your-spaces"),
     onSpaceAttention: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on("desktop:space-attention", listener);

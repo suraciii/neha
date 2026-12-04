@@ -11,6 +11,75 @@
 //! component exactly ([`normalize_recorded`]): trimming a normalized name
 //! whose last component ends in a space would name another folder, and the
 //! Computer is promised the folder the record shows.
+//!
+//! The target Computer chooses the path style. Windows folder paths are
+//! drive-letter absolute paths; their comparison is case-insensitive and uses
+//! backslash component boundaries. POSIX keeps the rules above unchanged.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// The path language a Computer speaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "folder.ts")]
+pub enum PathStyle {
+    /// Absolute paths begin with `/`; comparison is case-sensitive.
+    #[default]
+    Posix,
+    /// Absolute paths begin with a drive letter; comparison ignores ASCII case.
+    Windows,
+}
+
+/// Infers a path style from an unambiguous drive-letter prefix.
+///
+/// Clients use this only for local syntax checks before they load the target
+/// Computer's declaration; the Space remains the authority.
+#[must_use]
+pub fn path_style_for_input(path: &str) -> PathStyle {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        PathStyle::Windows
+    } else {
+        PathStyle::Posix
+    }
+}
+
+impl PathStyle {
+    /// The separator between components in this style.
+    #[must_use]
+    pub const fn separator(self) -> char {
+        match self {
+            Self::Posix => '/',
+            Self::Windows => '\\',
+        }
+    }
+
+    /// Whether a path is absolute in this style.
+    #[must_use]
+    pub fn is_absolute(self, path: &str) -> bool {
+        match self {
+            Self::Posix => path.starts_with('/'),
+            Self::Windows => {
+                let bytes = path.as_bytes();
+                bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && matches!(bytes[2], b'\\' | b'/')
+            }
+        }
+    }
+
+    /// Whether a path is a Windows drive root.
+    #[must_use]
+    pub fn is_drive_root(self, path: &str) -> bool {
+        self == Self::Windows
+            && path.len() == 3
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && path.as_bytes()[1] == b':'
+            && matches!(path.as_bytes()[2], b'\\' | b'/')
+    }
+}
 
 /// Why a path is not a folder the Space can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -27,9 +96,109 @@ pub enum FolderError {
     /// The path contains a NUL byte.
     #[error("a folder path cannot contain NUL")]
     Nul,
+    /// The path uses a form this path style cannot name safely.
+    #[error("a folder path uses an unsupported path form")]
+    Unsupported,
+    /// A component ends in a space or dot.
+    #[error("a folder path component cannot end in a space or dot")]
+    InvalidComponent,
+    /// A grant names a whole drive instead of a folder below it.
+    #[error("a grant cannot be a drive root")]
+    DriveRoot,
 }
 
-/// Returns the one lexical spelling of a path.
+/// Returns whether components avoid climbs, NUL, and Windows trailing dots
+/// or spaces.
+///
+/// POSIX permits component names ending in spaces or dots. Windows does not:
+/// its filesystem would silently name another folder. A caller may also refuse
+/// all-space components when it derives a lasting scope.
+#[must_use]
+pub fn has_safe_components(path: &str, style: PathStyle) -> bool {
+    let separated;
+    let path = if style == PathStyle::Windows {
+        separated = path.replace('/', "\\");
+        separated.as_str()
+    } else {
+        path
+    };
+    !path.contains('\0')
+        && path.split(style.separator()).all(|component| {
+            if component.is_empty() || component == "." {
+                return true;
+            }
+            component != ".."
+                && (style == PathStyle::Posix
+                    || (!component.ends_with(' ') && !component.ends_with('.')))
+        })
+}
+
+/// Returns whether a path lies at or below a root in one path style.
+///
+/// The comparison is lexical, not a filesystem lookup. Windows ignores ASCII
+/// case; both styles require a component boundary, so `C:\work` does not cover
+/// `C:\workshop`, and a drive root covers only its own drive.
+#[must_use]
+pub fn path_is_within(path: &str, root: &str, style: PathStyle) -> bool {
+    let path = lexical_for(path, style);
+    let root = lexical_for(root, style);
+    if root == "." {
+        return match style {
+            PathStyle::Posix => !path.starts_with('/'),
+            PathStyle::Windows => {
+                !path.starts_with('\\') && !(path.as_bytes().get(1) == Some(&b':'))
+            }
+        };
+    }
+    let equal = if style == PathStyle::Windows {
+        path.eq_ignore_ascii_case(&root)
+    } else {
+        path == root
+    };
+    if equal {
+        return true;
+    }
+    let root = root.trim_end_matches(style.separator());
+    let Some(candidate) = path.get(..root.len()) else {
+        return false;
+    };
+    let matches_root = match style {
+        PathStyle::Posix => candidate == root,
+        PathStyle::Windows => candidate.eq_ignore_ascii_case(root),
+    };
+    matches_root && path[root.len()..].starts_with(style.separator())
+}
+
+/// Returns whether two lexical paths name the same folder in one style.
+#[must_use]
+pub fn paths_equal(path: &str, other: &str, style: PathStyle) -> bool {
+    let path = lexical_for(path, style);
+    let other = lexical_for(other, style);
+    if style == PathStyle::Windows {
+        path.eq_ignore_ascii_case(&other)
+    } else {
+        path == other
+    }
+}
+
+/// Returns the parent directory of an already-lexical path.
+#[must_use]
+pub fn parent_for(path: &str, style: PathStyle) -> String {
+    match path.rsplit_once(style.separator()) {
+        None => ".".to_owned(),
+        Some((parent, _)) => {
+            if style == PathStyle::Windows && parent.len() == 2 && parent.ends_with(':') {
+                format!("{parent}\\")
+            } else if parent.is_empty() {
+                style.separator().to_string()
+            } else {
+                parent.to_owned()
+            }
+        }
+    }
+}
+
+/// Returns the one lexical spelling of a POSIX path.
 ///
 /// Repeated separators are folded, `.` components dropped, and a trailing
 /// separator dropped. `..` is kept so callers can refuse it, and an absolute
@@ -57,66 +226,155 @@ pub fn lexical(path: &str) -> String {
     }
 }
 
-/// Normalizes one absolute folder path the Space or the CLI names.
+/// Returns the one lexical spelling of a path in the target Computer's style.
 ///
-/// The whitespace around the path is not part of it. The path is absolute and
-/// carries no `..` component, so the folder it names is the folder the Space
-/// records and shows; repeated separators and `.` components fold away.
-pub fn normalize_folder(path: &str) -> Result<String, FolderError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(FolderError::Empty);
+/// Repeated separators are folded, `.` components dropped, and a trailing
+/// separator dropped except at a root. `..` is kept so callers can refuse it.
+/// Windows drive letters are uppercased. A leading UNC or device prefix is
+/// preserved here so an invalid path cannot turn into a different absolute
+/// path; folder normalization refuses it.
+#[must_use]
+pub fn lexical_for(path: &str, style: PathStyle) -> String {
+    if style == PathStyle::Posix {
+        return lexical(path);
     }
-    if trimmed.contains('\0') {
-        return Err(FolderError::Nul);
+    let path = path.replace('/', "\\");
+    let (prefix, body) = if let Some(body) = path.strip_prefix("\\\\.\\") {
+        ("\\\\.\\", body)
+    } else if let Some(body) = path.strip_prefix("\\\\?\\") {
+        ("\\\\?\\", body)
+    } else if let Some(body) = path.strip_prefix("\\\\") {
+        ("\\\\", body)
+    } else if let Some(body) = path.strip_prefix('\\') {
+        ("\\", body)
+    } else {
+        ("", path.as_str())
+    };
+    let components: Vec<&str> = body
+        .split('\\')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .collect();
+    let mut joined = components.join("\\");
+    if joined.as_bytes().get(1) == Some(&b':') && joined.as_bytes()[0].is_ascii_alphabetic() {
+        joined[..1].make_ascii_uppercase();
     }
-    let path = std::path::Path::new(trimmed);
-    if !path.is_absolute() {
-        return Err(FolderError::Relative);
+    if joined.is_empty() {
+        return if prefix.is_empty() {
+            ".".to_owned()
+        } else {
+            prefix.to_owned()
+        };
     }
-    if path
-        .components()
-        .any(|part| matches!(part, std::path::Component::ParentDir))
-    {
-        return Err(FolderError::ParentDir);
+    let root = joined.len() == 2 && joined.ends_with(':') && style.is_absolute(&path);
+    format!("{prefix}{joined}{}", if root { "\\" } else { "" })
+}
+
+/// Returns the lexical form of a raw action path in one path style.
+///
+/// POSIX trims the raw argument once. Windows keeps it exact and refuses
+/// rooted, UNC, device, and drive-relative forms; only a drive-letter absolute
+/// path or a workspace-relative path can name an action target. Component
+/// safety remains a separate check so an approval can explain an ambiguous
+/// path without turning it into a lasting scope.
+#[must_use]
+pub fn action_path_for(path: &str, style: PathStyle) -> Option<String> {
+    if path.is_empty() {
+        return Some(".".to_owned());
+    }
+    let path = if style == PathStyle::Posix {
+        path.trim()
+    } else {
+        path
+    };
+    if path.is_empty() {
+        return None;
+    }
+    if path.contains('\0') {
+        return None;
+    }
+    if style == PathStyle::Windows {
+        let bytes = path.as_bytes();
+        if path.starts_with('\\')
+            || path.starts_with('/')
+            || (bytes.get(1) == Some(&b':') && !style.is_absolute(path))
+            || (path != path.trim_start() && path.trim_start().as_bytes().get(1) == Some(&b':'))
+        {
+            return None;
+        }
     }
 
-    Ok(lexical(trimmed))
+    Some(lexical_for(path, style))
+}
+
+/// Normalizes one absolute POSIX folder path the Space or CLI names.
+///
+/// Kept as the POSIX thin wrapper around [`normalize_folder_for`].
+pub fn normalize_folder(path: &str) -> Result<String, FolderError> {
+    normalize_folder_for(path, PathStyle::Posix)
+}
+
+/// Normalizes one raw absolute folder path for a target Computer.
+///
+/// POSIX trims surrounding whitespace as before. Windows does not trim a path:
+/// trailing whitespace is an invalid component, not formatting around a path.
+pub fn normalize_folder_for(path: &str, style: PathStyle) -> Result<String, FolderError> {
+    normalize(path, style, style == PathStyle::Posix)
 }
 
 /// Normalizes one folder path a client already normalized.
 ///
-/// The value keeps every component exactly, including a last component that
-/// ends in a space: the CLI trims the raw path once, and the Space records the
-/// folder that trim left. Trimming here again would hand the Computer another
-/// folder than the record names.
+/// Kept as the POSIX thin wrapper around [`normalize_recorded_for`].
 pub fn normalize_recorded(path: &str) -> Result<String, FolderError> {
+    normalize_recorded_for(path, PathStyle::Posix)
+}
+
+/// Normalizes one already-normalized folder path for a target Computer.
+///
+/// Component names are preserved exactly. Windows separators and drive case
+/// fold to their canonical spelling; invalid Windows components are refused.
+pub fn normalize_recorded_for(path: &str, style: PathStyle) -> Result<String, FolderError> {
+    normalize(path, style, false)
+}
+
+fn normalize(path: &str, style: PathStyle, trim: bool) -> Result<String, FolderError> {
+    let path = if trim { path.trim() } else { path };
     if path.trim().is_empty() {
         return Err(FolderError::Empty);
     }
     if path.contains('\0') {
         return Err(FolderError::Nul);
     }
-    let path = std::path::Path::new(path);
-    if !path.is_absolute() {
+    if !style.is_absolute(path) {
+        if style == PathStyle::Windows
+            && (path.starts_with("\\\\") || path.starts_with("//") || path.starts_with('\\'))
+        {
+            return Err(FolderError::Unsupported);
+        }
         return Err(FolderError::Relative);
     }
-    if path
-        .components()
-        .any(|part| matches!(part, std::path::Component::ParentDir))
+    if lexical_for(path, style)
+        .split(style.separator())
+        .any(|part| part == "..")
     {
         return Err(FolderError::ParentDir);
     }
+    if !has_safe_components(path, style) {
+        return Err(FolderError::InvalidComponent);
+    }
 
-    Ok(lexical(path.to_string_lossy().as_ref()))
+    Ok(lexical_for(path, style))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FolderError, lexical, normalize_folder, normalize_recorded};
+    use super::{
+        FolderError, PathStyle, has_safe_components, lexical, lexical_for, normalize_folder,
+        normalize_folder_for, normalize_recorded, normalize_recorded_for, parent_for,
+        path_is_within,
+    };
 
     #[test]
-    fn a_path_folds_to_one_lexical_spelling() {
+    fn a_posix_path_folds_to_one_lexical_spelling() {
         assert_eq!(lexical("/data//shared/./notes/"), "/data/shared/notes");
         assert_eq!(lexical("/"), "/");
         assert_eq!(lexical("//"), "/");
@@ -131,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_folder_keeps_its_component_names() {
+    fn a_posix_recorded_folder_keeps_its_component_names() {
         assert_eq!(
             normalize_recorded("/var/tmp/logs "),
             Ok("/var/tmp/logs ".to_owned()),
@@ -142,6 +400,11 @@ mod tests {
             Ok("/var/tmp/logs /x".to_owned())
         );
         assert_eq!(
+            normalize_recorded("/var/tmp/ /x"),
+            Ok("/var/tmp/ /x".to_owned()),
+            "POSIX keeps an all-space component name"
+        );
+        assert_eq!(
             normalize_recorded("  /var/tmp/logs  "),
             Err(FolderError::Relative),
             "a client path is normalized before it crosses the wire"
@@ -149,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_folder_is_still_absolute_and_free_of_dot_dot() {
+    fn a_posix_recorded_folder_is_still_absolute_and_free_of_dot_dot() {
         for (path, error) in [
             ("", FolderError::Empty),
             ("relative/path", FolderError::Relative),
@@ -161,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_is_trimmed_absolute_and_free_of_dot_dot() {
+    fn a_posix_folder_is_trimmed_absolute_and_free_of_dot_dot() {
         assert_eq!(
             normalize_folder("  /data//shared/./notes  "),
             Ok("/data/shared/notes".to_owned())
@@ -177,5 +440,70 @@ mod tests {
         ] {
             assert_eq!(normalize_folder(path), Err(error), "{path:?}");
         }
+    }
+
+    #[test]
+    fn windows_folders_are_drive_absolute_and_canonical() {
+        for (path, expected) in [
+            (r"C:\", Ok(r"C:\".to_owned())),
+            (r"c:\foo\bar", Ok(r"C:\foo\bar".to_owned())),
+            ("c:/foo//bar/./", Ok(r"C:\foo\bar".to_owned())),
+            (r"C:\foo\.\bar", Ok(r"C:\foo\bar".to_owned())),
+            ("C:/foo/../bar", Err(FolderError::ParentDir)),
+            ("C:/foo /bar", Err(FolderError::InvalidComponent)),
+            ("C:/", Ok(r"C:\".to_owned())),
+            (r"C:\foo\logs.", Err(FolderError::InvalidComponent)),
+            (r"C:\foo ", Err(FolderError::InvalidComponent)),
+            (r"C:\foo\..\bar", Err(FolderError::ParentDir)),
+            (r"C:\foo\..", Err(FolderError::ParentDir)),
+            (r"C:foo", Err(FolderError::Relative)),
+            (r"C:", Err(FolderError::Relative)),
+            (r"\\server\share", Err(FolderError::Unsupported)),
+            (r"\\.\C:\foo", Err(FolderError::Unsupported)),
+            (r"\\?\C:\foo", Err(FolderError::Unsupported)),
+            (r"\foo", Err(FolderError::Unsupported)),
+            ("C:\\foo\\\0bar", Err(FolderError::Nul)),
+        ] {
+            assert_eq!(
+                normalize_recorded_for(path, PathStyle::Windows),
+                expected,
+                "{path:?}"
+            );
+        }
+        assert_eq!(
+            normalize_folder_for("  C:\\foo  ", PathStyle::Windows),
+            Err(FolderError::Relative)
+        );
+        assert_eq!(
+            lexical_for(r"c:/foo/../bar", PathStyle::Windows),
+            r"C:\foo\..\bar"
+        );
+    }
+
+    #[test]
+    fn windows_matching_ignores_case_and_requires_a_component_boundary() {
+        let windows = PathStyle::Windows;
+        assert!(path_is_within(r"c:\WORK\notes", r"C:\work", windows));
+        assert!(path_is_within(r"C:\work", r"c:\WORK", windows));
+        assert!(!path_is_within(r"C:\workshop\notes", r"C:\work", windows));
+        assert!(!path_is_within(r"D:\work\notes", r"C:\work", windows));
+        assert!(path_is_within(r"C:\anything", r"C:\", windows));
+        assert!(!path_is_within(r"D:\anything", r"C:\", windows));
+        assert!(!path_is_within(r"\\server\share", ".", windows));
+        assert!(!path_is_within(r"\rooted", ".", windows));
+        assert!(!path_is_within(r"C:relative", ".", windows));
+        assert_eq!(parent_for(r"C:\foo\bar", windows), r"C:\foo");
+        assert_eq!(parent_for(r"C:\foo", windows), r"C:\");
+        assert_eq!(parent_for(r"C:\", windows), r"C:\");
+        assert_eq!(parent_for("/a.txt", PathStyle::Posix), "/");
+        assert_eq!(parent_for("/", PathStyle::Posix), "/");
+        assert!(!path_is_within(
+            "/data/worx/file",
+            "/data/work",
+            PathStyle::Posix
+        ));
+        assert!(!path_is_within(r"C:\Worx\file", r"C:\Work", windows));
+        assert!(has_safe_components(r"C:\foo\bar", windows));
+        assert!(!has_safe_components(r"C:\foo.\bar", windows));
     }
 }

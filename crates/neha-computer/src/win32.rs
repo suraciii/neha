@@ -18,15 +18,66 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
+/// One failed Win32 call, with the API name and operating-system error code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Win32Error {
+    api: &'static str,
+    code: u32,
+    context: String,
+}
+
+impl Win32Error {
+    pub(crate) fn new(api: &'static str, code: u32, context: impl Into<String>) -> Self {
+        Self {
+            api,
+            code,
+            context: context.into(),
+        }
+    }
+
+    pub(crate) fn last(api: &'static str, context: impl Into<String>) -> Self {
+        Self::new(api, last_error_code(), context)
+    }
+
+    /// The numeric Win32 error code.
+    pub fn code(&self) -> u32 {
+        self.code
+    }
+}
+
+impl std::fmt::Display for Win32Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} failed with Win32 error {}: {}",
+            self.api, self.code, self.context
+        )
+    }
+}
+
+impl std::error::Error for Win32Error {}
+
+/// Reads the calling thread's last Win32 error code.
+pub(crate) fn last_error_code() -> u32 {
+    use windows_sys::Win32::Foundation::GetLastError;
+
+    // SAFETY: `GetLastError` only reads thread-local state and takes no pointers.
+    unsafe { GetLastError() }
+}
+
 /// A job object whose processes die when its handle closes.
 ///
-/// Clones share one owned handle. [`close`](Self::close) is idempotent, so the
-/// running task and the runtime's cancellation hook can both own a clone
-/// without either closing a handle the other still uses. The handle is kept as
-/// an integer inside a mutex so the value stays `Send + Sync`; a Windows kernel
-/// handle is usable from any thread.
+/// Clones share one owned handle. [`close`](Self::close) is idempotent, and only
+/// the last clone's destructor closes it, so the running task and the runtime's
+/// cancellation hook can own clones without either ending the other's job. The
+/// handle is kept as an integer inside a mutex so the value stays `Send + Sync`;
+/// a Windows kernel handle is usable from any thread.
 #[derive(Clone)]
-pub struct JobObject(Arc<Mutex<usize>>);
+pub struct JobObject(Arc<JobInner>);
+
+struct JobInner {
+    handle: Mutex<usize>,
+}
 
 impl JobObject {
     /// Creates a job that kills every process in it when it closes.
@@ -58,7 +109,9 @@ impl JobObject {
             unsafe { CloseHandle(job) };
             return None;
         }
-        Some(Self(Arc::new(Mutex::new(job as usize))))
+        Some(Self(Arc::new(JobInner {
+            handle: Mutex::new(job as usize),
+        })))
     }
 
     /// Puts one process in the job.
@@ -67,8 +120,17 @@ impl JobObject {
     /// descendants are in it too. Answers whether Windows accepted the process.
     /// A refusal is fatal to a suspended launch: the child is killed and reaped
     /// instead of running outside the job.
-    pub fn assign(&self, process: RawHandle) -> bool {
-        let handle = self.0.lock().unwrap_or_else(|error| error.into_inner());
+    ///
+    /// # Safety
+    ///
+    /// `process` must be a live process handle with the access rights required
+    /// by `AssignProcessToJobObject`, and it must remain valid for this call.
+    pub unsafe fn assign(&self, process: RawHandle) -> bool {
+        let handle = self
+            .0
+            .handle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let job = *handle;
         if job == 0 {
             return false;
@@ -85,7 +147,11 @@ impl JobObject {
     /// zero while termination is racing cannot turn the cancellation into a
     /// successful action.
     pub fn terminate(&self) -> bool {
-        let handle = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let handle = self
+            .0
+            .handle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let job = *handle;
         if job == 0 {
             return false;
@@ -99,17 +165,7 @@ impl JobObject {
     ///
     /// Calling this more than once, or dropping any clone after it, is harmless.
     pub fn close(&self) {
-        let job = {
-            let mut handle = self.0.lock().unwrap_or_else(|error| error.into_inner());
-            if *handle == 0 {
-                return;
-            }
-            std::mem::replace(&mut *handle, 0)
-        };
-        // SAFETY: this call took the owned handle out of the shared slot, so no
-        // other clone can close or use it. Closing it kills every process still
-        // in the job because of `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
-        unsafe { CloseHandle(job as HANDLE) };
+        self.0.close();
     }
 
     /// Returns whether two values hold the same job handle.
@@ -123,7 +179,26 @@ impl JobObject {
     }
 }
 
-impl Drop for JobObject {
+impl JobInner {
+    fn close(&self) {
+        let job = {
+            let mut handle = self
+                .handle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if *handle == 0 {
+                return;
+            }
+            std::mem::replace(&mut *handle, 0)
+        };
+        // SAFETY: this call took the owned handle out of the shared slot, so no
+        // other clone can close or use it. Closing it kills every process still
+        // in the job because of `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+        unsafe { CloseHandle(job as HANDLE) };
+    }
+}
+
+impl Drop for JobInner {
     fn drop(&mut self) {
         self.close();
     }

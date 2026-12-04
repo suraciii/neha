@@ -268,6 +268,8 @@ async fn a_computer_that_cannot_serve_access_refuses_it() {
     let unsupported = AccessCapabilities {
         grants: false,
         full_access: false,
+        supports_cwd: false,
+        path_style: Default::default(),
         sandboxed: true,
     };
     let mut device = connect_computer_with(&running, &machine, computer, unsupported).await;
@@ -691,6 +693,179 @@ async fn a_move_refuses_access_the_target_cannot_serve() {
     first_device.close(None).await.unwrap();
     second_device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_refuses_grants_from_another_path_style() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (posix, posix_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(88)).await;
+    let (windows, windows_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(89)).await;
+    let mut posix_device = connect_computer(&running, &posix_machine, posix).await;
+    let windows_access = AccessCapabilities {
+        grants: true,
+        full_access: true,
+        supports_cwd: true,
+        path_style: neha::folder::PathStyle::Windows,
+        sandboxed: true,
+    };
+    let mut windows_device =
+        connect_computer_with(&running, &windows_machine, windows, windows_access).await;
+    wait_online(&mut socket, posix).await;
+    wait_online(&mut socket, windows).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(posix))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, None, Some("/data/a"), None),
+    )
+    .await;
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: windows,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+            if message.contains("path style") && message.contains("revoke")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, Some(Vec::new()), None, None),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: windows,
+        },
+    )
+    .await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, None, Some("c:/Work//Repo"), None),
+    )
+    .await;
+    assert_eq!(added["grants"], json!([r"C:\Work\Repo"]));
+    let duplicate = try_command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, None, Some(r"c:\work\repo"), None),
+    )
+    .await;
+    assert!(
+        matches!(duplicate, Err((ErrorCode::InvalidArgument, _))),
+        "{duplicate:?}"
+    );
+    let refused_back = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: posix,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused_back, Err((ErrorCode::InvalidArgument, ref message))
+            if message.contains("path style")),
+        "{refused_back:?}"
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let view = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == json!(windows))
+        .unwrap();
+    assert_eq!(view["path_style"], json!("windows"));
+    assert_eq!(view["supports_cwd"], json!(true));
+
+    posix_device.close(None).await.unwrap();
+    windows_device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_moves_and_updates_do_not_invert_the_global_lock_order() {
+    let (_dir, running, invite) = running().await;
+    let (_socket, token) = admin(&running, &invite).await;
+    let mut first = open_socket(&running, &token).await;
+    let mut second = open_socket(&running, &token).await;
+    let (a, _a_machine) =
+        paired_computer_with_token(&mut first, &running, &machine_token_n(101)).await;
+    let (b, _b_machine) =
+        paired_computer_with_token(&mut first, &running, &machine_token_n(102)).await;
+    let created = command(&mut first, Id::new(), add_bot("Scout", Some(a))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let mut current = a;
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+
+    for _ in 0..32 {
+        let target = if current == a { b } else { a };
+        let move_id = Id::new();
+        let update_id = Id::new();
+        let move_barrier = std::sync::Arc::clone(&barrier);
+        let update_barrier = std::sync::Arc::clone(&barrier);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(
+                async {
+                    move_barrier.wait().await;
+                    send_command(
+                        &mut first,
+                        move_id,
+                        CommandCall::BotMove {
+                            bot,
+                            computer: target,
+                        },
+                    )
+                    .await;
+                    expect_accepted(&mut first, move_id).await;
+                    expect_answer(&mut first, move_id).await
+                },
+                async {
+                    update_barrier.wait().await;
+                    send_command(
+                        &mut second,
+                        update_id,
+                        bot_update(bot, None, Some(Vec::new()), None, None),
+                    )
+                    .await;
+                    expect_accepted(&mut second, update_id).await;
+                    expect_answer(&mut second, update_id).await
+                }
+            )
+        })
+        .await
+        .expect("BotMove and BotUpdate must not deadlock");
+        assert!(result.0.is_ok(), "move failed: {:?}", result.0);
+        assert!(result.1.is_ok(), "update failed: {:?}", result.1);
+        current = target;
+    }
+
+    first.close(None).await.unwrap();
+    second.close(None).await.unwrap();
     running.shutdown().await;
 }
 

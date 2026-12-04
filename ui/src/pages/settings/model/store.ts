@@ -39,6 +39,10 @@ export type SettingsReadStatus = "idle" | "loading" | "ready" | "error";
 export type SessionsStatus = SettingsReadStatus;
 
 export interface SettingsState {
+  // Whether this Space belongs to a hosted deployment, and the root where the
+  // Account manages its Spaces. Null means the deployment read has not landed.
+  hosted: boolean | null;
+  yourSpacesUrl: string | null;
   // The Settings surface: every vendor the catalog knows, the cache state, and
   // the Vault entries the signed-in User holds.
   vendors: CatalogVendor[];
@@ -69,6 +73,9 @@ export interface SettingsState {
   catalogLoadStatus: SettingsReadStatus;
   usersStatus: SettingsReadStatus;
   providersStatus: SettingsReadStatus;
+  policiesStatus: SettingsReadStatus;
+  invitationsStatus: SettingsReadStatus;
+  vaultStatus: SettingsReadStatus;
   // The Account section: the clients signed in as this User.
   sessions: Session[];
   sessionsStatus: SessionsStatus;
@@ -82,6 +89,8 @@ export interface SettingsState {
 
 export function emptySettingsState(): SettingsState {
   return {
+    hosted: null,
+    yourSpacesUrl: null,
     vendors: [],
     catalog: null,
     vault: [],
@@ -105,6 +114,9 @@ export function emptySettingsState(): SettingsState {
     catalogLoadStatus: "idle",
     usersStatus: "idle",
     providersStatus: "idle",
+    policiesStatus: "idle",
+    invitationsStatus: "idle",
+    vaultStatus: "idle",
     sessions: [],
     sessionsStatus: "idle",
     deviceCode: "",

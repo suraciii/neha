@@ -60,7 +60,9 @@ A Space Owner can delete a Space after typing its name. The page says that servi
 
 The `/admin` Spaces view lists active, paused, and deleted Spaces with their deletion time. A deleted Space offers Restore after a confirmation that says old Sessions, invitations, handoffs, Local Computer pairings, and Worker tokens end.
 
-A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.
+A Space Owner sees **Invite** on a Space and can make a one-time `/space-invite#<token>` link. **Invitations** lists each invitation's identifier, creator, creation and expiry times, and `pending`, `used`, `expired`, or `revoked` state; it never shows a token.
+
+The Owner MAY revoke a pending invitation after a confirmation, and the link stops working immediately. An existing Account signs in; a new person MAY create an Account from the same page, with an email code when delivery is configured.
 
 Both confirm the Space and Member role, and join. A person who already belongs joins without using the link.
 
@@ -90,11 +92,18 @@ again with **Add a Space**.
 A root that cannot be reached or has no session leaves the saved list unchanged.
 Rows keep the order the User first added them; a newly synced Space appends.
 
+The desktop shell opens a deployment root in its own view. That view shares the
+root Session for its deployment and creates no saved Space entry. One root
+sign-in covers every Space from that deployment.
+
+Returning from the root to a Space refreshes the Account catalog and both Space
+lists. The root visit does not replace the last Space.
+
 | Item | Where it appears | What it does |
 | --- | --- | --- |
 | A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
 | **Rename** | **Spaces** | Sets the label this computer uses for that Space |
-| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app** and that it does not leave or delete the Space |
+| **Remove** | **Spaces** | Asks first; the confirmation says **Remove from this app**, that it signs this computer out when the Space answers, and that it does not leave or delete the Space |
 | **Add a Space** | **Your Spaces** and **Spaces** | Takes an `https://` address or an invitation link, and opens that Space's sign-in page or invitation page |
 | **This computer** | **Your Spaces** and **Spaces**, while this computer has no Local Space | Starts a Local Space on this computer and opens its invitation or sign-in page |
 
@@ -117,15 +126,18 @@ to this computer and never changes the Space's record.
 The Local Space's label is fixed at **This computer**. Its row offers neither
 Rename nor Remove.
 
-Removing forgets the Space on this computer and clears the cookies it can see
-for that Space. It keeps the deployment root session that the other saved Spaces
-share, and it never leaves or deletes the Space. The Space stays hidden from the
+Removing asks the Space to end this computer's Space session, then forgets the
+entry and clears the Space cookies it can see. It keeps the deployment root
+session that the other saved Spaces share, and it never leaves or deletes the
+Space. The Space stays hidden from the
 Account catalog until the User adds it again.
 
 Remove is not Leave Space and not Delete Space.
 
-The desktop shell permits only the Space's own pages and the one deployment-root
-sign-in page that names it, and keeps the view bound to the Space's cookies.
+The desktop shell permits only the Space's own pages, the canonical loopback
+hostname of a Local Space, and the same deployment's `/login?space=…` page. A
+root view permits only its own origin and a same-deployment
+`/__auth?code=…` handoff.
 
 The window title names the Space's label: `{label} — Neha`. While n Bots in the
 Space wait on the User, the title is `({n}) {label} — Neha`.
@@ -177,8 +189,8 @@ Back closes an open Add another form or Remove confirmation before it leaves
 the app.
 
 A Space switched to keeps the WebView's cookie session. Remove signs this device
-out with a best-effort `POST /api/logout`, clears the host-only `Path=/` cookies
-it can see, and forgets the local entry even when sign-out fails or cannot be
+out with a best-effort `POST /api/logout/space`, clears the Space cookies it can
+see, and forgets the local entry even when sign-out fails or cannot be
 confirmed.
 
 Remove does not promise to clear cookies on other paths, such as an MCP sign-in
@@ -645,20 +657,22 @@ The account menu opens the Space's settings in a dialog over the client. Each se
 
 The dialog groups its sections under Personal and Space. Personal appears first.
 
+The table distinguishes Local and Standalone Settings from Hosted Settings on a Delegated Space.
+
 | Group | Section | What it holds | Who changes it |
 | --- | --- | --- | --- |
 | Personal | [Preferences](#preferences) | Language, Appearance, and Sending | The signed-in User |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
-| Personal | [Account](#account) | Identity, Passkeys, password, Sessions, and terminal sign-in | The signed-in User |
+| Personal | [Account](#account) | Identity, sign-out, and Your Spaces guidance on a Delegated Space; Local and Standalone Spaces also hold Passkeys, password, Sessions, and terminal sign-in | The signed-in User |
 | Space | [General](#general) | First Bot and the Standing Work pause | The Space Owner or an Admin |
 | Space | [Models](#models) | Providers, the default Model, thinking levels, and the Catalog | An Admin |
 | Space | [Space Computers](#space-computers) | Desktop quotas and managed Computers | The Space Owner or an Admin |
-| Space | [Members](#members) | Users, roles, and Space transfer | The Space Owner |
-| Space | [Invitations](#invitations) | Pending invitations | The Space Owner or an Admin |
+| Space | [Members](#members) | Users and roles; read-only on a Delegated Space | The Space Owner on a Local or Standalone Space |
+| Space | [Invitations](#invitations) | Pending invitations on a Local or Standalone Space | The Space Owner or an Admin on a Local or Standalone Space |
 
-Every User reads Preferences, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Space Computers and Invitations.
+Every User reads Preferences, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Space Computers and, on a Local or Standalone Space, Invitations. A Delegated Space has no Invitations section.
 
 On a wide viewport the list marks the selected section and shows that section on the right. It shows the section the User chose last while the page lives, and Personal → Preferences when the page has none. The narrow sheet opens on its list.
 
@@ -747,19 +761,47 @@ An entry's name never changes, and the section offers no way to rename one. With
 
 ### Account
 
-The Account section accepts the code a terminal shows after it starts device-code sign-in. Terminal sign-in shows a CommandSnippet for `neha login --server <origin> --device-code`, with `<origin>` replaced by the current Space origin.
+The Account section shows the signed-in Account's display name and current role.
+
+On a Delegated Space, it also points to Your Spaces for Account management. The
+guidance opens the deployment root in a browser or the desktop app's root view.
+
+When `your_spaces_url` is unavailable, the browser says so and offers no link.
+The desktop app still tries its own validated root and reports a failed open.
+
+The Delegated Account section offers Sign out this client and Sign out
+everywhere. The first ends the current root Session; the second ends every root
+Session of the Account. Both end the Space credentials derived from those
+Sessions.
+
+Sign out everywhere follows the inline confirmation pattern. Both actions
+return the User to sign-in.
+
+A Delegated Space shows no Passkey, Authenticator, Sessions list, terminal
+approval, or password form.
+
+A Local or Standalone Space accepts the code a terminal shows after it starts
+device-code sign-in. Terminal sign-in shows a CommandSnippet for
+`neha login --server <origin> --device-code`, with `<origin>` replaced by the
+current Space origin.
 
 Before approval, the Account section shows the signed-in Account's display name, current role, and entered code for review. [Identity](../identity/product.md#devices) covers the code.
 
 Terminal approval uses the inline confirmation pattern above. The first press sends no command; Confirm approves that terminal as the Account. A refusal keeps the review visible and armed.
 
-The Account section shows who the signed-in User is, the role they hold now, and the clients signed in as them. Each Session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
+A Local or Standalone Space shows the clients signed in as the User. Each Session shows its kind, the name it gave, when it signed in, when it last acted, and marks the current client. The list records no address.
 
 The Sessions list distinguishes loading, a successful response with an empty list, and a failed read. Loading and the ready-empty state each replace the rows with their own message. A failed read offers Retry and keeps the Account section open.
 
-The User adds and removes Passkeys there. Each row shows when the Passkey was added in the active locale.
+The User adds and removes Passkeys there. Registration offers an optional name, and the User can rename a Passkey later. The name follows [Identity's naming rules](../identity/product.md#signing-in).
 
-Removing a Passkey asks for inline confirmation and ends the Sessions it signed in. Those Sessions can include the current client, and the password still signs the account in.
+Each row shows the name or the generic Passkey label, when the Passkey was added in the active locale, and its active Session count. A Passkey that signed in the current client also carries a Current session badge.
+
+Rename changes the name in the row. Enter saves, Escape cancels and restores the displayed name, and a refusal keeps the draft and focus.
+
+Removing a Passkey asks for inline confirmation. The hint states how many active Sessions will end and when the current client is among them.
+
+Removal ends those Sessions at once. Removing the Passkey that signed in this client returns the User to sign-in immediately. The password still signs the account in.
 
 The User adds an Authenticator there. Setup shows its secret as selectable text with a Copy control and says it appears only once. Confirming or dismissing setup clears that secret.
 
@@ -776,6 +818,8 @@ The General section holds Space-wide policies and emergency controls. Every User
 The Space Owner or an Admin sets First Bot there, which decides whether a User receives the initial Bot; it is on by default. [Space settings](../space/product.md#settings) covers the setting.
 
 The Space Owner or an Admin also pauses or resumes all Standing Work there. Every User reads whether Standing Work is running or paused, and only those roles change it. [Runaway controls](../space/product.md#runaway-controls) owns the effect on Firings.
+
+These controls remain writable by the Space Owner or an Admin on a Delegated Space.
 
 ### Models
 
@@ -813,15 +857,17 @@ Each Provider shows its own empty state when it offers no Models.
 
 The Members section lists the Space's Users and each User's role for every signed-in User. [Identity](../identity/product.md#roles) covers the roles.
 
-The Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
+On a Local or Standalone Space, the Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
+
+On a Delegated Space, every role reads the same list without changes. It shows names and roles only, with no role, transfer, Authenticator state, or reset control.
 
 ### Invitations
 
-The Invitations section lists each pending invitation and when it expires. The Space Owner and Admins create an invitation there and revoke a pending one.
+The Invitations section belongs to a Local or Standalone Space. It lists each pending invitation and when it expires. The Space Owner and Admins create an invitation there and revoke a pending one.
 
 The invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as that invitation leaves the pending list. Another Admin's create or revoke reaches an open Invitations section as a secret-free event, so no client keeps copying a link the Space no longer offers.
 
-A User who is neither the Space Owner nor an Admin sees no Invitations section.
+A User who is neither the Space Owner nor an Admin sees no Invitations section. A Delegated Space has no Invitations section or route, including for the Space Owner and Admins. The deployment root's Your Spaces page owns invitation entry points.
 
 ## Personal Computers
 
@@ -920,5 +966,5 @@ A failed command keeps the record the client already shows. The client retries n
 - A preference chosen in one tab of the client does not repaint another tab that is already open; the other tab takes the choice the next time it opens.
 - **Spaces** belongs to one computer: another device adds its Spaces again.
 - A label is local to the desktop app: a browser tab titles the Space by its host and its waiting count, and an installed client keeps the name Neha.
-- A Hosted Space's settings still show controls that belong to a Local Space, including Space → General, Space → Members, Space → Invitations, and Account security controls. It refuses their commands; hiding them and pointing to Your Spaces arrives with member management.
+- A Delegated Space's Members section remains read-only. Membership role changes and Space transfer remain unavailable until Membership management.
 - The deployment page opens no Space automatically; an Account chooses **Open** for each Space, including a quota-0 Account that belongs to one.

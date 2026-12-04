@@ -194,13 +194,22 @@ pub(super) async fn connect_and_serve(
             version: CHANNEL_VERSION,
             computer: config.computer.clone(),
             workspace: config.workspace.to_string_lossy().into_owned(),
-            // Windows runs a managed folder without an OS fence. The Space
-            // accepts a truthful false only when its operator opted in.
-            sandbox: worker || !cfg!(windows),
+            // Local Windows commands run under the restricted-token write
+            // fence; a worker's container is its fence.
+            sandbox: true,
             // A worker's container is the fence; a Hosted Computer serves no
             // granted folders or full access either way.
             supports_grants: Some(!worker && !cfg!(windows)),
             supports_full_access: Some(!worker && !cfg!(windows)),
+            // Windows keeps its Managed runtime in P2-2a: path spelling is
+            // known, but grants, full access, and named working directories
+            // become available only with the machine runtime in P2-2b.
+            supports_cwd: Some(!worker && !cfg!(windows)),
+            path_style: Some(if cfg!(windows) {
+                neha::folder::PathStyle::Windows
+            } else {
+                neha::folder::PathStyle::Posix
+            }),
             // A worker reaches the Space on a private deployment address and
             // keeps the deployment variable for its Bot environment; a Local
             // Computer reports the origin it actually serves.

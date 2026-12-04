@@ -492,6 +492,12 @@ pub struct ComputerView {
     /// Whether its owner may turn a Bot's full access on.
     #[serde(default = "true_capability")]
     pub supports_full_access: bool,
+    /// Whether its owner may name a run's working directory.
+    #[serde(default = "true_capability")]
+    pub supports_cwd: bool,
+    /// The path language this Computer's folders and actions use.
+    #[serde(default)]
+    pub path_style: neha::folder::PathStyle,
     /// Whether its machine sandboxes runs; absent until it greets the Space.
     ///
     /// `Some(false)` marks a runtime with no OS fence (an opted-in Windows
@@ -1209,6 +1215,10 @@ pub struct ApprovalView {
     pub rule: Option<Id>,
     /// What an "Always allow" would allow.
     pub lasting_scope: Option<ApprovalScope>,
+    /// The sanitized scope shown to a reader; the raw scope above stays exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lasting_scope_display: Option<ApprovalScope>,
     /// The MCP server the action calls, when its tool belongs to one.
     pub server: Option<Id>,
     /// The skill the action runs when its tool is `run_skill_script`.
@@ -1221,6 +1231,10 @@ pub struct ApprovalView {
     pub grant_folder: Option<String>,
     /// The directory the run works in, when it named one.
     pub cwd: Option<String>,
+    /// The target Computer's path style when the card was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path_style: Option<neha::folder::PathStyle>,
     /// The cautions the User reads before allowing the action.
     pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.

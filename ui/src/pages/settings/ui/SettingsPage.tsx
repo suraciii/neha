@@ -23,7 +23,7 @@ export interface SettingsPageProps {
   setComputers: (computers: Computer[]) => void;
   readComputers: () => Promise<Computer[] | null>;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
-  refreshVault: () => Promise<void>;
+  refreshVault: () => Promise<"ready" | "error" | "superseded">;
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
@@ -82,6 +82,8 @@ export default function SettingsPage(props: SettingsPageProps) {
         bots={props.chat.bots}
         vendors={props.state.vendors}
         catalog={props.state.catalog}
+        hosted={props.state.hosted}
+        yourSpacesUrl={props.state.yourSpacesUrl}
         users={props.state.users}
         invitations={props.state.invitations}
         welcomeBot={props.state.welcomeBot}
@@ -94,9 +96,12 @@ export default function SettingsPage(props: SettingsPageProps) {
         catalogLoadStatus={props.state.catalogLoadStatus}
         usersStatus={props.state.usersStatus}
         providersStatus={props.state.providersStatus}
+        policiesStatus={props.state.policiesStatus}
+        invitationsStatus={props.state.invitationsStatus}
         sessions={props.state.sessions}
         sessionsStatus={props.state.sessionsStatus}
         vault={props.state.vault}
+        vaultStatus={props.state.vaultStatus}
         spaceMuted={props.spaceMuted}
         onSpaceMuted={props.onSpaceMuted}
         inFlightMode={props.state.inFlightMode}
@@ -118,6 +123,11 @@ export default function SettingsPage(props: SettingsPageProps) {
         }}
         onRefreshPeople={settings.refreshUsers}
         onRefreshProviders={settings.refreshProviders}
+        onRefreshPolicies={async () => {
+          await settings.refreshGeneral();
+        }}
+        onRefreshInvitations={settings.refreshInvitations}
+        onRefreshVault={settings.refreshVaultRead}
         onRename={settings.renameComputer}
         onSetDesktopQuotas={settings.setDesktopQuotas}
         onStopAdminComputer={settings.stopAdminComputer}

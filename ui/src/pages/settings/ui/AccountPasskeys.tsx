@@ -1,5 +1,5 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { ApiError } from "@/shared/api";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import type { ApiError, PasskeyView } from "@/shared/api";
 import { ApiError as ApiFailure, api } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
@@ -20,12 +20,33 @@ export default function AccountPasskeys(props: {
   const [error, setError] = createSignal<string | null>(null);
   const [loadStatus, setLoadStatus] = createSignal<SettingsReadStatus>("idle");
   const [status, setStatus] = createSignal<string | null>(null);
+  const [newName, setNewName] = createSignal("");
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [renameDraft, setRenameDraft] = createSignal("");
+  const renameTriggers = new Map<string, HTMLButtonElement>();
+  let renameInput: HTMLInputElement | undefined;
+  let renameForm: HTMLFieldSetElement | undefined;
+  let composing = false;
   let loadRequest = 0;
   onCleanup(() => {
     loadRequest += 1;
   });
 
   const supported = () => passkeySupported();
+
+  createEffect(
+    () => renaming() !== null && busy(),
+    (saving) => {
+      if (!saving) return;
+      const blockEscape = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      document.addEventListener("keydown", blockEscape, true);
+      return () => document.removeEventListener("keydown", blockEscape, true);
+    },
+  );
 
   function sessionExpired(reason: unknown): boolean {
     if (!(reason instanceof ApiFailure) || reason.status !== 401) return false;
@@ -63,6 +84,11 @@ export default function AccountPasskeys(props: {
 
   async function add() {
     if (busy()) return;
+    if (!validPasskeyName(newName())) {
+      setStatus(null);
+      setError(t("settings.account.passkeys.name.invalid"));
+      return;
+    }
     setBusy(true);
     setError(null);
     setStatus(null);
@@ -70,7 +96,13 @@ export default function AccountPasskeys(props: {
       const started = await api.passkeyRegisterStart();
       const credential = await createPasskey(started.options);
       if (credential === null) return;
-      await api.passkeyRegisterFinish(started.challenge, credential);
+      const name = newName().trim();
+      await api.passkeyRegisterFinish(
+        started.challenge,
+        credential,
+        name === "" ? undefined : name,
+      );
+      setNewName("");
       setStatus(t("settings.account.passkeys.added"));
       await load();
     } catch (reason) {
@@ -81,13 +113,102 @@ export default function AccountPasskeys(props: {
     }
   }
 
+  function focusRenameInput() {
+    queueMicrotask(() => {
+      if (renameInput?.isConnected) renameInput.focus();
+    });
+  }
+
+  function focusRenameTrigger(id: string) {
+    queueMicrotask(() => {
+      const trigger = renameTriggers.get(id);
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+    });
+  }
+
+  function renameEditorOwnsFocus() {
+    return (
+      renameForm?.isConnected === true &&
+      (document.activeElement === document.body || renameForm.contains(document.activeElement))
+    );
+  }
+
+  function beginRename(key: PasskeyView) {
+    if (busy()) return;
+    composing = false;
+    setArmedPasskeyRemove(null);
+    setRenaming(key.id);
+    setRenameDraft(key.name?.trim() ?? "");
+    focusRenameInput();
+  }
+
+  function cancelRename(restoreFocus = true) {
+    const id = renaming();
+    composing = false;
+    setRenaming(null);
+    setRenameDraft("");
+    if (restoreFocus && id !== null) focusRenameTrigger(id);
+  }
+
+  async function rename(id: string) {
+    const name = renameDraft().trim();
+    if (renaming() !== id || busy()) return;
+    if (!validPasskeyName(name)) {
+      setStatus(null);
+      setError(t("settings.account.passkeys.name.invalid"));
+      focusRenameInput();
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      await api.renamePasskey(id, name);
+      setKeys((current) =>
+        current === null
+          ? current
+          : current.map((key) =>
+              key.id === id ? { ...key, name: name === "" ? null : name } : key,
+            ),
+      );
+      setStatus(t("settings.account.passkeys.rename.done"));
+      cancelRename(renameEditorOwnsFocus());
+    } catch (reason) {
+      if (sessionExpired(reason)) return;
+      setError(t("settings.account.passkeys.rename.failed"));
+      if (renameEditorOwnsFocus()) focusRenameInput();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onRenameEditorKey(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    if (renameComposing(event)) {
+      event.stopPropagation();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (!busy()) cancelRename();
+  }
+
+  function renameComposing(event: KeyboardEvent): boolean {
+    return composing || event.isComposing || event.keyCode === 229;
+  }
+
   async function remove(id: string) {
     if (busy()) return;
+    const removing = keys()?.find((key) => key.id === id);
     setBusy(true);
     setError(null);
     setStatus(null);
     try {
       await api.removePasskey(id);
+      if (removing?.currentSession === true) {
+        props.onSessionExpired();
+        return;
+      }
       setArmedPasskeyRemove(null);
       setStatus(t("settings.account.passkeys.removed"));
       await load();
@@ -105,6 +226,21 @@ export default function AccountPasskeys(props: {
         <div class="row__text">
           <h3 class="panel__subtitle">{t("settings.account.passkeys")}</h3>
         </div>
+      </div>
+      <div class="row">
+        <label class="row__text">
+          <span class="field__label">{t("settings.account.passkeys.nameLabel")}</span>
+          <input
+            class="input"
+            name="passkey_name"
+            type="text"
+            autocomplete="off"
+            placeholder={t("settings.account.passkeys.namePlaceholder")}
+            disabled={busy() || !supported()}
+            value={newName()}
+            onInput={(event) => setNewName(event.currentTarget.value)}
+          />
+        </label>
         <button
           class="btn btn--quiet"
           type="button"
@@ -165,23 +301,117 @@ export default function AccountPasskeys(props: {
                 {(key) => (
                   <div class="row">
                     <span class="row__text">
-                      <span class="row__name">{t("settings.account.passkeys.one")}</span>
+                      <span class="row__name">{passkeyName(key)}</span>
                       <span class="row__meta">
                         {t("settings.account.passkeys.addedAt", {
                           time: new Date(key.createdAt / 1000).toLocaleString(locale()),
                         })}
                       </span>
+                      <Show when={sessionCountLabel(key)}>
+                        {(label) => <span class="row__meta">{label()}</span>}
+                      </Show>
                     </span>
-                    <InlineConfirm
-                      armed={armedPasskeyRemove() === key.id}
-                      label={t("settings.account.passkeys.remove")}
-                      confirmLabel={t("settings.account.passkeys.remove.confirm")}
-                      hint={t("settings.account.passkeys.remove.hint")}
-                      disabled={busy()}
-                      onArm={() => setArmedPasskeyRemove(key.id)}
-                      onCancel={() => setArmedPasskeyRemove(null)}
-                      onConfirm={() => remove(key.id)}
-                    />
+                    <div class="row__actions">
+                      <Show when={key.currentSession === true}>
+                        <span class="chip chip--default">
+                          {t("settings.account.passkeys.currentSession")}
+                        </span>
+                      </Show>
+                      <Show when={renaming() !== key.id}>
+                        <button
+                          ref={(element) => {
+                            renameTriggers.set(key.id, element);
+                          }}
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={busy() || armedPasskeyRemove() !== null}
+                          aria-label={t("settings.account.passkeys.rename.aria", {
+                            name: passkeyName(key),
+                          })}
+                          onClick={() => beginRename(key)}
+                        >
+                          {t("settings.account.passkeys.rename")}
+                        </button>
+                        <InlineConfirm
+                          armed={armedPasskeyRemove() === key.id}
+                          label={t("settings.account.passkeys.remove")}
+                          confirmLabel={t("settings.account.passkeys.remove.confirm")}
+                          hint={removeHint(key)}
+                          disabled={busy()}
+                          onArm={() => {
+                            cancelRename(false);
+                            setArmedPasskeyRemove(key.id);
+                          }}
+                          onCancel={() => setArmedPasskeyRemove(null)}
+                          onConfirm={() => remove(key.id)}
+                        />
+                      </Show>
+                    </div>
+                    <Show when={renaming() === key.id}>
+                      <fieldset
+                        ref={(element) => {
+                          renameForm = element;
+                        }}
+                        style={{ margin: 0, padding: 0, border: 0, "min-width": 0, width: "100%" }}
+                        aria-label={t("settings.account.passkeys.rename")}
+                        onKeyDown={onRenameEditorKey}
+                      >
+                        <div class="row__editor">
+                          <label class="field">
+                            <span class="field__label">
+                              {t("settings.account.passkeys.nameLabel")}
+                            </span>
+                            <input
+                              ref={(element) => {
+                                renameInput = element;
+                                if (element?.isConnected) focusRenameInput();
+                              }}
+                              class="input"
+                              name="passkey_rename"
+                              type="text"
+                              autocomplete="off"
+                              placeholder={t("settings.account.passkeys.namePlaceholder")}
+                              disabled={busy()}
+                              value={renameDraft()}
+                              onInput={(event) => setRenameDraft(event.currentTarget.value)}
+                              onCompositionStart={() => {
+                                composing = true;
+                              }}
+                              onCompositionEnd={() => {
+                                composing = false;
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" && renameComposing(event)) {
+                                  event.stopPropagation();
+                                  return;
+                                }
+                                if (event.key !== "Enter") return;
+                                event.preventDefault();
+                                void rename(key.id);
+                              }}
+                            />
+                          </label>
+                          <div class="panel__foot panel__foot--end">
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              disabled={busy()}
+                              onClick={() => cancelRename()}
+                            >
+                              {t("common.cancel")}
+                            </button>
+                            <button
+                              class="btn btn--primary"
+                              type="button"
+                              disabled={busy()}
+                              onClick={() => void rename(key.id)}
+                            >
+                              {t("settings.account.passkeys.rename.save")}
+                            </button>
+                          </div>
+                        </div>
+                      </fieldset>
+                    </Show>
                   </div>
                 )}
               </For>
@@ -190,6 +420,53 @@ export default function AccountPasskeys(props: {
         )}
       </Show>
     </div>
+  );
+}
+
+const forbiddenPasskeyNameCharacters = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+
+function validPasskeyName(name: string): boolean {
+  const trimmed = name.trim();
+  return (
+    trimmed === "" || ([...trimmed].length <= 64 && !forbiddenPasskeyNameCharacters.test(trimmed))
+  );
+}
+
+function passkeyName(key: PasskeyView): string {
+  const name = typeof key.name === "string" ? key.name.trim() : "";
+  return name === "" ? t("settings.account.passkeys.one") : name;
+}
+
+function sessionCount(key: PasskeyView): number | null {
+  const count = key.sessionCount;
+  return typeof count === "number" && Number.isFinite(count) && count >= 0 ? count : null;
+}
+
+function sessionCountLabel(key: PasskeyView): string | null {
+  const count = sessionCount(key);
+  if (count === null) return null;
+  return t(
+    count === 1
+      ? "settings.account.passkeys.sessionCount.one"
+      : "settings.account.passkeys.sessionCount",
+    { count },
+  );
+}
+
+function removeHint(key: PasskeyView): string {
+  const count = sessionCount(key);
+  if (count !== null) {
+    return t(
+      key.currentSession === true
+        ? "settings.account.passkeys.remove.currentHint"
+        : "settings.account.passkeys.remove.hint",
+      { count },
+    );
+  }
+  return t(
+    key.currentSession === true
+      ? "settings.account.passkeys.remove.currentHint.unknown"
+      : "settings.account.passkeys.remove.hint.none",
   );
 }
 

@@ -74,6 +74,10 @@ async fn a_worker_starts_in_its_bot_directory_without_a_nested_sandbox() {
         .unwrap()
         .with_working_dir(bot.to_str().unwrap())
         .unwrap();
+    assert_eq!(
+        runtime.workspace(),
+        std::fs::canonicalize(&workspace).unwrap()
+    );
 
     let result = runtime
         .execute(Action::Shell {
@@ -91,6 +95,18 @@ async fn a_worker_starts_in_its_bot_directory_without_a_nested_sandbox() {
         std::fs::read_to_string(bot.join("result.txt")).unwrap(),
         "worker"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_uses_the_canonical_workspace_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let real = directory.path().join("real");
+    let link = directory.path().join("linked");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let runtime = LocalRuntime::worker(&link).unwrap();
+    assert_eq!(runtime.workspace(), std::fs::canonicalize(&real).unwrap());
 }
 
 /// Returns whether the bubblewrap tests are switched on.

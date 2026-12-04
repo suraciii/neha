@@ -31,6 +31,7 @@ use crate::store::{AppendRequest, Projection, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
 
 use super::client::shell_recovery;
+use super::sessions::logout_space;
 use super::*;
 
 /// Moves a Hosted Workspace written before one root per Computer into the
@@ -519,6 +520,7 @@ impl SpaceServer {
             .route("/api/me", get(me))
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
+            .route("/api/logout/space", post(logout_space))
             .route("/api/push", get(push_status))
             .route(
                 "/api/push/subscriptions",
@@ -570,7 +572,10 @@ impl SpaceServer {
                 .route("/api/join", post(join))
                 .route("/api/login", post(login))
                 .route("/api/passkey", get(passkey_list))
-                .route("/api/passkey/{id}", delete(passkey_remove))
+                .route(
+                    "/api/passkey/{id}",
+                    delete(passkey_remove).patch(passkey_rename),
+                )
                 .route("/api/passkey/register/start", post(passkey_register_start))
                 .route(
                     "/api/passkey/register/finish",

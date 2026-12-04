@@ -501,6 +501,8 @@ async fn handle_socket(
                         // command saw before waiting is compared under the lock: a
                         // move that waited behind another move is refused instead
                         // of silently becoming a second, different move.
+                        // Global lock order: Bot admit, then Computer
+                        // assignments inside the command.
                         let admit = match &command {
                             CommandCall::BotMove { bot, .. } if !replayed => {
                                 let observed = server.state.lock().ok().and_then(|state| {

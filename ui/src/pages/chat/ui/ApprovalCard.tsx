@@ -163,6 +163,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // does not say, which leaves this page to name what it can see.
   const scope = () => {
     const approval = props.approval;
+    const shownScope =
+      approval.lasting_scope_display === undefined || approval.lasting_scope_display === null
+        ? approval.lasting_scope
+        : approval.lasting_scope_display;
     if (
       (approval.reason !== "rule" &&
         approval.reason !== "grant" &&
@@ -170,21 +174,19 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         approval.reason !== "first_mcp_call" &&
         approval.reason !== "first_screen_use" &&
         approval.reason !== "space_management") ||
-      approval.lasting_scope === null
+      shownScope === null
     )
       return null;
-    if (approval.lasting_scope !== undefined) {
+    if (shownScope !== undefined) {
       // null is the Space saying no lasting rule can be made; an empty
       // sentence is a pre-upgrade record spelling the same thing, and an
       // empty range would offer an answer that covers nothing.
-      if (approval.lasting_scope === null) return null;
-      if (typeof approval.lasting_scope === "string") {
-        return approval.lasting_scope === ""
-          ? null
-          : t("approval.scope", { scope: scopeText(approval.lasting_scope) });
+      if (shownScope === null) return null;
+      if (typeof shownScope === "string") {
+        return shownScope === "" ? null : t("approval.scope", { scope: scopeText(shownScope) });
       }
-      if ("legacy" in approval.lasting_scope && approval.lasting_scope.legacy === "") return null;
-      return t("approval.scope", { scope: scopeText(approval.lasting_scope) });
+      if ("legacy" in shownScope && shownScope.legacy === "") return null;
+      return t("approval.scope", { scope: scopeText(shownScope) });
     }
     const local = localScope(approval);
     return local ? t("approval.scope", { scope: t(local.key, local.params) }) : null;
@@ -195,6 +197,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // owner makes one; a User the Bot is shared with allows the action once.
   const lastingOffered = () =>
     !props.group &&
+    props.approval.path_style !== undefined &&
+    props.approval.path_style !== null &&
     scope() !== null &&
     (props.approval.reason !== "grant" || props.canLasting !== false);
 

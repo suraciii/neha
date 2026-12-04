@@ -86,6 +86,7 @@ pub use sessions::LOGIN_ATTEMPTS;
 use sessions::{
     Invite, LoginLimiter, join, login, logout, passkey_list, passkey_login_finish,
     passkey_login_start, passkey_register_finish, passkey_register_start, passkey_remove,
+    passkey_rename,
 };
 #[cfg(test)]
 use sessions::{counter_moved, settle_passkey};
@@ -1531,33 +1532,60 @@ mod tests {
     #[test]
     fn a_greeting_written_before_access_fields_derives_them_from_sandbox() {
         assert_eq!(
-            super::hello_access(false, None, None),
+            super::hello_access(false, None, None, None, None),
             AccessCapabilities {
                 grants: false,
                 full_access: false,
+                supports_cwd: false,
+                path_style: Default::default(),
                 sandboxed: false,
             }
         );
         assert_eq!(
-            super::hello_access(true, None, None),
+            super::hello_access(true, None, None, None, None),
             AccessCapabilities::SUPPORTED
         );
         // A newer greeting declares each capability itself.
         assert_eq!(
-            super::hello_access(true, Some(false), Some(true)),
+            super::hello_access(true, Some(false), Some(true), None, None),
             AccessCapabilities {
                 grants: false,
                 full_access: true,
+                supports_cwd: false,
+                path_style: Default::default(),
                 sandboxed: true,
             }
         );
         // An unsandboxed greeting says so, whatever its capabilities claim.
         assert_eq!(
-            super::hello_access(false, Some(false), Some(false)),
+            super::hello_access(false, Some(false), Some(false), None, None),
             AccessCapabilities {
                 grants: false,
                 full_access: false,
+                supports_cwd: false,
+                path_style: Default::default(),
                 sandboxed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_v10_greeting_keeps_windows_paths_and_cwd_independent() {
+        let access = super::hello_access(
+            true,
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(neha::folder::PathStyle::Windows),
+        );
+        assert_eq!(
+            access,
+            AccessCapabilities {
+                grants: false,
+                full_access: false,
+                supports_cwd: false,
+                path_style: neha::folder::PathStyle::Windows,
+                sandboxed: true,
             }
         );
     }

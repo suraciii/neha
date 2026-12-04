@@ -11,6 +11,7 @@
 
 import type { CatalogRefresh, CatalogStatus } from "@/generated/catalog";
 import type { ErrorCode } from "@/generated/error";
+import type { PathStyle } from "@/generated/folder";
 import type { Account, Role } from "@/generated/identity";
 import type {
   ActionStatus,
@@ -385,11 +386,16 @@ export interface Approval {
   // pre-upgrade Space sends the old sentence as a bare string, which the card
   // shows verbatim rather than guessing at.
   lasting_scope?: ApprovalScope | string | null;
+  // The reader-safe copy of the scope. The raw scope stays exact for decisions.
+  lasting_scope_display?: ApprovalScope | string | null;
   // The MCP server the action's tool belongs to, when it belongs to one.
   // The record names it by identifier; a card treats a tool as the server's
   // when this is set, whatever its name says.
   server?: string | null;
   cwd?: string | null;
+  // The target path style bound to the card's normalized scope. An older card
+  // has none and can only allow its action once.
+  path_style?: PathStyle | null;
   computer?: string | null;
   acting?: string | null;
   index?: number | null;

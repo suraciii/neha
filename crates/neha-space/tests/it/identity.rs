@@ -13,9 +13,9 @@ use neha::role::Role;
 use neha_space::home::Home;
 use neha_space::identity::{
     Account, DeviceLoginStart, DeviceLoginState, INVITATION_TTL_SECS, Identity, IdentityError,
-    MAX_CODE_TRIES, MAX_LOCAL_TICKETS_PER_OWNER, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE,
-    PAIRING_TTL_SECS, PairingClaim, PairingRequest, PairingState, SESSION_AGE_TTL_SECS,
-    SESSION_IDLE_TTL_SECS, SessionClient,
+    MAX_CODE_TRIES, MAX_LOCAL_TICKETS_PER_OWNER, MAX_PASSKEY_NAME_CHARS, MAX_PENDING_PAIRINGS,
+    MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, PairingClaim, PairingRequest, PairingState,
+    SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS, SessionClient, normalize_passkey_name,
 };
 use neha_space::test_support::identity::{
     CODE_ALPHABET, VERSION_ONE_STATEMENTS, VERSION_TWO_STATEMENTS, digest, pool,
@@ -2319,6 +2319,7 @@ async fn a_passkey_sign_in_keeps_the_credential_it_saw() {
             signed_in.session.id,
             b"credential",
             "{\"state\":\"first\"}",
+            None,
         )
         .await
         .unwrap();
@@ -2361,6 +2362,268 @@ async fn a_passkey_sign_in_keeps_the_credential_it_saw() {
 }
 
 #[tokio::test]
+async fn passkey_names_are_optional_trimmed_and_bounded_in_unicode_characters() {
+    assert_eq!(normalize_passkey_name(None).unwrap(), None);
+    assert_eq!(normalize_passkey_name(Some(" \t ")).unwrap(), None);
+    assert_eq!(
+        normalize_passkey_name(Some("  Café 📱  ")).unwrap(),
+        Some("Café 📱".to_owned())
+    );
+    let exact = "界".repeat(MAX_PASSKEY_NAME_CHARS);
+    assert_eq!(
+        normalize_passkey_name(Some(&exact)).unwrap(),
+        Some(exact.clone())
+    );
+    for invalid in [
+        "a\0b".to_owned(),
+        "line\nbreak".to_owned(),
+        "a\u{202E}b".to_owned(),
+        "a\u{061C}b".to_owned(),
+        "a\u{2066}b".to_owned(),
+        "界".repeat(MAX_PASSKEY_NAME_CHARS + 1),
+    ] {
+        assert!(
+            matches!(
+                normalize_passkey_name(Some(&invalid)),
+                Err(IdentityError::InvalidPasskeyName)
+            ),
+            "an unshowable name was accepted: {invalid:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn passkey_views_mark_the_current_session_and_count_only_live_bindings() {
+    let (_dir, _home, identity) = identity().await;
+    let (account, _password_token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let password = identity
+        .authenticate_session(&_password_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    identity
+        .add_passkey(
+            account.id,
+            password.id,
+            b"credential",
+            "{\"state\":\"one\"}",
+            Some("  Phone  "),
+        )
+        .await
+        .unwrap();
+    identity
+        .add_passkey(
+            account.id,
+            password.id,
+            b"unused",
+            "{\"state\":\"one\"}",
+            None,
+        )
+        .await
+        .unwrap();
+    let first_token = identity
+        .finish_passkey_sign_in(
+            account.id,
+            b"credential",
+            SessionClient::new("browser", "Chrome"),
+            |_| Ok(None),
+        )
+        .await
+        .unwrap();
+    let second_token = identity
+        .finish_passkey_sign_in(
+            account.id,
+            b"credential",
+            SessionClient::new("browser", "Firefox"),
+            |_| Ok(None),
+        )
+        .await
+        .unwrap();
+    let first = identity
+        .authenticate_session(&first_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    let second = identity
+        .authenticate_session(&second_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    // A binding from another account cannot inflate this account's count.
+    let (other, _) = identity
+        .create_invited(Id::new(), "Grace", "correct horse battery")
+        .await
+        .unwrap();
+    let now = now_microseconds();
+    sqlx::query(
+        "INSERT INTO sessions \
+         (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) \
+         VALUES ('other-session', x'FF', ?, 'browser', 'Other', ?, ?, x'63726564656e7469616c')",
+    )
+    .bind(other.id.to_string())
+    .bind(now)
+    .bind(now)
+    .execute(pool(&identity))
+    .await
+    .unwrap();
+    let views = identity
+        .test_passkey_views_at(account.id, first.id, now)
+        .await
+        .unwrap();
+    let credential_id = URL_SAFE_NO_PAD.encode(b"credential");
+    let used = views
+        .iter()
+        .find(|view| view.id == credential_id)
+        .expect("the named credential is listed");
+    assert_eq!(used.name.as_deref(), Some("Phone"));
+    assert!(used.current_session, "the current session belongs to it");
+    assert_eq!(
+        used.session_count, 2,
+        "both live sessions count, including this one"
+    );
+    let unused = views
+        .iter()
+        .find(|view| view.id == URL_SAFE_NO_PAD.encode(b"unused"))
+        .expect("the unnamed credential is listed");
+    assert_eq!(unused.name, None);
+    assert!(!unused.current_session);
+    assert_eq!(unused.session_count, 0);
+
+    // Idle expiry removes one session from the count at the exact cutoff.
+    sqlx::query("UPDATE sessions SET last_seen = ? WHERE id = ?")
+        .bind(now - SESSION_IDLE_TTL_SECS * 1_000_000)
+        .bind(second.id.to_string())
+        .execute(pool(&identity))
+        .await
+        .unwrap();
+    let views = identity
+        .test_passkey_views_at(account.id, first.id, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        views
+            .iter()
+            .find(|view| view.id == credential_id)
+            .unwrap()
+            .session_count,
+        1
+    );
+
+    // Absolute age ends the remaining session even though it was just seen.
+    sqlx::query("UPDATE sessions SET created_at = ? WHERE id = ?")
+        .bind(now - SESSION_AGE_TTL_SECS * 1_000_000)
+        .bind(first.id.to_string())
+        .execute(pool(&identity))
+        .await
+        .unwrap();
+    let views = identity
+        .test_passkey_views_at(account.id, first.id, now)
+        .await
+        .unwrap();
+    let used = views.iter().find(|view| view.id == credential_id).unwrap();
+    assert!(
+        !used.current_session,
+        "an expired current session is not live"
+    );
+    assert_eq!(used.session_count, 0);
+}
+
+#[tokio::test]
+async fn renaming_a_passkey_is_scoped_to_its_owner_and_normalizes_the_name() {
+    let (_dir, _home, identity) = identity().await;
+    let (owner, token) = identity
+        .create_owner("Ada", "correct horse battery")
+        .await
+        .unwrap();
+    let caller = identity
+        .authenticate_session(&token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    let (other, other_token) = identity
+        .create_invited(Id::new(), "Grace", "correct horse battery")
+        .await
+        .unwrap();
+    let other_session = identity
+        .authenticate_session(&other_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    identity
+        .add_passkey(owner.id, caller.id, b"credential", "state", None)
+        .await
+        .unwrap();
+
+    assert!(
+        !identity
+            .rename_passkey(other.id, other_session.id, b"credential", Some("Taken"))
+            .await
+            .unwrap(),
+        "another account cannot rename the credential"
+    );
+    assert!(
+        !identity
+            .rename_passkey(owner.id, caller.id, b"missing", Some("Taken"))
+            .await
+            .unwrap(),
+        "an absent credential is not renamed"
+    );
+    assert!(
+        identity
+            .rename_passkey(owner.id, caller.id, b"credential", Some("  Work phone  "))
+            .await
+            .unwrap()
+    );
+    let views = identity.passkey_views(owner.id, caller.id).await.unwrap();
+    assert_eq!(views[0].name.as_deref(), Some("Work phone"));
+    for invalid in [
+        "a\0b".to_owned(),
+        "a\u{202E}b".to_owned(),
+        "x".repeat(MAX_PASSKEY_NAME_CHARS + 1),
+    ] {
+        assert!(matches!(
+            identity
+                .rename_passkey(owner.id, caller.id, b"credential", Some(&invalid))
+                .await,
+            Err(IdentityError::InvalidPasskeyName)
+        ));
+    }
+    assert_eq!(
+        identity.passkey_views(owner.id, caller.id).await.unwrap()[0]
+            .name
+            .as_deref(),
+        Some("Work phone"),
+        "a refused rename changes nothing"
+    );
+    assert!(
+        identity
+            .rename_passkey(owner.id, caller.id, b"credential", Some("  "))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        identity.passkey_views(owner.id, caller.id).await.unwrap()[0].name,
+        None,
+        "a blank name clears it"
+    );
+    assert!(identity.end_session(owner.id, caller.id).await.unwrap());
+    assert!(matches!(
+        identity
+            .rename_passkey(owner.id, caller.id, b"credential", Some("Late"))
+            .await,
+        Err(IdentityError::SessionEnded)
+    ));
+}
+
+#[tokio::test]
 async fn a_revoked_session_cannot_add_a_passkey() {
     let (_dir, _home, identity) = identity().await;
     let (account, token) = identity
@@ -2386,6 +2649,7 @@ async fn a_revoked_session_cannot_add_a_passkey() {
             signed_in.session.id,
             b"credential",
             "{\"state\":\"first\"}",
+            None,
         )
         .await;
 
@@ -2412,6 +2676,7 @@ async fn an_account_holds_a_bounded_number_of_passkeys() {
                 signed_in.session.id,
                 format!("credential-{index}").as_bytes(),
                 "{\"state\":\"one\"}",
+                None,
             )
             .await
             .unwrap();
@@ -2422,6 +2687,7 @@ async fn an_account_holds_a_bounded_number_of_passkeys() {
             signed_in.session.id,
             b"one-more",
             "{\"state\":\"one\"}",
+            None,
         )
         .await;
 
@@ -2450,6 +2716,7 @@ async fn a_passkey_removal_ends_the_sessions_it_signed_in() {
             password_session.session.id,
             b"credential",
             "{\"state\":\"first\"}",
+            None,
         )
         .await
         .unwrap();
@@ -2470,12 +2737,26 @@ async fn a_passkey_removal_ends_the_sessions_it_signed_in() {
             .is_some()
     );
 
+    let passkey_session = identity
+        .authenticate_session(&passkey_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    let views = identity
+        .passkey_views(account.id, passkey_session.id)
+        .await
+        .unwrap();
+    assert!(views[0].current_session);
+    assert_eq!(
+        views[0].session_count, 1,
+        "the count includes the current session"
+    );
     let ended = identity
         .remove_passkey(account.id, b"credential")
         .await
         .unwrap()
         .expect("the credential was there");
-
     assert_eq!(ended.len(), 1);
     assert!(
         identity
@@ -2492,6 +2773,14 @@ async fn a_passkey_removal_ends_the_sessions_it_signed_in() {
             .await
             .unwrap()
             .is_some()
+    );
+    assert!(
+        identity
+            .passkey_views(account.id, password_session.session.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the removed credential leaves no count behind"
     );
 }
 

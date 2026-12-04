@@ -152,13 +152,29 @@ A Bot on a Hosted Computer starts in its own directory inside its Computer's Wor
 
 On a Local Computer, a Bot starts in its own directory inside its Computer's Workspace, and its default write range is that directory. It reads what the machine's user can read. [Design](design.md#isolation) hides the Computer's own configuration directory from a Bot with granted folders.
 
-A Windows Local Computer is an explicitly unsandboxed mode. Its commands run with the machine user's rights, not only in the Bot's folder; the owner accepts a warning before Neha starts it, and the Space Operator opts in on the wire. Grants, full access, and a run directory are unavailable in this mode.
+A Windows Local Computer runs each shell under a restricted token at Low integrity. The shell writes and deletes only in the Bot's folder and its private temporary directory; the file tools keep their Workspace rules.
+
+The Computer's configuration directory is hidden from that shell by a mandatory read label. Grants, full access, and a run directory are unavailable in this mode.
+
+A Windows Bot folder that contains a hard link, reparse point, or special file refuses shell actions until it is cleaned.
 
 On a Computer that several Bots share, one Bot at a time controls the keyboard and mouse.
 
-On a Linux Local Computer, the owner sets its access: granted folders, or full access. A Windows Local Computer has no such access model.
+On a Linux Local Computer, the owner sets its access: granted folders, or full access. A Windows Local Computer keeps the managed write fence and has no such access model.
 
-A Local Computer states which access it supports, and a client offers only what the Computer states. The browser disables the controls a Computer does not support, and the CLI refuses a command that asks for them and names what the Computer does not support. An owner always revokes a grant and turns full access off.
+A Local Computer states which access it supports, including granted folders, full access, and a run directory. A client offers only what the Computer states.
+
+The browser disables the controls a Computer does not support. The CLI refuses a command that asks for them and names what the Computer does not support. An owner always revokes a grant and turns full access off.
+
+A Local Computer also states its path style. A Windows Computer accepts drive-letter absolute folder paths, folds `/` to `\`, and uppercases the drive letter.
+
+A Windows Computer refuses UNC and device paths, drive-relative paths, `..`, NUL, and components ending in a space or dot. Windows path comparisons ignore ASCII case and require a `\` component boundary.
+
+A Windows drive root cannot be a granted folder. A path whose Windows case cannot be compared safely asks for approval.
+
+A Bot cannot move to a Computer whose path style cannot read its recorded grants. The command asks the owner to revoke those grants first.
+
+A pending approval keeps the scope it showed when it was written. After its Bot moves, it can allow that action once but cannot add a lasting rule or grant to the new Computer.
 
 A Local Computer also states whether it fences a Bot's run. A Computer that serves no fence runs a Bot's shell with the machine user's own rights, and one that has not answered yet is shown as waiting rather than named either way.
 

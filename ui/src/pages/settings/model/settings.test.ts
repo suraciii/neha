@@ -1,11 +1,65 @@
 import { createRoot, createSignal, createStore } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, CatalogStatus, CatalogVendor, Commands, Computer, User } from "@/shared/api";
+import type {
+  Account,
+  CatalogStatus,
+  CatalogVendor,
+  Commands,
+  Computer,
+  Invitation,
+  RecordEvent,
+  SubscriptionHandlers,
+  User,
+  VaultEntry,
+  VaultList,
+  VaultRequest,
+} from "@/shared/api";
+import { createChatRuntime, type VaultRefreshResult } from "../../chat/model/runtime";
+import { emptyChatState } from "../../chat/model/store";
 import { createSettings, type SettingsDeps, type SettingsSection } from "./settings";
 import { type AdminComputer, emptySettingsState } from "./store";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+const member: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "member" };
 const user: User = { id: "u2", display_name: "Grace", role: "member", authenticator: false };
+const invitation: Invitation = {
+  id: "i1",
+  label: "Grace",
+  created_at: "2026-11-01T09:00:00.000Z",
+  expires_at: "2026-11-02T09:00:00.000Z",
+};
+const vaultEntry: VaultEntry = {
+  entry: "e1",
+  kind: "secret",
+  name: "site-api-key",
+  label: "Site API key",
+  hint: "Sign in to the site.",
+  bots: "all",
+  readable: true,
+  last_used: null,
+  owner: "u1",
+};
+const oldVaultRequest: VaultRequest = {
+  request: "old-request",
+  run: "old-run",
+  chat: "old-chat",
+  bot: "b1",
+  kind: "secret",
+  name: "old-key",
+  label: "Old key",
+  purpose: "Old request",
+  saved: false,
+  declined: false,
+};
+const newVaultRequest: VaultRequest = {
+  ...oldVaultRequest,
+  request: "new-request",
+  run: "new-run",
+  chat: "new-chat",
+  name: "new-key",
+  label: "New key",
+  purpose: "New request",
+};
 const computer: Computer = {
   id: "c1",
   owner: "u1",
@@ -20,6 +74,8 @@ const computer: Computer = {
   starting: false,
   supports_grants: true,
   supports_full_access: true,
+  supports_cwd: true,
+  path_style: "posix",
   sandboxed: true,
 };
 const catalog: CatalogStatus = {
@@ -57,11 +113,27 @@ const inventory: AdminComputer = {
   starting: false,
   bots: [],
 };
+const vaultUpdated: RecordEvent = {
+  seq: "1",
+  kind: "neha.vault.updated",
+  version: 1,
+  at: "2026-11-01T09:00:00.000Z",
+  author: { kind: "user", id: "u1" },
+  data: { entry: "e1", owner: "u1" },
+};
+
+function vaultList(label: string, requests: VaultRequest[] = []): VaultList {
+  return { entries: [{ ...vaultEntry, label }], requests };
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((yes) => (resolve = yes));
-  return { promise, resolve };
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
 }
 
 function answer(name: string): unknown {
@@ -78,11 +150,37 @@ function answer(name: string): unknown {
       return [user];
     case "invitation_list":
       return [];
+    case "invitation_create":
+    case "invitation_create_labeled":
+      return { invitation, user: "u1", secret: "one-time-secret" };
+    case "invitation_revoke":
+      return undefined;
+    case "vault_list":
+      return { entries: [], requests: [] };
+    case "vault_remove":
+      return undefined;
+    case "vault_update":
+    case "vault_replace":
+      return { entry: "e1", user: "u1" };
     case "provider_list":
     case "model_list":
+    case "chat_list":
+    case "group_list":
+    case "approval_list":
       return [];
+    case "notification_list":
+      return { mutes: [] };
+    case "presence_report":
+      return undefined;
     case "space_settings":
-      return { welcome_bot: true, standing_work_paused: false };
+      return {
+        hosted: false,
+        your_spaces_url: null,
+        welcome_bot: true,
+        standing_work_paused: false,
+      };
+    case "session_list":
+      return [];
     case "computer_capabilities":
       return {
         desktops: false,
@@ -103,10 +201,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function harness(readComputers?: () => Promise<Computer[] | null>) {
-  const [state, setState] = createStore(emptySettingsState());
+function harness(
+  options: {
+    readComputers?: () => Promise<Computer[] | null>;
+    viewer?: Account;
+    refreshVault?: () => Promise<VaultRefreshResult>;
+    sharedVault?: boolean;
+    hosted?: boolean | null;
+  } = {},
+) {
+  const [state, setState] = createStore({
+    ...emptySettingsState(),
+    hosted: options.hosted === undefined ? false : options.hosted,
+  });
+  const [chatState, setChatState] = createStore(emptyChatState());
   const [computerEvents, setComputerEvents] = createSignal(0);
   const command = vi.fn(async (name: string) => answer(name));
+  const subscribe = vi.fn<Commands["subscribe"]>(async () => {});
+  const commands = {
+    command,
+    subscribe,
+    supportsStandingWork: () => true,
+  } as unknown as Commands;
+  const refreshVault =
+    options.refreshVault ?? vi.fn(async (): Promise<VaultRefreshResult> => "ready");
+  let viewer = options.viewer ?? account;
   const setComputers = vi.fn();
   const setProvidersModels = vi.fn();
   const route: { open: boolean; section: SettingsSection | null } = {
@@ -114,17 +233,51 @@ function harness(readComputers?: () => Promise<Computer[] | null>) {
     section: null,
   };
   let settings!: ReturnType<typeof createSettings>;
+  let runtime: ReturnType<typeof createChatRuntime> | undefined;
   const dispose = createRoot((end) => {
+    if (options.sharedVault) {
+      runtime = createChatRuntime({
+        account: () => viewer,
+        adoptVaultEntries: (entries) =>
+          setState((draft) => {
+            draft.vault = entries;
+          }),
+        chatState,
+        commands,
+        errorText: () => null,
+        isMobile: () => false,
+        providers: () => [],
+        readComputers: options.readComputers ?? (async () => []),
+        remember: vi.fn(),
+        screenOf: () => ({ chat: null }),
+        setChatState,
+        setLibraryEvents: vi.fn(),
+        setPeopleEvents: vi.fn(),
+        setProviderEvents: vi.fn(),
+        setComputerEvents: vi.fn(),
+        setTaskEvents: vi.fn(),
+        setView: vi.fn(),
+        settingsOpen: () => route.open,
+        searchOpen: () => false,
+        updateChat: vi.fn(),
+        updateSettings: (patch) =>
+          setState((draft) => {
+            Object.assign(draft, patch);
+          }),
+        updateShell: vi.fn(),
+        view: () => "chats",
+      });
+    }
     settings = createSettings({
-      commands: { command } as unknown as Commands,
+      commands,
       state,
       setState,
-      account: () => account,
+      account: () => viewer,
       setAccount: vi.fn(),
       setComputers,
-      readComputers,
+      readComputers: options.readComputers,
       setProvidersModels,
-      refreshVault: vi.fn(async () => {}),
+      refreshVault: runtime?.refreshVault ?? refreshVault,
       peopleEvents: () => 0,
       providerEvents: () => 0,
       computerEvents,
@@ -134,7 +287,10 @@ function harness(readComputers?: () => Promise<Computer[] | null>) {
       open: () => route.open,
       section: () => route.section,
     } satisfies SettingsDeps);
-    return end;
+    return () => {
+      runtime?.dispose();
+      end();
+    };
   });
   disposers.push(dispose);
   return {
@@ -146,10 +302,24 @@ function harness(readComputers?: () => Promise<Computer[] | null>) {
     setProvidersModels,
     setComputerEvents,
     route,
+    refreshVault,
+    runtime,
+    subscribe,
+    chatState,
+    setChatState,
+    setViewer: (next: Account) => {
+      viewer = next;
+    },
   };
 }
 
 describe("Settings read state", () => {
+  it("starts without assuming whether the Space is Hosted", () => {
+    const state = emptySettingsState();
+    expect(state.hosted).toBeNull();
+    expect(state.yourSpacesUrl).toBeNull();
+  });
+
   it("keeps the Computer list on failure and clears the error on retry", async () => {
     const { settings, state, setState, command, setComputers } = harness();
     setState((draft) => {
@@ -210,7 +380,7 @@ describe("Settings read state", () => {
       .fn<() => Promise<Computer[] | null>>()
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce([computer]);
-    const { settings, state, setComputers } = harness(readComputers);
+    const { settings, state, setComputers } = harness({ readComputers });
 
     await settings.refreshComputers();
     await vi.waitFor(() => expect(state.computersStatus).toBe("ready"));
@@ -222,7 +392,7 @@ describe("Settings read state", () => {
     const readComputers = vi
       .fn<() => Promise<Computer[] | null>>()
       .mockRejectedValue(new Error("offline"));
-    const { settings, state, setComputers } = harness(readComputers);
+    const { settings, state, setComputers } = harness({ readComputers });
 
     await settings.refreshComputers();
     expect(state.computersStatus).toBe("error");
@@ -385,4 +555,621 @@ describe("Settings read state", () => {
     expect(state.providersStatus).toBe("ready");
     expect(state.managing).toBe(false);
   });
+
+  it("reads Users immediately but waits for a Local deployment before Invitations", async () => {
+    const { settings, state, command } = harness({ hosted: null });
+    const pending = deferred<{
+      hosted: boolean;
+      your_spaces_url: string | null;
+      welcome_bot: boolean;
+      standing_work_paused: boolean;
+    }>();
+    command.mockImplementation(async (name: string) =>
+      name === "space_settings" ? pending.promise : answer(name),
+    );
+
+    const opening = settings.loadSettings();
+    await vi.waitFor(() => expect(state.usersStatus).toBe("ready"));
+    expect(command.mock.calls.map(([name]) => name)).toContain("user_list");
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
+
+    pending.resolve({
+      hosted: false,
+      your_spaces_url: null,
+      welcome_bot: true,
+      standing_work_paused: false,
+    });
+    await opening;
+    expect(command.mock.calls.map(([name]) => name)).toContain("user_list");
+    expect(command.mock.calls.map(([name]) => name)).toContain("invitation_list");
+    expect(state.hosted).toBe(false);
+  });
+
+  it("keeps Members ready when General fails and retries Invitations without rereading Users", async () => {
+    const { settings, state, command } = harness({ hosted: null });
+    let failGeneral = true;
+    command.mockImplementation(async (name: string) => {
+      if (name === "space_settings") {
+        if (failGeneral) throw new Error("General unavailable");
+        return {
+          hosted: false,
+          your_spaces_url: null,
+          welcome_bot: true,
+          standing_work_paused: false,
+        };
+      }
+      return answer(name);
+    });
+
+    await settings.loadSettings();
+
+    expect(state.usersStatus).toBe("ready");
+    expect(state.policiesStatus).toBe("error");
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
+    const userReads = command.mock.calls.filter(([name]) => name === "user_list").length;
+
+    failGeneral = false;
+    expect(await settings.refreshGeneral()).toBe(true);
+
+    expect(state.policiesStatus).toBe("ready");
+    expect(command.mock.calls.filter(([name]) => name === "user_list")).toHaveLength(userReads);
+    expect(command.mock.calls.filter(([name]) => name === "invitation_list")).toHaveLength(1);
+  });
+
+  it("does not reread Invitations on General Retry once Local is known", async () => {
+    const { settings, command } = harness({ hosted: false });
+    command.mockClear();
+
+    expect(await settings.refreshGeneral()).toBe(true);
+
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["space_settings"]);
+  });
+
+  it("skips Invitations and Sessions on a Hosted Space", async () => {
+    const { settings, state, command } = harness();
+    command.mockImplementation(async (name: string) => {
+      if (name === "space_settings") {
+        return {
+          hosted: true,
+          your_spaces_url: "https://neha.test",
+          welcome_bot: true,
+          standing_work_paused: false,
+        };
+      }
+      if (name === "invitation_list" || name === "session_list") {
+        throw new Error("a Hosted Space refuses this read");
+      }
+      return answer(name);
+    });
+
+    await settings.loadSettings();
+    await settings.refreshSessions();
+    await settings.refreshPeople();
+
+    expect(state.hosted).toBe(true);
+    expect(state.yourSpacesUrl).toBe("https://neha.test");
+    expect(state.invitations).toEqual([]);
+    expect(state.invitationsStatus).toBe("idle");
+    expect(state.sessions).toEqual([]);
+    expect(state.sessionsStatus).toBe("idle");
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("session_list");
+  });
+
+  it("does not read Sessions before the deployment answer is known", async () => {
+    const { settings, state, command } = harness({ hosted: null });
+    command.mockClear();
+
+    await settings.refreshSessions();
+
+    expect(command).not.toHaveBeenCalled();
+    expect(state.sessions).toEqual([]);
+    expect(state.sessionsStatus).toBe("idle");
+  });
+
+  it("keeps General's last policies on failure and clears only its status on retry", async () => {
+    const { settings, state, setState, command } = harness();
+    expect(state.policiesStatus).toBe("idle");
+    setState((draft) => {
+      draft.welcomeBot = false;
+      draft.standingWorkPaused = true;
+      draft.spaceSettingsLoaded = true;
+      draft.policiesStatus = "ready";
+    });
+    const pending = deferred<{ welcome_bot: boolean; standing_work_paused: boolean }>();
+    command.mockReturnValueOnce(pending.promise);
+
+    const read = settings.refreshSpacePolicies();
+    await Promise.resolve();
+    expect(state.policiesStatus).toBe("loading");
+    pending.reject(new Error("offline"));
+    expect(await read).toBe(false);
+    expect(state.policiesStatus).toBe("error");
+    expect(state.welcomeBot).toBe(false);
+    expect(state.standingWorkPaused).toBe(true);
+    expect(state.spaceSettingsLoaded).toBe(true);
+    expect(state.manageError).toBeNull();
+
+    command.mockResolvedValueOnce({ welcome_bot: true, standing_work_paused: false });
+    expect(await settings.refreshSpacePolicies()).toBe(true);
+    expect(state.policiesStatus).toBe("ready");
+    expect(state.welcomeBot).toBe(true);
+    expect(state.standingWorkPaused).toBe(false);
+  });
+
+  it("does not let a Computer capability failure fail General", async () => {
+    const { settings, state, command } = harness();
+    command.mockImplementation(async (name: string) => {
+      if (name === "computer_capabilities") throw new Error("offline");
+      return answer(name);
+    });
+
+    await settings.loadSettings();
+
+    expect(state.policiesStatus).toBe("ready");
+    expect(state.spaceSettingsLoaded).toBe(true);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("starts General and Vault reads without waiting for a slow catalog", async () => {
+    const { settings, state, command } = harness({ sharedVault: true });
+    const pendingCatalog = deferred<CatalogStatus>();
+    command.mockImplementation(async (name: string) => {
+      if (name === "catalog_status") return pendingCatalog.promise;
+      return answer(name);
+    });
+
+    const opening = settings.loadSettings();
+    await vi.waitFor(() => {
+      expect(state.policiesStatus).toBe("ready");
+      expect(state.vaultStatus).toBe("ready");
+    });
+    expect(state.spaceSettingsLoaded).toBe(true);
+    expect(command.mock.calls.filter(([name]) => name === "vault_list")).toHaveLength(1);
+    expect(state.catalogLoadStatus).toBe("loading");
+
+    pendingCatalog.resolve(catalog);
+    await opening;
+    expect(state.catalogLoadStatus).toBe("ready");
+    expect(state.managing).toBe(false);
+  });
+
+  it("drops an older Space policy answer after a newer retry lands", async () => {
+    const { settings, state, command } = harness();
+    const old = deferred<{ welcome_bot: boolean; standing_work_paused: boolean }>();
+    const current = deferred<{ welcome_bot: boolean; standing_work_paused: boolean }>();
+    command.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+
+    const first = settings.refreshSpacePolicies();
+    const second = settings.refreshSpacePolicies();
+    current.resolve({ welcome_bot: false, standing_work_paused: true });
+    await second;
+    old.resolve({ welcome_bot: true, standing_work_paused: false });
+    await first;
+
+    expect(state.policiesStatus).toBe("ready");
+    expect(state.welcomeBot).toBe(false);
+    expect(state.standingWorkPaused).toBe(true);
+  });
+
+  it("keeps the last invitations on failure and retries the Admin read", async () => {
+    const { settings, state, setState, command } = harness();
+    expect(state.invitationsStatus).toBe("idle");
+    const pending = deferred<Invitation[]>();
+    command.mockReturnValueOnce(pending.promise);
+
+    const read = settings.refreshInvitations();
+    await Promise.resolve();
+    expect(state.invitationsStatus).toBe("loading");
+    pending.resolve([invitation]);
+    await read;
+    expect(state.invitationsStatus).toBe("ready");
+    expect(state.invitations).toEqual([invitation]);
+
+    const known = { ...invitation, id: "known", label: "Known" };
+    setState((draft) => {
+      draft.invitations = [known];
+    });
+    command.mockRejectedValueOnce(new Error("offline"));
+    await settings.refreshInvitations();
+    expect(state.invitationsStatus).toBe("error");
+    expect(state.invitations).toEqual([known]);
+    expect(state.manageError).toBeNull();
+
+    command.mockResolvedValueOnce([{ ...invitation, label: "Updated" }]);
+    await settings.refreshInvitations();
+    expect(state.invitationsStatus).toBe("ready");
+    expect(state.invitations).toEqual([{ ...invitation, label: "Updated" }]);
+  });
+
+  it("never reads invitations for a Member and resets the section to idle", async () => {
+    const { settings, state, setState, command } = harness({ viewer: member });
+    setState((draft) => {
+      draft.invitations = [invitation];
+      draft.invitationsStatus = "error";
+    });
+    command.mockClear();
+
+    await settings.refreshInvitations();
+    expect(state.invitationsStatus).toBe("idle");
+    expect(state.invitations).toEqual([]);
+    expect(command).not.toHaveBeenCalled();
+
+    await settings.refreshPeople();
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
+    expect(state.invitationsStatus).toBe("idle");
+    expect(state.invitations).toEqual([]);
+  });
+
+  it("drops an older invitation answer after a newer retry lands", async () => {
+    const { settings, state, command } = harness();
+    const old = deferred<Invitation[]>();
+    const current = deferred<Invitation[]>();
+    command.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+
+    const first = settings.refreshInvitations();
+    const second = settings.refreshInvitations();
+    const fresh = { ...invitation, label: "Current" };
+    current.resolve([fresh]);
+    await second;
+    old.resolve([{ ...invitation, label: "Stale" }]);
+    await first;
+
+    expect(state.invitationsStatus).toBe("ready");
+    expect(state.invitations).toEqual([fresh]);
+  });
+
+  it.each(["create", "revoke"] as const)(
+    "rereads invitations after a %s so an older list cannot restore stale rows",
+    async (write) => {
+      const { settings, state, setState, command } = harness();
+      setState((draft) => {
+        draft.invitations = [invitation];
+      });
+      const old = deferred<Invitation[]>();
+      const fresh = deferred<Invitation[]>();
+      command
+        .mockReturnValueOnce(old.promise)
+        .mockResolvedValueOnce(
+          write === "create" ? { invitation, user: "u1", secret: "one-time-secret" } : undefined,
+        )
+        .mockReturnValueOnce(fresh.promise);
+
+      const first = settings.refreshInvitations();
+      const changed =
+        write === "create"
+          ? settings.createInvitation("")
+          : settings.revokeInvitation(invitation.id);
+      const answer = await changed;
+      expect(answer).toEqual(
+        write === "create" ? { invitation, user: "u1", secret: "one-time-secret" } : true,
+      );
+      expect(state.managing).toBe(false);
+      expect(state.invitations).toEqual(write === "create" ? [invitation] : []);
+
+      fresh.resolve(write === "create" ? [invitation] : []);
+      old.resolve([{ ...invitation, id: "stale", label: "Stale" }]);
+      await first;
+      await vi.waitFor(() => expect(state.invitationsStatus).toBe("ready"));
+
+      expect(state.invitationsStatus).toBe("ready");
+      expect(state.invitations).toEqual(write === "create" ? [invitation] : []);
+      expect(command.mock.calls.map(([name]) => name)).toEqual([
+        "invitation_list",
+        write === "create" ? "invitation_create" : "invitation_revoke",
+        "invitation_list",
+      ]);
+    },
+  );
+
+  it("returns only the newest concurrent create and ignores an older late answer", async () => {
+    const { settings, state, command } = harness();
+    const firstWrite = deferred<{ invitation: Invitation; user: string; secret: string }>();
+    const secondWrite = deferred<{ invitation: Invitation; user: string; secret: string }>();
+    const firstList = deferred<Invitation[]>();
+    const secondList = deferred<Invitation[]>();
+    command
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockReturnValueOnce(secondWrite.promise)
+      .mockReturnValueOnce(firstList.promise)
+      .mockReturnValueOnce(secondList.promise);
+    const firstInvitation = { ...invitation, id: "first", label: "First" };
+    const secondInvitation = { ...invitation, id: "second", label: "Second" };
+
+    const first = settings.createInvitation("First");
+    const second = settings.createInvitation("Second");
+    secondWrite.resolve({ invitation: secondInvitation, user: "u1", secret: "second-secret" });
+    expect(await second).toEqual({
+      invitation: secondInvitation,
+      user: "u1",
+      secret: "second-secret",
+    });
+    expect(state.invitations).toEqual([secondInvitation]);
+
+    firstWrite.resolve({ invitation: firstInvitation, user: "u1", secret: "first-secret" });
+    expect(await first).toBeNull();
+    expect(state.invitations).toEqual([secondInvitation]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+
+    secondList.resolve([secondInvitation]);
+    firstList.resolve([firstInvitation]);
+    await vi.waitFor(() => expect(state.invitationsStatus).toBe("ready"));
+    expect(state.invitations).toEqual([secondInvitation]);
+  });
+
+  it("does not publish an older create failure while the newest write is pending", async () => {
+    const { settings, state, command } = harness();
+    const firstWrite = deferred<{ invitation: Invitation; user: string; secret: string }>();
+    const secondWrite = deferred<{ invitation: Invitation; user: string; secret: string }>();
+    const firstList = deferred<Invitation[]>();
+    const secondList = deferred<Invitation[]>();
+    command
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockReturnValueOnce(secondWrite.promise)
+      .mockReturnValueOnce(firstList.promise)
+      .mockReturnValueOnce(secondList.promise);
+
+    const first = settings.createInvitation("First");
+    const second = settings.createInvitation("Second");
+    firstWrite.reject(new Error("offline"));
+    expect(await first).toBeNull();
+    expect(state.managing).toBe(true);
+    expect(state.manageError).toBeNull();
+
+    const current = { ...invitation, id: "current", label: "Current" };
+    secondWrite.resolve({ invitation: current, user: "u1", secret: "current-secret" });
+    expect(await second).toEqual({ invitation: current, user: "u1", secret: "current-secret" });
+    expect(state.managing).toBe(false);
+    expect(state.invitations).toEqual([current]);
+
+    secondList.resolve([current]);
+    firstList.resolve([]);
+    await vi.waitFor(() => expect(state.invitationsStatus).toBe("ready"));
+    expect(state.invitations).toEqual([current]);
+  });
+
+  it("does not apply an older revoke after a newer revoke landed", async () => {
+    const { settings, state, setState, command } = harness();
+    const secondInvitation = { ...invitation, id: "i2", label: "Second" };
+    setState((draft) => {
+      draft.invitations = [invitation, secondInvitation];
+    });
+    const firstWrite = deferred<void>();
+    const secondWrite = deferred<void>();
+    const firstList = deferred<Invitation[]>();
+    const secondList = deferred<Invitation[]>();
+    command
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockReturnValueOnce(secondWrite.promise)
+      .mockReturnValueOnce(firstList.promise)
+      .mockReturnValueOnce(secondList.promise);
+
+    const first = settings.revokeInvitation(invitation.id);
+    const second = settings.revokeInvitation(secondInvitation.id);
+    secondWrite.resolve();
+    expect(await second).toBe(true);
+    expect(state.invitations).toEqual([invitation]);
+
+    firstWrite.resolve();
+    expect(await first).toBe(false);
+    expect(state.invitations).toEqual([invitation]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+
+    secondList.resolve([invitation]);
+    firstList.resolve([]);
+    await vi.waitFor(() => expect(state.invitationsStatus).toBe("ready"));
+    expect(state.invitations).toEqual([invitation]);
+  });
+
+  it.each([
+    ["create", "success"],
+    ["create", "failure"],
+    ["revoke", "success"],
+    ["revoke", "failure"],
+  ] as const)("drops a %s %s after the Admin was demoted", async (write, outcome) => {
+    const { settings, state, setState, setViewer, command } = harness();
+    setState((draft) => {
+      draft.invitations = [invitation];
+    });
+    const pending = deferred<unknown>();
+    command.mockReturnValueOnce(pending.promise);
+
+    const changed =
+      write === "create" ? settings.createInvitation("") : settings.revokeInvitation(invitation.id);
+    setViewer(member);
+    if (outcome === "success") {
+      pending.resolve(
+        write === "create" ? { invitation, user: "u1", secret: "secret" } : undefined,
+      );
+    } else {
+      pending.reject(new Error("offline"));
+    }
+
+    expect(await changed).toBe(write === "create" ? null : false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+    expect(state.invitations).toEqual([]);
+    expect(state.invitationsStatus).toBe("idle");
+    expect(command.mock.calls.map(([name]) => name)).toEqual([
+      write === "create" ? "invitation_create" : "invitation_revoke",
+    ]);
+  });
+
+  it("keeps the last Vault on failure and retries through the shared reader", async () => {
+    const pending = deferred<void>();
+    const { settings, state, setState, command } = harness({ sharedVault: true });
+    command.mockImplementationOnce(async () => {
+      await pending.promise;
+      throw new Error("offline");
+    });
+    expect(state.vaultStatus).toBe("idle");
+    setState((draft) => {
+      draft.vault = [vaultEntry];
+      draft.vaultStatus = "ready";
+    });
+
+    const read = settings.refreshVaultRead();
+    await Promise.resolve();
+    expect(state.vaultStatus).toBe("loading");
+    pending.resolve();
+    await read;
+    expect(state.vaultStatus).toBe("error");
+    expect(state.vault).toEqual([vaultEntry]);
+    expect(state.manageError).toBeNull();
+
+    await settings.refreshVaultRead();
+    expect(state.vaultStatus).toBe("ready");
+
+    command.mockClear();
+    await settings.loadSettings();
+    expect(command.mock.calls.filter(([name]) => name === "vault_list")).toHaveLength(1);
+  });
+
+  it("rereads the Vault through the same entrance after every entry write", async () => {
+    const { settings, state, command } = harness({ sharedVault: true });
+
+    expect(await settings.removeVaultEntry("e1")).toBe(true);
+    expect(await settings.updateVaultEntry({ entry: "e1", label: "Updated" })).toBe(true);
+    expect(await settings.replaceVaultValue("e1", "secret")).toBe(true);
+
+    expect(command.mock.calls.filter(([name]) => name === "vault_list")).toHaveLength(3);
+    expect(state.vaultStatus).toBe("ready");
+    expect(state.manageError).toBeNull();
+  });
+
+  it("does not overwrite a newer Vault read's loading status", async () => {
+    const pending = deferred<VaultRefreshResult>();
+    let publish!: (status: "loading" | "ready" | "error") => void;
+    const refreshVault = vi.fn(async (): Promise<VaultRefreshResult> => {
+      publish("loading");
+      const result = await pending.promise;
+      // The runtime has settled this read, and a newer event read has started
+      // before Settings' awaiting continuation runs.
+      publish("loading");
+      return result;
+    });
+    const { settings, state, setState } = harness({ refreshVault });
+    publish = (status) =>
+      setState((draft) => {
+        draft.vaultStatus = status;
+      });
+
+    const read = settings.refreshVaultRead();
+    await Promise.resolve();
+    expect(state.vaultStatus).toBe("loading");
+    pending.resolve("ready");
+    await read;
+    expect(state.vaultStatus).toBe("loading");
+  });
+
+  it.each(["settings", "event"] as const)(
+    "shares Vault arbitration when a %s read is superseded",
+    async (first) => {
+      const { settings, state, command, runtime } = harness({ sharedVault: true });
+      const old = deferred<VaultList>();
+      const current = deferred<VaultList>();
+      command.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+
+      let stale: Promise<void> | null = null;
+      let fresh: Promise<void> | null = null;
+      if (first === "settings") {
+        stale = settings.refreshVaultRead();
+        runtime?.handleRecordEvent(vaultUpdated);
+      } else {
+        runtime?.handleRecordEvent(vaultUpdated);
+        fresh = settings.refreshVaultRead();
+      }
+      current.resolve(vaultList("Current"));
+      if (fresh) await fresh;
+      else await vi.waitFor(() => expect(state.vaultStatus).toBe("ready"));
+
+      if (first === "settings") old.resolve(vaultList("Stale"));
+      else old.reject(new Error("offline"));
+      if (stale) await stale;
+      else {
+        await old.promise.catch(() => undefined);
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+
+      expect(state.vaultStatus).toBe("ready");
+      expect(state.vault).toEqual(vaultList("Current").entries);
+      expect(command).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["calibration", "settings"] as const)(
+    "arbitrates calibration and ordinary Vault reads when %s starts first",
+    async (first) => {
+      const { settings, state, command, runtime, subscribe, chatState, setChatState } = harness({
+        sharedVault: true,
+      });
+      if (!runtime) throw new Error("the shared runtime is present");
+      setChatState((draft) => {
+        draft.requests[oldVaultRequest.request] = { ...oldVaultRequest };
+      });
+      const calibrationRead = deferred<VaultList>();
+      const ordinaryRead = deferred<VaultList>();
+      const reads =
+        first === "calibration" ? [calibrationRead, ordinaryRead] : [ordinaryRead, calibrationRead];
+      let index = 0;
+      command.mockImplementation(async (name: string) => {
+        if (name === "vault_list") {
+          const read = reads[index++];
+          if (!read) throw new Error("an unexpected Vault read");
+          return read.promise;
+        }
+        return answer(name);
+      });
+      const startCalibration = async () => {
+        let handlers: SubscriptionHandlers | undefined;
+        subscribe.mockImplementationOnce(async (next) => {
+          handlers = next;
+        });
+        await runtime.startFollowing();
+        handlers?.onSnapshot?.([], "0", false);
+      };
+
+      let ordinary: Promise<void> | null = null;
+      if (first === "calibration") {
+        await startCalibration();
+        await vi.waitFor(() => expect(index).toBe(1));
+        ordinary = settings.refreshVaultRead();
+      } else {
+        ordinary = settings.refreshVaultRead();
+        await vi.waitFor(() => expect(index).toBe(1));
+        await startCalibration();
+        await vi.waitFor(() => expect(index).toBe(2));
+      }
+
+      if (first === "calibration") {
+        ordinaryRead.resolve(vaultList("Current", [newVaultRequest]));
+        await ordinary;
+        await vi.waitFor(() => expect(state.vaultStatus).toBe("ready"));
+        calibrationRead.resolve(vaultList("Stale"));
+        await vi.waitFor(() => {
+          expect(chatState.requests[oldVaultRequest.request]).toBeUndefined();
+          expect(chatState.requests[newVaultRequest.request]).toBeDefined();
+        });
+      } else {
+        calibrationRead.resolve(vaultList("Current"));
+        await vi.waitFor(() => {
+          expect(state.vaultStatus).toBe("ready");
+          expect(chatState.requests[oldVaultRequest.request]).toBeUndefined();
+        });
+        ordinaryRead.resolve(vaultList("Stale"));
+        await ordinary;
+      }
+
+      expect(state.vaultStatus).toBe("ready");
+      expect(state.vault).toEqual(vaultList("Current").entries);
+      expect(chatState.requests[oldVaultRequest.request]).toBeUndefined();
+      if (first === "calibration") {
+        expect(chatState.requests[newVaultRequest.request]).toBeDefined();
+      }
+      expect(command.mock.calls.filter(([name]) => name === "vault_list")).toHaveLength(2);
+    },
+  );
 });

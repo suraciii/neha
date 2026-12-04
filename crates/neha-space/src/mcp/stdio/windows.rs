@@ -62,9 +62,11 @@ impl Process {
             .spawn()
             .map_err(|_| unreachable_error("the MCP server could not be started"))?;
         let job = {
-            let assigned = child
-                .raw_handle()
-                .is_some_and(|process| job.assign(process));
+            let assigned = child.raw_handle().is_some_and(|process| {
+                // SAFETY: this is the live child process handle and the
+                // child has not been reaped.
+                unsafe { job.assign(process) }
+            });
             if !assigned {
                 return Err(stop_suspended_child(&mut child).await);
             }

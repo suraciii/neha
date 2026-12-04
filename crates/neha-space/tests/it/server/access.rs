@@ -69,7 +69,7 @@ async fn a_lasting_grant_checks_the_computers_access() {
     .await;
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("does not support granted folders")),
+                if message.contains("moved to another Computer")),
         "{refused:?}"
     );
     assert_eq!(
@@ -404,16 +404,26 @@ async fn a_hosted_run_never_asks_for_a_folder() {
 
     // A Hosted Computer works only in its Workspace: a run that names a
     // host directory fails before it starts, and never asks for a folder.
-    let queued = submit_in(&mut socket, chat, "write", &cwd).await;
-    let finished = finish(&mut socket, chat, queued).await;
-    assert_eq!(finished["status"], "failed");
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "write".to_owned(),
+            file: None,
+            cwd: Some(cwd),
+            cwd_writable: Some(true),
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
     assert!(
-        finished["text"]
-            .as_str()
-            .unwrap()
-            .contains("a Hosted Computer works only in its Workspace"),
-        "{}",
-        finished["text"]
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+            if message.contains("works only in its Workspace")),
+        "{refused:?}"
     );
     assert!(
         approvals_in(&mut socket, None).await.is_empty(),
@@ -987,14 +997,13 @@ async fn a_bot_update_adds_and_removes_grants_atomically() {
 async fn a_working_directory_needs_the_requests_write_authorization() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    command(
+    let (chat, _computer, _machine, _device) = paired_queued_bot(
         &mut socket,
-        Id::new(),
-        provider_add("http://127.0.0.1:1/v1".to_owned()),
+        &running,
+        machine_token_n(97),
+        "http://127.0.0.1:1/v1".to_owned(),
     )
     .await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let before = running
         .test_fields()
         .store
@@ -1419,7 +1428,8 @@ async fn a_runs_directory_is_normalized_and_cannot_climb() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task) = fake_provider().await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (chat, _computer, _machine, _device) =
+        paired_queued_bot(&mut socket, &running, machine_token_n(98), base).await;
     let send = |cwd: Option<&str>| {
         CommandCall::MessageSend(MessageSend {
             chat,
@@ -1925,4 +1935,237 @@ async fn a_hosted_bot_refuses_file_access_changes() {
     }
     socket.close(None).await.unwrap();
     running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_managed_windows_computer_refuses_cwd_without_grant_cards() {
+    let (_dir, running, invite) = running().await;
+    let (socket, token) = admin(&running, &invite).await;
+    let mut local = local_bot_with_access(
+        &running,
+        socket,
+        token,
+        machine_token_n(91),
+        vec![
+            tool(
+                "write_file",
+                json!({"path": r"C:\Outside\file.txt", "content": "x"}),
+            ),
+            text("unused"),
+        ],
+        windows_access(false, false),
+    )
+    .await;
+
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: local.chat,
+            text: "work elsewhere".to_owned(),
+            file: None,
+            cwd: Some(r"C:\Repo".to_owned()),
+            cwd_writable: Some(true),
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+            if message.contains("does not support a run working directory")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before
+    );
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "write", None).await);
+    let card = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(card["reason"], "first_use_local", "{card}");
+    assert!(
+        card["grant_folder"].is_null(),
+        "an unknown Workspace path must not become a Grant card: {card}"
+    );
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    answer_next_action(&mut local.device, "wrote").await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_run_rechecks_its_final_computers_directory_capability() {
+    let (_dir, running, invite) = running().await;
+    let (socket, token) = admin(&running, &invite).await;
+    let mut local = local_bot_with_access(
+        &running,
+        socket,
+        token,
+        machine_token_n(92),
+        vec![text("unused")],
+        windows_access(true, true),
+    )
+    .await;
+    let (reached, release) = neha_space::test_support::server::pause_start_for_test(local.bot);
+    let run = run_of(&submit_in(&mut local.socket, local.chat, "work", r"C:\Repo").await);
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .unwrap();
+
+    local.device.close(None).await.unwrap();
+    wait_offline(&mut local.socket, local.computer).await;
+    local.device = connect_computer_with(
+        &running,
+        &local.machine,
+        local.computer,
+        windows_access(false, false),
+    )
+    .await;
+    wait_online(&mut local.socket, local.computer).await;
+    release.notify_one();
+
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], "failed", "{shown}");
+    assert!(
+        shown["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("does not support a run working directory")),
+        "{shown}"
+    );
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::RunStarted && event.data["run"] == json!(run)),
+        "a refused directory writes no start event"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_run_rejects_a_directory_from_another_path_style() {
+    let (_dir, running, invite) = running().await;
+    let (socket, token) = admin(&running, &invite).await;
+    let mut local = local_bot_with_access(
+        &running,
+        socket,
+        token,
+        machine_token_n(99),
+        vec![text("unused")],
+        AccessCapabilities::SUPPORTED,
+    )
+    .await;
+    let (windows, machine) =
+        paired_computer_with_token(&mut local.socket, &running, &machine_token_n(100)).await;
+    let mut windows_device =
+        connect_computer_with(&running, &machine, windows, windows_access(true, true)).await;
+    wait_online(&mut local.socket, windows).await;
+
+    let (reached, release) = neha_space::test_support::server::pause_work_for_test(local.bot);
+    let run = run_of(&submit_in(&mut local.socket, local.chat, "work", "/var/tmp/repo").await);
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot: local.bot,
+            computer: windows,
+        },
+    )
+    .await;
+    release.notify_one();
+
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], "failed", "{shown}");
+    assert!(
+        shown["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("absolute")),
+        "{shown}"
+    );
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::RunStarted && event.data["run"] == json!(run)),
+        "a cross-style directory writes no start event"
+    );
+
+    windows_device.close(None).await.unwrap();
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorded_windows_grant_can_be_revoked_before_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = test_home(dir.path());
+    let first = crate::start(root.clone(), 0).await.unwrap();
+    let invite = first.invite.clone().unwrap();
+    let (socket, token) = admin(&first, &invite).await;
+    let mut local = local_bot_with_access(
+        &first,
+        socket,
+        token,
+        machine_token_n(93),
+        vec![text("unused")],
+        windows_access(true, false),
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        bot_update(local.bot, None, None, Some(r"C:\Work\Repo"), None),
+    )
+    .await;
+    local.device.close(None).await.unwrap();
+    local.socket.close(None).await.unwrap();
+    local.provider_task.abort();
+    first.shutdown().await;
+
+    let restarted = crate::start(root, 0).await.unwrap();
+    let token = sign_in(&restarted, "Ada").await;
+    let mut socket = open_socket(&restarted, &token).await;
+    let removed = command(
+        &mut socket,
+        Id::new(),
+        bot_update(local.bot, None, None, None, Some(r"C:\Work\Repo")),
+    )
+    .await;
+    assert_eq!(removed["grants"], json!([]));
+
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
 }

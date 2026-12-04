@@ -263,10 +263,14 @@ pub(super) fn hello_access(
     sandbox: bool,
     supports_grants: Option<bool>,
     supports_full_access: Option<bool>,
+    supports_cwd: Option<bool>,
+    path_style: Option<neha::folder::PathStyle>,
 ) -> AccessCapabilities {
     AccessCapabilities {
         grants: supports_grants.unwrap_or(sandbox),
         full_access: supports_full_access.unwrap_or(sandbox),
+        supports_cwd: supports_cwd.unwrap_or_else(|| supports_grants.unwrap_or(sandbox)),
+        path_style: path_style.unwrap_or_default(),
         sandboxed: sandbox,
     }
 }
@@ -297,12 +301,20 @@ async fn handle_computer_socket(
                             sandbox,
                             supports_grants,
                             supports_full_access,
+                            supports_cwd,
+                            path_style,
                             origin,
                         }) => Some((
                             version,
                             named,
                             sandbox,
-                            hello_access(sandbox, supports_grants, supports_full_access),
+                            hello_access(
+                                sandbox,
+                                supports_grants,
+                                supports_full_access,
+                                supports_cwd,
+                                path_style,
+                            ),
                             origin,
                         )),
                         _ => None,

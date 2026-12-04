@@ -68,6 +68,14 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
             post(create_space_invitation),
         )
         .route(
+            "/api/host/spaces/{id}/space-invitations",
+            get(list_space_invitations),
+        )
+        .route(
+            "/api/host/spaces/{id}/space-invitations/{invitation_id}/revoke",
+            post(revoke_space_invitation),
+        )
+        .route(
             "/api/host/space-invitations/lookup",
             post(lookup_space_invitation),
         )
@@ -224,6 +232,11 @@ impl From<HostingError> for HostApiError {
                 Self::conflict("this deployment already has an account")
             }
             HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
+            HostingError::Host(super::HostError::InvitationNotPending) => Self {
+                status: StatusCode::CONFLICT,
+                code: "invitation_not_pending",
+                message: super::HostError::InvitationNotPending.to_string(),
+            },
             HostingError::Forbidden(message) => Self::forbidden(message),
             HostingError::NotFound(message) => Self::not_found(message),
             HostingError::Host(super::HostError::ConfirmationMismatch)
@@ -943,6 +956,39 @@ async fn create_space_invitation(
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     let (url, invitation) = hosting.create_space_invitation(&authed.account, id).await?;
     Ok(Json(json!({"url": url, "invitation": invitation})))
+}
+
+async fn list_space_invitations(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let invitations = hosting.list_space_invitations(&authed.account, id).await?;
+    Ok(Json(json!({"invitations": invitations})))
+}
+
+async fn revoke_space_invitation(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath((id, invitation_id)): AxumPath<(String, String)>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let invitation_id: Id = invitation_id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such invitation"))?;
+    hosting
+        .revoke_space_invitation(&authed.account, id, invitation_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn lookup_space_invitation(

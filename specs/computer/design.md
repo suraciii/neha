@@ -93,7 +93,13 @@ Bots assigned to one Computer share its files and logins. On a Local Computer th
 
 On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
 
-On Windows, an explicitly opted-in Local Computer has no operating-system sandbox. Its file tools stay in the Bot's folder, but its shell runs with the machine user's rights.
+On Windows, a Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and a fresh daemon-created temporary directory outside it.
+
+Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check. ACL reads and writes use verified non-reparse handles, and the workspace scan refuses hard links, reparse points, special files, and trees beyond the managed limits.
+
+The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. An extended startup attribute list limits inheritance to the three pipe handles.
+
+It assigns the child to a kill-on-close Job and publishes cancellation before resuming the primary thread. A failed token, ACL, process, assignment, or resume step ends the suspended child and fails the action; it never starts an unrestricted shell.
 
 On a Hosted Computer in the Space process, a Bot's shell runs in a sandbox that starts from an empty root. The sandbox mounts the Space machine's system directories read-only, and the Bot's directory at `/workspace` is the one place where files persist.
 
@@ -113,9 +119,13 @@ The process-local sandbox shares the machine's network, so the Bot's shell reach
 
 The file tools stay in the Workspace, and the other writable place is the container's own `/tmp` tmpfs. The worker listens on no port.
 
-A machine that cannot start its sandbox does not serve as a process-local Computer, except for an explicitly opted-in Windows Local Computer. A worker container uses its container runtime as the sandbox. The Space accepts a Windows Computer process's truthful `sandbox: false` only when its Operator sets `NEHA_ALLOW_UNSANDBOXED_COMPUTERS=1`.
+A machine that cannot start its sandbox does not serve as a process-local Computer. A worker container uses its container runtime as the sandbox.
 
-The desktop sets the opt-in for its bundled Space after the owner accepts the warning. Such a Computer has no OS fence, and its owner MUST treat approvals and Bot trust as the boundary.
+The Windows daemon probes its restricted token and write fence before serving; a failed write fence refuses service. `NEHA_ALLOW_UNSANDBOXED_COMPUTERS` remains a compatibility switch for older Windows binaries that truthfully report `sandbox: false`.
+
+The Windows configuration directory and its existing children carry a Medium `NO_READ_UP | NO_WRITE_UP` mandatory label, without following reparse points. The daemon probes a pre-existing marked file and a readable control with the Low-integrity shell.
+
+If Windows refuses that label or the probe still reads it, the write fence remains active and the daemon reports read hiding as unavailable. It does not claim the stronger boundary.
 
 A Local Computer's configuration directory is hidden from a Bot with granted folders. It holds the saved pairing and the machine token, at `~/.config/neha` by default, and the file tools and the shell cannot reach it.
 
@@ -125,7 +135,26 @@ A record that widened a Bot to full access before the owner's answer was version
 
 On a Local Computer, a run MAY name another existing directory as its working directory. That directory is a write root for that run alone, and it grants nothing to a later run.
 
-A grant and a run's working directory keep every component name exactly: `logs` and `logs ` are different folders.
+On a POSIX Computer, a grant and a run's working directory keep every component name exactly: `logs` and `logs ` are different folders.
+
+The target Computer declares its path style. The Space and the CLI normalize and compare paths in that style, not in the Space host's style.
+
+| Path style | Accepted folder form | Comparison |
+| --- | --- | --- |
+| `posix` | Absolute `/...` paths | Case-sensitive, `/` component boundaries |
+| `windows` | Drive-letter absolute paths such as `C:\Users\ada` or `C:\` | ASCII case-insensitive, `\` component boundaries |
+
+Windows normalization folds `/` to `\`, folds repeated separators and `.` components, and uppercases the drive letter. It refuses UNC paths, device paths, drive-relative paths such as `C:foo`, `..`, NUL, and components ending in a space or dot.
+
+A Windows drive root is a valid lexical path but not a granted folder. Grant commands and approval cards MUST exclude it.
+
+An approval MUST record its target path style and normalized scope when the card is written. A decision MUST use those recorded values rather than a later Hello declaration. An older card without a path style can allow its action once but cannot make a lasting rule or grant.
+
+An approval MUST keep its raw normalized scope separate from its reader-safe display text. A decision MUST write the raw scope, never the escaped display text.
+
+A pending approval belongs to the Computer that created it. After its Bot moves, the card can allow that action once but cannot write a lasting rule or grant to the new Computer.
+
+A Bot move MUST refuse recorded grants that the target Computer's path style cannot read. The refusal names the path-style mismatch and asks the owner to revoke the grants before the move.
 
 On a Local Computer with granted folders, a Bot's directory inside the Workspace is checked before it is served: a hard link, a symlink, and a special file are not accepted. A Bot with full access is served without that check.
 
@@ -180,6 +209,8 @@ A File crosses between a Workspace and the Space only as a copy: a Bot takes byt
 ## Online and offline
 
 A Computer is online while its channel is up. The Space shows it as offline after its channel has been down for longer than a set time.
+
+Channel version 10 carries `path_style` and `supports_cwd` with the access capabilities. A greeting that omits either field uses POSIX paths and derives working-directory support from its grant capability. A Computer view projects the last declared values after the channel disconnects.
 
 A process-local Hosted Computer has no channel of its own and is online while the Space runs. A worker-backed Hosted Computer has a channel and is offline while its worker is stopped or disconnected.
 

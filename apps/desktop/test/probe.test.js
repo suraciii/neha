@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const test = require("node:test");
 
-const { probe, target } = require("../src/probe");
+const { probe, send, target } = require("../src/probe");
 
 test("a localhost Space is reached at loopback with its original Host", async () => {
   let seen;
@@ -26,6 +26,36 @@ test("an IPv6 loopback Space keeps its bracketed Host", () => {
   const { options } = target("http://[::1]:7337/");
   assert.equal(options.hostname, "::1");
   assert.equal(options.headers.host, "[::1]:7337");
+});
+
+test("a POST reaches loopback with the original Host and body", async () => {
+  let seen;
+  let body = "";
+  const server = http.createServer((request, response) => {
+    seen = request.headers.host;
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  try {
+    const answer = await send(`http://work.localhost:${port}`, {
+      method: "POST",
+      path: "/api/logout/space",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(answer.status, 200);
+    assert.equal(seen, `work.localhost:${port}`);
+    assert.equal(body, "{}");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test("a Space with an ordinary host keeps it in the target", () => {

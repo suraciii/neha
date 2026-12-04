@@ -7,14 +7,20 @@ const {
   canonicalRootLogin,
   emptyModel,
   evictionVictim,
+  hasOtherViewOnHost,
+  hostedRootFor,
   nextAfterRemoval,
+  savedViews,
   normalizeRemoteUrl,
   normalizedRoot,
   probeUrl,
   isSpaceCookie,
   mergeCatalog,
   readModel,
+  rememberedRemoteUrl,
   rootOriginFor,
+  rootHandoff,
+  rootNavigationAllowed,
   rename,
   serialize,
   settledRemoteUrl,
@@ -131,6 +137,67 @@ test("refuses every root target except the Space's fragment-free login", () => {
     assert.equal(canonicalRootLogin(space, target), false, target);
   }
   assert.equal(canonicalRootLogin("https://example.com", "https://example.com/login?space=space-123"), false);
+});
+
+test("derives a hosted root only for a Space that has one", () => {
+  assert.equal(hostedRootFor("https://acme.example.com"), "https://example.com");
+  assert.equal(hostedRootFor("http://work.localhost:7337"), "http://localhost:7337");
+  assert.equal(hostedRootFor(LOCAL_KEY), null);
+  assert.equal(hostedRootFor("https://example.com"), null);
+  assert.equal(hostedRootFor("https://user:secret@acme.example.com"), null);
+});
+
+test("a root view stays on its own clean origin", () => {
+  const root = "https://example.com";
+  assert.equal(rootNavigationAllowed(root, "https://example.com/"), true);
+  assert.equal(rootNavigationAllowed(root, "https://example.com/login?space=space-123"), true);
+  assert.equal(rootNavigationAllowed(root, "https://user@example.com/"), false);
+  assert.equal(rootNavigationAllowed(root, "https://user:secret@example.com/"), false);
+  assert.equal(rootNavigationAllowed(root, "https://other.example/"), false);
+  assert.equal(rootNavigationAllowed(root, "http://example.com/"), false);
+  assert.equal(rootNavigationAllowed(root, "neha://ui/spaces.html"), false);
+});
+
+test("a root view follows only one same-deployment Space handoff code", () => {
+  const root = "https://example.com";
+  assert.deepEqual(rootHandoff(root, "https://acme.example.com/__auth?code=one-time"), {
+    key: "https://acme.example.com",
+    url: "https://acme.example.com/__auth?code=one-time",
+  });
+  for (const target of [
+    "https://acme.example.com/__auth",
+    "https://acme.example.com/__auth?code=",
+    "https://acme.example.com/__auth?code=%20",
+    "https://acme.example.com/__auth?code=one&code=two",
+    "https://acme.example.com/__auth?code=one#fragment",
+    "https://acme.example.com/__auth?code=one#",
+    "https://user@acme.example.com/__auth?code=one",
+    "https://acme.example.com/__auth/",
+    "https://studio.other.example/__auth?code=one",
+    "https://example.com/__auth?code=one",
+  ]) {
+    assert.equal(rootHandoff(root, target), null, target);
+  }
+  assert.equal(
+    rootHandoff("http://localhost:7337", "http://localhost:7337/__auth?code=one"),
+    null,
+  );
+  assert.equal(
+    rootHandoff("http://127.0.0.1:7337", "http://127.0.0.1:7337/__auth?code=one"),
+    null,
+  );
+});
+
+test("a saved Space address never keeps a handoff code", () => {
+  const handoff = "https://acme.example.com/__auth?code=one-time";
+  assert.equal(rememberedRemoteUrl(handoff), "https://acme.example.com/");
+  const model = withRemote(emptyModel(), handoff);
+  assert.equal(addressOf(model, "https://acme.example.com"), "https://acme.example.com/");
+  assert.equal(JSON.stringify(serialize(model)).includes("one-time"), false);
+  assert.equal(settledRemoteUrl(model, handoff), null);
+  assert.deepEqual(readModel({ version: 2, remotes: [{ url: handoff }] }).remotes, [
+    { url: "https://acme.example.com/" },
+  ]);
 });
 
 test("reads a list of Spaces, and keeps one entry per origin", () => {
@@ -410,4 +477,39 @@ test("settles only the address that says where the Space lives", () => {
   assert.equal(settledRemoteUrl(invited, "https://acme.example/"), "https://acme.example/");
   // A join that lands somewhere other than the Space's root leaves the entry be.
   assert.equal(settledRemoteUrl(invited, "https://acme.example/chat/01a2"), null);
+});
+
+test("treats two views on one hostname as cookie-ambiguous", () => {
+  const views = [
+    { key: "http://127.0.0.1:7337", origin: "http://127.0.0.1:7337/" },
+    { key: "http://127.0.0.1:7338", origin: "http://127.0.0.1:7338/" },
+    { key: "https://acme.example", origin: "https://acme.example/" },
+  ];
+  assert.equal(hasOtherViewOnHost(views, views[0].key, views[0].origin), true);
+  assert.equal(hasOtherViewOnHost(views, views[2].key, views[2].origin), false);
+  assert.equal(hasOtherViewOnHost([views[0]], views[0].key, views[0].origin), false);
+});
+
+test("saved views cover an evicted Space that still holds cookies", () => {
+  const model = {
+    ...emptyModel(),
+    remotes: [
+      { url: "http://127.0.0.1:7337/" },
+      { url: "http://127.0.0.1:7338/" },
+      { url: "https://acme.example/" },
+    ],
+  };
+  const views = savedViews(model, "http://127.0.0.1:7339/");
+  assert.equal(
+    hasOtherViewOnHost(
+      views,
+      "http://127.0.0.1:7338",
+      "http://127.0.0.1:7338/",
+    ),
+    true,
+  );
+  assert.equal(
+    hasOtherViewOnHost(views, "https://acme.example", "https://acme.example/"),
+    false,
+  );
 });
