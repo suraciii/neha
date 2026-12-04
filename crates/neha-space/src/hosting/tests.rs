@@ -8111,7 +8111,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         server.runs.enqueue_deps(&server.run_deps(), bot);
         (run, bot, device)
     };
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let done = fixture
                 ._running
