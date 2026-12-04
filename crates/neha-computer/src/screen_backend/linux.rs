@@ -56,6 +56,13 @@ pub(super) fn control_available(display: &str) -> bool {
 
 /// Verifies the event's receiving application, then injects it with XTest.
 pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
+    if let ControlEvent::Button { button, .. } = event
+        && !(1..=3).contains(&button)
+    {
+        return Err(unsupported(
+            "only pointer buttons 1 through 3 are supported; use Wheel for scrolling",
+        ));
+    }
     let driver = ScreenDriver::open(display).map_err(unsupported)?;
     if let ControlEvent::Key { keysym, .. } = event
         && !driver.supports_key_sym(keysym)

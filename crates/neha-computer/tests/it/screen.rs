@@ -490,6 +490,22 @@ async fn local_control_verifies_the_receiving_x11_application() {
     assert!(error.contains("keysym"), "{error}");
     assert_eq!(keyboard_mapping(&display), before);
 
+    // The viewer only sends left, middle and right. Wheel buttons and higher
+    // numbered buttons are not safe to infer from the core pointer mask.
+    for button in [0, 4, 5, 6, 8, u8::MAX] {
+        let error = local
+            .inject(
+                "bot-1",
+                &[ControlEvent::Button {
+                    button,
+                    pressed: true,
+                }],
+            )
+            .expect_err("an unsupported pointer button is rejected before injection");
+        assert!(error.starts_with("unsupported:"), "{error}");
+        assert!(error.contains("button"), "{error}");
+    }
+
     // A grab held by another X client makes the route unverifyable. The test
     // process is itself protected, so this is the selfPid grab negative case.
     let (grab_connection, grab_screen) =
