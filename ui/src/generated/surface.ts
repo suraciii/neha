@@ -1245,6 +1245,31 @@ name: string,
 overrides?: ModelOverrides, };
 
 /**
+ * Where each resolved Model field came from.
+ */
+export type ModelFieldSources = { 
+/**
+ * `custom`, `catalog`, `discovered`, `fallback`, or `legacy`.
+ */
+context_limit: string, 
+/**
+ * See `context_limit`.
+ */
+max_output: string, 
+/**
+ * See `context_limit`.
+ */
+reads_images: string, 
+/**
+ * See `context_limit`.
+ */
+tools: string, 
+/**
+ * See `context_limit`.
+ */
+thinking: string, };
+
+/**
  * The fields one Model reset may clear.
  */
 export type ModelOverrideField = "context_limit" | "max_output" | "reads_images" | "tools" | "thinking";

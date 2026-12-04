@@ -202,6 +202,9 @@ pub struct ModelView {
     /// Whether at least one capability uses the conservative fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_unavailable: Option<bool>,
+    /// Where each field came from, when the record knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_sources: Option<neha::surface::ModelFieldSources>,
     /// Whether it is the Space's default.
     pub is_default: bool,
 }

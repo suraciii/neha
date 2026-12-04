@@ -9,7 +9,8 @@ use neha::id::Id;
 use neha::record::EventKind;
 use neha::surface::{
     BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MAX_FRAME_BYTES,
-    MODEL_METADATA_CAPABILITY, ServerFrame, THINKING_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, ServerFrame, THINKING_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
@@ -314,7 +315,22 @@ pub(crate) fn project_event(
                     model.remove("status");
                     model.remove("release_date");
                     model.remove("metadata_unavailable");
+                    model.remove("field_sources");
                 }
+            }
+        }
+    }
+    if !capabilities.contains(MODEL_METADATA_FIELDS_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
+        )
+        && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
+    {
+        for model in models {
+            if let Some(model) = model.as_object_mut() {
+                model.remove("metadata_unavailable");
+                model.remove("field_sources");
             }
         }
     }

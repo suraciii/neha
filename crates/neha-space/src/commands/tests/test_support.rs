@@ -244,6 +244,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
             status: None,
             release_date: None,
             metadata_unavailable: None,
+            field_sources: None,
             is_default: false,
         },
         provider: ProviderView {

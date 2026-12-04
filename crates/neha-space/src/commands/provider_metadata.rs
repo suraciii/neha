@@ -11,9 +11,9 @@ use std::collections::{HashMap, HashSet};
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
-    MAX_FRAME_BYTES, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSource,
-    ModelSpec, ProviderAdd, ProviderConnect, ProviderDiscoveryMode, ProviderPreview,
-    ProviderProtocol, Thinking, ThinkingLevel, ThinkingOverride,
+    MAX_FRAME_BYTES, ModelDeclaration, ModelFieldSources, ModelOverrideField, ModelOverrides,
+    ModelSet, ModelSource, ModelSpec, ProviderAdd, ProviderConnect, ProviderDiscoveryMode,
+    ProviderPreview, ProviderProtocol, Thinking, ThinkingLevel, ThinkingOverride,
 };
 use serde_json::{Value, json};
 
@@ -25,8 +25,8 @@ use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 
 use super::providers::{catalog_error, checked_thinking, with_primary_bot_offer};
 use super::{
-    CommandContext, Outcome, append, existing, existing_outcome, json_error, provider_protocol,
-    recorded_outcome,
+    CommandContext, Outcome, alternate_provider_add_fingerprint, append, existing,
+    existing_compatible, existing_outcome, json_error, provider_protocol, recorded_outcome,
 };
 
 /// The context window a Model gets when no source names one.
@@ -47,6 +47,7 @@ struct ResolvedModel {
     status: Option<String>,
     release_date: Option<String>,
     metadata_unavailable: bool,
+    field_sources: ModelFieldSources,
     source: ModelSource,
     overrides: ModelOverrides,
 }
@@ -102,12 +103,27 @@ pub(super) async fn provider_add(
     arguments: ProviderAdd,
 ) -> Result<Outcome, ApiError> {
     validate_add(&arguments)?;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    let alternate = alternate_provider_add_fingerprint(&arguments)?;
+    if let Some(record) = existing_compatible(
+        context.store,
+        command_id,
+        &fingerprint,
+        alternate.as_deref(),
+    )
+    .await?
+    {
         return existing_outcome(context.store, command_id, record).await;
     }
     let outcome = {
         let _provider_write = context.provider_writes.lock().await;
-        if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        if let Some(record) = existing_compatible(
+            context.store,
+            command_id,
+            &fingerprint,
+            alternate.as_deref(),
+        )
+        .await?
+        {
             return existing_outcome(context.store, command_id, record).await;
         }
         let provider = Id::new();
@@ -303,6 +319,41 @@ fn resolve_model(
         && (overrides.reads_images.is_none()
             || overrides.tools.is_none()
             || overrides.thinking.is_none());
+    let source_kind = match &source {
+        ModelSource::Catalog { .. } => "catalog",
+        ModelSource::Discovered => "discovered",
+        ModelSource::Fallback => "fallback",
+        ModelSource::Legacy => "legacy",
+    };
+    let field = |overridden: bool, available: bool| {
+        if overridden {
+            "custom".to_owned()
+        } else if available {
+            source_kind.to_owned()
+        } else {
+            "fallback".to_owned()
+        }
+    };
+    let catalog_limits = catalog.is_some();
+    let catalog_capabilities = catalog.is_some();
+    let field_sources = ModelFieldSources {
+        context_limit: field(
+            overrides.context_limit.is_some(),
+            catalog.is_some_and(|(_, model)| model.context_limit_stated)
+                || discovered.and_then(|model| model.context_limit).is_some(),
+        ),
+        max_output: field(
+            overrides.max_output.is_some(),
+            catalog.is_some_and(|(_, model)| model.max_output_stated)
+                || discovered.and_then(|model| model.max_output).is_some(),
+        ),
+        reads_images: field(overrides.reads_images.is_some(), catalog_capabilities),
+        tools: field(overrides.tools.is_some(), catalog_capabilities),
+        thinking: field(
+            overrides.thinking.is_some(),
+            catalog_limits || catalog_capabilities,
+        ),
+    };
 
     Ok(ResolvedModel {
         name: name.to_owned(),
@@ -315,6 +366,7 @@ fn resolve_model(
         status,
         release_date,
         metadata_unavailable: context_fallback || output_fallback || capability_fallback,
+        field_sources,
         source,
         overrides: overrides.clone(),
     })
@@ -728,6 +780,7 @@ fn resolved_view(id: Id, provider: Id, model: &ResolvedModel, is_default: bool) 
         status: model.status.clone(),
         release_date: model.release_date.clone(),
         metadata_unavailable: Some(model.metadata_unavailable),
+        field_sources: Some(model.field_sources.clone()),
         is_default,
     }
 }
@@ -764,6 +817,9 @@ pub(super) fn recorded_model_view(view: &ModelView) -> Value {
     }
     if let Some(metadata_unavailable) = view.metadata_unavailable {
         value["metadata_unavailable"] = json!(metadata_unavailable);
+    }
+    if let Some(field_sources) = &view.field_sources {
+        value["field_sources"] = json!(field_sources);
     }
     value
 }
@@ -1015,8 +1071,30 @@ fn resolved_from_view(old: &ModelView) -> ResolvedModel {
         status: old.status.clone(),
         release_date: old.release_date.clone(),
         metadata_unavailable: old.metadata_unavailable.unwrap_or(false),
+        field_sources: old
+            .field_sources
+            .clone()
+            .unwrap_or_else(|| legacy_field_sources(old)),
         source: old.source.clone().unwrap_or(ModelSource::Legacy),
         overrides: old.overrides.clone().unwrap_or_default(),
+    }
+}
+
+fn legacy_field_sources(model: &ModelView) -> ModelFieldSources {
+    let overrides = model.overrides.as_ref();
+    let field = |overridden: bool| {
+        if overridden {
+            "custom".to_owned()
+        } else {
+            "legacy".to_owned()
+        }
+    };
+    ModelFieldSources {
+        context_limit: field(overrides.is_some_and(|o| o.context_limit.is_some())),
+        max_output: field(overrides.is_some_and(|o| o.max_output.is_some())),
+        reads_images: field(overrides.is_some_and(|o| o.reads_images.is_some())),
+        tools: field(overrides.is_some_and(|o| o.tools.is_some())),
+        thinking: field(overrides.is_some_and(|o| o.thinking.is_some())),
     }
 }
 
@@ -1177,9 +1255,25 @@ async fn edit_model(
         && catalog_entry
             .as_ref()
             .is_none_or(|(_, model)| !model.context_limit_stated || !model.max_output_stated);
-    let discovered = if matches!(selected.source, Some(ModelSource::Discovered)) || partial_catalog
-    {
-        discovered_base(context, &provider_view, &selected.name, protocol).await
+    let mode = provider_view.discovery_mode.unwrap_or_else(|| {
+        if provider_view.vendor.is_some() {
+            ProviderDiscoveryMode::Catalog
+        } else {
+            ProviderDiscoveryMode::Discover
+        }
+    });
+    let needs_discovery = matches!(mode, ProviderDiscoveryMode::Discover)
+        && (matches!(selected.source, Some(ModelSource::Discovered)) || partial_catalog);
+    let discovered = if needs_discovery {
+        Some(
+            discovered_base(context, &provider_view, &selected.name, protocol)
+                .await
+                .ok_or_else(|| {
+                    ApiError::unavailable(
+                        "the Provider did not list the Model again; retry the Provider refresh",
+                    )
+                })?,
+        )
     } else {
         None
     };
@@ -1552,6 +1646,7 @@ fn preview_model(model: &ResolvedModel) -> Value {
         "thinking_levels": legacy_thinking_levels(model.thinking.as_ref()),
         "source": model.source,
         "metadata_unavailable": model.metadata_unavailable,
+        "field_sources": model.field_sources,
     });
     if !model.overrides.is_empty() {
         value["overrides"] = serde_json::to_value(&model.overrides).unwrap_or(Value::Null);

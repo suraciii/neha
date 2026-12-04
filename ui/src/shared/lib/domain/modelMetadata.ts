@@ -42,10 +42,12 @@ export function fieldSource(
 }
 
 export function modelFieldSource(
-  model: Pick<Model, "name" | "source" | "overrides">,
+  model: Pick<Model, "name" | "source" | "overrides" | "field_sources">,
   vendor: string | null | undefined,
   field: ModelOverrideField,
 ): FieldSource {
+  const recorded = model.field_sources?.[field];
+  if (recorded) return recorded as FieldSource;
   return fieldSource(sourceOf(model, vendor), model.overrides, field);
 }
 

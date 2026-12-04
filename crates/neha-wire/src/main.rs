@@ -190,6 +190,7 @@ fn main() {
         neha::surface::SkillAddScript,
         neha::surface::ModelSpec,
         neha::surface::ModelOverrides,
+        neha::surface::ModelFieldSources,
         neha::surface::ThinkingOverride,
         neha::surface::ModelOverrideField,
         neha::surface::ModelSource,

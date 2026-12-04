@@ -669,6 +669,7 @@ mod tests {
                 status: None,
                 release_date: None,
                 metadata_unavailable: None,
+                field_sources: None,
                 is_default: true,
             },
             provider: ProviderView {

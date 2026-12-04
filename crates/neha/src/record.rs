@@ -1824,6 +1824,9 @@ pub struct ModelData {
     /// Whether at least one capability used the conservative fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_unavailable: Option<bool>,
+    /// Where each field came from, when the record knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_sources: Option<crate::surface::ModelFieldSources>,
 }
 
 /// Models recorded before tools were a capability could call them.
