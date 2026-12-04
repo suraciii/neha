@@ -42,7 +42,10 @@ It also folds Bot access changes: a Bot another User shares opens the caller's
 own Chat (`chat_open`), a non-owner reads the Bot page read-only, and only the
 owner writes who else may use it (`bot_sharing`). `botPage.ts` owns the Bot
 details read/write cycle, page generations, stale-response rejection and snapshot
-adoption; `selectors.ts` owns the pure Chat and Group display queries. The shell
+adoption; `standingRuntime.ts` owns the Standing Work tab's reads, writes,
+history and stale-page rejection; `paneHandoff.ts` owns the Chat panes that wait
+for an app's teardown; `selectors.ts` owns the pure Chat and Group display
+queries. The shell
 creates the runtime in `App.tsx` with the stores, the route and the session it
 owns, and reaches the chat only through the object it returns; the page's public
 API exports that factory. `app/model/session.ts` owns the session

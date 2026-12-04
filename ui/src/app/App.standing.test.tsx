@@ -143,6 +143,51 @@ describe("Standing work", () => {
     );
   });
 
+  it("keeps another Bot's rows, error, and busy state when a held delete fails", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.standingWork = [
+      standingWorkOf(),
+      standingWorkOf({ work: "sw2", bot: "b2", conversation: "h2", name: "Quill's report" }),
+    ];
+    const view = await openChat();
+    await openStanding(view);
+    const releaseDelete = space.holdCommand("standing_work_remove");
+    const releasePause = space.holdCommand("standing_work_update");
+    try {
+      flush(() => fireEvent.click(action(view, "Delete")));
+      flush(() => fireEvent.click(action(view, "Confirm delete")));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-standing-work='sw1']")).toBeNull(),
+      );
+
+      // The User moves to another Bot's tab before the first write answers.
+      flush(() => fireEvent.click(rosterRow(view, "Quill")));
+      await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
+      await openStanding(view);
+      expect(row(view, "sw2").textContent).toContain("Quill's report");
+      flush(() => fireEvent.click(action(view, "Pause", "sw2")));
+      await waitFor(() => expect(row(view, "sw2").textContent).toContain("Paused"));
+
+      space.refuse.standing_work_remove = new ProtocolError("internal", "delete failed");
+      releaseDelete();
+      await drain();
+      expect(view.container.querySelector("[data-standing-work='sw1']")).toBeNull();
+      expect(row(view, "sw2").textContent).toContain("Quill's report");
+      expect(row(view, "sw2").textContent).toContain("Paused");
+      expect(action(view, "Resume", "sw2").disabled).toBe(true);
+      expect(element(view, ".standing-work").textContent).not.toContain("delete failed");
+
+      releasePause();
+      await waitFor(() => expect(space.standingUpdates).toEqual([{ work: "sw2", paused: true }]));
+      await waitFor(() => expect(action(view, "Resume", "sw2").disabled).toBe(false));
+      expect(row(view, "sw2").textContent).toContain("Paused");
+    } finally {
+      releaseDelete();
+      releasePause();
+      delete space.refuse.standing_work_remove;
+    }
+  });
+
   it("replaces only the updated row when another row changed during the write", async () => {
     space.standingWork = [standingWorkOf(), standingWorkOf({ work: "sw2", name: "Other work" })];
     const view = await openChat();
