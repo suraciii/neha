@@ -77,7 +77,6 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
         "description": "Write the weekly report.",
         "body": "Collect and summarize.",
         "scripts": [],
-        "references": [{"name": "runbook.md", "sha256": "a".repeat(64)}],
     });
     let author = Author::User(Id::new());
     assert_eq!(EventKind::SkillAdded.supported_version(), 2);
@@ -87,12 +86,28 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
             .validate()
             .is_ok()
     );
-    assert!(
+    for field in ["references", "assets"] {
+        let mut attached = data.clone();
+        attached[field] = serde_json::json!([
+            {"name": "runbook.md", "sha256": "a".repeat(64)}
+        ]);
+        assert!(matches!(
+            EventDraft::new(EventKind::SkillAdded, author, attached.clone()).validate(),
+            Err(EventDataError::Data(_))
+        ));
+        assert!(
+            EventDraft::new(EventKind::SkillAdded, author, attached)
+                .at_version(2)
+                .validate()
+                .is_ok()
+        );
+    }
+    assert!(matches!(
         EventDraft::new(EventKind::SkillAdded, author, data.clone())
-            .at_version(2)
-            .validate()
-            .is_ok()
-    );
+            .at_version(0)
+            .validate(),
+        Err(EventDataError::Data(_))
+    ));
     assert!(matches!(
         EventDraft::new(EventKind::SkillAdded, author, data)
             .at_version(3)

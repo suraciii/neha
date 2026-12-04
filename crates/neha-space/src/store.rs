@@ -1052,11 +1052,13 @@ fn decode_event(row: &sqlx::sqlite::SqliteRow) -> Result<Option<Event>, StoreErr
     let command = parse_id(row.try_get("command")?)?;
     let data_text: String = row.try_get("data")?;
     let data = serde_json::from_str(&data_text).map_err(|_| corrupt("event data is not JSON"))?;
-    if version > kind.supported_version() {
-        return Err(StoreError::UpgradeRequired {
-            kind: kind.as_str().to_owned(),
-        });
-    }
+    kind.check_version(version, &data)
+        .map_err(|error| match error {
+            EventDataError::Version(_) => StoreError::UpgradeRequired {
+                kind: kind.as_str().to_owned(),
+            },
+            error => corrupt(&error.to_string()),
+        })?;
     kind.validate_author(author, acting)
         .map_err(|error| corrupt(&error.to_string()))?;
     kind.decode(&data)

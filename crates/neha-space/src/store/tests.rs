@@ -1329,6 +1329,24 @@ async fn an_old_skill_addition_without_companions_replays() {
 #[tokio::test]
 async fn skill_added_v2_replays_and_a_future_version_requires_an_upgrade() {
     let (_dir, home, store) = open().await;
+    let before = store.last_seq().await.unwrap();
+    let mut invalid_v1 = draft(EventKind::SkillAdded);
+    invalid_v1.data["references"] = serde_json::json!([
+        {"name": "runbook.md", "sha256": "a".repeat(64)}
+    ]);
+    assert!(matches!(
+        store.append(request(vec![invalid_v1])).await,
+        Err(StoreError::InvalidEvent(_))
+    ));
+    assert_eq!(store.last_seq().await.unwrap(), before);
+    assert!(matches!(
+        store
+            .append(request(vec![draft(EventKind::SkillAdded).at_version(0)]))
+            .await,
+        Err(StoreError::InvalidEvent(_))
+    ));
+    assert_eq!(store.last_seq().await.unwrap(), before);
+
     let mut current = draft(EventKind::SkillAdded);
     current.data["references"] = serde_json::json!([
         {"name": "runbook.md", "sha256": "a".repeat(64)}
@@ -1347,7 +1365,16 @@ async fn skill_added_v2_replays_and_a_future_version_requires_an_upgrade() {
         store.append(request(vec![future.clone()])).await,
         Err(StoreError::UpgradeRequired { .. })
     ));
+    assert_eq!(store.last_seq().await.unwrap(), before.next().unwrap());
     let mut connection = connect_raw(&home).await;
+    sqlx::query("UPDATE events SET version = 1 WHERE seq = 1")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.events_from(Seq::ZERO, 10).await,
+        Err(StoreError::Corrupt(_))
+    ));
     sqlx::query("UPDATE events SET version = 3 WHERE seq = 1")
         .execute(&mut connection)
         .await

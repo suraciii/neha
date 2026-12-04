@@ -564,6 +564,40 @@ impl EventKind {
         }
     }
 
+    /// Checks that a version may carry this payload.
+    ///
+    /// Writers and readers share this check so a record cannot be accepted at
+    /// append time and then fail an older or newer reader's schema.
+    pub fn check_version(
+        self,
+        version: u16,
+        data: &serde_json::Value,
+    ) -> Result<(), EventDataError> {
+        if version == 0 {
+            return Err(EventDataError::Data(
+                "an event version starts at 1".to_owned(),
+            ));
+        }
+        if version > self.supported_version() {
+            return Err(EventDataError::Version(version));
+        }
+        if self == Self::SkillAdded
+            && version == 1
+            && let Some(added) = data.as_object()
+            && (added
+                .get("references")
+                .is_some_and(|value| value.as_array().is_some_and(|files| !files.is_empty()))
+                || added
+                    .get("assets")
+                    .is_some_and(|value| value.as_array().is_some_and(|files| !files.is_empty())))
+        {
+            return Err(EventDataError::Data(
+                "a skill with references or assets requires version 2".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Decodes and validates a kind's data.
     pub fn decode(self, data: &serde_json::Value) -> Result<EventData, EventDataError> {
         let decoded = match self {
@@ -1064,9 +1098,7 @@ fn decode<T: serde::de::DeserializeOwned>(data: &serde_json::Value) -> Result<T,
 impl EventDraft {
     /// Checks the kind, version, author, and data before the record holds it.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        if self.version > self.kind.supported_version() {
-            return Err(EventDataError::Version(self.version));
-        }
+        self.kind.check_version(self.version, &self.data)?;
         self.kind.validate_author(self.author, self.acting)?;
         self.kind.decode(&self.data)?;
         match self.kind {
