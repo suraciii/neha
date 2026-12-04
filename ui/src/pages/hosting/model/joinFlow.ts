@@ -3,15 +3,7 @@
 import { type Accessor, createEffect, createSignal, type Setter } from "solid-js";
 import { t } from "@/shared/i18n";
 import { call, HostError } from "./hostApi";
-import type { Account } from "./hostTypes";
-
-interface Config {
-  initialized: boolean;
-  domain: string;
-  origin: string;
-  email_verification: boolean;
-  account: Account | null;
-}
+import type { Account, Config } from "./hostTypes";
 
 export interface JoinRefs {
   code?: HTMLInputElement;
@@ -194,13 +186,9 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     inviteCode,
     setInviteCode,
     inviteCodeSent,
-    setInviteCodeSent,
     inviteLogin,
-    setInviteLogin,
     inviteQuota,
-    setInviteQuota,
     inviteQuotaFailed,
-    setInviteQuotaFailed,
     inviteQuotaTarget,
     inviteQuotaEnough,
     switchInviteMode,

@@ -26,7 +26,7 @@ import {
   spaceReturnFromLocation,
   tookReturnAttempt,
 } from "../model/hostLocation";
-import type { Account, Invitation, Space, SpaceMember } from "../model/hostTypes";
+import type { Account, Config, Invitation, Space, SpaceMember } from "../model/hostTypes";
 import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
 import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
 import AdminView from "./AdminView";
@@ -39,14 +39,6 @@ import SpaceInviteView, {
 } from "./SpaceInviteView";
 import SpaceMembersDialog from "./SpaceMembersDialog";
 import SpacesHome from "./SpacesHome";
-
-interface Config {
-  initialized: boolean;
-  domain: string;
-  origin: string;
-  email_verification: boolean;
-  account: Account | null;
-}
 
 interface SpaceInvitationSummary {
   id: string;
