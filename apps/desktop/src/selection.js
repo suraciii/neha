@@ -54,7 +54,7 @@ function probeUrl(origin) {
 
 /** A saved list with nothing in it. */
 function emptyModel() {
-  return { local: null, remotes: [], last: null };
+  return { local: null, remotes: [], dismissed: [], last: null };
 }
 
 /**
@@ -180,9 +180,23 @@ function remoteIndexOf(model, url) {
 /** Reads the saved body into the model, or null when it names no list. */
 function readModel(body) {
   if (typeof body !== "object" || body === null) return null;
+  if (body.version === 3) return readV3(body);
   if (body.version === 2) return readV2(body);
   if (body.version === 1) return fromV1(body);
   return null;
+}
+
+function readV3(body) {
+  const model = readV2(body);
+  if (!model) return null;
+  if (Array.isArray(body.dismissed)) {
+    for (const value of body.dismissed) {
+      if (typeof value !== "string") continue;
+      const key = originKey(value);
+      if (key !== null && !model.dismissed.includes(key)) model.dismissed.push(key);
+    }
+  }
+  return model;
 }
 
 function readV2(body) {
@@ -238,11 +252,12 @@ function readLast(value, model) {
 
 /** The body the shell writes: the model with its version named. */
 function serialize(model) {
-  const body = { version: 2 };
+  const body = { version: 3 };
   if (model.local) body.local = { localComputer: model.local.localComputer === true };
   body.remotes = model.remotes.map((entry) =>
     entry.label ? { url: entry.url, label: entry.label } : { url: entry.url },
   );
+  if (model.dismissed?.length) body.dismissed = model.dismissed;
   if (model.last) body.last = model.last;
   return body;
 }
@@ -261,13 +276,71 @@ function withRemote(model, url, label) {
     if (trimmed) entry.label = trimmed;
     else delete entry.label;
   }
-  return { ...model, remotes, last: key };
+  return {
+    ...model,
+    remotes,
+    dismissed: (model.dismissed ?? []).filter((value) => value !== key),
+    last: key,
+  };
 }
 
 /** Forgets the remote Space whose origin is `key`. */
-function withoutRemote(model, key) {
+function withoutRemote(model, key, dismiss = true) {
   const remotes = model.remotes.filter((entry) => originKey(entry.url) !== key);
   const last = model.last === key ? null : model.last;
+  const dismissed = dismiss
+    ? [...(model.dismissed ?? []).filter((value) => value !== key), key]
+    : (model.dismissed ?? []).filter((value) => value !== key);
+  return { ...model, remotes, dismissed, last };
+}
+
+/**
+ * Merges the Spaces an Account can open at one deployment root.
+ *
+ * The list is a directory, not an authority: an existing label stays, a Space
+ * the User removed here stays removed, and a Space that left the catalog stops
+ * being listed for that root. Other roots are untouched.
+ */
+function mergeCatalog(model, root, spaces) {
+  if (!Array.isArray(spaces)) return model;
+  try {
+    new URL(root);
+  } catch {
+    return model;
+  }
+  const wanted = new Map();
+  for (const space of spaces) {
+    if (typeof space?.address !== "string" || space.address.trim() === "") continue;
+    let url;
+    try {
+      const base = new URL(root);
+      const host = `${space.address.trim().toLowerCase()}.${base.host}`;
+      url = `${base.protocol}//${host}/`;
+    } catch {
+      continue;
+    }
+    const key = originKey(url);
+    if (key === null) continue;
+    wanted.set(key, typeof space.name === "string" ? space.name.trim() : "");
+  }
+  const dismissed = model.dismissed ?? [];
+  const remotes = [];
+  const seen = new Set();
+  for (const entry of model.remotes) {
+    const key = originKey(entry.url);
+    if (key === null) continue;
+    const underRoot = rootOriginFor(entry.url) === root;
+    if (underRoot && !wanted.has(key)) continue;
+    if (wanted.has(key)) seen.add(key);
+    remotes.push(entry);
+  }
+  for (const [key, label] of wanted) {
+    if (seen.has(key) || dismissed.includes(key)) continue;
+    remotes.push({ url: `${key}/`, ...(label ? { label } : {}) });
+  }
+  const last = model.last !== null && remotes.some((entry) => originKey(entry.url) === model.last)
+    ? model.last
+    : null;
   return { ...model, remotes, last };
 }
 
@@ -442,4 +515,5 @@ module.exports = {
   withLocal,
   withRemote,
   withoutRemote,
+  mergeCatalog,
 };

@@ -690,6 +690,34 @@ function evictBeyondCap() {
   }
 }
 
+/**
+ * Reads the Spaces the Account can open at each deployment root it already
+ * knows, and folds them into this computer's list. A root without a session or
+ * a reachable answer is left alone; the local list is still usable.
+ */
+async function syncCatalog() {
+  const roots = new Set();
+  for (const entry of model.remotes) {
+    const root = selection.rootOriginFor(entry.url);
+    if (root !== null) roots.add(root);
+  }
+  let next = model;
+  for (const root of roots) {
+    try {
+      const response = await session.defaultSession.fetch(`${root}/api/host/spaces`, {
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (!response.ok) continue;
+      const body = await response.json();
+      if (!Array.isArray(body?.spaces)) continue;
+      next = selection.mergeCatalog(next, root, body.spaces);
+    } catch (error) {
+      log(`could not read the Spaces at ${root}:`, error.message);
+    }
+  }
+  if (next !== model) writeModel(next);
+}
+
 async function spaceEntries() {
   const waiting = {};
   const online = {};
@@ -1180,6 +1208,7 @@ function registerIpc() {
   // The trusted pages' list. A Space page never reaches these.
   ipcMain.handle("desktop:spaces-list", async (event) => {
     if (!isTrustedPage(event.sender)) return { spaces: [], last: null };
+    await syncCatalog();
     return spaceEntries();
   });
 

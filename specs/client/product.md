@@ -79,6 +79,13 @@ or that the Space is offline.
 When both kinds are present, the list separates **On this computer** from
 **Hosted Spaces**; a list with only one kind shows no heading.
 
+Opening the list asks each deployment root the Account is signed in to for the
+Spaces it can open, and adds the missing ones under **Hosted Spaces**. A Space
+that leaves that catalog stops being listed. A Space the User removed here stays
+hidden from that sync until the User adds it again with **Add a Space**.
+
+A root that cannot be reached or has no session leaves the saved list unchanged.
+
 | Item | Where it appears | What it does |
 | --- | --- | --- |
 | A Space's row | **Your Spaces** and **Spaces** | Opens that Space; **Spaces** marks the Space on screen |
@@ -107,7 +114,8 @@ Rename nor Remove.
 
 Removing forgets the Space on this computer and clears the cookies it can see
 for that Space. It keeps the deployment root session that the other saved Spaces
-share, and it never leaves or deletes the Space.
+share, and it never leaves or deletes the Space. The Space stays hidden from the
+Account catalog until the User adds it again.
 
 Remove is not Leave Space and not Delete Space.
 

@@ -11,6 +11,7 @@ const {
   normalizeRemoteUrl,
   probeUrl,
   isSpaceCookie,
+  mergeCatalog,
   readModel,
   rootOriginFor,
   rename,
@@ -158,7 +159,7 @@ test("migrates the first saved shape", () => {
 });
 
 test("refuses a body that names no list", () => {
-  assert.equal(readModel({ version: 3 }), null);
+  assert.equal(readModel({ version: 4 }), null);
   assert.equal(readModel({ version: 2, remotes: [{ url: "not a url" }] }), null);
   assert.equal(readModel(null), null);
 });
@@ -166,8 +167,36 @@ test("refuses a body that names no list", () => {
 test("writes back the shape it read", () => {
   const model = withRemote(withRemote(emptyModel(), "https://acme.example/"), "https://studio.example/");
   const body = serialize(model);
-  assert.equal(body.version, 2);
+  assert.equal(body.version, 3);
   assert.deepEqual(readModel(body), model);
+});
+
+test("adds the Account's Spaces under a root, then keeps a local removal hidden", () => {
+  let model = withRemote(emptyModel(), "https://acme.example.com/");
+  model = mergeCatalog(model, "https://example.com", [
+    { address: "acme", name: "Acme" },
+    { address: "studio", name: "Studio" },
+  ]);
+  assert.deepEqual(
+    model.remotes.map((entry) => [entry.url, entry.label]),
+    [
+      ["https://acme.example.com/", undefined],
+      ["https://studio.example.com/", "Studio"],
+    ],
+  );
+
+  model = withoutRemote(model, "https://studio.example.com");
+  model = mergeCatalog(model, "https://example.com", [
+    { address: "acme", name: "Acme" },
+    { address: "studio", name: "Studio" },
+  ]);
+  assert.equal(addressOf(model, "https://studio.example.com"), null);
+
+  model = mergeCatalog(model, "https://example.com", [{ address: "acme", name: "Acme" }]);
+  assert.deepEqual(
+    model.remotes.map((entry) => entry.url),
+    ["https://acme.example.com/"],
+  );
 });
 
 test("forgets one Space and clears a last choice that named it", () => {
@@ -175,6 +204,7 @@ test("forgets one Space and clears a last choice that named it", () => {
   assert.equal(model.last, "https://acme.example");
   const after = withoutRemote(model, "https://acme.example");
   assert.deepEqual(after.remotes, []);
+  assert.deepEqual(after.dismissed, ["https://acme.example"]);
   assert.equal(after.last, null);
   assert.equal(addressOf(after, "https://acme.example"), null);
 });

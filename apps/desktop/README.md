@@ -46,8 +46,12 @@ The first launch shows **Your Spaces**:
   first-run invitation; the User creates the Space Owner account and signs in
   there. The entry disappears once this computer has a Local Space.
 
-The list is saved in `desktop-space.json` under the app's user data. A later
-launch opens the Space it showed last. A missing or expired session shows the
+The list is saved in `desktop-space.json` under the app's user data. Opening it
+also asks each deployment root the Account is signed in to for the Spaces it can
+open, and adds the missing ones to **Hosted Spaces**. A Space removed here stays
+hidden from that sync until Add a Space names it again.
+
+A later launch opens the Space it showed last. A missing or expired session shows the
 Space's own sign-in page for a Local Space; a Hosted Space goes to the deployment
 root's sign-in page and returns after sign-in. The shell never signs in for the
 User. A Hosted Space must be served over `https`, normally by a trusted TLS
