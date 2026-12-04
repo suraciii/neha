@@ -1081,7 +1081,10 @@ async fn a_local_daemon_reports_only_its_platform_permissions() {
         kinds
     );
     for permission in permissions {
-        if permission.kind == "screen_recording" {
+        if matches!(
+            permission.kind.as_str(),
+            "accessibility" | "screen_recording"
+        ) {
             assert!(matches!(permission.state.as_str(), "granted" | "denied"));
         } else {
             assert_eq!(permission.state, "unknown");
