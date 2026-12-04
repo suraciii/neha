@@ -126,6 +126,11 @@ async fn unsafe_acl_rolls_back_earlier_roots_without_starting_the_shell() {
             .with_machine_access(false, &[], Some(r"C:\"))
             .is_err()
     );
+    assert!(
+        runtime
+            .with_machine_access(false, &[r"C:\".into()], None)
+            .is_err()
+    );
     let before = icacls(&first, &[]);
     let run = runtime
         .with_machine_access(
@@ -144,6 +149,10 @@ async fn unsafe_acl_rolls_back_earlier_roots_without_starting_the_shell() {
         .await;
     assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
     assert!(!runtime.workspace().join("started").exists());
+    assert!(
+        result.output.text.contains(last.to_str().unwrap()),
+        "the failing directory must be the second root: {result:?}"
+    );
     assert_eq!(icacls(&first, &[]), before);
 }
 
@@ -802,8 +811,15 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
     use std::sync::Arc;
 
     let folder = tempfile::tempdir().unwrap();
-    write_grandchild_helper(folder.path());
-    let runtime = Arc::new(LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap());
+    let cwd = private_dir(folder.path(), "cwd");
+    write_grandchild_helper(&cwd);
+    let before = icacls(&cwd, &[]);
+    let runtime = Arc::new(
+        LocalRuntime::machine(folder.path().join("bot"))
+            .unwrap()
+            .with_machine_access(false, &[], cwd.to_str())
+            .unwrap(),
+    );
     let running = tokio::spawn({
         let runtime = Arc::clone(&runtime);
         async move {
@@ -814,12 +830,13 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
                 .await
         }
     });
-    let pid = wait_for_pid_file(&folder.path().join("grandchild.pid")).await;
+    let pid = wait_for_pid_file(&cwd.join("grandchild.pid")).await;
     let process = ProcessHandle::open(pid);
     process.assert_running("the grandchild must be alive before drop");
     running.abort();
     let _ = running.await;
     process.wait_for_exit().await;
+    assert_eq!(icacls(&cwd, &[]), before);
 }
 
 #[tokio::test]

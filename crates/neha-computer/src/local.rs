@@ -873,6 +873,12 @@ impl LocalRuntime {
 
         let mut roots = Vec::new();
         for grant in grants {
+            #[cfg(windows)]
+            if neha::folder::PathStyle::Windows.is_drive_root(grant) {
+                return Err(RuntimeError::Access(
+                    "a write root cannot be a drive root".into(),
+                ));
+            }
             // The Space already trimmed the grant at the edge where the owner
             // typed it and folds the path without touching component names
             // (`logs ` and `logs` stay two folders). Trimming again here would
@@ -894,12 +900,7 @@ impl LocalRuntime {
             }
             // A grant that contains a hidden root would re-expose it after the
             // hidden tmpfs is mounted.
-            if self
-                .hidden
-                .iter()
-                .chain(&self.denied)
-                .any(|hidden| path_within(hidden, &root))
-            {
+            if self.hidden.iter().any(|hidden| path_within(hidden, &root)) {
                 return Err(RuntimeError::Access(format!(
                     "the granted folder contains a hidden path: {}",
                     root.display()
@@ -965,12 +966,7 @@ impl LocalRuntime {
                 path.display()
             )));
         }
-        if self
-            .hidden
-            .iter()
-            .chain(&self.denied)
-            .any(|hidden| path_within(hidden, &path))
-        {
+        if self.hidden.iter().any(|hidden| path_within(hidden, &path)) {
             return Err(RuntimeError::Access(format!(
                 "the working directory contains a hidden path: {}",
                 path.display()

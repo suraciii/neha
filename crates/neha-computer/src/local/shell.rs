@@ -912,6 +912,16 @@ impl LocalRuntime {
         let hidden = self.hidden.clone();
         let mut extra = Vec::new();
         for (path, file) in &self.write_roots {
+            if self
+                .denied
+                .iter()
+                .any(|denied| super::fs::path_within(denied, path))
+            {
+                return ActionResult::failed(format!(
+                    "the shell write root contains a denied path: {}",
+                    path.display()
+                ));
+            }
             let file = match file.try_clone() {
                 Ok(file) => file,
                 Err(error) => {

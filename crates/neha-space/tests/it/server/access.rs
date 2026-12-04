@@ -1977,6 +1977,35 @@ async fn windows_actions_refresh_persistent_grants_during_a_run() {
 
     let once = approval_for_run(&mut local.socket, run).await;
     assert_eq!(once["reason"], "grant");
+    // File transfers on the same channel carry no persistent-grant update.
+    let link = running.test_fields().links.link(local.computer).unwrap();
+    let delivery = neha_computer::channel::AccessFrame::default();
+    tokio::join!(
+        async {
+            link.read(100, local.bot, "one.txt", None, &delivery).await;
+            link.write(101, local.bot, "copy.txt", Vec::new(), &delivery)
+                .await;
+        },
+        async {
+            for _ in 0..2 {
+                let (id, access) = match next_host_frame(&mut local.device).await {
+                    HostFrame::Read { id, access, .. } | HostFrame::Write { id, access, .. } => {
+                        (id, access)
+                    }
+                    other => panic!("expected a File transfer, got {other:?}"),
+                };
+                assert_eq!(access.current_grants, None);
+                send_device(
+                    &mut local.device,
+                    DeviceFrame::Bytes {
+                        id,
+                        bytes: String::new(),
+                    },
+                )
+                .await;
+            }
+        }
+    );
     let approval = serde_json::from_value(once["approval"].clone()).unwrap();
     command(
         &mut local.socket,

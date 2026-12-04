@@ -901,26 +901,29 @@ fn open_relative(
     Ok((file, status.information == FILE_CREATED))
 }
 
-fn reopen_for_write(file: &File) -> std::io::Result<File> {
-    reopen(file, DIRECTORY_WRITE_ACCESS)
-}
-
 /// Opens ACL access to the same directory object the run already verified.
 pub(super) fn reopen_security(file: &File) -> std::io::Result<File> {
     use windows_sys::Win32::Storage::FileSystem::{WRITE_DAC, WRITE_OWNER};
-    reopen(
-        file,
-        READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC | WRITE_OWNER,
-    )
+    let path = opened_path(file)?;
+    let opened = open_directory_path_with_final_access(
+        &path,
+        DIRECTORY_READ_ACCESS | WRITE_DAC | WRITE_OWNER,
+    )?;
+    if identity(file)? != identity(&opened)? {
+        return Err(std::io::Error::other(
+            "the grant directory changed before its ACL was opened",
+        ));
+    }
+    Ok(opened)
 }
 
-fn reopen(file: &File, access: u32) -> std::io::Result<File> {
+fn reopen_for_write(file: &File) -> std::io::Result<File> {
     // SAFETY: the original handle is live. ReOpenFile returns a new handle to
     // the same object with the requested directory write access.
     let handle = unsafe {
         ReOpenFile(
             file.as_raw_handle(),
-            access,
+            DIRECTORY_WRITE_ACCESS,
             SHARE_ALL,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         )
@@ -1082,12 +1085,19 @@ fn file_type(file: &File) -> std::io::Result<u32> {
 }
 
 fn file_id(file: &File) -> std::io::Result<i64> {
+    identity(file).map(|(_, index)| index)
+}
+
+fn identity(file: &File) -> std::io::Result<(u32, i64)> {
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the file handle is live and the output buffer has the recorded size.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(((information.nFileIndexHigh as u64) << 32 | information.nFileIndexLow as u64) as i64)
+    Ok((
+        information.dwVolumeSerialNumber,
+        ((information.nFileIndexHigh as u64) << 32 | information.nFileIndexLow as u64) as i64,
+    ))
 }
 
 fn delete_open_file(file: &File) {
