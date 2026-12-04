@@ -606,7 +606,7 @@ pub mod test_support {
     }
 
     /// Stores or updates one browser push subscription.
-    pub fn subscribe_push(
+    pub async fn subscribe_push(
         running: &Running,
         account: neha::id::Id,
         session: neha::id::Id,
@@ -618,6 +618,7 @@ pub mod test_support {
             .server
             .push
             .subscribe(account, session, endpoint, p256dh, auth, None)
+            .await
             .map_err(|error| error.message().to_owned())
     }
 

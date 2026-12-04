@@ -78,6 +78,7 @@ pub(super) async fn push_subscribe(
             body.keys.auth,
             Some(&live),
         )
+        .await
         .map_err(push_error)?;
 
     Ok(Json(serde_json::json!({"subscribed": true})))
@@ -92,6 +93,7 @@ pub(super) async fn push_unsubscribe(
     server
         .push
         .unsubscribe(account.id, &body.endpoint)
+        .await
         .map_err(push_error)?;
 
     Ok(Json(serde_json::json!({"subscribed": false})))

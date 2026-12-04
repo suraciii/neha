@@ -245,7 +245,8 @@ impl Hosting {
             if !current.is_file() && !legacy.is_file() {
                 return Err(HostingError::RestoreIncomplete);
             }
-            crate::deployment::invalidate_restored_credentials(&path).await?;
+            crate::deployment::invalidate_restored_credentials(&path, Some(&id.to_string()))
+                .await?;
             Self::remove_worker_tokens(&path).await?;
             Ok::<(), HostingError>(())
         }

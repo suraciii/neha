@@ -207,16 +207,12 @@ pub(super) async fn provider_update(
         return Err(ApiError::invalid_argument("a Provider key cannot be empty"));
     }
     // The append decides whether the replacement lands. Keep the key that
-    // worked until it commits, and put it back when it does not. A key file
+    // worked until it commits, and put it back when it does not. A stored key
     // that exists but cannot be opened refuses the write: reading it as "no
     // key" would let the rollback delete a key the Admin still needs.
-    let previous = match context.secrets.provider_key(arguments.provider) {
+    let previous = match context.secrets.provider_key(arguments.provider).await {
         Ok(key) => Some(key),
-        Err(crate::secrets::SecretsError::Io(error))
-            if error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            None
-        }
+        Err(crate::secrets::SecretsError::NotFound) => None,
         Err(_) => return Err(ApiError::internal("cannot read the Provider key")),
     };
     // Store the key and append its event as one step under the commit lock: a
@@ -226,6 +222,7 @@ pub(super) async fn provider_update(
     context
         .secrets
         .store_provider_key(arguments.provider, &arguments.api_key)
+        .await
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
     let draft = EventDraft::new(
         EventKind::ProviderKeyReplaced,
@@ -252,9 +249,15 @@ pub(super) async fn provider_update(
                 Some(previous) => {
                     let _ = context
                         .secrets
-                        .store_provider_key(arguments.provider, &previous);
+                        .store_provider_key(arguments.provider, &previous)
+                        .await;
                 }
-                None => context.secrets.discard_provider_key(arguments.provider),
+                None => {
+                    context
+                        .secrets
+                        .discard_provider_key(arguments.provider)
+                        .await
+                }
             }
             return Err(error);
         }
@@ -321,7 +324,7 @@ pub(super) async fn provider_remove(
     // The event is the removal: the key of a Provider the record no longer
     // holds leaves only once that removal is recorded, so a refusal above or a
     // failed append never loses it.
-    context.secrets.discard_provider_key(provider);
+    context.secrets.discard_provider_key(provider).await;
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

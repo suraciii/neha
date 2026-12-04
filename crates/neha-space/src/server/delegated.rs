@@ -287,13 +287,13 @@ impl SpaceServer {
             .end_sessions_for_account(account)
             .await
             .map_err(identity_error)?;
-        // Revoke live sockets before any best-effort file cleanup. A corrupt
+        // Revoke live sockets before any best-effort push cleanup. A corrupt
         // or unwritable push store must not keep the Member's Runs and
         // Computers authorized.
         for session in sessions {
             let _ = self.revocations.send(session);
         }
-        let push_pending = if let Err(error) = self.push.remove_account(account) {
+        let push_pending = if let Err(error) = self.push.remove_account(account).await {
             tracing::warn!(
                 target: "neha::push",
                 event = "push.member_cleanup_failed",

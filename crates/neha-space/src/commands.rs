@@ -1907,18 +1907,8 @@ pub(crate) fn message_bot(
 
 pub(crate) fn preflight_bot(
     state: &State,
-    secrets: &Secrets,
     bot: BotView,
-) -> Result<
-    (
-        BotView,
-        ModelView,
-        ProviderView,
-        String,
-        Option<ThinkingLevel>,
-    ),
-    ApiError,
-> {
+) -> Result<(BotView, ModelView, ProviderView, Option<ThinkingLevel>), ApiError> {
     let chose_a_model = bot.model.is_some();
     let model = match bot.model {
         Some(selected) => state.models.get(&selected).cloned().ok_or_else(|| {
@@ -1948,9 +1938,6 @@ pub(crate) fn preflight_bot(
             };
             ApiError::invalid_argument(message)
         })?;
-    let api_key = secrets.provider_key(provider.id).map_err(|_| {
-        ApiError::invalid_argument("the Provider key is missing; connect the Provider again")
-    })?;
     if !model.tools {
         return Err(ApiError::invalid_argument(
             "the Bot's Model cannot call tools",
@@ -1965,7 +1952,7 @@ pub(crate) fn preflight_bot(
         None => None,
     };
 
-    Ok((bot, model, provider, api_key, thinking))
+    Ok((bot, model, provider, thinking))
 }
 
 fn provider_protocol(provider: &ProviderView) -> Result<ProviderProtocol, ApiError> {

@@ -727,6 +727,7 @@ async fn record_provider(
     context
         .secrets
         .store_provider_key(provider, &api_key)
+        .await
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
     let draft = EventDraft::new(EventKind::ProviderAdded, Author::User(account.id), data);
     let _commit = context.provider_commit.lock().await;
@@ -743,12 +744,12 @@ async fn record_provider(
     {
         Ok(appended) => appended,
         Err(error) => {
-            context.secrets.discard_provider_key(provider);
+            context.secrets.discard_provider_key(provider).await;
             return Err(error);
         }
     };
     if appended.existing {
-        context.secrets.discard_provider_key(provider);
+        context.secrets.discard_provider_key(provider).await;
         return recorded_outcome(context.store, command_id).await;
     }
 
@@ -837,7 +838,7 @@ pub(super) async fn provider_refresh(
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return existing_outcome(context.store, command_id, record).await;
     }
-    let (view, api_key, old_models) = {
+    let (view, old_models) = {
         let state = context
             .state
             .lock()
@@ -847,18 +848,19 @@ pub(super) async fn provider_refresh(
             .get(&provider)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Provider"))?;
-        let api_key = context
-            .secrets
-            .provider_key(provider)
-            .map_err(|_| ApiError::internal("the Provider key is missing"))?;
         let old: Vec<ModelView> = state
             .models
             .values()
             .filter(|model| model.provider == provider)
             .cloned()
             .collect();
-        (view, api_key, old)
+        (view, old)
     };
+    let api_key = context
+        .secrets
+        .provider_key(provider)
+        .await
+        .map_err(|_| ApiError::internal("the Provider key is missing"))?;
     let protocol = provider_protocol(&view)?;
     let mode = view.discovery_mode.unwrap_or_else(|| {
         if view.vendor.is_some() {
@@ -1514,7 +1516,7 @@ async fn discovered_base(
     name: &str,
     protocol: ProviderProtocol,
 ) -> Option<DiscoveredModel> {
-    let api_key = context.secrets.provider_key(provider.id).ok()?;
+    let api_key = context.secrets.provider_key(provider.id).await.ok()?;
     discover_models(&provider.base_url, &api_key, protocol)
         .await
         .ok()?

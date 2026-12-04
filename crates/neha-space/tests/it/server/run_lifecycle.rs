@@ -1356,9 +1356,11 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
     let steer_message = Id::new();
     let run = Id::new();
     let command_id = Id::new();
-    neha_space::secrets::Secrets::load(&home)
+    neha_space::secrets::Secrets::for_test(&home)
+        .await
         .unwrap()
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
     let store = Store::open(&home).await.unwrap();
@@ -1548,9 +1550,11 @@ async fn a_restart_replays_a_consumed_steer_before_its_answer() {
     let second_steer = Id::new();
     let run = Id::new();
     let command_id = Id::new();
-    neha_space::secrets::Secrets::load(&home)
+    neha_space::secrets::Secrets::for_test(&home)
+        .await
         .unwrap()
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
     let store = Store::open(&home).await.unwrap();
@@ -1756,9 +1760,11 @@ async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
     let message = Id::new();
     let run = Id::new();
     let command_id = Id::new();
-    neha_space::secrets::Secrets::load(&home)
+    neha_space::secrets::Secrets::for_test(&home)
+        .await
         .unwrap()
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
     let store = Store::open(&home).await.unwrap();
@@ -1952,9 +1958,11 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
     let steer_message = Id::new();
     let run = Id::new();
     let command_id = Id::new();
-    neha_space::secrets::Secrets::load(&home)
+    neha_space::secrets::Secrets::for_test(&home)
+        .await
         .unwrap()
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
     let store = Store::open(&home).await.unwrap();

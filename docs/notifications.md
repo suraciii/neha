@@ -74,7 +74,7 @@ If you have another Chat or Group open, your phone still notifies you about a wa
 
 The Space encrypts each payload for the browser that subscribed. Your browser vendor's push service delivers the encrypted bytes and sees the endpoint, timing, and payload size, not the Bot's name or the Chat. The notification names what happened and who caused it, not the Message or work content; open it to read the Chat.
 
-Subscriptions and the VAPID signing key stay in the Space's home. The key is sealed with the Space's secrets; keep the master key with your backup. Replacing that key silently would invalidate every subscription, so Neha never rotates it on its own.
+Subscriptions and the VAPID signing key stay in the Space's database. The key is sealed with the Space's secrets; keep the master key with your backup. Replacing that key silently would invalidate every subscription, so Neha never rotates it on its own.
 
 ## Troubleshooting
 
@@ -85,4 +85,4 @@ Subscriptions and the VAPID signing key stay in the Space's home. The key is sea
 | Notifications are blocked | Allow notifications for this site in the browser's settings. |
 | Nothing arrives | Check the Bot, Group, and Space mutes, this device's notification setting, and whether the Space is running. |
 | Your phone stays quiet while you work at a desktop | A completion's push is skipped, not deferred, while your desktop lease is fresh; a waiting request or an `@` address still arrives unless you have that Chat or Group open. |
-| The control says notifications are unavailable | The Space could not create its VAPID key or read its push state; check its logs, the `secrets` directory, and `state/push.json`. A corrupt state file is left untouched; repair or remove it after a backup and restart. |
+| The control says notifications are unavailable | The Space could not create its VAPID key or read its push state; check its logs and the Space database. |

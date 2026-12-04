@@ -167,15 +167,16 @@ pub(super) fn recorded_working_directory(
 /// successfully read `None` means no credential: a Vault read that fails is not
 /// an absent one, so it is refused rather than launching or calling as another
 /// account. The fixed answer names the failure and never a credential.
-pub(super) fn selected_mcp_credential(
+pub(super) async fn selected_mcp_credential(
     secrets: &Secrets,
     server: Id,
     acting: Id,
 ) -> Result<Option<String>, &'static str> {
-    match secrets.mcp_credential(server, Some(acting)) {
+    match secrets.mcp_credential(server, Some(acting)).await {
         Ok(Some(credential)) => Ok(Some(credential)),
         Ok(None) => secrets
             .mcp_credential(server, None)
+            .await
             .map_err(|_| "the MCP server's credential cannot be read"),
         Err(_) => Err("the MCP server's credential cannot be read"),
     }
@@ -195,7 +196,7 @@ pub(super) fn selected_mcp_credential(
 /// account. A machine whose sandbox cannot start a process refuses the launch
 /// here too, before it reaches a client.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn stdio_spec(
+pub(super) async fn stdio_spec(
     state: &Mutex<State>,
     home: &Home,
     secrets: &Secrets,
@@ -236,8 +237,9 @@ pub(super) fn stdio_spec(
     // one component at a time, when it starts the server. The package root is
     // published by the install and must already be there.
     let cwd = recorded_working_directory(&recorded, &plugin_root, &plugin_data)?;
-    let credential =
-        selected_mcp_credential(secrets, server.server, acting).map_err(str::to_owned)?;
+    let credential = selected_mcp_credential(secrets, server.server, acting)
+        .await
+        .map_err(str::to_owned)?;
 
     Ok(crate::stdio::StdioSpec {
         command,
@@ -332,14 +334,14 @@ pub(super) async fn mcp_remove(
         // The credential is not the record's, so a replay still discards it: a
         // Space that stopped between its append and its cleanup leaves no
         // orphan behind. A cleanup that cannot finish is reported, not hidden.
-        let failures = cleanup_removed_mcp_server(context, server);
+        let failures = cleanup_removed_mcp_server(context, server).await;
         return Ok(warned_replay(outcome, &failures));
     }
     // A removal changes what the Space holds, so it takes the same lock a
     // library change takes: its read and its append are one decision.
     let _library = context.library.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        let failures = cleanup_removed_mcp_server(context, server);
+        let failures = cleanup_removed_mcp_server(context, server).await;
         return Ok(warned_replay(outcome, &failures));
     }
     let (view, removed) = {
@@ -357,7 +359,7 @@ pub(super) async fn mcp_remove(
         // hold what the removal that took it away was. A CLI retry carries a
         // new command id, so it cannot replay that command; what it can name is
         // the server, and finishing the removal needs no new event.
-        return finish_removed_mcp_server_cleanup(context, account, server, removed);
+        return finish_removed_mcp_server_cleanup(context, account, server, removed).await;
     };
     let admin_space = view.scope == neha::record::McpScope::Space && account.is_admin;
     if view.by != account.id && !admin_space {
@@ -394,7 +396,7 @@ pub(super) async fn mcp_remove(
     // The record says the server is gone; its credentials are the Space's. A
     // cleanup that cannot finish is not an error: the record already changed,
     // and the answer carries what is left for a retry.
-    let failures = cleanup_removed_mcp_server(context, server);
+    let failures = cleanup_removed_mcp_server(context, server).await;
     if appended.existing {
         return Ok(warned_replay(
             recorded_outcome(context.store, command_id).await?,
@@ -521,7 +523,7 @@ pub(super) async fn bot_mcp(
 /// is listed to every account, so a refusal can name the authority it takes; a
 /// User's server is not another account's to see, so the answer is the one a
 /// removal of a server that is not there gives.
-fn finish_removed_mcp_server_cleanup(
+async fn finish_removed_mcp_server_cleanup(
     context: &CommandContext<'_>,
     account: &Account,
     server: Id,
@@ -542,7 +544,7 @@ fn finish_removed_mcp_server_cleanup(
             neha::record::McpScope::User => ApiError::not_found("no such MCP server"),
         });
     }
-    let failures = cleanup_removed_mcp_server(context, server);
+    let failures = cleanup_removed_mcp_server(context, server).await;
     let result = json!({
         "server": server,
         "name": removed.name,
@@ -570,9 +572,9 @@ fn finish_removed_mcp_server_cleanup(
 /// and every User's, so one discard discards both, and a slot that was never
 /// written is already clean. The record already says the server is gone, so the
 /// caller answers success with the warning rather than an error.
-fn cleanup_removed_mcp_server(context: &CommandContext<'_>, server: Id) -> Vec<String> {
+async fn cleanup_removed_mcp_server(context: &CommandContext<'_>, server: Id) -> Vec<String> {
     context.mcp_tools.invalidate();
-    match context.secrets.discard_mcp_server(server) {
+    match context.secrets.discard_mcp_server(server).await {
         Ok(()) => Vec::new(),
         Err(_) => vec!["an MCP server's Vault credential could not be discarded".to_owned()],
     }
@@ -739,11 +741,13 @@ pub(super) async fn mcp_add(
         let previous = context
             .secrets
             .mcp_credential(existing.server, user)
+            .await
             .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
         context.mcp_tools.invalidate();
         context
             .secrets
             .store_mcp_credential(existing.server, user, &credential)
+            .await
             .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
         let connected =
             mcp_view_reachable(context.state, context.home, &existing, &credential).await;
@@ -795,14 +799,17 @@ pub(super) async fn mcp_add(
                 // before this command must not stay replaced by one it wrote.
                 match previous {
                     Some(previous) => {
-                        let _ =
-                            context
-                                .secrets
-                                .store_mcp_credential(existing.server, user, &previous);
+                        let _ = context
+                            .secrets
+                            .store_mcp_credential(existing.server, user, &previous)
+                            .await;
                     }
-                    None => context
-                        .secrets
-                        .discard_mcp_credential(existing.server, user),
+                    None => {
+                        context
+                            .secrets
+                            .discard_mcp_credential(existing.server, user)
+                            .await
+                    }
                 }
                 context.mcp_tools.invalidate();
                 return Err(error);
@@ -811,7 +818,8 @@ pub(super) async fn mcp_add(
         if appended.existing {
             context
                 .secrets
-                .discard_mcp_credential(existing.server, user);
+                .discard_mcp_credential(existing.server, user)
+                .await;
             context.mcp_tools.invalidate();
             return recorded_outcome(context.store, command_id).await;
         }
@@ -859,6 +867,7 @@ pub(super) async fn mcp_add(
         context
             .secrets
             .store_mcp_credential(server, user, credential)
+            .await
             .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     }
     let draft = EventDraft::new(
@@ -907,13 +916,13 @@ pub(super) async fn mcp_add(
         Err(error) => {
             // The record did not change, so a credential this command stored
             // before the append is not the Space's to keep.
-            let _ = context.secrets.discard_mcp_server(server);
+            let _ = context.secrets.discard_mcp_server(server).await;
             context.mcp_tools.invalidate();
             return Err(error);
         }
     };
     if appended.existing {
-        let _ = context.secrets.discard_mcp_server(server);
+        let _ = context.secrets.discard_mcp_server(server).await;
         context.mcp_tools.invalidate();
         return recorded_outcome(context.store, command_id).await;
     }
@@ -1001,11 +1010,13 @@ async fn mcp_attach_space_credential(
     let previous = context
         .secrets
         .mcp_credential(existing.server, user)
+        .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
     context.mcp_tools.invalidate();
     context
         .secrets
         .store_mcp_credential(existing.server, user, &credential)
+        .await
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     let connected = mcp_view_reachable(context.state, context.home, &existing, &credential).await;
     let draft = EventDraft::new(
@@ -1051,11 +1062,15 @@ async fn mcp_attach_space_credential(
                 Some(previous) => {
                     let _ = context
                         .secrets
-                        .store_mcp_credential(existing.server, user, &previous);
+                        .store_mcp_credential(existing.server, user, &previous)
+                        .await;
                 }
-                None => context
-                    .secrets
-                    .discard_mcp_credential(existing.server, user),
+                None => {
+                    context
+                        .secrets
+                        .discard_mcp_credential(existing.server, user)
+                        .await
+                }
             }
             context.mcp_tools.invalidate();
             return Err(error);
@@ -1064,7 +1079,8 @@ async fn mcp_attach_space_credential(
     if appended.existing {
         context
             .secrets
-            .discard_mcp_credential(existing.server, user);
+            .discard_mcp_credential(existing.server, user)
+            .await;
         context.mcp_tools.invalidate();
         return recorded_outcome(context.store, command_id).await;
     }
@@ -1084,16 +1100,18 @@ async fn mcp_attach_space_credential(
 /// The personal slot wins over the Space's, the order a call takes. The kind
 /// names both slots whatever the server's scope: a list row shows what the
 /// Vault holds, not what the scope promises.
-fn mcp_reader_credential(
+async fn mcp_reader_credential(
     secrets: &Secrets,
     server: Id,
     reader: Id,
 ) -> Result<(Option<String>, &'static str), ApiError> {
     let personal = secrets
         .mcp_credential(server, Some(reader))
+        .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
     let space = secrets
         .mcp_credential(server, None)
+        .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
     let kind = match (personal.is_some(), space.is_some()) {
         (true, true) => "space-and-user",
@@ -1117,7 +1135,7 @@ async fn mcp_reader_connection(
     server: &McpServerView,
     reader: Id,
 ) -> Result<(Option<String>, &'static str, bool, Option<String>), ApiError> {
-    let (found, kind) = mcp_reader_credential(context.secrets, server.server, reader)?;
+    let (found, kind) = mcp_reader_credential(context.secrets, server.server, reader).await?;
     let found = match (server.scope, server.user) {
         (neha::record::McpScope::User, Some(user)) if user != reader => None,
         _ => found,
@@ -1268,11 +1286,13 @@ pub(super) async fn mcp_connect(
     let previous = context
         .secrets
         .mcp_credential(server, user)
+        .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
     context.mcp_tools.invalidate();
     context
         .secrets
         .store_mcp_credential(server, user, &credential)
+        .await
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     // A credential that is present but refused is not connected; the answer
     // says what a call would find, the same way `mcp_list` does.
@@ -1322,16 +1342,17 @@ pub(super) async fn mcp_connect(
                 Some(previous) => {
                     let _ = context
                         .secrets
-                        .store_mcp_credential(server, user, &previous);
+                        .store_mcp_credential(server, user, &previous)
+                        .await;
                 }
-                None => context.secrets.discard_mcp_credential(server, user),
+                None => context.secrets.discard_mcp_credential(server, user).await,
             }
             context.mcp_tools.invalidate();
             return Err(error);
         }
     };
     if appended.existing {
-        context.secrets.discard_mcp_credential(server, user);
+        context.secrets.discard_mcp_credential(server, user).await;
         context.mcp_tools.invalidate();
         return recorded_outcome(context.store, command_id).await;
     }

@@ -280,9 +280,13 @@ pub(crate) async fn remove(
         // Remove the secret before the record event. If the append then fails,
         // the server remains listed without its credential and the retry can
         // safely finish; a secret is never stranded behind a removed server.
-        context.secrets.discard_mcp_server(server_id).map_err(|_| {
-            ApiError::internal("a personal MCP server's credentials could not be removed")
-        })?;
+        context
+            .secrets
+            .discard_mcp_server(server_id)
+            .await
+            .map_err(|_| {
+                ApiError::internal("a personal MCP server's credentials could not be removed")
+            })?;
         let outcome = mcp_remove(
             &context,
             &account,
@@ -291,26 +295,31 @@ pub(crate) async fn remove(
             server_id,
         )
         .await?;
-        context.secrets.discard_mcp_server(server_id).map_err(|_| {
-            ApiError::internal("a personal MCP server's credentials could not be removed")
-        })?;
+        context
+            .secrets
+            .discard_mcp_server(server_id)
+            .await
+            .map_err(|_| {
+                ApiError::internal("a personal MCP server's credentials could not be removed")
+            })?;
         broadcast(&context, &outcome);
     }
 
     // A Space MCP server survives, but the departing Member's personal
     // credential slot does not. Missing slots are already clean.
-    for server_id in context
+    let servers = context
         .state
         .lock()
         .map_err(|_| ApiError::internal("state lock"))?
         .mcps
         .iter()
         .map(|server| server.server)
-        .collect::<Vec<_>>()
-    {
+        .collect::<Vec<_>>();
+    for server_id in servers {
         context
             .secrets
             .remove_mcp_credential(server_id, Some(account.id))
+            .await
             .map_err(|_| ApiError::internal("an MCP credential slot could not be removed"))?;
     }
 

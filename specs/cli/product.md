@@ -561,7 +561,7 @@ A deployment with no Spaces cannot be detected, so stopping the service remains 
 
 `neha deployment restore --from <snapshot> --data <root> [--force]` verifies every digest and requires an empty target, or moves it aside with `--force`.
 
-It then clears Host and Space sessions, invitations, handoffs, Operator tokens, email codes, Worker token files, and Local Computer pairing tokens.
+It then clears Host and Space sessions, invitations, handoffs, Operator tokens, email codes, sealed Worker tokens, and Local Computer pairing tokens.
 
 Every Local Computer MUST pair again. External File-store bytes and Worker containers are handled separately.
 

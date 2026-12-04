@@ -2293,7 +2293,7 @@ async fn cleanup_removed_packages(
             if active_servers.contains(server) {
                 continue;
             }
-            if context.secrets.discard_mcp_server(*server).is_err() {
+            if context.secrets.discard_mcp_server(*server).await.is_err() {
                 failures.push("an MCP server's Vault credential could not be discarded".to_owned());
             }
         }
@@ -2467,6 +2467,53 @@ fn restrict(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::{TestSpace, account};
+    use super::*;
+
+    #[tokio::test]
+    async fn replay_cleanup_keeps_an_active_servers_credentials() {
+        let space = TestSpace::open().await;
+        let admin = account(true);
+        let server = space
+            .connect_server(admin.id, "active", "https://mcp.example")
+            .await;
+        let user = Id::new();
+        space
+            .secrets
+            .store_mcp_credential(server, None, "space-token")
+            .await
+            .unwrap();
+        space
+            .secrets
+            .store_mcp_credential(server, Some(user), "user-token")
+            .await
+            .unwrap();
+        let removed = RemovedPackage {
+            servers: vec![server],
+            name: "old-package".to_owned(),
+            digests: vec!["old-digest".to_owned()],
+        };
+
+        let failures = cleanup_removed_packages(&space.context(), &[removed]).await;
+
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            space.secrets.mcp_credential(server, None).await.unwrap(),
+            Some("space-token".to_owned())
+        );
+        assert_eq!(
+            space
+                .secrets
+                .mcp_credential(server, Some(user))
+                .await
+                .unwrap(),
+            Some("user-token".to_owned())
+        );
+    }
 }
 
 #[cfg(not(unix))]

@@ -28,10 +28,10 @@ use crate::model::ModelClient;
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
 use crate::runs::RunDeps;
 use crate::runs::{
-    Compactor, Finished, McpCatalog, OfferedTools, PendingRun, PromptParts, RunExecution, RunLog,
-    RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, bot_environment, build_history,
-    compact_history, discover_tools, exceeded_budget, execute_run, finish_completion, run_access,
-    run_is_active, screens_offered,
+    Compactor, Finished, McpCatalog, McpCredentialFuture, OfferedTools, PendingRun, PromptParts,
+    RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, StdioSpecFuture,
+    bot_environment, build_history, compact_history, discover_tools, exceeded_budget, execute_run,
+    finish_completion, run_access, run_is_active, screens_offered,
 };
 use crate::secrets::Secrets;
 use crate::server::ApiError;
@@ -832,24 +832,24 @@ pub(crate) async fn offered_tools(
 pub(crate) struct CommandMcp;
 
 impl RunMcpCapabilities for CommandMcp {
-    fn selected_mcp_credential(
-        &self,
-        secrets: &Secrets,
+    fn selected_mcp_credential<'a>(
+        &'a self,
+        secrets: &'a Secrets,
         server: Id,
         acting: Id,
-    ) -> Result<Option<String>, &'static str> {
-        selected_mcp_credential(secrets, server, acting)
+    ) -> McpCredentialFuture<'a> {
+        Box::pin(selected_mcp_credential(secrets, server, acting))
     }
 
-    fn stdio_spec(
-        &self,
-        state: &Mutex<State>,
-        home: &Home,
-        secrets: &Secrets,
+    fn stdio_spec<'a>(
+        &'a self,
+        state: &'a Mutex<State>,
+        home: &'a Home,
+        secrets: &'a Secrets,
         bot: Id,
         acting: Id,
-        server: &crate::state::McpServerView,
-    ) -> Result<crate::stdio::StdioSpec, String> {
-        stdio_spec(state, home, secrets, bot, acting, server)
+        server: &'a crate::state::McpServerView,
+    ) -> StdioSpecFuture<'a> {
+        Box::pin(stdio_spec(state, home, secrets, bot, acting, server))
     }
 }

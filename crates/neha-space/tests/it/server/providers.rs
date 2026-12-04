@@ -1555,6 +1555,7 @@ async fn an_admin_replaces_a_provider_key_once() {
             .test_fields()
             .secrets
             .provider_key(provider)
+            .await
             .unwrap(),
         "sk-test"
     );
@@ -1571,6 +1572,7 @@ async fn an_admin_replaces_a_provider_key_once() {
             .test_fields()
             .secrets
             .provider_key(provider)
+            .await
             .unwrap(),
         "sk-replaced",
         "the new key replaced the old one"
@@ -1685,6 +1687,7 @@ async fn provider_key_and_removal_commands_are_admin_only() {
             .test_fields()
             .secrets
             .provider_key(provider)
+            .await
             .unwrap(),
         "sk-test",
         "a refused command leaves the key alone"
@@ -1733,7 +1736,12 @@ async fn provider_key_and_removal_commands_need_a_known_provider() {
         "an unknown Provider records nothing"
     );
     assert!(
-        running.test_fields().secrets.provider_key(unknown).is_err(),
+        running
+            .test_fields()
+            .secrets
+            .provider_key(unknown)
+            .await
+            .is_err(),
         "an unknown Provider has no key"
     );
 
@@ -1803,22 +1811,16 @@ async fn an_admin_removes_a_provider_its_models_and_its_key_once() {
             .test_fields()
             .secrets
             .provider_key(removed_provider)
+            .await
             .is_err(),
         "the removed Provider's key cannot be read"
-    );
-    let key_file = running
-        .server_home()
-        .join("secrets")
-        .join(format!("provider-{removed_provider}.key"));
-    assert!(
-        !key_file.exists(),
-        "the removed Provider's key file is gone"
     );
     assert_eq!(
         running
             .test_fields()
             .secrets
             .provider_key(kept_provider)
+            .await
             .unwrap(),
         "sk-test",
         "the kept Provider keeps its key"
@@ -1929,6 +1931,7 @@ async fn removing_the_provider_of_the_default_model_leaves_no_default() {
             .test_fields()
             .secrets
             .provider_key(provider)
+            .await
             .is_err(),
         "the removed Provider's key is gone"
     );
@@ -2021,6 +2024,7 @@ async fn removing_a_provider_a_bot_uses_keeps_its_choice() {
             .test_fields()
             .secrets
             .provider_key(provider)
+            .await
             .is_err(),
         "the removed Provider's key is gone"
     );
@@ -2455,6 +2459,7 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
         .test_fields()
         .secrets
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     let token = sign_in(&running, "Ada").await;
     let mut socket = open_socket(&running, &token).await;
@@ -2598,6 +2603,7 @@ async fn a_legacy_custom_model_keeps_its_values_when_refresh_discovers_it() {
         .test_fields()
         .secrets
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     let token = sign_in(&running, "Ada").await;
     let mut socket = open_socket(&running, &token).await;

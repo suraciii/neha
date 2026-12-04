@@ -133,7 +133,7 @@ async fn replaying_create_commands_has_no_side_effects() {
     let provider_command = Id::new();
     let add = provider_base(provider);
 
-    command(&mut socket, provider_command, add.clone()).await;
+    let added = command(&mut socket, provider_command, add.clone()).await;
     command(&mut socket, provider_command, add).await;
 
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -163,13 +163,26 @@ async fn replaying_create_commands_has_no_side_effects() {
         "the replay creates no second Scout"
     );
 
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
     let home = running.server_home();
-    let keys = std::fs::read_dir(home.join("secrets"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("provider-"))
-        .count();
-    assert_eq!(keys, 1, "a replay must not leave an orphan Provider key");
+    let database = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        home.join("db/neha.sqlite3").display()
+    ))
+    .await
+    .unwrap();
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM space_secrets WHERE name LIKE 'provider:%' ORDER BY name",
+    )
+    .fetch_all(&database)
+    .await
+    .unwrap();
+    assert_eq!(
+        names,
+        vec![format!("provider:{provider}")],
+        "a replay must not leave an orphan Provider key"
+    );
+    database.close().await;
     let computers = std::fs::read_dir(home.join("workspaces")).unwrap().count();
     assert_eq!(computers, 1, "a replay must not leave an orphan workspace");
     socket.close(None).await.unwrap();

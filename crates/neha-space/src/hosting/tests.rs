@@ -1198,10 +1198,12 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         server
             .secrets
             .store_mcp_credential(space_mcp_id, None, "space-secret")
+            .await
             .expect("the Space credential");
         server
             .secrets
             .store_mcp_credential(space_mcp_id, Some(member_local.id), "member-secret")
+            .await
             .expect("the Member credential");
         let personal_mcp = execute_test_command(
             server,
@@ -1224,6 +1226,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         server
             .secrets
             .store_mcp_credential(personal_mcp_id, Some(member_local.id), "personal-secret")
+            .await
             .expect("the personal credential");
 
         let standing = crate::standing::StandingOps {
@@ -1388,6 +1391,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server
                 .secrets
                 .mcp_credential(personal_mcp_id, Some(member_local.id))
+                .await
                 .expect("the personal credential before leaving"),
             Some("personal-secret".to_owned())
         );
@@ -1401,11 +1405,13 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 "_ordMnz7uTCmrpBTeUV4Bw".to_owned(),
                 None,
             )
+            .await
             .expect("the old push subscription");
         assert!(
             server
                 .push
                 .has_account_subscription_for_test(member_local.id)
+                .await
         );
         server.push.fail_account_cleanup_for_test();
         let bot_token = server
@@ -1450,6 +1456,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server
                 .push
                 .has_account_subscription_for_test(member_local.id)
+                .await
         );
         assert_eq!(
             fixture
@@ -1489,6 +1496,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             !server
                 .push
                 .has_account_subscription_for_test(member_local.id)
+                .await
         );
         let refused_bot = fixture
             .client
@@ -1592,6 +1600,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server
                 .secrets
                 .mcp_credential(personal_mcp_id, Some(member_local.id))
+                .await
                 .expect("the removed personal credential"),
             None
         );
@@ -1599,6 +1608,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server
                 .secrets
                 .mcp_credential(space_mcp_id, Some(member_local.id))
+                .await
                 .expect("the removed Member slot"),
             None
         );
@@ -1606,6 +1616,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server
                 .secrets
                 .mcp_credential(space_mcp_id, None)
+                .await
                 .expect("the retained Space credential"),
             Some("space-secret".to_owned())
         );
@@ -1755,6 +1766,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .server
             .push
             .has_account_subscription_for_test(member_local_id)
+            .await
     );
     supervisor_task.abort();
 }

@@ -43,26 +43,36 @@ use super::prompt::{
 use super::recorder::{Compactor, ExposedMcpTool, McpCatalog, RunLog, RunRecorder};
 use super::recovery::allows_silent;
 
+/// The object-safe asynchronous MCP credential read used by a Run.
+pub(crate) type McpCredentialFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Option<String>, &'static str>> + Send + 'a>,
+>;
+
+/// The object-safe asynchronous stdio specification used by a Run.
+pub(crate) type StdioSpecFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<crate::stdio::StdioSpec, String>> + Send + 'a>,
+>;
+
 /// The command-side MCP capabilities a run's tool offer needs.
 pub(crate) trait RunMcpCapabilities: Send + Sync {
     /// Returns the credential a call by the acting User would find.
-    fn selected_mcp_credential(
-        &self,
-        secrets: &Secrets,
+    fn selected_mcp_credential<'a>(
+        &'a self,
+        secrets: &'a Secrets,
         server: Id,
         acting: Id,
-    ) -> Result<Option<String>, &'static str>;
+    ) -> McpCredentialFuture<'a>;
 
     /// Resolves one stdio server's launch specification.
-    fn stdio_spec(
-        &self,
-        state: &Mutex<State>,
-        home: &Home,
-        secrets: &Secrets,
+    fn stdio_spec<'a>(
+        &'a self,
+        state: &'a Mutex<State>,
+        home: &'a Home,
+        secrets: &'a Secrets,
         bot: Id,
         acting: Id,
-        server: &crate::state::McpServerView,
-    ) -> Result<crate::stdio::StdioSpec, String>;
+        server: &'a crate::state::McpServerView,
+    ) -> StdioSpecFuture<'a>;
 }
 
 /// The recovery replanning a run needs after verifying an unknown action.
@@ -1181,6 +1191,7 @@ pub(crate) async fn discover_server_tools(
             // A server with neither is still discovered anonymously.
             let credential = capabilities
                 .selected_mcp_credential(secrets, server.server, acting)
+                .await
                 .map_err(|_| McpDiscoveryFailure::Failed)?;
             let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
             let client = crate::mcp::McpClient::new(url, credential.as_deref())
@@ -1212,6 +1223,7 @@ pub(crate) async fn discover_server_tools(
         McpTransport::Stdio => {
             let spec = capabilities
                 .stdio_spec(state, home, secrets, bot, acting, server)
+                .await
                 .map_err(|_| McpDiscoveryFailure::Failed)?;
             let credential = spec.credential.clone();
             let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async move {

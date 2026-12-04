@@ -1,6 +1,7 @@
 //! Shared fixtures for command-handler tests.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use neha::id::Id;
@@ -29,7 +30,7 @@ use crate::store::{AppendRequest, Store};
 /// dependencies rather than a hand-built `CommandContext`.
 pub(super) struct TestSpace {
     pub(super) home: Home,
-    pub(super) store: Store,
+    pub(super) store: Arc<Store>,
     pub(super) state: Mutex<State>,
     pub(super) blobs: Blobs,
     pub(super) secrets: Secrets,
@@ -69,9 +70,11 @@ impl TestSpace {
     pub(super) async fn open() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
-        let store = Store::open(&home).await.unwrap();
+        let store = Arc::new(Store::open(&home).await.unwrap());
         let blobs = Blobs::open(&home, &Storage::Local).unwrap();
-        let secrets = Secrets::load(&home).unwrap();
+        let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+            .await
+            .unwrap();
         let identity = Identity::open(&home).await.unwrap();
         let catalog = CatalogStore::open(&home, &CatalogConfig::default());
         let (events, _) = tokio::sync::broadcast::channel(8);
@@ -116,6 +119,44 @@ impl TestSpace {
             browser_origin: "http://neha-test.localhost:8080".to_owned(),
             _directory: directory,
         }
+    }
+
+    async fn database(&self) -> sqlx::SqlitePool {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self.home.db_path())
+            .create_if_missing(false);
+        sqlx::SqlitePool::connect_with(options).await.unwrap()
+    }
+
+    /// Makes auxiliary-secret reads and writes fail without losing their rows.
+    pub(super) async fn block_secrets(&self) {
+        let database = self.database().await;
+        sqlx::query("ALTER TABLE space_secrets RENAME TO space_secrets_blocked")
+            .execute(&database)
+            .await
+            .unwrap();
+        database.close().await;
+    }
+
+    /// Restores auxiliary-secret access after a test failure injection.
+    pub(super) async fn unblock_secrets(&self) {
+        let database = self.database().await;
+        sqlx::query("ALTER TABLE space_secrets_blocked RENAME TO space_secrets")
+            .execute(&database)
+            .await
+            .unwrap();
+        database.close().await;
+    }
+
+    /// Replaces one stored ciphertext with bytes that cannot be opened.
+    pub(super) async fn corrupt_secret(&self, name: &str) {
+        let database = self.database().await;
+        sqlx::query("UPDATE space_secrets SET ciphertext = X'00' WHERE name = ?")
+            .bind(name)
+            .execute(&database)
+            .await
+            .unwrap();
+        database.close().await;
     }
 
     pub(super) fn context(&self) -> CommandContext<'_> {

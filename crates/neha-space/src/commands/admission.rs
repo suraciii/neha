@@ -42,6 +42,11 @@ pub(super) async fn admit(
             "this Space signs in through its Account; manage credentials there",
         ));
     }
+    if !command_is_read_only(command) && context.secrets.legacy_import_pending() {
+        return Err(ApiError::unavailable(
+            "a legacy secret import is pending; repair or remove the unreadable file and restart",
+        ));
+    }
     // A password command's fingerprint is keyed by the Space's own secret, so
     // a retry with the same payload matches while the command table holds
     // nothing a password guess could confirm.
@@ -94,6 +99,62 @@ pub(crate) fn changes_local_identity(command: &CommandCall) -> bool {
             | CommandCall::InvitationList
             | CommandCall::InvitationRevoke { .. }
             | CommandCall::DeviceApprove { .. }
+    )
+}
+
+/// Returns whether a command only reads state. New commands fail closed until
+/// they are classified here.
+fn command_is_read_only(command: &CommandCall) -> bool {
+    matches!(
+        command,
+        CommandCall::NotificationList
+            | CommandCall::PreferenceList
+            | CommandCall::StandingWorkList { .. }
+            | CommandCall::StandingWorkHistory { .. }
+            | CommandCall::CatalogList
+            | CommandCall::CatalogShow { .. }
+            | CommandCall::CatalogStatus
+            | CommandCall::ProviderList
+            | CommandCall::ModelList
+            | CommandCall::ProviderPreview(_)
+            | CommandCall::ComputerList
+            | CommandCall::ComputerCapabilities
+            | CommandCall::ComputerAdminInventory
+            | CommandCall::BotList
+            | CommandCall::BotShow { .. }
+            | CommandCall::ChatList
+            | CommandCall::ConversationList
+            | CommandCall::GroupList
+            | CommandCall::GroupShow { .. }
+            | CommandCall::GroupThreadsList { .. }
+            | CommandCall::TaskList { .. }
+            | CommandCall::TaskShow { .. }
+            | CommandCall::BoardList
+            | CommandCall::BoardShow { .. }
+            | CommandCall::FileList { .. }
+            | CommandCall::PageShow { .. }
+            | CommandCall::PageLibrary { .. }
+            | CommandCall::ChatRead { .. }
+            | CommandCall::ConversationRead { .. }
+            | CommandCall::Search(_)
+            | CommandCall::RunShow { .. }
+            | CommandCall::ApprovalList { .. }
+            | CommandCall::QuestionList { .. }
+            | CommandCall::RuleList { .. }
+            | CommandCall::McpList
+            | CommandCall::McpSignInStatus { .. }
+            | CommandCall::SkillList { .. }
+            | CommandCall::PluginDetail { .. }
+            | CommandCall::PluginPreview { .. }
+            | CommandCall::PluginBrowse { .. }
+            | CommandCall::PluginPreviewIndex { .. }
+            | CommandCall::PluginList
+            | CommandCall::MemoryList { .. }
+            | CommandCall::VaultList { .. }
+            | CommandCall::SpaceSettings
+            | CommandCall::UserList
+            | CommandCall::InvitationList
+            | CommandCall::SessionList
     )
 }
 

@@ -465,6 +465,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
             .test_fields()
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("token-1"),
@@ -759,6 +760,7 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
             .test_fields()
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("token-1"),
@@ -829,6 +831,7 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
             .test_fields()
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("token-1"),
@@ -1024,6 +1027,7 @@ async fn an_expired_command_line_flow_cannot_exchange_its_code() {
             .test_fields()
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("old-token"),
@@ -1850,6 +1854,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
             .test_fields()
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("token-2"),
@@ -1878,6 +1883,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
             .test_fields()
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("token-2"),

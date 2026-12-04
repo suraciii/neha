@@ -1061,13 +1061,27 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
     _ = gates;
 
     // Take away the key both runs need after the restart.
-    let home = Home::open(directory.path()).unwrap();
-    for entry in std::fs::read_dir(home.root().join("secrets")).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name().to_string_lossy().starts_with("provider-") {
-            std::fs::remove_file(entry.path()).unwrap();
-        }
-    }
+    let provider = *running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .providers
+        .keys()
+        .next()
+        .expect("the queued Bot's Provider");
+    let database = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        running.server_home().join("db/neha.sqlite3").display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM space_secrets WHERE name = ?")
+        .bind(format!("provider:{provider}"))
+        .execute(&database)
+        .await
+        .unwrap();
+    database.close().await;
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -1210,9 +1224,11 @@ async fn a_failed_start_leaves_the_queue_untouched() {
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
     let (message, run) = (Id::new(), Id::new());
     let command_id = Id::new();
-    neha_space::secrets::Secrets::load(&home)
+    neha_space::secrets::Secrets::for_test(&home)
+        .await
         .unwrap()
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
     let store = Store::open(&home).await.unwrap();
@@ -1311,9 +1327,11 @@ async fn an_old_chat_command_settles_when_its_run_ends() {
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
     let (message, run, command_id) = (Id::new(), Id::new(), Id::new());
     let (base, provider_task) = fake_provider().await;
-    neha_space::secrets::Secrets::load(&home)
+    neha_space::secrets::Secrets::for_test(&home)
+        .await
         .unwrap()
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     seed_account(&home, user, "Ada").await;
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();

@@ -980,7 +980,7 @@ async fn upgrades_a_version_thirty_one_database_and_keeps_unnamed_passkeys() {
 
     migrate(&mut connection).await.unwrap();
 
-    assert_eq!(user_version(&mut connection).await, 32);
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     let (name, state, created_at): (Option<String>, String, i64) = sqlx::query_as(
         "SELECT name, passkey, created_at FROM passkeys WHERE credential_id = x'0102'",
     )

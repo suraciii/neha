@@ -5,9 +5,9 @@
 //! Computer, and starts or stops it on this process's request. The Space
 //! records the same Computer either way; only the runtime behind it changes.
 //!
-//! A worker gets a Computer token from the Space's private state. The token is
-//! generated once, stored beside the record, and handed to the Supervisor with
-//! a Workspace path relative to the deployment's data directory.
+//! A worker gets a Computer token from the Space's sealed database state. The
+//! token is generated once and handed to the Supervisor with a Workspace path
+//! relative to the deployment's data directory.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -572,75 +572,17 @@ fn active_computers(state: &crate::state::State, screens: &crate::screens::Scree
 
 /// Reads or creates the one Computer token a worker keeps.
 async fn token_for(server: &SpaceServer, computer: Id) -> Result<String, String> {
-    let directory = server.home.root().join("state").join("workers");
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| format!("cannot create the worker state directory: {}", error.kind()))?;
-    let path = directory.join(format!("{computer}.token"));
-    match std::fs::read_to_string(&path) {
-        Ok(token) if !token.trim().is_empty() => {
-            server
-                .identity
-                .ensure_computer_token(computer, token.trim())
-                .await
-                .map_err(|_| "the worker identity cannot be saved".to_owned())?;
-            Ok(token.trim().to_owned())
-        }
-        Ok(_) => {
-            // An empty file cannot authenticate anything. Replace it instead
-            // of creating a second name beside it.
-            remove_unusable_token(&path)?;
-            new_token(server, computer, &path).await
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            new_token(server, computer, &path).await
-        }
-        Err(error) => Err(format!("cannot read the worker token: {}", error.kind())),
-    }
-}
-
-/// Removes an empty or truncated token file before a fresh one is written.
-fn remove_unusable_token(path: &std::path::Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("cannot replace the worker token: {}", error.kind())),
-    }
-}
-
-async fn new_token(
-    server: &SpaceServer,
-    computer: Id,
-    path: &std::path::Path,
-) -> Result<String, String> {
-    let token = crate::ticket::secret();
-    write_private(path, token.as_bytes())?;
+    let token = server
+        .secrets
+        .worker_token(computer)
+        .await
+        .map_err(|error| format!("the worker credential is unavailable: {error}"))?;
     server
         .identity
         .ensure_computer_token(computer, &token)
         .await
         .map_err(|_| "the worker identity cannot be saved".to_owned())?;
     Ok(token)
-}
-
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|error| format!("cannot write the worker token: {}", error.kind()))?;
-        file.write_all(bytes)
-            .map_err(|error| format!("cannot write the worker token: {}", error.kind()))
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, bytes)
-            .map_err(|error| format!("cannot write the worker token: {}", error.kind()))
-    }
 }
 
 /// Runs one Supervisor request inside a span and records its outcome.
