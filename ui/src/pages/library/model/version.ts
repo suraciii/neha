@@ -1,5 +1,5 @@
 interface SemVer {
-  core: [number, number, number];
+  core: [bigint, bigint, bigint];
   prerelease: string[];
 }
 
@@ -10,9 +10,22 @@ function parse(value: string | null): SemVer | null {
       value,
     );
   if (!match) return null;
+  const major = match[1];
+  const minor = match[2];
+  const patch = match[3];
+  if (major === undefined || minor === undefined || patch === undefined) return null;
+  const prerelease = match[4] === undefined ? [] : match[4].split(".");
+  if (
+    prerelease.some(
+      (identifier) =>
+        /^\d+$/.test(identifier) && identifier.length > 1 && identifier.startsWith("0"),
+    )
+  ) {
+    return null;
+  }
   return {
-    core: [Number(match[1]), Number(match[2]), Number(match[3])],
-    prerelease: match[4] === undefined ? [] : match[4].split("."),
+    core: [BigInt(major), BigInt(minor), BigInt(patch)],
+    prerelease,
   };
 }
 
@@ -29,8 +42,9 @@ function comparePrerelease(left: string[], right: string[]): number {
     const aNumeric = /^\d+$/.test(a);
     const bNumeric = /^\d+$/.test(b);
     if (aNumeric && bNumeric) {
-      const difference = Number(a) - Number(b);
-      if (difference !== 0) return difference;
+      const left = BigInt(a);
+      const right = BigInt(b);
+      if (left !== right) return left < right ? -1 : 1;
       continue;
     }
     if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
@@ -47,7 +61,7 @@ export function isNewerVersion(candidate: string | null, current: string | null)
   if (left === null || right === null) return false;
   for (const index of [0, 1, 2] as const) {
     const difference = left.core[index] - right.core[index];
-    if (difference !== 0) return difference > 0;
+    if (difference !== 0n) return difference > 0n;
   }
   return comparePrerelease(left.prerelease, right.prerelease) > 0;
 }

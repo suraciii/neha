@@ -1199,16 +1199,16 @@ async fn replay_install(
     Ok(Some(warned_replay(outcome, &failures)))
 }
 
-/// Whether two parseable package versions move backwards.
+/// Whether two parseable package versions are not strictly newer.
 ///
 /// A missing or unparseable version keeps the existing replace behavior; only
-/// two SemVer values where the offered one is older are refused.
-fn is_version_downgrade(old: Option<&str>, new: Option<&str>) -> bool {
+/// two SemVer values where the offered one has no newer precedence are refused.
+fn is_version_not_newer(old: Option<&str>, new: Option<&str>) -> bool {
     match (
         old.and_then(|version| semver::Version::parse(version).ok()),
         new.and_then(|version| semver::Version::parse(version).ok()),
     ) {
-        (Some(old), Some(new)) => new < old,
+        (Some(_), Some(_)) => !crate::package_index::newer_version(new, old),
         _ => false,
     }
 }
@@ -1331,20 +1331,21 @@ pub(super) async fn install_read(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name).cloned();
-        if let Some(expected) = expected_installed_digest.as_deref()
-            && replaced.as_ref().is_none_or(|old| old.digest != expected)
-        {
-            return Err(ApiError::invalid_argument(
-                "the installed package changed; review the update again",
-            ));
-        }
-        if is_version_downgrade(
-            replaced.as_ref().and_then(|old| old.version.as_deref()),
-            version.as_deref(),
-        ) {
-            return Err(ApiError::invalid_argument(
-                "the package offers an older version; remove it first or install a newer one",
-            ));
+        if let Some(expected) = expected_installed_digest.as_deref() {
+            let current = replaced.as_ref().filter(|old| {
+                old.digest == expected
+                    && old.source_identity.as_deref() == Some(source_identity.as_str())
+            });
+            let Some(current) = current else {
+                return Err(ApiError::invalid_argument(
+                    "the installed package changed; review the update again",
+                ));
+            };
+            if is_version_not_newer(current.version.as_deref(), version.as_deref()) {
+                return Err(ApiError::invalid_argument(
+                    "the package offers an older version; remove it first or install a newer one",
+                ));
+            }
         }
         let old_servers = replaced.as_ref().map_or_else(Vec::new, |old| {
             old.servers

@@ -87,6 +87,7 @@ describe("Plugins Discover", () => {
     expect(install?.args).not.toHaveProperty("expected_installed_digest");
     const installed = space.packages.find((pkg) => pkg.name === "context7");
     const server = space.servers.find((known) => known.plugin === installed?.plugin);
+    expect(space.servers.some((known) => known.server === "s1" && known.plugin == null)).toBe(true);
     expect(space.bot.mcps).toContain(server?.server);
     expect(space.asked).toContain("bot_mcp_enable");
 

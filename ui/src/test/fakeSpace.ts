@@ -687,7 +687,7 @@ function installPreview(
 ): InstalledPackage {
   const previous = space.packages.find((known) => known.name === entry.name);
   const sameSource = previous !== undefined && space.packageOrigins[previous.plugin] === origin;
-  const plugin = sameSource ? previous.plugin : `g${space.packages.length + 1}`;
+  const plugin = previous?.plugin ?? `g${space.packages.length + 1}`;
   const serverRows: McpServer[] = preview.servers.map((declared) => {
     const old = sameSource
       ? previous.servers.find((known) => known.name === declared.name)
@@ -763,14 +763,12 @@ function installPreview(
   }
   space.servers = [
     ...space.servers.filter(
-      (server) => server.plugin !== previous?.plugin && !removedServerIds.has(server.server),
+      (server) => previous === undefined || server.plugin !== previous.plugin,
     ),
     ...serverRows,
   ];
   space.skills = [
-    ...space.skills.filter(
-      (skill) => skill.plugin !== previous?.plugin && !removedSkillIds.has(skill.id),
-    ),
+    ...space.skills.filter((skill) => previous === undefined || skill.plugin !== previous.plugin),
     ...skillRows,
   ];
   const installed: InstalledPackage = {
@@ -780,7 +778,7 @@ function installPreview(
     commit: preview.commit,
     digest: preview.digest,
     source,
-    enabled: sameSource ? previous.enabled : true,
+    enabled: previous?.enabled ?? true,
     servers: serverRows.map((server) => ({
       server: server.server,
       name: server.name,

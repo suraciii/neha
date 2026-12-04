@@ -592,8 +592,11 @@ describe("installed package details", () => {
     expect(space.bot.mcps).toContain("s2");
   });
 
-  it("starts a new package identity when the install source changes", async () => {
+  it("rebuilds components but keeps the package identity when the install source changes", async () => {
     space.packageOrigins.g1 = "https://other.example.com";
+    space.packages = space.packages.map((pkg) =>
+      pkg.plugin === "g1" ? { ...pkg, enabled: false } : pkg,
+    );
     space.servers = space.servers.map((server) =>
       server.server === "s2"
         ? { ...server, connected: true, credential: "space", reason: undefined }
@@ -605,13 +608,11 @@ describe("installed package details", () => {
 
     click(button(view, "Update"));
     await waitFor(() =>
-      expect(space.packages.some((pkg) => pkg.name === "reports" && pkg.plugin !== "g1")).toBe(
-        true,
-      ),
+      expect(space.packages.find((pkg) => pkg.plugin === "g1")?.version).toBe("1.3.0"),
     );
     const installed = space.packages.find((pkg) => pkg.name === "reports");
-    expect(installed?.plugin).not.toBe("g1");
-    expect(installed?.enabled).toBe(true);
+    expect(installed?.plugin).toBe("g1");
+    expect(installed?.enabled).toBe(false);
     expect(installed?.servers[0]?.server).not.toBe("s2");
     expect(
       space.servers.find((server) => server.server === installed?.servers[0]?.server)?.credential,

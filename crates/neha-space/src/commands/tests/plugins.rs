@@ -1774,7 +1774,7 @@ async fn installing_a_package_again_replaces_it() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn installing_an_older_package_version_is_refused_without_changes() {
+async fn ordinary_installs_keep_version_replacement_behavior() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     space.plugins = PluginsConfig {
@@ -1796,40 +1796,21 @@ async fn installing_an_older_package_version_is_refused_without_changes() {
     .await
     .unwrap();
     assert_eq!(first.result["version"], json!("1.2.0"));
-    let before = {
-        let state = space.state.lock().unwrap();
-        (
-            state.plugins.clone(),
-            state.mcps.clone(),
-            state.skills.clone(),
-        )
-    };
     let before_seq = space.store.last_seq().await.unwrap();
 
     write_package_source(&space, "1.1.0");
-    let error = refused(
-        super::super::plugin_install(
-            &context,
-            &admin,
-            Id::new(),
-            "downgrade".to_owned(),
-            source.clone(),
-            None,
-        )
-        .await,
-    );
-    assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert_eq!(
-        error.to_string(),
-        "the package offers an older version; remove it first or install a newer one"
-    );
-    {
-        let state = space.state.lock().unwrap();
-        assert_eq!(state.plugins, before.0);
-        assert_eq!(state.mcps, before.1);
-        assert_eq!(state.skills, before.2);
-    }
-    assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
+    let older = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "ordinary-downgrade".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(older.result["version"], json!("1.1.0"));
+    assert!(space.store.last_seq().await.unwrap() > before_seq);
 
     write_package_source(&space, "1.3.0");
     let upgraded = super::super::plugin_install(
@@ -4170,11 +4151,16 @@ struct IndexFixture {
 
 /// One index document for the package `reports`.
 fn index_document(sha256: &str) -> String {
+    index_document_version("1.2.0", sha256)
+}
+
+/// One index document for the package `reports` at one version.
+fn index_document_version(version: &str, sha256: &str) -> String {
     json!({
         "version": 1,
         "packages": [{
             "name": "reports",
-            "version": "1.2.0",
+            "version": version,
             "description": "Weekly reports.",
             "category": "productivity",
             "keywords": ["reports", "weekly"],
@@ -4219,6 +4205,64 @@ async fn index_fixture(archive: Vec<u8>, sha256: String) -> IndexFixture {
     IndexFixture {
         base: format!("http://{address}"),
         archive,
+    }
+}
+
+/// One index whose document and archive the test may replace in place.
+struct MutableIndexFixture {
+    /// The base URL the configuration names.
+    base: String,
+    /// The current document and archive, replaced together.
+    state: std::sync::Arc<std::sync::Mutex<(String, Vec<u8>)>>,
+    /// The fixture server.
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MutableIndexFixture {
+    /// Replaces the offered package without changing the index's identity.
+    fn replace(&self, version: &str, archive: Vec<u8>) {
+        let sha256 = index_sha256(&archive);
+        *self.state.lock().unwrap() = (index_document_version(version, &sha256), archive);
+    }
+}
+
+/// Serves one package index whose bytes can change between requests.
+async fn mutable_index_fixture(version: &str, archive: Vec<u8>) -> MutableIndexFixture {
+    use axum::Router;
+    use axum::routing::get;
+    use std::sync::Arc;
+
+    let state = Arc::new(std::sync::Mutex::new((
+        index_document_version(version, &index_sha256(&archive)),
+        archive,
+    )));
+    let document = state.clone();
+    let served_archive = state.clone();
+    let app = Router::new()
+        .route(
+            "/index.json",
+            get(move || {
+                let state = document.clone();
+                async move { state.lock().unwrap().0.clone() }
+            }),
+        )
+        .route(
+            "/packages/reports-1.2.0.tar.gz",
+            get(move || {
+                let state = served_archive.clone();
+                async move { state.lock().unwrap().1.clone() }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    MutableIndexFixture {
+        base: format!("http://{address}"),
+        state,
+        task,
     }
 }
 
@@ -4467,6 +4511,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
 async fn an_index_update_refuses_a_stale_installed_digest() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+    let same_bytes_server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let newer_archive = index_package_version("1.3.0");
     let newer_sha256 = index_sha256(&newer_archive);
     let newer_server = index_fixture(newer_archive, newer_sha256).await;
@@ -4474,7 +4519,11 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     space.plugins = PluginsConfig {
         sources: Vec::new(),
         builtin_index: false,
-        indexes: vec![server.base.clone(), newer_server.base.clone()],
+        indexes: vec![
+            server.base.clone(),
+            same_bytes_server.base.clone(),
+            newer_server.base.clone(),
+        ],
     };
     let context = space.context();
     let admin = account(true);
@@ -4505,22 +4554,60 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     let installed_digest = installed.result["digest"].as_str().unwrap().to_owned();
     let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
 
-    // The digest the update started from still matches, so the reinstall is
-    // admitted.
-    let same = super::super::plugin_install_index(
+    // The same bytes from another index keep the digest but change the source
+    // identity. A stale Update from the first index must be refused.
+    let same_bytes_preview = super::super::plugin_preview_index(
         &context,
         &admin,
-        Id::new(),
-        "same-installed-digest".to_owned(),
-        server.base.clone(),
+        same_bytes_server.base.clone(),
         "reports".to_owned(),
-        expected.clone(),
-        source.clone(),
-        Some(installed_digest.clone()),
     )
     .await
     .unwrap();
-    assert_eq!(same.result["plugin"], json!(plugin));
+    let moved = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "same-bytes-new-source".to_owned(),
+        same_bytes_server.base.clone(),
+        "reports".to_owned(),
+        same_bytes_preview.result["digest"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        same_bytes_preview.result["source"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.result["plugin"], json!(plugin));
+    assert_eq!(moved.result["digest"], json!(installed_digest));
+    let before = space.state.lock().unwrap().plugins.clone();
+    let before_seq = space.store.last_seq().await.unwrap();
+    let error = refused(
+        super::super::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "stale-source".to_owned(),
+            server.base.clone(),
+            "reports".to_owned(),
+            expected.clone(),
+            source.clone(),
+            Some(installed_digest.clone()),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        error.to_string(),
+        "the installed package changed; review the update again"
+    );
+    assert_eq!(space.state.lock().unwrap().plugins, before);
+    assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
 
     // Another Admin replaces the package from another index, changing both its
     // digest and source after the first preview.
@@ -4603,6 +4690,139 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
     );
     assert!(space.state.lock().unwrap().plugins.is_empty());
     assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
+}
+
+#[tokio::test]
+async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
+    let fixture = mutable_index_fixture("1.2.0", index_package()).await;
+    let mut space = TestSpace::open().await;
+    space.plugins = PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: false,
+        indexes: vec![fixture.base.clone()],
+    };
+    let context = space.context();
+    let admin = account(true);
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        fixture.base.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    let installed = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        fixture.base.clone(),
+        "reports".to_owned(),
+        preview.result["digest"].as_str().unwrap().to_owned(),
+        preview.result["source"].as_str().unwrap().to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let installed_digest = installed.result["digest"].as_str().unwrap().to_owned();
+
+    // Same source and installed digest, with a strictly newer precedence.
+    fixture.replace("1.3.0", index_package_version("1.3.0"));
+    super::super::plugin_browse(&context, &admin, true)
+        .await
+        .unwrap();
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        fixture.base.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    let updated = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "newer".to_owned(),
+        fixture.base.clone(),
+        "reports".to_owned(),
+        preview.result["digest"].as_str().unwrap().to_owned(),
+        preview.result["source"].as_str().unwrap().to_owned(),
+        Some(installed_digest.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.result["plugin"], json!(plugin));
+    assert_eq!(updated.result["version"], json!("1.3.0"));
+    let current_digest = updated.result["digest"].as_str().unwrap().to_owned();
+
+    for version in ["1.2.0", "1.3.0+build.7"] {
+        fixture.replace(version, index_package_version(version));
+        super::super::plugin_browse(&context, &admin, true)
+            .await
+            .unwrap();
+        let preview = super::super::plugin_preview_index(
+            &context,
+            &admin,
+            fixture.base.clone(),
+            "reports".to_owned(),
+        )
+        .await
+        .unwrap();
+        let before = space.state.lock().unwrap().plugins.clone();
+        let before_seq = space.store.last_seq().await.unwrap();
+        let error = refused(
+            super::super::plugin_install_index(
+                &context,
+                &admin,
+                Id::new(),
+                format!("not-newer-{version}"),
+                fixture.base.clone(),
+                "reports".to_owned(),
+                preview.result["digest"].as_str().unwrap().to_owned(),
+                preview.result["source"].as_str().unwrap().to_owned(),
+                Some(current_digest.clone()),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(
+            error.to_string(),
+            "the package offers an older version; remove it first or install a newer one"
+        );
+        assert_eq!(space.state.lock().unwrap().plugins, before);
+        assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
+    }
+
+    // A version that is not SemVer keeps the update path's old behavior.
+    fixture.replace("current", index_package_version("current"));
+    super::super::plugin_browse(&context, &admin, true)
+        .await
+        .unwrap();
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        fixture.base.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    let unparsed = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "unparsed-version".to_owned(),
+        fixture.base,
+        "reports".to_owned(),
+        preview.result["digest"].as_str().unwrap().to_owned(),
+        preview.result["source"].as_str().unwrap().to_owned(),
+        Some(current_digest),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unparsed.result["version"], json!("current"));
+    fixture.task.abort();
 }
 
 #[tokio::test]
