@@ -2064,6 +2064,38 @@ describe("HostApp Space members", () => {
     expect(buttonByText(row, "Leave")).not.toBeNull();
     expect(row.textContent).toContain("Admin");
 
+    const invitations = required(
+      buttonByText(row, "Invitations"),
+      "the Invitations action is missing",
+    );
+    fireEvent.click(invitations);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(([url]) =>
+          String(url).endsWith("/api/host/spaces/space-1/space-invitations"),
+        ),
+      ).toBe(true),
+    );
+    fireEvent.click(
+      required(
+        view.container.querySelector<HTMLButtonElement>('button[aria-label="Close invitations"]'),
+        "the close invitations action is missing",
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('button[aria-label="Close invitations"]')).toBeNull(),
+    );
+
+    const members = required(buttonByText(row, "Members"), "the Members action is missing");
+    fireEvent.click(members);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(([url]) =>
+          String(url).endsWith("/api/host/spaces/space-1/members"),
+        ),
+      ).toBe(true),
+    );
+
     const invite = buttonByText(row, "Invite");
     expect(invite).not.toBeNull();
     fireEvent.click(invite as HTMLButtonElement);

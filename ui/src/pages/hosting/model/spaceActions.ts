@@ -23,6 +23,7 @@ export interface SpaceActionDeps {
   busy: Accessor<boolean>;
   withBusy: <T>(action: () => Promise<T>) => Promise<T | undefined>;
   ownsSpace: (space: Space) => boolean;
+  managesSpace: (space: Space) => boolean;
   setSpaces: Setter<Space[]>;
   setAdminSpaces: Setter<AdminSpace[]>;
   setNotice: (message: string | null) => void;
@@ -97,13 +98,13 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   }
 
   function requestSpaceMembers(space: Space, trigger: HTMLButtonElement) {
-    if (deps.busy() || !deps.ownsSpace(space)) return;
+    if (deps.busy() || !deps.managesSpace(space)) return;
     deps.refs.membersTrigger = trigger;
     setViewingMembers(space);
   }
 
   function requestSpaceInvitations(space: Space, trigger: HTMLButtonElement) {
-    if (deps.busy() || !deps.ownsSpace(space)) return;
+    if (deps.busy() || !deps.managesSpace(space)) return;
     deps.refs.invitationsTrigger = trigger;
     setViewingInvitations(space);
   }

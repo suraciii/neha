@@ -596,6 +596,7 @@ export default function HostApp() {
     busy,
     withBusy,
     ownsSpace,
+    managesSpace,
     setSpaces,
     setAdminSpaces,
     setNotice,
