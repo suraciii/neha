@@ -656,26 +656,33 @@ function settledRemoteUrl(model, url) {
  * user never passed through that deployment's sign-in page.
  */
 function catalogRoots(model) {
-  const known = new Set(model.roots ?? []);
-  const roots = new Set(known);
+  const known = [...(model.roots ?? [])];
+  const knownSet = new Set(known);
+  const knownHosts = new Set();
+  for (const root of known) {
+    try {
+      knownHosts.add(new URL(root).hostname);
+    } catch {
+      // A malformed stored root is ignored, as elsewhere in the model.
+    }
+  }
+  const roots = new Set(knownSet);
   for (const entry of model.remotes ?? []) {
     const root = hostedRootFor(entry.url);
     if (root === null) continue;
-    // Cookies are host-scoped, not port-scoped. A saved Space on a
-    // non-default port must not make the app send another origin's root
-    // Session to that port; only an origin the browser actually saved as a
-    // root may carry credentials.
-    let nonDefaultPort = false;
-    try {
-      const url = new URL(root);
-      nonDefaultPort =
-        url.port !== "" &&
-        !((url.protocol === "https:" && url.port === "443") ||
-          (url.protocol === "http:" && url.port === "80"));
-    } catch {
-      continue;
+    if (!knownSet.has(root)) {
+      // Cookies are host-scoped, not port-scoped. Once any origin on this
+      // host is a known root, a root merely derived from a saved Space could
+      // make the shared Session reach a different port on that host. Only
+      // origins the browser actually recorded may carry credentials.
+      let host;
+      try {
+        host = new URL(root).hostname;
+      } catch {
+        continue;
+      }
+      if (knownHosts.has(host)) continue;
     }
-    if (nonDefaultPort && !known.has(root)) continue;
     roots.add(root);
   }
   return [...roots];

@@ -5998,7 +5998,7 @@ html.spaces-page body {
 
 .spaces__sync {
   margin-left: auto;
-  height: 28px;
+  min-height: 28px;
   padding-block: 0;
 }
 

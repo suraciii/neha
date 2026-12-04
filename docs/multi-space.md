@@ -87,8 +87,9 @@ computer. Opening it asks each saved Space's deployment root for the active
 Spaces the Account can open, so other Spaces on a deployment added by address
 are discovered without visiting the root first. **Sync deployments** repeats
 that read and reports whether the Space list changed; a root with no session
-leaves the saved list alone. A deployment root reached on a non-default port is
-asked only after that exact root was visited, because cookies ignore the port.
+leaves the saved list alone. When the same host already has a known deployment
+root at another port, a root derived from a saved Space is not asked, because
+cookies ignore the port.
 
 ## Use it from the CLI
 
