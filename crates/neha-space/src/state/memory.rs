@@ -8,7 +8,7 @@
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{Author, Event, MemoryAdded, MemoryAnswered, MemoryRemoved};
 
-use super::{MemoryView, State};
+use super::*;
 
 /// Adds a Memory entry and supersedes the entries it replaces.
 pub(super) fn apply_added(
@@ -177,4 +177,71 @@ pub(super) fn apply_answered(
         return Err("a memory answer is recorded once".to_owned());
     }
     Ok(())
+}
+
+impl State {
+    /// Returns every memory entry of one Bot, a replaced entry included.
+    #[must_use]
+    pub fn memories_of(&self, bot: Id) -> Vec<&MemoryView> {
+        self.memories
+            .iter()
+            .filter(|entry| entry.bot == bot)
+            .collect()
+    }
+
+    /// Returns the memory entries of one Bot that still apply.
+    #[must_use]
+    pub fn active_memories_of(&self, bot: Id) -> Vec<&MemoryView> {
+        self.memories
+            .iter()
+            .filter(|entry| entry.bot == bot && !entry.superseded)
+            .collect()
+    }
+
+    /// Returns the bytes of one kind one Bot's memory holds.
+    #[must_use]
+    pub fn memory_used(&self, bot: Id, kind: MemoryKind) -> usize {
+        self.memories
+            .iter()
+            .filter(|entry| entry.bot == bot && !entry.superseded && entry.kind == kind)
+            .map(|entry| entry.text.len())
+            .sum()
+    }
+
+    /// Returns the answer one memory tool call recorded, when it has one.
+    ///
+    /// The answer is keyed by the run, the step, and the call's identifier, so
+    /// a replay finds the exact text the Model read and does not run the call
+    /// again.
+    #[must_use]
+    pub fn memory_answer(&self, run: Id, step: u32, call: &str) -> Option<&str> {
+        self.memory_answers
+            .get(&(run, step, call.to_owned()))
+            .map(String::as_str)
+    }
+
+    /// Returns whether a User reads a memory entry's text.
+    ///
+    /// The owner reads the entries of the owner's Chats; another User reads
+    /// the entries that are theirs, including the notes the Bot wrote while
+    /// acting for them. Everyone who may remove an entry reads it.
+    #[must_use]
+    pub fn reads_memory(&self, entry: &MemoryView, viewer: Id) -> bool {
+        let Some(bot) = self.bots.get(&entry.bot) else {
+            return false;
+        };
+        if entry.author == viewer || (entry.author_bot && entry.acting == viewer) {
+            return true;
+        }
+        match entry.scope {
+            MemoryScope::Owner => viewer == bot.owner,
+            MemoryScope::User => entry
+                .scope_id
+                .and_then(|scope| self.chats.get(&scope))
+                .is_some_and(|chat| chat.owner == viewer),
+            MemoryScope::Group => entry
+                .scope_id
+                .is_some_and(|group| self.user_in_group(group, viewer)),
+        }
+    }
 }

@@ -11,7 +11,7 @@ use neha::record::{
     UserJoined, UserRemoved, UserTransferred, UserUpdated,
 };
 
-use super::{State, UserView};
+use super::*;
 
 /// Adds the User named by the event's author.
 pub(super) fn apply_joined(
@@ -319,4 +319,42 @@ pub(super) fn apply_transferred(
         .expect("the author was just checked")
         .role = neha::role::Role::Admin;
     Ok(())
+}
+
+impl State {
+    /// Returns a Chat the User owns.
+    #[must_use]
+    pub fn owned_chat(&self, chat: Id, owner: Id) -> Option<&ChatView> {
+        self.chats.get(&chat).filter(|chat| chat.owner == owner)
+    }
+
+    /// Returns a Chat the User reads: its owner, while its Bot still lets them
+    /// use it.
+    ///
+    /// Removing a Bot's sharing hides the Chats with it, though the record
+    /// keeps them and restoring the sharing returns the same Chat.
+    #[must_use]
+    pub fn reads_chat(&self, chat: Id, account: Id) -> Option<&ChatView> {
+        self.chats
+            .get(&chat)
+            .filter(|chat| chat.owner == account && self.can_use_bot(chat.bot, account).is_some())
+    }
+
+    /// Returns how one User's Messages behave while a Run is in flight.
+    #[must_use]
+    pub fn in_flight_mode(&self, user: Id) -> neha::record::InFlightMode {
+        self.in_flight_modes.get(&user).copied().unwrap_or_default()
+    }
+
+    /// Returns the Bot one User opens first, when they chose one.
+    #[must_use]
+    pub fn primary_bot(&self, user: Id) -> Option<Id> {
+        self.primary_bots.get(&user).copied()
+    }
+
+    /// Returns whether the User's entry point was ever written.
+    #[must_use]
+    pub fn primary_bot_initialized(&self, user: Id) -> bool {
+        self.primary_bot_initialized.contains(&user)
+    }
 }

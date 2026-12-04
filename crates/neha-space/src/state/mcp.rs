@@ -11,7 +11,7 @@ use neha::record::{
     McpServerUpdated,
 };
 
-use super::{McpServerView, RemovedMcpView, State};
+use super::*;
 
 /// Registers an MCP server and the User who connected it.
 pub(super) fn apply_added(
@@ -149,4 +149,54 @@ pub(super) fn apply_bot_disabled(state: &mut State, data: BotMcpDisabled) -> Res
         .ok_or("a disabled server must be enabled")?;
     bot.mcps.remove(position);
     Ok(())
+}
+
+impl State {
+    /// Returns one MCP server.
+    #[must_use]
+    pub fn mcp(&self, server: Id) -> Option<&McpServerView> {
+        self.mcps.iter().find(|view| view.server == server)
+    }
+
+    /// Returns the server with one name.
+    #[must_use]
+    pub fn mcp_named(&self, name: &str) -> Option<&McpServerView> {
+        self.mcps.iter().find(|view| view.name == name)
+    }
+
+    /// Returns what a removed MCP server was, when the record removed it.
+    ///
+    /// The entry exists only to finish a cleanup that names the server; it is
+    /// never how a server that is still connected is read.
+    #[must_use]
+    pub fn removed_mcp(&self, server: Id) -> Option<&RemovedMcpView> {
+        self.removed_mcps.get(&server)
+    }
+
+    /// Returns the MCP servers a Bot may call for this acting User.
+    ///
+    /// A server the Space connected is every Bot's; a server a User connected
+    /// is offered only while the Bot acts for that User.
+    #[must_use]
+    pub fn mcps_of(&self, bot: Id, acting: Id) -> Vec<&McpServerView> {
+        let Some(view) = self.bots.get(&bot) else {
+            return Vec::new();
+        };
+        view.mcps
+            .iter()
+            .filter_map(|server| self.mcp(*server))
+            .filter(|server| match server.scope {
+                McpScope::Space => true,
+                McpScope::User => server.user == Some(acting),
+            })
+            .filter(|server| self.plugin_offers(server.plugin))
+            .collect()
+    }
+
+    /// Whether the Bot and the acting User already called one server's tool.
+    #[must_use]
+    pub fn mcp_call_allowed(&self, bot: Id, acting: Id, server: Id, tool: &str) -> bool {
+        self.mcp_calls
+            .contains(&(bot, acting, server, tool.to_owned()))
+    }
 }

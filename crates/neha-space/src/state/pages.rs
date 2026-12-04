@@ -12,7 +12,7 @@ use neha::record::{
     PageRenamed, PageSaved, PageTransferred,
 };
 
-use super::{PageRecord, PageVersionView, PageView, State};
+use super::*;
 
 /// Creates a Page before its first saved version.
 pub(super) fn apply_created(
@@ -268,4 +268,52 @@ pub(super) fn apply_archived(
         page.view.seq = event.seq;
     }
     Ok(())
+}
+
+impl State {
+    /// Returns a Page by identifier.
+    #[must_use]
+    pub fn page(&self, page: Id) -> Option<&PageView> {
+        self.pages.get(&page).map(|record| &record.view)
+    }
+
+    /// Returns a Page the account may read.
+    ///
+    /// Page access is independent of the Chat it came from and of the Bot
+    /// that authored it: the owner, the People the owner named, or every
+    /// member of a Space-shared Page may read it.
+    #[must_use]
+    pub fn reads_page(&self, page: Id, account: Id) -> Option<&PageView> {
+        self.page(page)
+            .filter(|page| self.page_readable(page, account))
+    }
+
+    /// Returns the Pages one Bot hosts that the account may read.
+    #[must_use]
+    pub fn pages_for(&self, bot: Id, account: Id) -> Vec<PageSummaryView> {
+        let mut pages: Vec<PageSummaryView> = self
+            .pages
+            .values()
+            .map(|record| &record.view)
+            .filter(|page| page.bot == bot && self.page_readable(page, account))
+            .map(|page| PageSummaryView {
+                id: page.id,
+                chat: page.chat,
+                title: page.title.clone(),
+                current_version: page.current_version,
+                owner: page.owner,
+                bot: page.bot,
+                access: page.access.clone(),
+                shared: page.owner != account,
+                updated: page.updated,
+            })
+            .collect();
+        pages.sort_by(|left, right| {
+            right
+                .updated
+                .cmp(&left.updated)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        pages
+    }
 }

@@ -10,7 +10,7 @@ use neha::record::{
     ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION, RunStatus,
 };
 
-use super::{BotView, State};
+use super::*;
 
 /// Creates a Bot on an existing Computer.
 pub(super) fn apply_created(
@@ -245,4 +245,107 @@ pub(super) fn apply_deleted(
     state.primary_bots.retain(|_, bot| *bot != data.bot);
     state.bots.remove(&data.bot);
     Ok(())
+}
+
+impl State {
+    /// Returns a Bot the User owns.
+    #[must_use]
+    pub fn owned_bot(&self, bot: Id, owner: Id) -> Option<&BotView> {
+        self.bots.get(&bot).filter(|bot| bot.owner == owner)
+    }
+
+    /// Returns whether a Bot may manage the owner's Space for this acting User.
+    ///
+    /// This is the single authority for offering, approving, and executing the
+    /// Space management tools. Sharing a Bot never shares this capability.
+    #[must_use]
+    pub fn manages_space(&self, bot: Id, acting: Id) -> bool {
+        self.bots
+            .get(&bot)
+            .is_some_and(|view| view.manage_bots && view.owner == acting)
+    }
+
+    /// Returns whether a User may answer a management Approval.
+    ///
+    /// In a Group the acting User or the Bot's owner may answer. Other Group
+    /// writers cannot authorize the owner's Bots and Groups.
+    #[must_use]
+    pub fn may_answer_space_management(&self, bot: Id, acting: Id, user: Id) -> bool {
+        user == acting || self.bots.get(&bot).is_some_and(|view| view.owner == user)
+    }
+
+    /// Returns a Bot the User may use, whether it owns it or was allowed it.
+    #[must_use]
+    pub fn can_use_bot(&self, bot: Id, account: Id) -> Option<&BotView> {
+        self.bots
+            .get(&bot)
+            .filter(|bot| bot.access.allows(bot.owner, account))
+    }
+
+    /// Returns whether a User who joins without a Bot receives one.
+    #[must_use]
+    pub fn welcome_bot(&self) -> bool {
+        self.welcome_bot_setting.unwrap_or(true)
+    }
+
+    /// Issues a token bound to one run and its Chat.
+    pub fn issue_bot_token(&mut self, binding: BotToken) -> String {
+        let mut bytes = [0_u8; 32];
+        rand::rng().fill(&mut bytes);
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        self.bot_tokens
+            .insert(token.clone(), BotToken { ..binding });
+
+        token
+    }
+
+    /// Issues a token for a run, or none when the run has ended.
+    ///
+    /// A start and a stop may cross: the stop applies the Run's end and
+    /// purges the tokens it finds, so a token minted afterwards would belong
+    /// to no run. The check and the mint hold one lock, so either the stop
+    /// wins and no token is made, or the token is made and the stop purges it.
+    pub fn issue_run_token(&mut self, binding: BotToken) -> Option<String> {
+        self.run_accepts_actions(binding.run)
+            .then(|| self.issue_bot_token(binding))
+    }
+
+    /// Returns whether a run can still act, so a credential is issued for it.
+    ///
+    /// A run that has not started yet can, because the environment is minted
+    /// as it starts; one that succeeded, failed, or was cancelled takes no
+    /// action, and neither does one the record lost.
+    pub fn run_accepts_actions(&self, run: Id) -> bool {
+        self.runs.get(&run).is_some_and(|run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            )
+        })
+    }
+
+    /// Returns the binding of a token that is still valid.
+    ///
+    /// A token that acts is kept alive: a run's shell may work for longer
+    /// than one token lifetime, so each use that passes this check moves the
+    /// deadline an hour ahead and a token lapses only after an hour without
+    /// one.
+    pub fn bot_token(&mut self, token: &str) -> Option<BotToken> {
+        let now = Instant::now();
+        if self
+            .bot_tokens
+            .get(token)
+            .is_none_or(|entry| entry.expires <= now)
+        {
+            self.bot_tokens.remove(token);
+            return None;
+        }
+        let entry = self
+            .bot_tokens
+            .get_mut(token)
+            .expect("the token was just found");
+        entry.expires = now + BOT_TOKEN_TTL;
+
+        Some(entry.clone())
+    }
 }
