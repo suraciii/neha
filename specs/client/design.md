@@ -140,9 +140,6 @@ logs.
 Every return from the root view to a Space synchronizes the Account catalog and
 refreshes the launcher and Spaces lists. A failed return performs neither.
 
-A deployment root derived only from a saved Space enters the sync only when no
-other origin on that host is already a known root. Cookies are not port-scoped,
-so a second port on the same host never receives the first origin's Session.
 
 **Remove** sends `POST /api/logout/space`, which ends only this Space's
 credential, then removes the saved entry and clears the Space cookies visible for

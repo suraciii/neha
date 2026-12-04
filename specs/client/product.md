@@ -86,12 +86,8 @@ active Spaces it can open, and adds the missing ones under **Hosted Spaces**.
 A Space the catalog added and no longer lists stops being listed; one the User
 added by address stays.
 
-Every saved hosted Space supplies its deployment root even when the User never
-visited that root. A derived root is not asked when the same host already has
-a known root at another origin, because browser cookies ignore the port.
-
-**Sync deployments** asks the same roots again and reports whether the Space
-list changed.
+**Sync deployments** asks each recorded deployment root again and reports
+whether the Space list changed.
 
 A Space the User removed here stays hidden from that sync until the User adds it
 again with **Add a Space**.

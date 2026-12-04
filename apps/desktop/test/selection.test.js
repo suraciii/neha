@@ -323,23 +323,24 @@ test("one root's catalog leaves another root's Spaces alone", () => {
   assert.deepEqual(model.roots, ["https://one.example.com", "https://two.example.net"]);
 });
 
-test("a saved Space contributes its deployment root to the catalog sync", () => {
+test("only visited deployment roots carry the catalog Session", () => {
   const model = withRemote(emptyModel(), "https://acme.deploy.example/");
-  assert.deepEqual(catalogRoots(model), ["https://deploy.example"]);
+  // A saved Space records no root of its own: cookies are host-scoped, so an
+  // inferred root on another port could receive the wrong Session.
+  assert.deepEqual(catalogRoots(model), []);
 
   const known = mergeCatalog(emptyModel(), "https://deploy.example", [
     { address: "acme", name: "Acme" },
   ]);
   assert.deepEqual(catalogRoots(known), ["https://deploy.example"]);
 
-  // Cookies ignore ports. Once a root on this host is known, a derived root
-  // for another port must not carry that Session.
-  const derivedPort = withRemote(emptyModel(), "https://acme.deploy.example:8443/");
-  assert.deepEqual(catalogRoots(derivedPort), ["https://deploy.example:8443"]);
-  const visitedPort = { ...model, roots: ["https://deploy.example:8443"] };
-  assert.deepEqual(catalogRoots(visitedPort), ["https://deploy.example:8443"]);
-  const visitedDefault = { ...derivedPort, roots: ["https://deploy.example"] };
-  assert.deepEqual(catalogRoots(visitedDefault), ["https://deploy.example"]);
+  const ported = withRemote(emptyModel(), "https://acme.deploy.example:8443/");
+  assert.deepEqual(catalogRoots({ ...ported, roots: ["https://deploy.example:8443"] }), [
+    "https://deploy.example:8443",
+  ]);
+  assert.deepEqual(catalogRoots({ ...ported, roots: ["https://deploy.example"] }), [
+    "https://deploy.example",
+  ]);
 });
 
 test("paused catalog entries are not added", () => {

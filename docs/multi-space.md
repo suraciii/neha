@@ -83,13 +83,11 @@ The row opens the Space at its address. Renaming changes the name the list
 shows, not the address.
 
 The desktop app's **Spaces** picker also lists hosted Spaces saved on this
-computer. Opening it asks each saved Space's deployment root for the active
-Spaces the Account can open, so other Spaces on a deployment added by address
-are discovered without visiting the root first. **Sync deployments** repeats
-that read and reports whether the Space list changed; a root with no session
-leaves the saved list alone. When the same host already has a known deployment
-root at another port, a root derived from a saved Space is not asked, because
-cookies ignore the port.
+computer. Opening it asks each deployment root the Account has visited for the
+active Spaces it can open. **Sync deployments** repeats that read and reports
+whether the Space list changed; a root with no session leaves the saved list
+alone. A Space added by address does not record a root origin, because cookies
+ignore the port and an inferred origin could receive another origin's Session.
 
 ## Use it from the CLI
 

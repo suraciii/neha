@@ -656,36 +656,10 @@ function settledRemoteUrl(model, url) {
  * user never passed through that deployment's sign-in page.
  */
 function catalogRoots(model) {
-  const known = [...(model.roots ?? [])];
-  const knownSet = new Set(known);
-  const knownHosts = new Set();
-  for (const root of known) {
-    try {
-      knownHosts.add(new URL(root).hostname);
-    } catch {
-      // A malformed stored root is ignored, as elsewhere in the model.
-    }
-  }
-  const roots = new Set(knownSet);
-  for (const entry of model.remotes ?? []) {
-    const root = hostedRootFor(entry.url);
-    if (root === null) continue;
-    if (!knownSet.has(root)) {
-      // Cookies are host-scoped, not port-scoped. Once any origin on this
-      // host is a known root, a root merely derived from a saved Space could
-      // make the shared Session reach a different port on that host. Only
-      // origins the browser actually recorded may carry credentials.
-      let host;
-      try {
-        host = new URL(root).hostname;
-      } catch {
-        continue;
-      }
-      if (knownHosts.has(host)) continue;
-    }
-    roots.add(root);
-  }
-  return [...roots];
+  // Only an origin the browser actually recorded as a deployment root may
+  // receive its Session. A root merely inferred from a saved Space can point
+  // at another port on that host, and browser cookies ignore the port.
+  return [...new Set(model.roots ?? [])];
 }
 
 module.exports = {
