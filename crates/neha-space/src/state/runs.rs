@@ -996,3 +996,291 @@ impl State {
         runs
     }
 }
+
+impl State {
+    /// Marks a run the current Space start recovered from an interruption.
+    pub fn mark_recovered(&mut self, run: Id) {
+        self.recovered_runs.insert(run);
+    }
+
+    /// Marks a recovered run that ends from its recorded final answer.
+    pub fn mark_final_recovered(&mut self, run: Id) {
+        self.recovered_runs.insert(run);
+        self.final_recovered_runs.insert(run);
+    }
+
+    /// Returns whether a recovered run needs no Computer to finish.
+    #[must_use]
+    pub fn is_final_recovered(&self, run: Id) -> bool {
+        self.final_recovered_runs.contains(&run)
+    }
+
+    /// Returns whether this Space start recovered the run.
+    #[must_use]
+    pub fn is_recovering(&self, run: &RunView) -> bool {
+        run.status == RunStatus::Running && self.recovered_runs.contains(&run.id)
+    }
+
+    /// Returns whether a run may resume: its approval was allowed or expired,
+    /// the approved action has not started, and the step it waits in has not
+    /// completed; its credential request was saved or expired and the record
+    /// does not hold the answer yet; or its Question was answered or expired.
+    ///
+    /// An answer the run stood aside under no longer selects the approval
+    /// path: the wait recorded its call as skipped, and the step's own record
+    /// keeps that skip once `RunStep` removed the wait's interim list. The run
+    /// then continues through the handoff recovery like any other resume of
+    /// that wait, and a later start never dispatches the approved action.
+    #[must_use]
+    pub fn is_resumable(&self, run: &RunView) -> bool {
+        run.status == RunStatus::Running
+            && (self.resumable_vault_request(run.id).is_some()
+                || self.resumable_question(run.id).is_some()
+                || self.latest_approval(run.id).is_some_and(|approval| {
+                    (approval.decided == Some(true) || approval.expired)
+                        && !run
+                            .actions
+                            .iter()
+                            .any(|action| action.id == approval.action)
+                        && !run.steps.iter().any(|step| step.index == approval.step)
+                        && (approval.expired
+                            || !self.wait_skips.get(&run.id).is_some_and(|skipped| {
+                                skipped
+                                    .iter()
+                                    .any(|skip| skip.answers(approval.index, &approval.call))
+                            }))
+                }))
+    }
+
+    /// Returns the runs of one Bot that wait for the screen of one Computer,
+    /// oldest first.
+    ///
+    /// A release wakes only the runs whose wait is for control: an unanswered
+    /// takeover request is not woken, and a run that started on another
+    /// Computer is not on this screen. A control wait an accepted takeover
+    /// became is one of them.
+    #[must_use]
+    pub fn runs_waiting_for_control(&self, computer: Id, bot: Id) -> Vec<RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && run.computer == Some(computer)
+                    && run
+                        .waiting
+                        .as_ref()
+                        .is_some_and(|wait| wait.reason == RunWaitReason::Control)
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+
+        runs.into_iter().cloned().collect()
+    }
+
+    /// Returns the runs of one Bot whose takeover request the User accepted on
+    /// one Computer and whose claim has not taken the screen, oldest first.
+    #[must_use]
+    pub fn accepted_takeovers(&self, computer: Id, bot: Id, user: Id) -> Vec<RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && run.acting == user
+                    && run.computer == Some(computer)
+                    && run.waiting.as_ref().is_some_and(|wait| {
+                        wait.reason == RunWaitReason::Takeover
+                            && wait.answer == Some(TakeoverAnswer::TakeControl)
+                    })
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+
+        runs.into_iter().cloned().collect()
+    }
+
+    /// Returns the run of one Bot whose accepted takeover request the User is
+    /// withdrawing from one Computer, when there is one.
+    #[must_use]
+    pub fn accepted_takeover_of(&self, computer: Id, bot: Id, user: Id) -> Option<RunView> {
+        self.accepted_takeovers(computer, bot, user)
+            .into_iter()
+            .next()
+    }
+
+    /// Returns whether a run resumed after a User held its screen and has not
+    /// completed the step that observed it since.
+    #[must_use]
+    pub fn is_handoff_resume(&self, run: Id) -> bool {
+        self.handoff_runs.contains(&run)
+    }
+
+    /// Returns whether the run recorded the observation a handoff resume
+    /// needs: a successful built-in screenshot whose picture was recorded
+    /// after the latest handoff resume.
+    ///
+    /// A resume clears the flag, so a picture taken before it never counts as
+    /// the fresh look the User's work on the screen requires.
+    #[must_use]
+    pub fn observed_after_handoff(&self, run: Id) -> bool {
+        self.handoff_observed.contains(&run)
+    }
+
+    /// Returns how many control transitions one screen has had.
+    #[must_use]
+    pub fn screen_generation(&self, computer: Id, bot: Id) -> u64 {
+        self.screen_generations
+            .get(&(computer, bot))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Returns whether one run must take a fresh screenshot before its next
+    /// screen input.
+    #[must_use]
+    pub fn observation_required(&self, run: Id) -> bool {
+        self.observation_required.contains(&run)
+    }
+
+    /// Records that one run must take a fresh screenshot before its next screen
+    /// input.
+    ///
+    /// Dispatch calls this when it refuses a screen input whose screen changed
+    /// hands. Repeating it for a later refusal changes nothing.
+    pub fn require_observation(&mut self, run: Id) {
+        self.observation_required.insert(run);
+    }
+
+    /// Binds the reply the Model request now begins to the observation the run
+    /// holds, for the dispatch of that reply's calls.
+    ///
+    /// The run's last picture is the look the Model decides from. A run that
+    /// never took one binds the generation its first request began at, and
+    /// keeps that baseline across requests: asking the Model again does not
+    /// look at a screen that changed hands. A successful built-in screenshot
+    /// recorded at the screen's current generation ends a requirement to look
+    /// again, and a picture from before a handoff is no fresh look.
+    pub fn begin_decision(&mut self, run: Id, computer: Id, bot: Id) {
+        let current = self.screen_generation(computer, bot);
+        let observation = match self.run_observations.get(&run).copied() {
+            Some(observed) => {
+                if observed == current {
+                    self.observation_required.remove(&run);
+                }
+                Some(observed)
+            }
+            // A screenshot the reply itself takes reaches the run's observation
+            // only after the binding, so a picture-less run keeps the baseline
+            // it started from until a picture exists.
+            None => Some(
+                self.run_decisions
+                    .get(&run)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(current),
+            ),
+        };
+        self.run_decisions.insert(run, observation);
+    }
+
+    /// Returns the observation one run's current Model decision was bound to.
+    ///
+    /// `None` is a decision the run had no picture for, and a run with no
+    /// binding yet has none either.
+    #[must_use]
+    pub fn run_decision(&self, run: Id) -> Option<u64> {
+        self.run_decisions.get(&run).copied().flatten()
+    }
+
+    /// Returns whether one run's last picture of its screen is older than the
+    /// screen's current control generation.
+    ///
+    /// The comparison uses the observation the run's current Model decision was
+    /// bound to, not the picture the reply itself may have taken. A control
+    /// change after the binding moved the screen under the decision, so an
+    /// input action the reply asks for must wait for a fresh look. A decision
+    /// bound to no picture carries the generation its first request began at,
+    /// so a handoff that happened while the Model prepared the reply is stale
+    /// like any other.
+    #[must_use]
+    pub fn screen_observation_is_stale(&self, run: Id, computer: Id, bot: Id) -> bool {
+        // A record written before decisions were bound falls back to the run's
+        // last picture, which is the same value while no screenshot of the
+        // reply has finished.
+        let observed = self
+            .run_decisions
+            .get(&run)
+            .copied()
+            .flatten()
+            .or_else(|| self.run_observations.get(&run).copied());
+        observed.is_some_and(|observed| observed != self.screen_generation(computer, bot))
+    }
+
+    /// Returns whether one run's screen input must wait for a fresh observation.
+    ///
+    /// A run that owes a fresh screenshot refuses every screen input whatever
+    /// the generation comparison says, until a new decision binds a successful
+    /// built-in screenshot. Otherwise the run's decision must still match the
+    /// screen's current generation.
+    #[must_use]
+    pub fn screen_input_is_stale(&self, run: Id, computer: Id, bot: Id) -> bool {
+        self.observation_required(run) || self.screen_observation_is_stale(run, computer, bot)
+    }
+
+    /// Returns whether one step's reply was recorded before the handoff its
+    /// run resumed from.
+    ///
+    /// Such a reply's Computer calls were chosen before the User changed the
+    /// screen, so a resume of that step does not run them. A reply recorded
+    /// after the handoff is the Model's post-handoff decision: the observation
+    /// guard, not the handoff, decides what it may run.
+    #[must_use]
+    pub fn is_pre_handoff_reply(&self, run: Id, step: u32) -> bool {
+        if !self.handoff_runs.contains(&run) {
+            return false;
+        }
+        let Some(since) = self.handoff_since.get(&run) else {
+            return true;
+        };
+        self.reply_seqs
+            .get(&(run, step))
+            .is_none_or(|seq| seq < since)
+    }
+
+    /// Returns the sentence a resumed run reads on its first request, without
+    /// consuming it.
+    #[must_use]
+    pub fn resume_note(&self, run: Id) -> Option<&str> {
+        self.resume_notes.get(&run).map(String::as_str)
+    }
+
+    /// Takes the sentence a resumed run reads on its first request.
+    pub fn take_resume_note(&mut self, run: Id) -> Option<String> {
+        self.resume_notes.remove(&run)
+    }
+
+    /// Returns a run of one Bot whose approved action has not started yet.
+    ///
+    /// Such a run is ready to resume; see [`State::is_resumable`].
+    #[must_use]
+    pub fn resumable_run(&self, bot: Id) -> Option<&RunView> {
+        self.runs
+            .values()
+            .filter(|run| run.bot == bot && self.is_resumable(run))
+            .min_by_key(|run| run.seq)
+    }
+
+    /// Returns a run of one Bot that waits on a denied approval.
+    #[must_use]
+    pub fn denied_run(&self, bot: Id) -> Option<&RunView> {
+        self.runs
+            .values()
+            .filter(|run| run.bot == bot && run.status == RunStatus::Waiting)
+            .filter(|run| {
+                self.latest_approval(run.id)
+                    .is_some_and(|approval| approval.decided == Some(false))
+            })
+            .min_by_key(|run| run.seq)
+    }
+}

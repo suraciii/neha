@@ -8,7 +8,7 @@
 use neha::id::Id;
 use neha::record::{ProviderAdded, ProviderKeyReplaced, ProviderModelsUpdated, ProviderRemoved};
 
-use super::{ModelView, ProviderView, State};
+use super::*;
 
 /// The thinking levels a record written before `off` existed knows.
 ///
@@ -212,4 +212,12 @@ pub(super) fn apply_removed(state: &mut State, data: ProviderRemoved) -> Result<
         state.default_thinking = None;
     }
     Ok(())
+}
+
+impl State {
+    /// Returns the Space's default Model.
+    #[must_use]
+    pub fn default_model(&self) -> Option<&ModelView> {
+        self.models.values().find(|model| model.is_default)
+    }
 }

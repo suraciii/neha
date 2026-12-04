@@ -4,7 +4,7 @@ use neha::record::{
     Author, Event, QUESTION_CARD_KIND, QuestionDecided, QuestionExpired, QuestionRequested,
 };
 
-use super::{QuestionView, RunStatus, State};
+use super::*;
 
 /// Records a Bot's Question and parks its Run until the acting User answers.
 pub(super) fn apply_requested(
@@ -194,4 +194,79 @@ pub(super) fn apply_expired(
     super::board::apply_run_waiting(state, data.run, false);
     state.follow_run(data.run);
     Ok(())
+}
+
+impl State {
+    /// Returns a Question by identifier.
+    #[must_use]
+    pub fn question(&self, question: Id) -> Option<&QuestionView> {
+        self.questions.get(&question)
+    }
+
+    /// Returns the undecided Question one run waits on.
+    #[must_use]
+    pub fn pending_question_for(&self, run: Id) -> Option<&QuestionView> {
+        self.runs
+            .get(&run)
+            .and_then(|run| run.question)
+            .and_then(|question| {
+                self.questions
+                    .get(&question)
+                    .filter(|question| question.pending())
+            })
+    }
+
+    /// Returns the Question one run can resume from, answered or expired.
+    #[must_use]
+    pub fn resumable_question(&self, run: Id) -> Option<&QuestionView> {
+        self.questions
+            .values()
+            .filter(|question| {
+                question.run == run
+                    && !question.pending()
+                    && !self
+                        .runs
+                        .get(&run)
+                        .is_some_and(|run| run.steps.iter().any(|step| step.index == question.step))
+            })
+            .max_by_key(|question| question.seq)
+    }
+
+    /// Returns the exact answer recorded for one Question call.
+    #[must_use]
+    pub fn question_answer(&self, run: Id, step: u32, call: &str) -> Option<String> {
+        self.questions
+            .values()
+            .find(|question| question.run == run && question.step == step && question.call == call)
+            .and_then(|question| match &question.decision {
+                Some(QuestionDecision::Answered { text, .. }) => Some(
+                    question
+                        .answer
+                        .and_then(|answer| {
+                            self.messages.iter().find(|message| message.id == answer)
+                        })
+                        .map(|message| self.model_text(message))
+                        .unwrap_or_else(|| text.clone()),
+                ),
+                Some(QuestionDecision::Skipped) => Some("skipped".to_owned()),
+                None if question.expired => Some("expired".to_owned()),
+                None => None,
+            })
+    }
+
+    /// Returns every Question of one Conversation in record order, whatever its state.
+    ///
+    /// A Question is a Bot Message with a Card; the Message keeps the question
+    /// and this view keeps what became of it, so a client that opens the
+    /// Conversation later renders the Card's outcome.
+    #[must_use]
+    pub fn questions_in(&self, conversation: Id) -> Vec<&QuestionView> {
+        let mut views: Vec<&QuestionView> = self
+            .questions
+            .values()
+            .filter(|question| question.chat == conversation)
+            .collect();
+        views.sort_by_key(|question| question.seq);
+        views
+    }
 }

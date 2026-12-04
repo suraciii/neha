@@ -10,7 +10,7 @@ use neha::record::{
     RuleRemoved,
 };
 
-use super::{ApprovalView, RuleView, RunStatus, State};
+use super::*;
 
 /// Records an Approval card and parks the Run on it.
 pub(super) fn apply_requested(
@@ -307,4 +307,130 @@ pub(super) fn apply_rule_removed(
     }
     state.rules.remove(position);
     Ok(())
+}
+
+impl State {
+    /// Returns whether a Bot's first Local use for a User on one Computer was
+    /// allowed.
+    #[must_use]
+    pub fn first_use_allowed(&self, bot: Id, acting: Id, computer: Id) -> bool {
+        self.first_use_allowed.contains(&(bot, acting, computer))
+    }
+
+    /// Returns whether a run's User already allowed a screen action in it.
+    #[must_use]
+    pub fn screen_run_allowed(&self, run: Id) -> bool {
+        self.screen_runs.contains(&run)
+    }
+
+    /// Returns an approval by identifier.
+    #[must_use]
+    pub fn approval(&self, approval: Id) -> Option<&ApprovalView> {
+        self.approvals.iter().find(|view| view.approval == approval)
+    }
+
+    /// Returns whether a run's source Message was written by a User.
+    ///
+    /// Attendance is not stored state: a Bot-authored handoff is unattended,
+    /// and every other source is unattended too. This projection derivation is
+    /// the one authority for request expiry.
+    #[must_use]
+    pub fn attended(&self, run: &RunView) -> bool {
+        if run.origin == neha::record::RunOrigin::StandingWork {
+            return false;
+        }
+        self.messages
+            .iter()
+            .find(|message| message.id == run.message)
+            .is_some_and(|message| matches!(message.author, Author::User(_)))
+    }
+
+    /// Returns the approvals that still wait for their acting User.
+    ///
+    /// A stopped run ends the request that waited: its approval keeps its place
+    /// in the record but no longer waits, so no client can answer it.
+    #[must_use]
+    pub fn approvals_for(&self, acting: Id, chat: Option<Id>) -> Vec<&ApprovalView> {
+        self.approvals
+            .iter()
+            .filter(|view| view.acting == acting && view.decided.is_none())
+            .filter(|view| chat.is_none_or(|chat| view.chat == chat))
+            .filter(|view| {
+                self.runs.get(&view.run).is_some_and(|run| {
+                    run.status == RunStatus::Waiting && run.approval == Some(view.approval)
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the Approval projections visible in a Conversation.
+    #[must_use]
+    pub fn approvals_visible_in(&self, conversation: Id, account: Id) -> Vec<ApprovalAudienceView> {
+        if !self.reads_conversation(conversation, account) {
+            return Vec::new();
+        }
+        self.approvals
+            .iter()
+            .filter(|view| view.chat == conversation)
+            .filter(|view| {
+                self.runs.get(&view.run).is_some_and(|run| {
+                    run.status == RunStatus::Waiting && run.approval == Some(view.approval)
+                })
+            })
+            .map(|view| ApprovalAudienceView {
+                approval: view.approval,
+                conversation,
+                thread: self
+                    .runs
+                    .get(&view.run)
+                    .and_then(|run| {
+                        self.messages
+                            .iter()
+                            .find(|message| message.id == run.message)
+                    })
+                    .map(|message| message.thread_id.unwrap_or(message.id)),
+                bot: view.bot,
+                computer: view.computer,
+                action: view.action,
+                tool: view.tool.clone(),
+                arguments: Some(view.arguments.clone()),
+                summary: view.summary.clone(),
+                reason: view.reason,
+                cautions: view.cautions.clone(),
+                lasting_scope: view.lasting_scope.clone(),
+                cwd: view.cwd.clone(),
+                waiting_on: view.acting,
+                decided: view.decided,
+                expires_at: view.expires_at,
+                expired: view.expired,
+                can_answer: (if view.reason == ApprovalReason::SpaceManagement {
+                    self.may_answer_space_management(view.bot, view.acting, account)
+                } else if self.groups.contains_key(&conversation) {
+                    self.group_role(conversation, account)
+                        .is_some_and(|role| role.includes(GroupRole::Post))
+                } else {
+                    view.acting == account
+                }) && view.decided.is_none()
+                    && !view.expired
+                    && self.runs.get(&view.run).is_some_and(|run| {
+                        run.status == RunStatus::Waiting && run.approval == Some(view.approval)
+                    }),
+            })
+            .collect()
+    }
+
+    /// Returns the rules of one Bot.
+    #[must_use]
+    pub fn rules_of(&self, bot: Id) -> Vec<&RuleView> {
+        self.rules.iter().filter(|rule| rule.bot == bot).collect()
+    }
+
+    /// Returns the latest approval of one run.
+    #[must_use]
+    pub fn latest_approval(&self, run: Id) -> Option<&ApprovalView> {
+        self.approvals
+            .iter()
+            .filter(|view| view.run == run)
+            .max_by_key(|view| view.seq)
+    }
 }
