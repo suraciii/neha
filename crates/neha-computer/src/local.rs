@@ -97,6 +97,12 @@ pub struct LocalRuntime {
     ///
     /// [`cancel_in_flight`]: LocalRuntime::cancel_in_flight
     in_flight: AtomicU32,
+    /// The Windows job that owns the in-flight shell's whole process tree.
+    ///
+    /// The pid keeps cancellation tied to the shell whose slot was taken: an
+    /// earlier task finishing late must not close a newer shell's job.
+    #[cfg(windows)]
+    in_flight_job: std::sync::Mutex<Option<(u32, crate::win32::JobObject)>>,
     /// Whether the owner gave this Bot the daemon's own rights. A full-access
     /// runtime runs the shell with no sandbox and lets the file tools use the
     /// machine user's own rights, so the write fence and the hidden roots do
@@ -240,6 +246,8 @@ impl LocalRuntime {
             denied: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
+            #[cfg(windows)]
+            in_flight_job: std::sync::Mutex::new(None),
             full_access: false,
             write_roots: Vec::new(),
             cwd: None,
@@ -338,6 +346,8 @@ impl LocalRuntime {
             denied: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
+            #[cfg(windows)]
+            in_flight_job: std::sync::Mutex::new(None),
             full_access: true,
             write_roots: Vec::new(),
             cwd: None,
@@ -479,6 +489,8 @@ impl LocalRuntime {
             denied: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
+            #[cfg(windows)]
+            in_flight_job: std::sync::Mutex::new(None),
             full_access: false,
             write_roots: Vec::new(),
             cwd: None,
@@ -587,6 +599,8 @@ impl LocalRuntime {
             denied: self.denied.clone(),
             timeout: self.timeout,
             in_flight: AtomicU32::new(0),
+            #[cfg(windows)]
+            in_flight_job: std::sync::Mutex::new(None),
             full_access: false,
             write_roots: Vec::new(),
             cwd: None,
@@ -903,6 +917,8 @@ pub mod test_support {
             denied: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: std::sync::atomic::AtomicU32::new(0),
+            #[cfg(windows)]
+            in_flight_job: std::sync::Mutex::new(None),
             full_access: false,
             write_roots: Vec::new(),
             cwd: None,

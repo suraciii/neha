@@ -10,6 +10,8 @@ use std::process::Stdio;
 
 use tokio::process::{Child, Command};
 
+use neha_computer::win32::JobObject;
+
 use super::{
     StdioError, StdioSpec, WORKING_DIRECTORY_ESCAPES, WORKING_DIRECTORY_MISSING,
     WORKING_DIRECTORY_UNCREATABLE, WORKING_DIRECTORY_UNREADABLE, base_environment, credential_of,
@@ -36,7 +38,7 @@ pub(super) struct Process {
     /// The unsandboxed child process.
     pub(super) child: Child,
     /// The job is closed before the child on every stop and drop path.
-    job: Option<job::JobObject>,
+    job: Option<JobObject>,
 }
 
 impl Process {
@@ -47,7 +49,7 @@ impl Process {
         // so it cannot start a descendant outside the job; closing the handle
         // kills everything the job holds, even after this launcher has exited.
         // A launch that cannot do both starts nothing.
-        let job = job::JobObject::create().ok_or_else(|| unreachable_error(JOB_UNMANAGED))?;
+        let job = JobObject::create().ok_or_else(|| unreachable_error(JOB_UNMANAGED))?;
         let mut command = sandbox_command(spec)?;
         command
             .stdin(Stdio::piped())
@@ -66,7 +68,7 @@ impl Process {
             if !assigned {
                 return Err(stop_suspended_child(&mut child).await);
             }
-            if !child.id().is_some_and(job::resume_suspended_child) {
+            if !child.id().is_some_and(JobObject::resume_suspended_child) {
                 return Err(stop_suspended_child(&mut child).await);
             }
             job
@@ -90,7 +92,8 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         // Closing the job is what reaches a descendant the launcher no longer
-        // has a parent link from; the taskkill walk follows it.
+        // has a parent link from; the taskkill walk follows it while the child
+        // still exists.
         self.job = None;
         if let Some(pid) = self.child.id() {
             kill_process_tree(pid);
@@ -161,7 +164,7 @@ async fn stop_suspended_child(child: &mut Child) -> StdioError {
 
 /// Ends one unsandboxed child and every process it started.
 ///
-/// This is the second layer on Windows: the job object in [`job`] is the one
+/// This is the second layer on Windows: the job object is the one
 /// that reaches descendants after the launcher itself exits, and `taskkill /T`
 /// is the fallback that walks parent links while the child exists. It uses
 /// `/F`, so a dropped or timed-out server never leaves a descendant behind.
@@ -174,148 +177,6 @@ fn kill_process_tree(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-}
-
-/// The Windows Job Object that takes a server's descendants down with it.
-///
-/// `taskkill /T` walks parent links while the process that started them still
-/// exists; a launcher that exits before its server does leaves nothing to walk
-/// from. A Job Object holds every process the server starts, and a job created
-/// with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` kills all of them when its handle
-/// closes — which is exactly when this client drops, times out, or is killed.
-///
-/// This module is the crate's only unsafe code: calling Win32 is inherently
-/// unsafe. Each block states its safety argument, no other platform compiles
-/// it, and no process handle outlives the client that owns it.
-#[cfg(windows)]
-mod job {
-    use std::os::windows::io::RawHandle;
-
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-    };
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
-
-    /// A job object whose processes die when the handle closes.
-    ///
-    /// The handle is held as an integer so the client stays `Send`: a raw
-    /// `HANDLE` is a pointer, and a kernel handle is usable from any thread
-    /// anyway.
-    pub(super) struct JobObject(usize);
-
-    impl JobObject {
-        /// Creates a job that kills every process in it when it closes.
-        ///
-        /// Answers `None` when Windows refuses; the launcher then starts
-        /// nothing rather than a process whose lifetime it cannot manage.
-        pub(super) fn create() -> Option<Self> {
-            // SAFETY: `CreateJobObjectW` is called with no attributes and no
-            // name; a non-null answer is an owned handle this value closes
-            // exactly once.
-            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if job.is_null() {
-                return None;
-            }
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            // SAFETY: `job` is the live handle just created, the information
-            // class matches the struct, and the pointer is valid for the
-            // struct's size for the duration of the call.
-            let configured = unsafe {
-                SetInformationJobObject(
-                    job,
-                    JobObjectExtendedLimitInformation,
-                    std::ptr::from_ref(&limits).cast(),
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if configured == 0 {
-                // SAFETY: the handle is still owned here and is not used after.
-                unsafe { CloseHandle(job) };
-                return None;
-            }
-            Some(Self(job as usize))
-        }
-
-        /// Puts one process in the job.
-        ///
-        /// A process assigned to a job joins every process it starts, so the
-        /// server's descendants are in it too. Answers whether Windows accepted
-        /// the process; the handle stays owned by this value either way. A
-        /// refusal is fatal to the launch: the child is still suspended and is
-        /// killed and reaped instead of run outside the job.
-        pub(super) fn assign(&self, process: RawHandle) -> bool {
-            // SAFETY: both handles are live: `self.0` is owned by this value and
-            // `process` is the child's process handle while the child is not
-            // reaped.
-            unsafe { AssignProcessToJobObject(self.0 as HANDLE, process) != 0 }
-        }
-    }
-
-    impl Drop for JobObject {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` is the handle `create` returned and no other
-            // value closes it. Closing it kills every process still in the job
-            // because of `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
-            unsafe { CloseHandle(self.0 as HANDLE) };
-        }
-    }
-
-    /// Starts the primary thread of a child the launcher created suspended.
-    ///
-    /// A child created with `CREATE_SUSPENDED` runs no instruction until its
-    /// primary thread is resumed, so a process started before the resume cannot
-    /// leave the job it was just assigned to. The process handle does not name
-    /// that thread, so it is found in a thread snapshot by the child's process
-    /// id and opened with `THREAD_SUSPEND_RESUME`; every handle opened here is
-    /// closed before the answer. Answers whether the thread was found and
-    /// Windows resumed it.
-    pub(super) fn resume_suspended_child(pid: u32) -> bool {
-        // SAFETY: the snapshot call takes no pointers; a returned handle is
-        // either `INVALID_HANDLE_VALUE` or a snapshot this function closes.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-        if snapshot == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        // SAFETY: `THREADENTRY32` is a C struct of plain integers, so the
-        // zeroed value is a valid initial one; `dwSize` is set as the API
-        // requires and no pointer field is carried.
-        let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
-        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
-        // SAFETY: `snapshot` is live and `entry` is a valid, sized struct for
-        // the call; the API writes into it and reads nothing else.
-        let mut next = unsafe { Thread32First(snapshot, &mut entry) } != 0;
-        let mut resumed = false;
-        while next {
-            if entry.th32OwnerProcessID == pid {
-                // SAFETY: `entry` was filled by the snapshot API; the thread id
-                // belongs to a live thread of the child, and a non-null answer
-                // is an owned thread handle this branch closes.
-                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-                if !thread.is_null() {
-                    // SAFETY: `thread` is the live handle just opened and has
-                    // the suspend/resume access right `ResumeThread` needs.
-                    resumed = unsafe { ResumeThread(thread) } != u32::MAX;
-                    // SAFETY: `thread` is owned here and is not used after.
-                    unsafe { CloseHandle(thread) };
-                    break;
-                }
-            }
-            // SAFETY: `snapshot` is live and `entry` is the sized struct the
-            // previous call left valid; the API reads and writes only it.
-            next = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
-        }
-        // SAFETY: `snapshot` is an owned handle from the call above and is not
-        // used after this point.
-        unsafe { CloseHandle(snapshot) };
-        resumed
-    }
 }
 
 /// The complete environment a Windows server starts with.

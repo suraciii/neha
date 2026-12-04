@@ -5,16 +5,19 @@
 //! from there: its in-flight registration, time limit, process-tree cleanup,
 //! output draining, and bounded result.
 
-#[cfg(windows)]
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
+
+#[cfg(windows)]
+use std::sync::Mutex;
 
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Child;
 
 use crate::action::{ActionResult, ActionStatus, ToolOutput};
 use crate::output::{HEAD_BYTES, TAIL_BYTES};
+#[cfg(windows)]
+use crate::win32::JobObject;
 
 /// The time a shell command may run before its process group is killed.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,12 +30,21 @@ const MAX_SHELL_STDOUT_BYTES: usize = 1024 * 1024;
 /// A future dropped mid-run (a closed channel, a shut-down worker) then finds
 /// the pid still registered and ends the whole process tree before the child
 /// below it is released.
-pub(super) async fn run(mut child: Child, slot: &AtomicU32, timeout: Duration) -> ActionResult {
+pub(super) async fn run(
+    mut child: Child,
+    slot: &AtomicU32,
+    timeout: Duration,
+    #[cfg(windows)] job: JobObject,
+    #[cfg(windows)] jobs: &Mutex<Option<(u32, JobObject)>>,
+) -> ActionResult {
     let pid = child.id();
     // The guard owns the shell until this task disarms it after its own
     // cleanup. A future dropped mid-run (a closed channel, a shut-down
     // worker) then finds the pid still registered and ends the whole
     // process tree before the child below it is released.
+    #[cfg(windows)]
+    let mut in_flight = InFlight::start(slot, pid, job, jobs);
+    #[cfg(not(windows))]
     let mut in_flight = InFlight::start(slot, pid);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -45,12 +57,13 @@ pub(super) async fn run(mut child: Child, slot: &AtomicU32, timeout: Duration) -
         Ok(Ok(status)) => Some(status),
         Ok(Err(error)) => {
             kill_tree(pid);
-            in_flight.disarm();
+            in_flight.finish();
             return ActionResult::failed(format!("the shell failed: {error}"));
         }
         Err(_) => {
             timed_out = true;
             kill_tree(pid);
+            in_flight.close_job();
             let _ = child.wait().await;
             None
         }
@@ -61,7 +74,7 @@ pub(super) async fn run(mut child: Child, slot: &AtomicU32, timeout: Duration) -
     // ended the descendants that left its process group. The tree is
     // cleaned here, so the guard no longer owns it.
     kill_group(pid);
-    in_flight.disarm();
+    in_flight.finish();
     let grace = if timed_out {
         DRAIN_GRACE
     } else {
@@ -108,14 +121,53 @@ pub(super) async fn run(mut child: Child, slot: &AtomicU32, timeout: Duration) -
 struct InFlight<'a> {
     slot: &'a AtomicU32,
     pid: u32,
+    #[cfg(windows)]
+    job: JobObject,
+    #[cfg(windows)]
+    jobs: &'a Mutex<Option<(u32, JobObject)>>,
 }
 
 impl<'a> InFlight<'a> {
+    #[cfg(windows)]
+    fn start(
+        slot: &'a AtomicU32,
+        pid: Option<u32>,
+        job: JobObject,
+        jobs: &'a Mutex<Option<(u32, JobObject)>>,
+    ) -> Self {
+        let pid = pid.unwrap_or(0);
+        *jobs.lock().unwrap_or_else(|error| error.into_inner()) = Some((pid, job.clone()));
+        slot.store(pid, Ordering::SeqCst);
+        Self {
+            slot,
+            pid,
+            job,
+            jobs,
+        }
+    }
+
+    #[cfg(not(windows))]
     fn start(slot: &'a AtomicU32, pid: Option<u32>) -> Self {
         let pid = pid.unwrap_or(0);
         slot.store(pid, Ordering::SeqCst);
         Self { slot, pid }
     }
+
+    /// Closes this shell's job without disarming its in-flight slot.
+    #[cfg(windows)]
+    fn close_job(&mut self) {
+        self.job.close();
+        let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
+        let owns_slot = jobs
+            .as_ref()
+            .is_some_and(|(pid, registered)| *pid == self.pid && self.job.same(registered));
+        if owns_slot {
+            *jobs = None;
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn close_job(&mut self) {}
 
     /// Marks the shell finished and its process tree already cleaned by the
     /// caller, so dropping the guard kills nothing.
@@ -123,6 +175,12 @@ impl<'a> InFlight<'a> {
         let _ = self
             .slot
             .compare_exchange(self.pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    /// Marks the shell finished after closing its job and cleaning its tree.
+    fn finish(&mut self) {
+        self.close_job();
+        self.disarm();
     }
 }
 
@@ -137,6 +195,7 @@ impl Drop for InFlight<'_> {
             .compare_exchange(self.pid, 0, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
+            self.close_job();
             kill_tree(Some(self.pid));
         }
     }
@@ -352,18 +411,9 @@ fn kill_group(pid: Option<u32>) {
 }
 
 #[cfg(windows)]
-fn kill_group(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        // Windows has no process-group kill in the standard library. taskkill
-        // /T walks the child tree and /F ends it, matching the Unix path's
-        // intent for a timed-out or cancelled command.
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+fn kill_group(_pid: Option<u32>) {
+    // The Windows shell's Job Object owns the whole tree. Its owner closes the
+    // job on every exit path; there is no parent-link walk or taskkill fallback.
 }
 
 #[cfg(all(not(unix), not(windows)))]

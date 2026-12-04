@@ -35,6 +35,9 @@ pub mod resident;
 pub mod screen;
 pub mod screen_driver;
 
+#[cfg(windows)]
+pub mod win32;
+
 pub use action::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ShellOutput, ToolOutput,
 };
