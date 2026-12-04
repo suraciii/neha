@@ -646,6 +646,11 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
     assert_eq!(added["models"][0]["context_limit"], 3456);
     assert_eq!(added["models"][0]["max_output"], 100);
     assert_eq!(
+        added["models"][0]["field_sources"]["context_limit"],
+        "discovered"
+    );
+    assert_eq!(added["models"][0]["field_sources"]["max_output"], "catalog");
+    assert_eq!(
         added["models"][0]["source"],
         json!({"kind": "catalog", "vendor": "fake", "model": "hybrid"})
     );
