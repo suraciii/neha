@@ -864,6 +864,81 @@ export default function HostApp() {
     />
   );
 
+  const spacesHomeState = {
+    get account() {
+      return account();
+    },
+    get spaces() {
+      return spaces();
+    },
+    get ownedSpaceCount() {
+      return ownedSpaceCount();
+    },
+    get busy() {
+      return busy();
+    },
+    get spaceName() {
+      return spaceName();
+    },
+    get spaceAddress() {
+      return spaceAddress();
+    },
+    get renaming() {
+      return renaming();
+    },
+    get renameTo() {
+      return renameTo();
+    },
+    get generatedSpaceInvitation() {
+      return generatedSpaceInvitation();
+    },
+    get generatingSpaceInvitation() {
+      return generatingSpaceInvitation();
+    },
+    get spaceInvitationCopied() {
+      return spaceInvitationCopied();
+    },
+    get emailVerification() {
+      return config()?.email_verification === true;
+    },
+    get emailCode() {
+      return emailCode();
+    },
+    get emailCodeSent() {
+      return emailCodeSent();
+    },
+    get emailCodeBusy() {
+      return emailCodeBusy();
+    },
+    get emailVerificationError() {
+      return emailVerificationError();
+    },
+  };
+
+  const spacesHomeActions = {
+    setSpaceName,
+    setSpaceAddress,
+    setRenaming,
+    setRenameTo,
+    setEmailCode,
+    setEmailVerificationError,
+    ownsSpace,
+    managesSpace,
+    create,
+    rename,
+    submitRename,
+    requestEmailCode,
+    verifyEmail,
+    requestDeleteSpace,
+    requestLeaveSpace,
+    requestSpaceMembers,
+    requestSpaceInvitations,
+    generateSpaceInvitation,
+    copySpaceInvitation,
+    dismissSpaceInvitation,
+    open,
+  };
+
   return (
     <div class="host">
       <header class="host__bar">
@@ -1118,54 +1193,21 @@ export default function HostApp() {
 
           <Show when={!joining() && !spaceJoining() && !resetting() && account() && !admin()}>
             <SpacesHome
-              account={account()}
-              spaces={spaces()}
-              ownedSpaceCount={ownedSpaceCount()}
-              busy={busy()}
-              spaceName={spaceName()}
-              spaceAddress={spaceAddress()}
-              renaming={renaming()}
-              renameTo={renameTo()}
-              generatedSpaceInvitation={generatedSpaceInvitation()}
-              generatingSpaceInvitation={generatingSpaceInvitation()}
-              spaceInvitationCopied={spaceInvitationCopied()}
-              emailVerification={config()?.email_verification === true}
-              domain={config()?.domain ?? ""}
-              emailCode={emailCode()}
-              emailCodeSent={emailCodeSent()}
-              emailCodeBusy={emailCodeBusy()}
-              emailVerificationError={emailVerificationError()}
+              state={spacesHomeState}
+              actions={spacesHomeActions}
+              refs={{
+                setSpacesHeading: (element: HTMLHeadingElement) => {
+                  spaceActionRefs.spacesHeading = element;
+                },
+                setEmailCodeInput: (element: HTMLInputElement) => {
+                  emailCodeInput = element;
+                },
+                setSpaceInviteUrl: (element: HTMLInputElement) => {
+                  operatorRefs.spaceInviteUrl = element;
+                },
+              }}
               invitationControls={() => invitationControls(true)}
-              setSpaceName={setSpaceName}
-              setSpaceAddress={setSpaceAddress}
-              setRenaming={setRenaming}
-              setRenameTo={setRenameTo}
-              setEmailCode={setEmailCode}
-              setEmailVerificationError={setEmailVerificationError}
-              setSpacesHeading={(element: HTMLHeadingElement) => {
-                spaceActionRefs.spacesHeading = element;
-              }}
-              setEmailCodeInput={(element: HTMLInputElement) => {
-                emailCodeInput = element;
-              }}
-              setSpaceInviteUrl={(element: HTMLInputElement) => {
-                operatorRefs.spaceInviteUrl = element;
-              }}
-              ownsSpace={ownsSpace}
-              managesSpace={managesSpace}
-              create={create}
-              rename={rename}
-              submitRename={submitRename}
-              requestEmailCode={requestEmailCode}
-              verifyEmail={verifyEmail}
-              requestDeleteSpace={requestDeleteSpace}
-              requestLeaveSpace={requestLeaveSpace}
-              requestSpaceMembers={requestSpaceMembers}
-              requestSpaceInvitations={requestSpaceInvitations}
-              generateSpaceInvitation={generateSpaceInvitation}
-              copySpaceInvitation={copySpaceInvitation}
-              dismissSpaceInvitation={dismissSpaceInvitation}
-              open={open}
+              domain={config()?.domain ?? ""}
             />
           </Show>
           <Show when={!joining() && !spaceJoining() && !resetting() && admin() && account()}>
