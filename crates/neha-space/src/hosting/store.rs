@@ -2309,6 +2309,20 @@ impl HostStore {
             .await?
             .ok_or(HostError::SpaceNotFound)?;
             let mut space = HostSpace::from_row(&row)?;
+            if let Some(deleted_at) = space.deleted_at {
+                // Older builds marked every pending Member cleanup complete
+                // when the Space was deleted. Those resources were never
+                // disposed of, so restore them to the pending set.
+                sqlx::query(
+                    "UPDATE space_members SET cleanup_completed_at = NULL \
+                     WHERE space_id = ? AND left_at IS NOT NULL \
+                       AND cleanup_completed_at IS NOT NULL AND cleanup_completed_at >= ?",
+                )
+                .bind(id.to_string())
+                .bind(deleted_at)
+                .execute(&mut *connection)
+                .await?;
+            }
             let updated = sqlx::query(
                 "UPDATE spaces SET status = 'active', deleted_at = NULL \
                  WHERE id = ? AND status = 'deleted' AND deleted_at IS NOT NULL \
