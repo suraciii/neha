@@ -18,6 +18,53 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
+/// One failed Win32 call, with the API name and operating-system error code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Win32Error {
+    api: &'static str,
+    code: u32,
+    context: String,
+}
+
+impl Win32Error {
+    pub(crate) fn new(api: &'static str, code: u32, context: impl Into<String>) -> Self {
+        Self {
+            api,
+            code,
+            context: context.into(),
+        }
+    }
+
+    pub(crate) fn last(api: &'static str, context: impl Into<String>) -> Self {
+        Self::new(api, last_error_code(), context)
+    }
+
+    /// The numeric Win32 error code.
+    pub fn code(&self) -> u32 {
+        self.code
+    }
+}
+
+impl std::fmt::Display for Win32Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} failed with Win32 error {}: {}",
+            self.api, self.code, self.context
+        )
+    }
+}
+
+impl std::error::Error for Win32Error {}
+
+/// Reads the calling thread's last Win32 error code.
+pub(crate) fn last_error_code() -> u32 {
+    use windows_sys::Win32::Foundation::GetLastError;
+
+    // SAFETY: `GetLastError` only reads thread-local state and takes no pointers.
+    unsafe { GetLastError() }
+}
+
 /// A job object whose processes die when its handle closes.
 ///
 /// Clones share one owned handle. [`close`](Self::close) is idempotent, so the
@@ -67,7 +114,12 @@ impl JobObject {
     /// descendants are in it too. Answers whether Windows accepted the process.
     /// A refusal is fatal to a suspended launch: the child is killed and reaped
     /// instead of running outside the job.
-    pub fn assign(&self, process: RawHandle) -> bool {
+    ///
+    /// # Safety
+    ///
+    /// `process` must be a live process handle with the access rights required
+    /// by `AssignProcessToJobObject`, and it must remain valid for this call.
+    pub unsafe fn assign(&self, process: RawHandle) -> bool {
         let handle = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let job = *handle;
         if job == 0 {

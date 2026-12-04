@@ -1,8 +1,8 @@
 //! The in-process Computer runtime.
 //!
-//! It executes real POSIX shell commands and real file operations. In managed
-//! mode everything stays inside one workspace directory: not isolated, not
-//! transported, and only for a Space on the same machine. A hosted runtime
+//! It executes real shell commands and real file operations. In managed mode
+//! the file tools stay inside one workspace directory; Windows also fences shell
+//! writes, while a Unix managed shell is not isolated. A hosted runtime
 //! keeps the same file rules but runs its shell in a minimal bubblewrap rootfs,
 //! so a Space can give a Bot an isolated Computer on its own machine. In real
 //! mode it is one Bot's view of a real machine: reads reach what the machine
@@ -30,6 +30,8 @@ use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 mod fs;
 mod process;
 mod shell;
+#[cfg(windows)]
+mod windows_sandbox;
 
 #[cfg(windows)]
 use process::ActiveShell;
@@ -38,8 +40,10 @@ pub use process::DEFAULT_TIMEOUT;
 pub(super) use shell::MOUNT_FD;
 #[cfg(target_os = "linux")]
 pub(super) use shell::SCRIPT_FD;
+#[cfg(not(windows))]
+use shell::probe_bwrap;
 pub use shell::{MAX_COMMAND_BYTES, probe_hosted};
-use shell::{find_bwrap, probe_bwrap, validate_hosted_mounts};
+use shell::{find_bwrap, validate_hosted_mounts};
 
 use fs::{is_symlink_error, open_directory_path, open_write_root};
 #[cfg(unix)]
@@ -381,11 +385,35 @@ impl LocalRuntime {
 
     /// Checks that this machine can start a fenced shell.
     ///
-    /// A daemon calls this before it serves, so a machine without bubblewrap
-    /// never accepts a Computer.
+    /// A daemon calls this before it serves, so a machine that cannot start its
+    /// platform's fence never accepts a Computer.
     pub fn probe_sandbox() -> Result<(), RuntimeError> {
-        let bwrap = find_bwrap().ok_or_else(no_sandbox)?;
-        probe_bwrap(&bwrap, Path::new("/"), &[]).map_err(RuntimeError::NoSandbox)
+        #[cfg(windows)]
+        {
+            Self::probe_sandbox_with_hidden(&[])
+        }
+        #[cfg(not(windows))]
+        {
+            let bwrap = find_bwrap().ok_or_else(no_sandbox)?;
+            probe_bwrap(&bwrap, Path::new("/"), &[]).map_err(RuntimeError::NoSandbox)
+        }
+    }
+
+    /// Proves the Windows restricted token can run and cannot escape its roots.
+    #[cfg(windows)]
+    pub fn probe_sandbox_with_hidden(hidden: &[PathBuf]) -> Result<(), RuntimeError> {
+        let root = tempfile::tempdir().map_err(RuntimeError::Io)?;
+        let temporary = root.path().join(".tmp");
+        std::fs::create_dir(&temporary).map_err(RuntimeError::Io)?;
+        let report = windows_sandbox::probe_sandbox(root.path(), &temporary, hidden)
+            .map_err(|error| RuntimeError::NoSandbox(error.to_string()))?;
+        if !report.read_hidden {
+            tracing::warn!(target: "neha::computer", event = "computer.fence.read_hiding", "the write fence is active, but hidden configuration reads are not blocked");
+        }
+        for warning in report.warnings {
+            tracing::warn!(target: "neha::computer", event = "computer.fence.probe_warning", message = %warning);
+        }
+        Ok(())
     }
 
     /// Opens a real-machine runtime with a specific `bwrap`, for tests.
@@ -397,9 +425,9 @@ impl LocalRuntime {
         let folder = folder.into();
 
         // Windows has no bubblewrap. A Windows Computer uses a managed folder:
-        // its file tools stay inside the Bot's folder, while its shell runs
-        // with the machine user's rights and is not fenced. The daemon must
-        // not claim the Linux sandbox on this path.
+        // its file tools stay inside the Bot's folder, while its shell starts
+        // through the restricted-token write fence. The daemon must not claim
+        // the Linux sandbox on this path.
         #[cfg(windows)]
         {
             let _ = bwrap;
@@ -625,9 +653,9 @@ impl LocalRuntime {
         grants: &[String],
         cwd: Option<&str>,
     ) -> Result<(), RuntimeError> {
-        // The managed Windows runtime has no OS fence and no directory
-        // descriptors. Refuse a widened access model instead of silently
-        // serving a narrower one than the owner asked for.
+        // The managed Windows runtime has a write fence but no directory
+        // descriptors or grant model. Refuse a widened access model instead of
+        // silently serving a narrower one than the owner asked for.
         #[cfg(windows)]
         {
             if full_access {
@@ -890,6 +918,13 @@ pub mod test_support {
     use std::path::{Path, PathBuf};
 
     pub use super::{DEFAULT_TIMEOUT, LocalRuntime, RuntimeError};
+
+    /// Confirms an invalid restricted token is rejected rather than replaced
+    /// with the daemon's unrestricted token.
+    #[cfg(windows)]
+    pub fn windows_token_failure_is_fatal() -> bool {
+        super::windows_sandbox::token_failure_is_fatal()
+    }
 
     /// How deep the folder scan goes before it refuses a tree.
     pub const MAX_SCAN_DEPTH: usize = super::fs::MAX_SCAN_DEPTH;

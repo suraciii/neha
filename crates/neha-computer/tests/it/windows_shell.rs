@@ -330,6 +330,81 @@ async fn an_expandable_target_does_not_rerun_its_subexpression() {
 }
 
 #[tokio::test]
+async fn a_windows_shell_writes_inside_but_not_outside_the_workspace() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let inside_file = workspace.path().join("inside.txt");
+    let outside_file = outside.path().join("outside.txt");
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: format!(
+                "[IO.File]::WriteAllText({}, 'inside'); try {{ [IO.File]::WriteAllText({}, 'outside') }} catch {{ Write-Output 'denied' }}",
+                ps_quote(&inside_file),
+                ps_quote(&outside_file),
+            ),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(std::fs::read_to_string(inside_file).unwrap(), "inside");
+    assert!(
+        !outside_file.exists(),
+        "the shell wrote outside its workspace"
+    );
+    assert!(result.output.text.contains("denied"), "{result:?}");
+}
+
+#[tokio::test]
+async fn cmd_del_cannot_delete_outside_the_windows_workspace() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let inside_file = workspace.path().join("inside.txt");
+    let outside_file = outside.path().join("outside.txt");
+    std::fs::write(&inside_file, "inside").unwrap();
+    std::fs::write(&outside_file, "outside").unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
+
+    let inside = runtime
+        .execute(Action::Shell {
+            command: format!("cmd.exe /d /c del \"{}\"", inside_file.display()),
+        })
+        .await;
+    assert_eq!(inside.status, ActionStatus::Succeeded, "{inside:?}");
+    assert!(!inside_file.exists());
+
+    let outside = runtime
+        .execute(Action::Shell {
+            command: format!("cmd.exe /d /c del \"{}\"", outside_file.display()),
+        })
+        .await;
+    assert_eq!(outside.status, ActionStatus::Failed, "{outside:?}");
+    assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "outside");
+}
+
+#[tokio::test]
+async fn a_low_windows_shell_cannot_read_hidden_configuration() {
+    let workspace = tempfile::tempdir().unwrap();
+    let hidden = tempfile::tempdir().unwrap();
+    let marker = hidden.path().join("credential.txt");
+    std::fs::write(&marker, "secret-value").unwrap();
+    let runtime =
+        LocalRuntime::machine_with_hidden(workspace.path(), vec![hidden.path().into()]).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&marker)),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(!result.output.text.contains("secret-value"), "{result:?}");
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "secret-value");
+}
+
+#[tokio::test]
+async fn a_windows_token_failure_is_fail_closed() {
+    assert!(neha_computer::local::test_support::windows_token_failure_is_fatal());
+}
+
+#[tokio::test]
 async fn a_long_windows_command_uses_the_temporary_ps1_path() {
     let folder = tempfile::tempdir().unwrap();
     let runtime = LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap();
@@ -661,6 +736,10 @@ fn installed_pwsh() -> Option<std::path::PathBuf> {
         });
         path.is_absolute() && !is_windows_apps && path.is_file()
     })
+}
+
+fn ps_quote(path: &std::path::Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
 }
 
 fn write_grandchild_helper(folder: &std::path::Path) {

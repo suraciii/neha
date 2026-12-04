@@ -93,7 +93,11 @@ Bots assigned to one Computer share its files and logins. On a Local Computer th
 
 On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
 
-On Windows, an explicitly opted-in Local Computer has no operating-system sandbox. Its file tools stay in the Bot's folder, but its shell runs with the machine user's rights.
+On Windows, a Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and private temporary directory.
+
+Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check.
+
+The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. It assigns the child to a kill-on-close Job and publishes cancellation before resuming the primary thread. A failed token, ACL, process, assignment, or resume step ends the suspended child and fails the action; it never starts an unrestricted shell.
 
 On a Hosted Computer in the Space process, a Bot's shell runs in a sandbox that starts from an empty root. The sandbox mounts the Space machine's system directories read-only, and the Bot's directory at `/workspace` is the one place where files persist.
 
@@ -113,9 +117,13 @@ The process-local sandbox shares the machine's network, so the Bot's shell reach
 
 The file tools stay in the Workspace, and the other writable place is the container's own `/tmp` tmpfs. The worker listens on no port.
 
-A machine that cannot start its sandbox does not serve as a process-local Computer, except for an explicitly opted-in Windows Local Computer. A worker container uses its container runtime as the sandbox. The Space accepts a Windows Computer process's truthful `sandbox: false` only when its Operator sets `NEHA_ALLOW_UNSANDBOXED_COMPUTERS=1`.
+A machine that cannot start its sandbox does not serve as a process-local Computer. A worker container uses its container runtime as the sandbox.
 
-The desktop sets the opt-in for its bundled Space after the owner accepts the warning. Such a Computer has no OS fence, and its owner MUST treat approvals and Bot trust as the boundary.
+The Windows daemon probes its restricted token and write fence before serving; a failed write fence refuses service. `NEHA_ALLOW_UNSANDBOXED_COMPUTERS` remains a compatibility switch for older Windows binaries that truthfully report `sandbox: false`.
+
+The Windows configuration directory carries a Medium `NO_READ_UP` mandatory label and the daemon probes it with the Low-integrity shell.
+
+If Windows refuses that label or the probe still reads it, the write fence remains active and the daemon reports read hiding as unavailable. It does not claim the stronger boundary.
 
 A Local Computer's configuration directory is hidden from a Bot with granted folders. It holds the saved pairing and the machine token, at `~/.config/neha` by default, and the file tools and the shell cannot reach it.
 

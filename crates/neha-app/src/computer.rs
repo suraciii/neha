@@ -115,7 +115,7 @@ async fn serve(config: Config, worker: bool) -> Result<()> {
     // A machine that cannot fence a command never serves as a Computer. The
     // worker container is the fence, so it has nothing to probe.
     if !worker {
-        fence()?;
+        fence(&hidden)?;
     }
     let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
     // One signal future spans the whole reconnect loop: a stop delivered while
@@ -194,26 +194,20 @@ fn stop(reason: std::io::Result<signals::StopReason>) {
     }
 }
 
-/// Refuses a machine whose commands bubblewrap cannot fence.
+/// Proves the Windows restricted-token write fence before serving.
 ///
-/// A Windows Computer is a managed workspace runtime. It has no bubblewrap;
-/// its shell is limited to the Bot's folder by the runtime's working directory
-/// and file tools, and approvals remain the command authority.
+/// Read hiding is reported separately: a label the machine refuses does not
+/// turn a working write fence into an unsandboxed shell.
 #[cfg(windows)]
-fn fence() -> Result<()> {
-    tracing::warn!(
-        target: "neha::computer",
-        event = "computer.unsandboxed",
-        platform = "windows",
-        reason = "no_sandbox",
-        "commands run with the machine user's rights in the Bot's folder; this build has no sandbox"
-    );
+fn fence(hidden: &[PathBuf]) -> Result<()> {
+    LocalRuntime::probe_sandbox_with_hidden(hidden)
+        .context("this machine cannot fence Bot commands")?;
     Ok(())
 }
 
 /// Refuses a machine whose commands bubblewrap cannot fence.
 #[cfg(not(windows))]
-fn fence() -> Result<()> {
+fn fence(_hidden: &[PathBuf]) -> Result<()> {
     LocalRuntime::probe_sandbox().context("this machine cannot fence Bot commands")?;
 
     Ok(())

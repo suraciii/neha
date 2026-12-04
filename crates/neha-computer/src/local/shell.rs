@@ -251,6 +251,8 @@ impl LocalRuntime {
                     ],
                 ),
                 _temporary_files: vec![script, arguments_file, wrapper],
+                #[cfg(windows)]
+                sandboxed: true,
             };
             // The guards unlink all staged files when this future ends,
             // including when a channel drop cancels it.
@@ -618,6 +620,8 @@ impl LocalRuntime {
             command: process,
             #[cfg(windows)]
             _temporary_files: temporary_script.into_iter().collect(),
+            #[cfg(windows)]
+            sandboxed: true,
         })
     }
 
@@ -756,11 +760,18 @@ impl LocalRuntime {
     /// and the parent's copy should not outlive that start.
     async fn run_shell(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
         let _shell_guard = self.shell_lock.lock().await;
+        #[cfg(windows)]
+        let sandboxed = shell.sandboxed;
         let mut process = shell.command;
         #[cfg(windows)]
         let _temporary_files = shell._temporary_files;
         #[cfg(unix)]
         process.process_group(0);
+        #[cfg(windows)]
+        if sandboxed {
+            release();
+            return self.run_windows_sandbox_shell(process).await;
+        }
         #[cfg(windows)]
         process.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
         #[cfg(windows)]
@@ -788,7 +799,11 @@ impl LocalRuntime {
                     "cannot start a shell: Windows did not return a process id",
                 );
             };
-            let assigned = child.raw_handle().is_some_and(|handle| job.assign(handle));
+            let assigned = child.raw_handle().is_some_and(|handle| {
+                // SAFETY: `raw_handle` is the live child process handle and the
+                // child has not been reaped.
+                unsafe { job.assign(handle) }
+            });
             if !assigned {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
@@ -826,6 +841,52 @@ impl LocalRuntime {
             super::process::run(child, in_flight, self.timeout).await
         }
     }
+
+    /// Starts one Managed Windows command under the restricted-token fence.
+    #[cfg(windows)]
+    async fn run_windows_sandbox_shell(&self, process: Command) -> ActionResult {
+        let temporary = self.root.join(".tmp");
+        if let Err(error) = std::fs::create_dir_all(&temporary) {
+            return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
+        }
+        let root = self.root.clone();
+        let hidden = self.hidden.clone();
+        let sandbox = match tokio::task::spawn_blocking(move || {
+            super::windows_sandbox::WindowsSandbox::new(&root, &temporary, &hidden)
+        })
+        .await
+        {
+            Ok(Ok(sandbox)) => sandbox,
+            Ok(Err(error)) => {
+                return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
+            }
+            Err(error) => {
+                return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
+            }
+        };
+        let mut prepared = match sandbox.spawn(&process) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
+            }
+        };
+        drop(sandbox);
+        let active = ActiveShell::new(prepared.pid(), prepared.job());
+        // The pid, Job, and cancellation flag are visible before resume, so a
+        // cancellation in the suspended window still owns this exact child.
+        let mut in_flight = InFlight::start(&self.in_flight, active, &self.in_flight_job);
+        if let Err(error) = prepared.resume() {
+            let canceled = in_flight.finish();
+            drop(prepared);
+            return ActionResult::failed(if canceled {
+                "the command was cancelled".to_owned()
+            } else {
+                format!("cannot start a fenced shell: {error}")
+            });
+        }
+        let running = prepared.into_running();
+        super::process::run_running(running, in_flight, self.timeout).await
+    }
 }
 
 /// A built shell command and the private file, if any, that must outlive it.
@@ -833,6 +894,8 @@ struct PreparedShell {
     command: Command,
     #[cfg(windows)]
     _temporary_files: Vec<TemporaryScript>,
+    #[cfg(windows)]
+    sandboxed: bool,
 }
 
 /// Finds `bwrap` on the machine user's `PATH`.
@@ -859,6 +922,7 @@ fn check_bwrap_version(bwrap: &Path) -> Result<(), String> {
 
 /// Starts one empty sandbox, so a Computer never serves a machine where
 /// bubblewrap is installed but cannot run.
+#[cfg(not(windows))]
 pub(super) fn probe_bwrap(bwrap: &Path, folder: &Path, hidden: &[PathBuf]) -> Result<(), String> {
     check_bwrap_version(bwrap)?;
     let output = std::process::Command::new(bwrap)

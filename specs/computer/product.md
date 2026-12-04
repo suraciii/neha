@@ -152,11 +152,13 @@ A Bot on a Hosted Computer starts in its own directory inside its Computer's Wor
 
 On a Local Computer, a Bot starts in its own directory inside its Computer's Workspace, and its default write range is that directory. It reads what the machine's user can read. [Design](design.md#isolation) hides the Computer's own configuration directory from a Bot with granted folders.
 
-A Windows Local Computer is an explicitly unsandboxed mode. Its commands run with the machine user's rights, not only in the Bot's folder; the owner accepts a warning before Neha starts it, and the Space Operator opts in on the wire. Grants, full access, and a run directory are unavailable in this mode.
+A Windows Local Computer runs each shell under a restricted token at Low integrity. The shell writes and deletes only in the Bot's folder and its private temporary directory; the file tools keep their Workspace rules.
+
+The Computer's configuration directory is hidden from that shell by a mandatory read label. Grants, full access, and a run directory are unavailable in this mode.
 
 On a Computer that several Bots share, one Bot at a time controls the keyboard and mouse.
 
-On a Linux Local Computer, the owner sets its access: granted folders, or full access. A Windows Local Computer has no such access model.
+On a Linux Local Computer, the owner sets its access: granted folders, or full access. A Windows Local Computer keeps the managed write fence and has no such access model.
 
 A Local Computer states which access it supports, and a client offers only what the Computer states. The browser disables the controls a Computer does not support, and the CLI refuses a command that asks for them and names what the Computer does not support. An owner always revokes a grant and turns full access off.
 
