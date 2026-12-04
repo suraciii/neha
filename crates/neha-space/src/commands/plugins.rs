@@ -23,8 +23,9 @@ use crate::mcp::{HeaderClass, header_class};
 use crate::package_index::InstalledPackage;
 use crate::plugins::{
     Package, PackageAsset, PackageServerView, PackageSkillView, PackageView, Source,
-    extract_archive, fetch_archive, neha_version, parse_source, read_authorized_directory,
-    read_installed_package, validate,
+    directory_source_identity, extract_archive, fetch_archive, index_source_identity, neha_version,
+    parse_source, read_authorized_directory, read_installed_package, repository_source_identity,
+    validate,
 };
 use crate::server::ApiError;
 use crate::state::State;
@@ -275,8 +276,8 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
         Source::Directory { .. } => None,
     };
     let source_identity = match &parsed {
-        Source::Repository { url, .. } => url.clone(),
-        Source::Directory { .. } => source.clone(),
+        Source::Repository { url, .. } => repository_source_identity(url),
+        Source::Directory { .. } => directory_source_identity(&source),
     };
 
     Ok(ReadPackage {
@@ -450,7 +451,7 @@ pub(super) async fn read_index_package(
         source: archive.to_string(),
         // The identity is the exact configured index string, not the archive
         // address that changes between versions.
-        source_identity: index.to_owned(),
+        source_identity: index_source_identity(index),
         commit: None,
         files,
         package,

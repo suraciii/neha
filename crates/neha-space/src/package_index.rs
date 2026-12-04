@@ -781,8 +781,9 @@ pub async fn browse(
     for (base, answer) in answers {
         match answer {
             Ok((document, fetched_at)) => {
+                let source_identity = crate::plugins::index_source_identity(&base);
                 views.push(PackageIndexView {
-                    url: base.clone(),
+                    url: base,
                     state: "ready".to_owned(),
                     error: None,
                     fetched_at,
@@ -794,7 +795,7 @@ pub async fn browse(
                     }
                     let held = installed.iter().find(|held| held.name == package.name);
                     let update_available = held.is_some_and(|held| {
-                        held.source_identity.as_deref() == Some(base.as_str())
+                        held.source_identity.as_deref() == Some(source_identity.as_str())
                             && newer_version(package.version.as_deref(), held.version.as_deref())
                     });
                     packages.push(IndexEntryView {
@@ -858,6 +859,8 @@ mod tests {
 
     use neha::time::Timestamp;
     use serde_json::json;
+
+    use crate::plugins::{index_source_identity, repository_source_identity};
 
     use super::{
         CachedIndex, INDEX_CACHE_TTL, IndexDocument, InstalledPackage, MAX_BROWSE_PACKAGES,
@@ -1339,39 +1342,79 @@ mod tests {
         )
         .unwrap();
         let cache = cache_with(&[(BASE, ready, Instant::now())]);
-        let held = |name: &str, version: Option<&str>, source: &str, identity: Option<&str>| {
+        let held = |name: &str, version: Option<&str>, source: &str, identity: Option<String>| {
             InstalledPackage {
                 name: name.to_owned(),
                 version: version.map(str::to_owned),
                 digest: "a".repeat(64),
                 source: source.to_owned(),
-                source_identity: identity.map(str::to_owned),
+                source_identity: identity,
             }
         };
         let official = crate::builtin_plugins::OFFICIAL;
         let installed = [
-            held("context7", Some("1.0.0"), official, Some(official)),
-            held("linear", Some("1.0.0"), official, Some(official)),
-            held("sentry", Some("0.9.0"), official, Some(official)),
-            held("reports", Some("1.2.0"), remote_source, Some(BASE)),
-            held("same", Some("1.2.0"), remote_source, Some(BASE)),
-            held("unknown", None, remote_source, Some(BASE)),
-            held("older", Some("2.0.0"), remote_source, Some(BASE)),
+            held(
+                "context7",
+                Some("1.0.0"),
+                official,
+                Some(official.to_owned()),
+            ),
+            held("linear", Some("1.0.0"), official, Some(official.to_owned())),
+            held("sentry", Some("0.9.0"), official, Some(official.to_owned())),
+            held(
+                "reports",
+                Some("1.2.0"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "same",
+                Some("1.2.0"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "unknown",
+                None,
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "older",
+                Some("2.0.0"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
             held(
                 "elsewhere",
                 Some("1.0.0"),
                 "https://other.example.com/packages/reports-1.2.0.tar.gz",
-                Some("https://other.example.com/catalog"),
+                Some(index_source_identity("https://other.example.com/catalog")),
             ),
             held(
                 "other-base",
                 Some("1.0.0"),
                 "https://packages.example.com/other/packages/reports-1.2.0.tar.gz",
-                Some("https://packages.example.com/other"),
+                Some(index_source_identity("https://packages.example.com/other")),
             ),
-            held("unknown-current", None, remote_source, Some(BASE)),
-            held("invalid", Some("1.0.0"), remote_source, Some(BASE)),
-            held("build", Some("1.3.0+build.1"), remote_source, Some(BASE)),
+            held(
+                "unknown-current",
+                None,
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "invalid",
+                Some("1.0.0"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "build",
+                Some("1.3.0+build.1"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
             held("legacy", Some("1.0.0"), remote_source, None),
         ];
 
@@ -1497,7 +1540,7 @@ mod tests {
             version: Some("1.0.0".to_owned()),
             digest: "a".repeat(64),
             source: format!("{CHILD}/packages/reports-1.0.0.tar.gz"),
-            source_identity: Some(CHILD.to_owned()),
+            source_identity: Some(index_source_identity(CHILD)),
         }];
 
         let page = browse(
@@ -1521,6 +1564,53 @@ mod tests {
         assert!(
             page.packages[1].update_available,
             "the child index offers a newer version of what it installed"
+        );
+    }
+
+    #[tokio::test]
+    async fn repository_and_index_identities_do_not_cross_match() {
+        const BASE: &str = "https://packages.example.com/catalog";
+        let cache = cache_with(&[(BASE, valid_package("reports"), Instant::now())]);
+        let installed = |source: String, identity: String| InstalledPackage {
+            name: "reports".to_owned(),
+            version: Some("1.0.0".to_owned()),
+            digest: "a".repeat(64),
+            source,
+            source_identity: Some(identity),
+        };
+
+        let repository = installed(
+            format!("{BASE}/repo@{}", "a".repeat(40)),
+            repository_source_identity(BASE),
+        );
+        let page = browse(
+            &[BASE.to_owned()],
+            &cache,
+            std::slice::from_ref(&repository),
+            false,
+            false,
+        )
+        .await;
+        assert!(
+            !page.packages[0].update_available,
+            "a repository at the index URL is not an index installation"
+        );
+
+        let index = installed(
+            format!("{BASE}/packages/reports-1.0.0.tar.gz"),
+            index_source_identity(BASE),
+        );
+        let page = browse(
+            &[BASE.to_owned()],
+            &cache,
+            std::slice::from_ref(&index),
+            false,
+            false,
+        )
+        .await;
+        assert!(
+            page.packages[0].update_available,
+            "the same URL as an index identity is an index installation"
         );
     }
 

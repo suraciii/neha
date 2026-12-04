@@ -86,6 +86,24 @@ pub use validate::{
     PackageTransport, neha_version, validate,
 };
 
+/// Returns the typed identity of one external package index.
+#[must_use]
+pub fn index_source_identity(base: &str) -> String {
+    format!("index:{base}")
+}
+
+/// Returns the typed identity of one repository, independent of its commit.
+#[must_use]
+pub fn repository_source_identity(url: &str) -> String {
+    format!("repository:{url}")
+}
+
+/// Returns the typed identity of one package directory.
+#[must_use]
+pub fn directory_source_identity(path: &str) -> String {
+    format!("directory:{path}")
+}
+
 use neha::id::Id;
 use serde::Serialize;
 use thiserror::Error;

@@ -2898,7 +2898,7 @@ pub struct BotSkillDisabled {
 /// The most bytes a package's name, version, and source may carry.
 pub const MAX_PLUGIN_SOURCE_BYTES: usize = 4096;
 /// The most bytes a package's exact source identity may carry.
-pub const MAX_PLUGIN_SOURCE_IDENTITY_BYTES: usize = 2048;
+pub const MAX_PLUGIN_SOURCE_IDENTITY_BYTES: usize = 8192;
 /// The most skipped lines the record keeps for one package.
 pub const MAX_PLUGIN_SKIPPED_LINES: usize = 32;
 /// The most bytes one skipped line of a package may carry.

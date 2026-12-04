@@ -821,8 +821,74 @@ async fn the_admin_installs_a_package_from_a_directory() {
     );
     assert_eq!(
         page.events[0].data["source_identity"],
-        json!(package.display().to_string()),
+        json!(crate::plugins::directory_source_identity(
+            &package.display().to_string()
+        )),
         "the directory path is the package's exact source identity"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_long_directory_source_identity_survives_preview_and_install() {
+    let mut space = TestSpace::open().await;
+    let mut package = space.home.root().join("packages");
+    for index in 0..12 {
+        package.push(format!("{index:02}-{}", "p".repeat(180)));
+    }
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("plugin.json"),
+        format!(
+            "{{\"$schema\":\"{}\",\"name\":\"long-directory\",\"version\":\"1.0.0\"}}",
+            crate::plugins::PLUGIN_SCHEMA
+        ),
+    )
+    .unwrap();
+    let source = package.display().to_string();
+    assert!(
+        source.len() > 2048 && source.len() <= 4096,
+        "the fixture source is {} bytes",
+        source.len()
+    );
+    let identity = crate::plugins::directory_source_identity(&source);
+    assert!(identity.len() > 2048);
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let context = space.context();
+    let admin = account(true);
+
+    let preview = super::super::plugin_preview(&context, &admin, source.clone())
+        .await
+        .unwrap();
+    assert_eq!(preview.result["source"], json!(source));
+    assert_eq!(preview.result["compatible"], json!(true));
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install-long-directory".to_owned(),
+        source,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.result["name"], json!("long-directory"));
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let installation = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::PluginInstalled)
+        .unwrap();
+    assert_eq!(installation.data["source_identity"], json!(identity));
+    assert_eq!(
+        space.state.lock().unwrap().plugins[0]
+            .source_identity
+            .as_deref(),
+        Some(identity.as_str())
     );
 }
 
@@ -2553,16 +2619,19 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
         .iter()
         .find(|event| event.kind == EventKind::PluginInstalled)
         .unwrap();
-    assert_eq!(installation.data["source_identity"], json!(server.base));
+    assert_eq!(
+        installation.data["source_identity"],
+        json!(crate::plugins::index_source_identity(&server.base))
+    );
     assert_eq!(
         space.state.lock().unwrap().plugins[0]
             .source_identity
             .as_deref(),
-        Some(server.base.as_str())
+        Some(crate::plugins::index_source_identity(&server.base).as_str())
     );
     assert_eq!(
         plugin_list(&context, &admin).unwrap().result[0]["source_identity"],
-        json!(server.base)
+        json!(crate::plugins::index_source_identity(&server.base))
     );
 
     // The page reads the installed bytes and names the archive they came

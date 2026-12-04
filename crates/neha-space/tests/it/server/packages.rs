@@ -73,7 +73,9 @@ async fn the_admin_installs_a_package_and_its_bot_uses_it() {
         .unwrap();
     assert_eq!(
         installation.data["source_identity"],
-        json!(format!("{archive}/repo")),
+        json!(neha_space::plugins::repository_source_identity(&format!(
+            "{archive}/repo"
+        ))),
         "the repository URL is stable across commits"
     );
 
