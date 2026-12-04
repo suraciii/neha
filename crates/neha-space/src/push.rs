@@ -683,22 +683,27 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         // A slow earlier endpoint can outlive a membership or access change.
         // Recheck the notice's audience immediately before this HTTP request.
         let (allowed, suppressed) = match server.state.lock() {
-            Ok(state) => (
-                state.reads_conversation(notice.conversation, notice.account)
-                    && if state.groups.contains_key(&notice.conversation) {
-                        true
-                    } else {
-                        notice
-                            .bot
-                            .is_none_or(|bot| state.can_use_bot(bot, notice.account).is_some())
-                    },
-                state.notification_muted(notice.account, notice.scope, notice.bot)
+            Ok(state) => {
+                // A departure notice outlives the Bot and Conversation it
+                // refers to. The subscription owner is the creator the
+                // cleanup named, so delivery does not depend on either.
+                let allowed = notice.kind == "standing_stopped"
+                    || (state.reads_conversation(notice.conversation, notice.account)
+                        && if state.groups.contains_key(&notice.conversation) {
+                            true
+                        } else {
+                            notice
+                                .bot
+                                .is_none_or(|bot| state.can_use_bot(bot, notice.account).is_some())
+                        });
+                let suppressed = state.notification_muted(notice.account, notice.scope, notice.bot)
                     || server.presence.suppresses(
                         notice.account,
                         notice.attention,
                         notice.conversation,
-                    ),
-            ),
+                    );
+                (allowed, suppressed)
+            }
             Err(_) => (false, false),
         };
         if !allowed {
@@ -959,8 +964,9 @@ fn stopped(event: &Event, state: &State) -> Option<Notice> {
     };
     Some(Notice {
         account: data.creator,
-        actor: state.bots.get(&data.bot).map(|bot| bot.name.clone()),
-        bot: Some(data.bot),
+        // The Bot may already be deleted; its name is not part of the notice.
+        actor: None,
+        bot: None,
         conversation: data.conversation,
         scope,
         attention: crate::presence::NoticeKind::Address,
@@ -2014,6 +2020,8 @@ mod tests {
         assert_eq!(notice.kind, "standing_stopped");
         assert_eq!(notice.title, "Standing Work stopped");
         assert_eq!(notice.url, "/");
+        assert!(notice.actor.is_none());
+        assert!(notice.bot.is_none());
         assert!(matches!(notice.scope, NotificationScope::Space));
     }
 

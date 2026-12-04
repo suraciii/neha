@@ -1574,6 +1574,8 @@ const en = {
   "host.admin.invitations.hint":
     "Invite people to this deployment and choose how many Spaces each Account may create.",
   "host.admin.accounts.title": "Accounts",
+  "host.admin.accounts.freeze_incomplete":
+    "The Account is disabled, but some Spaces could not cancel its Runs. Retry Disable.",
   "host.admin.accounts.hint":
     "Disabling an Account signs it out, cancels its Runs, and skips its Standing Work. Resuming does not back-fill missed triggers.",
   "host.admin.accounts.empty": "No Accounts yet.",
@@ -3309,6 +3311,7 @@ const zh: Record<MessageKey, string> = {
   "host.admin.accounts.title": "账号",
   "host.admin.accounts.hint":
     "停用账号会将其退出登录、取消其运行，并跳过其常设工作。恢复后不会重新执行错过的触发。",
+  "host.admin.accounts.freeze_incomplete": "账号已停用；部分 Space 未能取消其运行。请重试停用。",
   "host.admin.accounts.empty": "还没有账号。",
   "host.admin.accounts.id": "ID",
   "host.admin.accounts.email": "邮箱",

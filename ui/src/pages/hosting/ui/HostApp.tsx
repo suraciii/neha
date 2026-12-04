@@ -786,12 +786,17 @@ export default function HostApp() {
       return await action();
     } catch (reason) {
       setError(
-        reason instanceof HostError && reason.status === 503
-          ? t("host.reset.email_unconfigured")
-          : reason instanceof Error
-            ? reason.message
-            : t("host.error.generic"),
+        reason instanceof HostError && reason.code === "freeze_incomplete"
+          ? t("host.admin.accounts.freeze_incomplete")
+          : reason instanceof HostError && reason.status === 503
+            ? t("host.reset.email_unconfigured")
+            : reason instanceof Error
+              ? reason.message
+              : t("host.error.generic"),
       );
+      if (reason instanceof HostError && reason.code === "freeze_incomplete") {
+        void loadAdminAccounts().catch(() => undefined);
+      }
     } finally {
       setBusy(false);
     }

@@ -184,6 +184,7 @@ pub struct Hosting {
     code_requests: tokio::sync::Mutex<HashMap<String, Vec<Instant>>>,
     trusted_proxies: Option<TrustedProxies>,
     password_work: Arc<tokio::sync::Semaphore>,
+    account_changes: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
     max_spaces: Option<u32>,
 }
@@ -388,6 +389,7 @@ impl Hosting {
             code_requests: tokio::sync::Mutex::new(HashMap::new()),
             trusted_proxies,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+            account_changes: tokio::sync::Mutex::new(()),
             mail_http,
             max_spaces,
         });
@@ -1154,6 +1156,9 @@ impl Hosting {
         target_id: Id,
         disabled: bool,
     ) -> Result<HostAccount, HostingError> {
+        // Freeze and Resume for an Account must not interleave: an older
+        // freeze traversal must not cancel Runs created after Resume won.
+        let _serial = self.account_changes.lock().await;
         Self::require_operator(operator, "only an Operator can administer Accounts")?;
         let mut account = self
             .store
@@ -1200,7 +1205,7 @@ impl Hosting {
                 }
             }
             if !failed.is_empty() {
-                return Err(HostingError::Unavailable(format!(
+                return Err(HostingError::FreezeIncomplete(format!(
                     "the Account is disabled, but {} Space(s) could not cancel their Runs; retry the disable request",
                     failed.len()
                 )));
@@ -1899,6 +1904,10 @@ pub enum HostingError {
     /// A Space could not be opened.
     #[error("{0}")]
     Unavailable(String),
+    /// The Account is disabled, but one or more open Spaces could not cancel
+    /// its Runs; the disable request can be retried.
+    #[error("{0}")]
+    FreezeIncomplete(String),
     /// The Membership is already left; only idempotent Space cleanup remains.
     #[error("你已离开，清理将在后台完成")]
     CleanupPending,

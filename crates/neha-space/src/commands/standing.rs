@@ -306,6 +306,35 @@ pub(crate) async fn tool(
                 .await?;
         }
         neha_loop::tools::StandingWorkCall::Run { work } => {
+            // A Bot tool call can arrive after the creator was frozen; the
+            // record must not gain a RunQueued event that the pump will refuse.
+            let (creator, bot) = {
+                let state = log
+                    .state
+                    .lock()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                let view = state
+                    .standing_work
+                    .get(&work)
+                    .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+                (view.creator, view.bot)
+            };
+            let owner = log
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?
+                .bots
+                .get(&bot)
+                .map(|bot| bot.owner);
+            if let Some(plane) = log.plane {
+                for user in std::iter::once(creator).chain(owner) {
+                    if !plane.delegated_member_active(user).await? {
+                        return Err(ApiError::forbidden(
+                            "the standing work owner is no longer active in this Space",
+                        ));
+                    }
+                }
+            }
             operations
                 .run_now(log.acting, command, fingerprint, work)
                 .await?;

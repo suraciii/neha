@@ -6,7 +6,7 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v6";
+const SHELL = "neha-shell-v7";
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
 // words for its own language. The page's locale is not available here.
@@ -17,6 +17,7 @@ const COPY = {
     approval: "Needs your approval.",
     credential: "Waits for a credential.",
     question: "Has a question for you.",
+    standing_stopped: "A Standing Work you created stopped.",
   },
   zh: {
     finished: "完成了一次运行。",
@@ -24,6 +25,7 @@ const COPY = {
     approval: "等待你的审批。",
     credential: "等待你提供凭据。",
     question: "有一个问题要问你。",
+    standing_stopped: "你创建的 Standing Work 已停止。",
   },
 };
 

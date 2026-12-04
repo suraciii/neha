@@ -282,6 +282,11 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::Invalid(message))
             | HostingError::Message(message) => Self::invalid(message),
             HostingError::RateLimited => Self::rate_limited("too many requests"),
+            HostingError::FreezeIncomplete(message) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "freeze_incomplete",
+                message,
+            },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
             other => {
                 tracing::warn!(

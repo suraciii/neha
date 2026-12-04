@@ -4263,7 +4263,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         .expect("the open Space");
     let server = Arc::clone(&runtime.server);
     let subject = fixture._running.hosting.subject(space_key, member.id);
-    let (_local, run) = {
+    let (_local, run, work) = {
         let local = server
             .identity
             .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
@@ -4335,7 +4335,26 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         )
         .await
         .expect("the queued Run");
-        (local, run)
+        let work = server
+            .standing_ops()
+            .create(
+                Id::new(),
+                "freeze-standing".to_owned(),
+                bot,
+                chat,
+                local.id,
+                "Frozen schedule".to_owned(),
+                neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                    every_seconds: Some(300),
+                    ..Default::default()
+                }),
+                "Do not run".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .expect("the Standing Work")
+            .work;
+        (local, run, work)
     };
 
     assert!(
@@ -4379,6 +4398,24 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
                 | crate::state::RunStatus::Waiting
         ));
     }
+    let fired = server
+        .standing_ops()
+        .fire(
+            work,
+            neha::time::Timestamp::now(),
+            true,
+            Id::new(),
+            None,
+            None,
+        )
+        .await
+        .expect("the frozen Firing");
+    assert!(matches!(
+        fired,
+        crate::standing::FireResult::Fired(neha::record::StandingOutcome::Skipped {
+            reason: neha::record::StandingSkipReason::AccountDisabled
+        })
+    ));
     assert_eq!(
         fixture
             .get("/api/me", &space_host, Some(&space_cookie))
@@ -8611,6 +8648,32 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .await
         .expect("the other Member's Standing Work")
         .work;
+    let owner_chat = execute_test_command(&server, &owner_local, CommandCall::ChatOpen { bot })
+        .await
+        .expect("the Owner Chat")["chat"]["id"]
+        .as_str()
+        .expect("the Chat id")
+        .parse::<Id>()
+        .expect("a Chat identifier");
+    let chat_work = server
+        .standing_ops()
+        .create(
+            Id::new(),
+            "impact-chat-standing".to_owned(),
+            bot,
+            owner_chat,
+            owner_local.id,
+            "Private Standing".to_owned(),
+            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                every_seconds: Some(300),
+                ..Default::default()
+            }),
+            "Keep this private too".to_owned(),
+            "UTC".to_owned(),
+        )
+        .await
+        .expect("the Chat Standing Work")
+        .work;
     assert!(
         server
             .state
@@ -8635,7 +8698,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
     assert_eq!(leave["shared_pages_to_archive"], json!(1));
     assert_eq!(leave["private_pages_deleted"], json!(1));
     assert_eq!(leave["groups_needing_successor"], json!(1));
-    assert_eq!(leave["affected_other_standing_work"], json!(1));
+    assert_eq!(leave["affected_other_standing_work"], json!(2));
 
     let remove = fixture
         .get(
@@ -8673,19 +8736,32 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .remove_delegated_member(&subject, 1)
         .await
         .expect("the Member cleanup");
-    let state = server.state.lock().unwrap();
-    assert!(!state.standing_work.contains_key(&work));
-    let notice = state
-        .messages
-        .iter()
-        .find(|message| {
-            message.text.contains(
-                "A Standing Work you created stopped because its Bot's owner left this Space.",
-            )
-        })
-        .expect("the affected creator is told");
-    assert!(notice.mentions.contains(&owner_local.id));
-    assert_eq!(notice.chat, group);
+    {
+        let state = server.state.lock().unwrap();
+        assert!(!state.standing_work.contains_key(&work));
+        assert!(!state.standing_work.contains_key(&chat_work));
+        let notice = state
+            .messages
+            .iter()
+            .find(|message| {
+                message.text.contains(
+                    "A Standing Work you created stopped because its Bot's owner left this Space.",
+                )
+            })
+            .expect("the affected creator is told");
+        assert!(notice.mentions.contains(&owner_local.id));
+        assert_eq!(notice.chat, group);
+    }
+    let events = server
+        .store
+        .events_from(neha::seq::Seq::ZERO, 2000)
+        .await
+        .expect("the record")
+        .events;
+    assert!(events.iter().any(|event| {
+        event.kind == EventKind::StandingWorkStopped
+            && event.data["work"].as_str() == Some(&chat_work.to_string())
+    }));
 }
 
 #[tokio::test]

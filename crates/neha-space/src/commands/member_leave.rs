@@ -480,14 +480,7 @@ pub(crate) async fn notify_affected_creators(
     // Group deletion takes the same Group lock, so the existence check and the
     // append below cannot interleave with it.
     let _groups = context.groups.lock_many(&conversations).await;
-    let mut notices = affected_work_by_others(context, account);
-    {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        notices.retain(|notice| state.groups.contains_key(&notice.conversation));
-    }
+    let notices = affected_work_by_others(context, account);
     let groups = {
         let state = context
             .state
@@ -495,7 +488,11 @@ pub(crate) async fn notify_affected_creators(
             .map_err(|_| ApiError::internal("state lock"))?;
         notices
             .iter()
-            .filter(|notice| state.groups.contains_key(&notice.conversation))
+            .filter(|notice| {
+                state.groups.contains_key(&notice.conversation)
+                    && state.bots.contains_key(&notice.bot)
+                    && state.user_in_group(notice.conversation, notice.creator)
+            })
             .map(|notice| notice.work)
             .collect::<std::collections::HashSet<_>>()
     };

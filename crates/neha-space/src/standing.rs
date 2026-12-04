@@ -876,6 +876,30 @@ impl<'a> StandingOps<'a> {
         // every append below are one serial boundary for membership changes.
         let _gate = self.runs.gate(bot).await;
         let work = self.view(work_id)?;
+        if let Some(server) = self.server {
+            let owner = self
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?
+                .bots
+                .get(&work.bot)
+                .map(|bot| bot.owner);
+            for user in std::iter::once(work.creator).chain(owner) {
+                if !server.delegated_member_active(user).await? {
+                    self.skip(
+                        work_id,
+                        scheduled_at,
+                        manual,
+                        StandingSkipReason::AccountDisabled,
+                        fire_command(work_id, scheduled_at),
+                        format!("standing-fire:{work_id}:{scheduled_at}"),
+                        None,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+        }
         let Some(current) = current else {
             // The process did not return normally (timeout, spawn failure,
             // kill). History shows the failed check, but the baseline stays put.
