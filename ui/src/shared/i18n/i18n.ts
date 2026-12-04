@@ -83,10 +83,8 @@ const en = {
   "desktop.or": "or",
   "desktop.remote.hint": "Use the address your Space Admin gave you.",
   "desktop.localComputer.title": "Also use this computer's Local Computer",
-  "desktop.localComputer.text.windows":
-    "Commands run with your account's rights in the Bot's folder. This build has no other sandbox. Only enable it for Bots you trust.",
-  "desktop.localComputer.text.other":
-    "Commands run in the Bot's folder under this platform's Local Computer fence. Only enable it for Bots you trust.",
+  "desktop.localComputer.text":
+    "Commands run under this platform's Local Computer fence. A Bot can read files your account can read; file tools can write granted folders.",
   "desktop.fine": "The desktop app uses the same Space and the same sign-in as the web client.",
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
   "desktop.error.local": "The local Space could not start. Check the desktop logs.",
@@ -1907,10 +1905,8 @@ const zh: Record<MessageKey, string> = {
   "desktop.or": "或",
   "desktop.remote.hint": "使用 Space 管理员给你的地址。",
   "desktop.localComputer.title": "同时使用这台计算机的本地计算机",
-  "desktop.localComputer.text.windows":
-    "命令会以你的账号权限在 Bot 文件夹中运行。这个构建没有其他沙箱。只为你信任的 Bot 启用。",
-  "desktop.localComputer.text.other":
-    "命令会在 Bot 文件夹中运行，并受这个平台本地计算机的既有围栏约束。只为你信任的 Bot 启用。",
+  "desktop.localComputer.text":
+    "命令在这个平台的本地计算机围栏中运行。Bot 可以读取你的账号可读的文件；文件工具可以写入授权的文件夹。",
   "desktop.fine": "桌面端和 Web 端使用同一个 Space、同一套登录。",
   "desktop.unavailable": "请从桌面应用打开 Neha 来选择 Space。",
   "desktop.error.local": "本地 Space 无法启动。请查看桌面日志。",

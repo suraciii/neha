@@ -122,6 +122,16 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(shell.chooseLocal).toHaveBeenCalledWith(true));
   });
 
+  it("describes the same fenced Local Computer on Windows", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    bridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() => expect(view.container.querySelector(".desktop__consent")).toBeTruthy());
+    const text = view.container.querySelector(".desktop__consent-text")?.textContent;
+    expect(text).toContain("Commands run under this platform's Local Computer fence.");
+    expect(text).not.toContain("no other sandbox");
+  });
+
   it("offers This computer while this computer has no Local Space, and not after", async () => {
     // A computer with no Local Space starts one from Here.
     bridges();

@@ -7,8 +7,9 @@
 //! so a Space can give a Bot an isolated Computer on its own machine. In real
 //! mode it is one Bot's view of a real machine: reads reach what the machine
 //! user can read, writes reach the Bot's folder, the owner's grants, and the
-//! run's own directory, and the shell runs under bubblewrap. Hidden roots are
-//! the exception to both reads and writes: the Computer's own directory, which
+//! run's own directory, and the shell runs under bubblewrap or the Windows
+//! restricted-token fence. Hidden roots are the exception to both reads and
+//! writes: the Computer's own directory, which
 //! holds its channel credential, is passed that way so a Bot never reaches it.
 //!
 //! The owner can instead give a Bot full access, the `danger-full-access`
@@ -31,6 +32,8 @@ mod fs;
 mod process;
 mod shell;
 #[cfg(windows)]
+mod windows_fs;
+#[cfg(windows)]
 mod windows_sandbox;
 
 #[cfg(windows)]
@@ -45,8 +48,8 @@ use shell::probe_bwrap;
 pub use shell::{MAX_COMMAND_BYTES, probe_hosted};
 use shell::{find_bwrap, validate_hosted_mounts};
 
-use fs::{is_symlink_error, open_directory_path, open_write_root};
-#[cfg(unix)]
+use fs::{is_symlink_error, open_directory_path, open_write_root, path_within};
+#[cfg(any(unix, windows))]
 use fs::{open_or_create_machine_folder, opened_path, scan_bot_folder, unsafe_folder};
 
 /// The largest file a write tool accepts.
@@ -120,14 +123,14 @@ pub struct LocalRuntime {
     /// The folders writes may reach besides `root`: the owner's grants and,
     /// without full access, the run's own directory. Each is opened as a
     /// directory descriptor so a later path swap cannot redirect a write, and
-    /// no root sits inside `root`. They are candidates, not all mounted: the
-    /// shell mounts only the roots that pass its own scan, and an inner root
-    /// stays a candidate because an outer root the scan refuses must not take
-    /// it down too.
+    /// no root sits inside `root`. Unix shells mount only the roots that pass
+    /// their own scan, and an inner root stays a candidate because an outer
+    /// root the scan refuses must not take it down too. Windows file tools use
+    /// these handles directly; its shell fence does not include them.
     write_roots: Vec<(PathBuf, std::fs::File)>,
     /// The directory a run works in. It is where relative paths resolve and
-    /// where the shell starts; without full access it is also one of the write
-    /// roots.
+    /// where the shell starts; without full access it is also a file-tool write
+    /// root.
     cwd: Option<PathBuf>,
     /// Environment entries a shell command sees, on top of the fixed PATH,
     /// HOME, and TMPDIR. A Space puts its short-lived Bot token here. The
@@ -144,14 +147,15 @@ pub struct LocalRuntime {
 enum Mode {
     /// A managed workspace: the root is also everything a read may reach.
     Managed,
-    /// A real machine, fenced by bubblewrap.
+    /// A real machine, fenced by bubblewrap on Unix or a restricted token on
+    /// Windows.
     Machine {
-        /// The resolved `bwrap` binary a fenced shell starts. A full-access
-        /// runtime opens no sandbox, so it has none.
+        /// The resolved `bwrap` binary a fenced Unix shell starts. Windows and
+        /// full-access runtimes have none.
         bwrap: Option<PathBuf>,
-        /// The Bot's folder, opened without following a symlink and checked
-        /// once. Every write and every listing starts from this descriptor, so
-        /// a swap on disk cannot move the root between calls.
+        /// The Bot's folder, opened without following a symlink or reparse
+        /// point and checked once. Every write and every listing starts from
+        /// this handle, so a swap on disk cannot move the root between calls.
         folder: std::fs::File,
     },
 }
@@ -377,8 +381,43 @@ impl LocalRuntime {
         })
     }
 
-    /// A real Computer runs only on Unix, where a folder is a descriptor.
-    #[cfg(not(unix))]
+    /// Opens a Windows full-access runtime under a verified workspace handle.
+    #[cfg(windows)]
+    fn full_access_at(workspace: &std::fs::File, bot: &OsStr) -> Result<Self, RuntimeError> {
+        if !is_one_component(bot) {
+            return Err(RuntimeError::UnsafeFolder(format!(
+                "{} is not one folder name; clean it and start again (the default is ~/Neha/<bot-id>)",
+                bot.to_string_lossy()
+            )));
+        }
+        let workspace_path = opened_path(workspace).map_err(RuntimeError::Io)?;
+        let folder_path = workspace_path.join(bot);
+        let folder = open_or_create_machine_folder(workspace, bot, &folder_path)?;
+        Ok(Self {
+            root: folder_path,
+            mode: Mode::Machine {
+                bwrap: None,
+                folder,
+            },
+            hosted: None,
+            container: false,
+            hidden: Vec::new(),
+            denied: Vec::new(),
+            timeout: DEFAULT_TIMEOUT,
+            in_flight: AtomicU32::new(0),
+            #[cfg(windows)]
+            in_flight_job: std::sync::Mutex::new(None),
+            shell_lock: tokio::sync::Mutex::new(()),
+            full_access: true,
+            write_roots: Vec::new(),
+            cwd: None,
+            env: Arc::new(std::sync::Mutex::new(Vec::new())),
+            cli_dir: default_cli_dir(),
+        })
+    }
+
+    /// A platform without machine directory handles refuses full access.
+    #[cfg(not(any(unix, windows)))]
     fn full_access_at(_workspace: &std::fs::File, _bot: &OsStr) -> Result<Self, RuntimeError> {
         Err(RuntimeError::NoSandbox(
             "a real Computer runs only on Unix".to_owned(),
@@ -389,8 +428,21 @@ impl LocalRuntime {
     /// it when absent.
     pub fn open_workspace(workspace: impl AsRef<Path>) -> Result<std::fs::File, RuntimeError> {
         let workspace = workspace.as_ref();
-        std::fs::create_dir_all(workspace)?;
-        open_directory_path(workspace).map_err(RuntimeError::Io)
+        #[cfg(windows)]
+        let workspace = windows_sandbox::create_verified_directory(workspace)
+            .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))?;
+        #[cfg(not(windows))]
+        let workspace = workspace.to_path_buf();
+        #[cfg(not(windows))]
+        std::fs::create_dir_all(&workspace)?;
+        #[cfg(windows)]
+        {
+            windows_fs::open_directory_for_write(&workspace).map_err(RuntimeError::Io)
+        }
+        #[cfg(not(windows))]
+        {
+            open_directory_path(&workspace).map_err(RuntimeError::Io)
+        }
     }
 
     /// Checks that this machine can start a fenced shell.
@@ -451,26 +503,26 @@ impl LocalRuntime {
     ) -> Result<Self, RuntimeError> {
         let folder = folder.into();
 
-        // Windows has no bubblewrap. A Windows Computer uses a managed folder:
-        // its file tools stay inside the Bot's folder, while its shell starts
-        // through the restricted-token write fence. The daemon must not claim
-        // the Linux sandbox on this path.
+        // Windows has no bubblewrap. Its machine runtime keeps the Bot folder
+        // and every write root as verified directory handles, and its shell
+        // starts through the restricted-token write fence.
         #[cfg(windows)]
         {
             let _ = bwrap;
-            let root = windows_sandbox::create_verified_directory(&folder)
+            let parent = folder
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let name = folder.file_name().ok_or_else(|| {
+                RuntimeError::UnsafeFolder(format!(
+                    "{} does not name one folder; clean it and start again (the default is ~/Neha/<bot-id>)",
+                    folder.display()
+                ))
+            })?;
+            let parent = windows_sandbox::create_verified_directory(parent)
                 .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))?;
-            let verify = |path: &Path| {
-                windows_sandbox::verified_directory_path(path)
-                    .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))
-            };
-            let hidden = hidden
-                .into_iter()
-                .map(|path| verify(&path))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut runtime = Self::managed(root)?;
-            runtime.hidden = hidden;
-            return Ok(runtime);
+            let parent = open_directory_path(&parent).map_err(RuntimeError::Io)?;
+            Self::machine_at_with(&parent, name, bwrap, hidden)
         }
 
         #[cfg(not(windows))]
@@ -526,13 +578,13 @@ impl LocalRuntime {
                     root.display()
                 )));
             }
-            if root.starts_with(&folder_path) {
+            if path_within(root, &folder_path) {
                 return Err(unsafe_folder(
                     &folder_path,
                     format!("it contains the configuration directory {}", root.display()),
                 ));
             }
-            if folder_path.starts_with(root) {
+            if path_within(&folder_path, root) {
                 return Err(unsafe_folder(
                     &folder_path,
                     format!("it sits inside the hidden directory {}", root.display()),
@@ -566,11 +618,78 @@ impl LocalRuntime {
         })
     }
 
-    /// Opens a real-machine runtime under a verified workspace root descriptor.
-    ///
-    /// A real Computer runs only on Unix, where a folder is a descriptor and
-    /// bubblewrap fences its shell; every other platform refuses it.
-    #[cfg(not(unix))]
+    /// Opens a Windows real-machine runtime under a verified workspace handle.
+    #[cfg(windows)]
+    fn machine_at_with(
+        workspace: &std::fs::File,
+        bot: &OsStr,
+        bwrap: Option<PathBuf>,
+        hidden: Vec<PathBuf>,
+    ) -> Result<Self, RuntimeError> {
+        let _ = bwrap;
+        if !is_one_component(bot) {
+            return Err(RuntimeError::UnsafeFolder(format!(
+                "{} is not one folder name; clean it and start again (the default is ~/Neha/<bot-id>)",
+                bot.to_string_lossy()
+            )));
+        }
+        let workspace_path = opened_path(workspace).map_err(RuntimeError::Io)?;
+        let folder_path = workspace_path.join(bot);
+        let hidden = hidden
+            .into_iter()
+            .map(|root| {
+                windows_sandbox::verified_directory_path(&root)
+                    .map_err(|error| RuntimeError::Io(std::io::Error::other(error.to_string())))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for root in &hidden {
+            let metadata = std::fs::metadata(root).map_err(RuntimeError::Io)?;
+            if !metadata.is_file() && !metadata.is_dir() {
+                return Err(RuntimeError::NoSandbox(format!(
+                    "the hidden path {} is not a regular file or a directory",
+                    root.display()
+                )));
+            }
+            if path_within(root, &folder_path) {
+                return Err(unsafe_folder(
+                    &folder_path,
+                    format!("it contains the configuration directory {}", root.display()),
+                ));
+            }
+            if path_within(&folder_path, root) {
+                return Err(unsafe_folder(
+                    &folder_path,
+                    format!("it sits inside the hidden directory {}", root.display()),
+                ));
+            }
+        }
+        let folder = open_or_create_machine_folder(workspace, bot, &folder_path)?;
+        scan_bot_folder(&folder, &folder_path)?;
+        Ok(Self {
+            root: folder_path,
+            mode: Mode::Machine {
+                bwrap: None,
+                folder,
+            },
+            hosted: None,
+            container: false,
+            hidden,
+            denied: Vec::new(),
+            timeout: DEFAULT_TIMEOUT,
+            in_flight: AtomicU32::new(0),
+            #[cfg(windows)]
+            in_flight_job: std::sync::Mutex::new(None),
+            shell_lock: tokio::sync::Mutex::new(()),
+            full_access: false,
+            write_roots: Vec::new(),
+            cwd: None,
+            env: Arc::new(std::sync::Mutex::new(Vec::new())),
+            cli_dir: default_cli_dir(),
+        })
+    }
+
+    /// A platform without machine directory handles refuses the runtime.
+    #[cfg(not(any(unix, windows)))]
     fn machine_at_with(
         _workspace: &std::fs::File,
         _bot: &OsStr,
@@ -590,6 +709,21 @@ impl LocalRuntime {
     /// refuse the paths themselves even when a file appears later.
     #[must_use]
     pub fn with_denied(mut self, denied: Vec<PathBuf>) -> Self {
+        #[cfg(windows)]
+        let denied = denied
+            .into_iter()
+            .map(|path| {
+                let dos = windows_fs::normalize_dos_path(&path);
+                windows_fs::final_target_path(&dos).unwrap_or_else(|_| {
+                    neha::folder::normalize_recorded_for(
+                        &dos.to_string_lossy(),
+                        neha::folder::PathStyle::Windows,
+                    )
+                    .map(PathBuf::from)
+                    .unwrap_or(dos)
+                })
+            })
+            .collect::<Vec<_>>();
         self.denied = denied;
         self
     }
@@ -684,27 +818,6 @@ impl LocalRuntime {
         grants: &[String],
         cwd: Option<&str>,
     ) -> Result<(), RuntimeError> {
-        // The managed Windows runtime has a write fence but no directory
-        // descriptors or grant model. Refuse a widened access model instead of
-        // silently serving a narrower one than the owner asked for.
-        #[cfg(windows)]
-        {
-            if full_access {
-                return Err(RuntimeError::Access(
-                    "full access is not available for a Windows Local Computer".to_owned(),
-                ));
-            }
-            if cwd.is_some() {
-                return Err(RuntimeError::Access(
-                    "a run directory is not available for a Windows Local Computer".to_owned(),
-                ));
-            }
-            if !grants.is_empty() {
-                return Err(RuntimeError::Access(
-                    "granted folders are not available for a Windows Local Computer".to_owned(),
-                ));
-            }
-        }
         let cwd = match cwd {
             Some(directory) => Some(self.open_run_directory(directory, full_access)?),
             None => None,
@@ -739,7 +852,7 @@ impl LocalRuntime {
             }
             // A grant that contains a hidden root would re-expose it after the
             // hidden tmpfs is mounted.
-            if self.hidden.iter().any(|hidden| hidden.starts_with(&root)) {
+            if self.hidden.iter().any(|hidden| path_within(hidden, &root)) {
                 return Err(RuntimeError::Access(format!(
                     "the granted folder contains a hidden path: {}",
                     root.display()
@@ -749,14 +862,14 @@ impl LocalRuntime {
         }
         if let Some((path, file)) = cwd {
             self.cwd = Some(path.clone());
-            if !path.starts_with(&self.root) {
+            if !path_within(&path, &self.root) {
                 roots.push((path, file));
             }
         }
         // The Bot's folder is already a write root; a root inside it adds
         // nothing. The rest stay as candidates because the shell decides which
         // of them it can mount after its own scan.
-        roots.retain(|(root, _)| !root.starts_with(&self.root));
+        roots.retain(|(root, _)| !path_within(root, &self.root));
         self.write_roots = roots;
         Ok(())
     }
@@ -798,7 +911,7 @@ impl LocalRuntime {
                 path.display()
             )));
         }
-        if self.hidden.iter().any(|hidden| hidden.starts_with(&path)) {
+        if self.hidden.iter().any(|hidden| path_within(hidden, &path)) {
             return Err(RuntimeError::Access(format!(
                 "the working directory contains a hidden path: {}",
                 path.display()
@@ -834,7 +947,7 @@ impl LocalRuntime {
                 path.display()
             )));
         }
-        if self.hosted.is_some() && !path.starts_with(&self.root) {
+        if self.hosted.is_some() && !path_within(&path, &self.root) {
             return Err(RuntimeError::Access(format!(
                 "a Hosted working directory must stay inside its workspace: {}",
                 path.display()

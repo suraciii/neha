@@ -42,10 +42,6 @@ export default function DesktopLauncher() {
   const addOpen = () => adding() ?? (loaded() && listError() === null && spaces().length === 0);
   const hint = () =>
     loaded() && spaces().length === 0 ? t("desktop.spaces.hint.empty") : t("desktop.spaces.hint");
-  const localComputerText = () =>
-    /Windows/i.test(navigator.userAgent)
-      ? t("desktop.localComputer.text.windows")
-      : t("desktop.localComputer.text.other");
 
   async function load() {
     if (!list) {
@@ -287,7 +283,7 @@ export default function DesktopLauncher() {
                   />
                   <span>
                     <span class="desktop__consent-title">{t("desktop.localComputer.title")}</span>
-                    <span class="desktop__consent-text">{localComputerText()}</span>
+                    <span class="desktop__consent-text">{t("desktop.localComputer.text")}</span>
                   </span>
                 </label>
                 <Show when={localError()}>
