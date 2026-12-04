@@ -1162,6 +1162,35 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
         }
     }
 
+    impl ComputerDaemon {
+        /// Stops the daemon through its signal path so a reconnect probe cannot
+        /// outlive the fixture. The assertions already proved that the ended
+        /// channel cancelled its own drivers before this teardown.
+        fn stop_cleanly(&mut self) {
+            let Some(child) = self.child.as_mut() else {
+                return;
+            };
+            let pid = child.id();
+            let status = Command::new("/bin/kill")
+                .args(["-TERM", &pid.to_string()])
+                .status()
+                .unwrap();
+            assert!(status.success(), "the daemon accepts SIGTERM");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    self.child = None;
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the daemon stops after its channel ends"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
     struct Fixture {
         daemon: ComputerDaemon,
         socket: WebSocketStream<TcpStream>,
@@ -1255,32 +1284,6 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
             let answer = next_frame(&mut self.socket).await;
             assert_eq!(answer, DeviceFrame::Pong, "{answer:?}");
         }
-
-        /// Stops the daemon through its signal path so a reconnect probe cannot
-        /// outlive the fixture. The assertions above already proved that the
-        /// ended channel cancelled its own drivers before this teardown.
-        fn stop(&mut self) {
-            let Some(child) = self.daemon.child.as_mut() else {
-                return;
-            };
-            let status = Command::new("/bin/kill")
-                .args(["-TERM", &child.id().to_string()])
-                .status()
-                .unwrap();
-            assert!(status.success(), "the daemon accepts SIGTERM");
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                if child.try_wait().unwrap().is_some() {
-                    self.daemon.child = None;
-                    return;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the daemon stops after its channel ends"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
     }
 
     async fn next_frame(socket: &mut WebSocketStream<TcpStream>) -> DeviceFrame {
@@ -1371,7 +1374,7 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
             "the cancelled App action must not touch the desktop: {:?}",
             fixture.driver.calls()
         );
-        fixture.stop();
+        fixture.daemon.stop_cleanly();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1389,6 +1392,6 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
         // permission future and reaps its driver.
         drop(fixture.socket);
         fixture.driver.wait_for_reaping().await;
-        fixture.stop();
+        fixture.daemon.stop_cleanly();
     }
 }
