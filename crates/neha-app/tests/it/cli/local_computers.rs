@@ -1073,10 +1073,10 @@ case $command in
         if [ -f "$here/slow" ]; then exec sleep 8; fi
         ( trap '' HUP; exec sleep 8 ) </dev/null >/dev/null 2>&1 &
         printf '%s %s\n' group-child "$!" >> "$here/calls"
-        data='{"version":"1.4.0","platform":"linux","permissions":{"accessibility":{"state":"granted"},"atspi":{"state":"granted"},"portal_screencast":{"state":"granted"}},"supported_surfaces":["window"]}' ;;
+        data='{"version":"1.4.0","platform":"linux","permissions":{"accessibility":{"state":"granted"}},"supported_surfaces":["window"]}' ;;
     permissions)
         if [ -f "$here/slow" ]; then exec sleep 8; fi
-        data='{"atspi":{"state":"granted"},"portal_screencast":{"state":"granted"}}' ;;
+        data='{"accessibility":{"state":"granted"}}' ;;
     list-windows)
         if [ -f "$here/slow" ]; then exec sleep 8; fi
         data='[]' ;;
