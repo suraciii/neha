@@ -178,6 +178,19 @@ describe("Plugins Discover", () => {
     expect(space.asked).not.toContain("plugin_install_index");
   });
 
+  it("blocks installation when the installed-package list could not be read", async () => {
+    space.refuse.plugin_list = new Error("the package list could not be read");
+    const view = await boot();
+    expect(view.container.textContent).toContain(
+      "Installed packages could not be confirmed. Try again shortly.",
+    );
+
+    click(rowButton(row(view, "reports"), "reports"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(maybeButton(view, "Install")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_index");
+  });
+
   it("refreshes directory markers after a package removal event", async () => {
     const view = await boot();
     expect(row(view, "reports").textContent).toContain("Update available");
@@ -286,12 +299,47 @@ describe("Plugins Discover", () => {
       await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
       expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
       expect(maybeButton(view, "Confirm")).toBeNull();
+      expect(element(view, "[data-package-detail]").getAttribute("aria-busy")).toBe("true");
 
       release();
       await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
       expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
     } finally {
       release();
+    }
+  });
+
+  it("replays package and directory reads after an event during the first load", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector(".roster__plugins")).toBeTruthy());
+    space.holdLists();
+    space.holdBrowse();
+    try {
+      await openPlugins(view);
+      await waitFor(() => {
+        for (const name of ["mcp_list", "plugin_list", "skill_list", "bot_list", "plugin_browse"]) {
+          expect(space.asked).toContain(name);
+        }
+      });
+
+      space.removePackage("g1");
+      await drain();
+      space.releaseLists();
+      space.releaseBrowse();
+
+      await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+      expect(space.asked.filter((name) => name === "plugin_list").length).toBeGreaterThanOrEqual(2);
+      expect(space.asked.filter((name) => name === "plugin_browse").length).toBeGreaterThanOrEqual(
+        2,
+      );
+      click(element(view, '[data-plugins-tab-button="added"]'));
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      );
+      expect(view.container.querySelector('[data-package="g1"]')).toBeNull();
+    } finally {
+      space.releaseLists();
+      space.releaseBrowse();
     }
   });
 

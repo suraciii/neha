@@ -50,6 +50,7 @@ export function createLibrary(deps: LibraryDeps) {
   const { commands, section, tab, setTab, isAdmin, setBots } = deps;
   const [servers, setServers] = createSignal<McpServer[]>([]);
   const [packages, setPackages] = createSignal<InstalledPackage[]>([]);
+  const [packagesLoaded, setPackagesLoaded] = createSignal(false);
   const [skills, setSkills] = createSignal<Skill[]>([]);
   const [packageDetail, setPackageDetail] = createSignal<PackageView | null>(null);
   const [browseView, setBrowseView] = createSignal<PackageBrowseView | null>(null);
@@ -82,6 +83,7 @@ export function createLibrary(deps: LibraryDeps) {
   let disposed = false;
   const loaded = { servers: false, packages: false, skills: false, bots: false };
   let librariesLoading = false;
+  let initialRefreshPending = false;
 
   interface SignInWatch {
     timer: number;
@@ -130,6 +132,7 @@ export function createLibrary(deps: LibraryDeps) {
   onCleanup(() => {
     disposed = true;
     browseRefreshPending = false;
+    initialRefreshPending = false;
     libraryRefreshInFlight = false;
     libraryRefreshAgain = false;
     if (libraryRefreshTimer !== null) window.clearTimeout(libraryRefreshTimer);
@@ -171,6 +174,7 @@ export function createLibrary(deps: LibraryDeps) {
           commands.command<InstalledPackage[]>("plugin_list").then((listed) => {
             setPackages(listed);
             loaded.packages = true;
+            setPackagesLoaded(true);
           }),
         );
       }
@@ -196,6 +200,10 @@ export function createLibrary(deps: LibraryDeps) {
     } finally {
       librariesLoading = false;
       endLibraryWork();
+      if (initialRefreshPending) {
+        initialRefreshPending = false;
+        void refreshLibraries(true);
+      }
     }
   }
 
@@ -230,27 +238,42 @@ export function createLibrary(deps: LibraryDeps) {
     }
   }
 
-  async function refreshLibraries(): Promise<void> {
-    if (!loaded.servers && !loaded.packages && !loaded.skills && !loaded.bots) return;
+  async function refreshLibraries(force = false): Promise<void> {
+    if (librariesLoading) {
+      initialRefreshPending = true;
+      return;
+    }
+    if (!force && !loaded.servers && !loaded.packages && !loaded.skills && !loaded.bots) return;
     beginLibraryWork();
     try {
       await Promise.all([
-        loaded.servers
-          ? commands.command<McpServer[]>("mcp_list").then(setServers)
+        loaded.servers || force
+          ? commands.command<McpServer[]>("mcp_list").then((listed) => {
+              setServers(listed);
+              loaded.servers = true;
+            })
           : Promise.resolve(),
-        loaded.packages
-          ? commands.command<InstalledPackage[]>("plugin_list").then(setPackages)
+        loaded.packages || force
+          ? commands.command<InstalledPackage[]>("plugin_list").then((listed) => {
+              setPackages(listed);
+              loaded.packages = true;
+              setPackagesLoaded(true);
+            })
           : Promise.resolve(),
-        loaded.skills
-          ? commands.command<Skill[]>("skill_list", {}).then(setSkills)
+        loaded.skills || force
+          ? commands.command<Skill[]>("skill_list", {}).then((listed) => {
+              setSkills(listed);
+              loaded.skills = true;
+            })
           : Promise.resolve(),
-        loaded.bots
+        loaded.bots || force
           ? commands.command<Bot[]>("bot_list").then((listed) => {
               setBots(orderBots(listed.map((bot) => ({ ...bot }))));
+              loaded.bots = true;
             })
           : Promise.resolve(),
       ]);
-      if (browseLoaded || browseReadInFlight) await loadBrowse(true);
+      if (browseLoaded || browseReadInFlight || force) await loadBrowse(true);
     } catch (reason) {
       setLibraryError(messageFor(reason));
     } finally {
@@ -260,6 +283,10 @@ export function createLibrary(deps: LibraryDeps) {
 
   function queueLibraryRefresh(): void {
     if (disposed) return;
+    if (librariesLoading) {
+      initialRefreshPending = true;
+      return;
+    }
     if (libraryRefreshInFlight) {
       libraryRefreshAgain = true;
       return;
@@ -558,6 +585,10 @@ export function createLibrary(deps: LibraryDeps) {
     preview: PackageView,
   ): Promise<PackageView | null> {
     if (!isAdmin() || libraryBusy()) return null;
+    if (!loaded.packages || entry.installed) {
+      setLibraryError(t("plugins.install.unconfirmed"));
+      return null;
+    }
     if (packages().some((known) => known.name === entry.name)) return null;
     if (installSubmitInFlight) return null;
     installSubmitInFlight = true;
@@ -587,7 +618,7 @@ export function createLibrary(deps: LibraryDeps) {
         const warning = cleanupWarning(installed);
         if (warning !== null) setLibraryError(warning);
         await refreshLibraries();
-        return readPackage(installed.plugin);
+        return await readPackage(installed.plugin);
       }
       const uncertain = failure instanceof ProtocolError && failure.certain === false;
       if (!uncertain) {
@@ -605,7 +636,7 @@ export function createLibrary(deps: LibraryDeps) {
         known !== undefined &&
         (before === null || before.digest !== preview.digest || before.source !== preview.source)
       ) {
-        return readPackage(known.plugin);
+        return await readPackage(known.plugin);
       }
       setBrowseError(messageFor(failure));
       return null;
@@ -658,6 +689,10 @@ export function createLibrary(deps: LibraryDeps) {
   async function installSourcePreview(): Promise<PackageView | null> {
     const preview = sourcePreview();
     if (preview === null || !isAdmin() || libraryBusy()) return null;
+    if (!loaded.packages) {
+      setLibraryError(t("plugins.install.unconfirmed"));
+      return null;
+    }
     if (packages().some((known) => known.name === preview.view.name)) return null;
     if (installSubmitInFlight) return null;
     installSubmitInFlight = true;
@@ -679,7 +714,7 @@ export function createLibrary(deps: LibraryDeps) {
         const warning = cleanupWarning(installed);
         if (warning !== null) setLibraryError(warning);
         await refreshLibraries();
-        return readPackage(installed.plugin);
+        return await readPackage(installed.plugin);
       }
       setBrowseError(installRefusal(failure));
       return null;
@@ -844,6 +879,7 @@ export function createLibrary(deps: LibraryDeps) {
   return {
     servers,
     packages,
+    packagesLoaded,
     skills,
     packageDetail,
     browseView,

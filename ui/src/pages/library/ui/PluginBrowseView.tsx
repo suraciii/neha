@@ -9,6 +9,7 @@ export interface PluginBrowseViewProps {
   busy: boolean;
   error: string | null;
   isAdmin: boolean;
+  packagesLoaded: boolean;
   onRefresh: () => Promise<void>;
   onDetails: (entry: IndexEntryView) => Promise<void>;
   onInstall: (entry: IndexEntryView) => Promise<void>;
@@ -131,15 +132,22 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
               </span>
             </Show>
             <Show when={!entry.update_available && !entry.installed}>
-              <button
-                class="btn btn--primary"
-                type="button"
-                disabled={props.busy}
-                onClick={() => run(() => props.onInstall(entry))}
+              <Show
+                when={props.packagesLoaded}
+                fallback={
+                  <span class="plugin-row__member-note">{t("plugins.install.unconfirmed")}</span>
+                }
               >
-                <Icon name="plus" size="sm" />
-                {t("plugins.add")}
-              </button>
+                <button
+                  class="btn btn--primary"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => run(() => props.onInstall(entry))}
+                >
+                  <Icon name="plus" size="sm" />
+                  {t("plugins.add")}
+                </button>
+              </Show>
             </Show>
           </Show>
         </div>
@@ -153,6 +161,12 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         <p class="banner banner--error" role="alert">
           <Icon name="alert" size="sm" />
           {props.error}
+        </p>
+      </Show>
+      <Show when={!props.packagesLoaded && !props.busy}>
+        <p class="banner banner--error" role="alert">
+          <Icon name="alert" size="sm" />
+          {t("plugins.install.unconfirmed")}
         </p>
       </Show>
 

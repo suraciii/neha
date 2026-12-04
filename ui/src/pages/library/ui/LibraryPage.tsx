@@ -209,13 +209,15 @@ export default function LibraryPage(props: LibraryPageProps) {
     const updateAvailable = installed
       ? (updateEntry(installed, library.browseView())?.update_available ?? false)
       : false;
-    const installNote = installed
-      ? source
-        ? t("plugins.manual.source.exists")
-        : updateAvailable
-          ? t("plugins.updateAvailable")
-          : t("browse.installed")
-      : undefined;
+    const installNote = !library.packagesLoaded()
+      ? t("plugins.install.unconfirmed")
+      : installed
+        ? source
+          ? t("plugins.manual.source.exists")
+          : updateAvailable
+            ? t("plugins.updateAvailable")
+            : t("browse.installed")
+        : undefined;
     return (
       <PackageDetailView
         package={preview.view}
@@ -243,7 +245,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         onRetry={noop}
         onBot={noopWrite}
         onInstall={
-          isAdmin() && installed === undefined
+          isAdmin() && library.packagesLoaded() && installed === undefined
             ? source
               ? installSourcePreview
               : installBrowsePreview
@@ -340,6 +342,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         busy={library.libraryBusy()}
         error={library.browseError()}
         isAdmin={isAdmin()}
+        packagesLoaded={library.packagesLoaded()}
         onRefresh={() => actions.loadBrowse(true)}
         onDetails={actions.openBrowsePreview}
         onInstall={installDirectoryEntry}

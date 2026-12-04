@@ -73,7 +73,11 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   }
 
   return (
-    <div class="library package-detail" data-package-detail={view().plugin ?? "preview"}>
+    <div
+      class="library package-detail"
+      data-package-detail={view().plugin ?? "preview"}
+      aria-busy={props.installBusy ? "true" : undefined}
+    >
       <div class="library__back">
         <button class="btn btn--quiet" type="button" onClick={props.onBack}>
           <Icon name="chevron-left" size="sm" />

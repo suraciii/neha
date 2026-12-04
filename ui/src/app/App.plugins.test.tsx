@@ -195,6 +195,38 @@ describe("Plugins Added and Manual add", () => {
     expect(space.asked).not.toContain("plugin_install_pinned");
   });
 
+  it("blocks a source install when the installed-package list could not be read", async () => {
+    space.refuse.plugin_list = new Error("the package list could not be read");
+    const source = "https://github.com/example/custom@0123456789abcdef";
+    space.sourcePreviews[source] = indexPreview(
+      {
+        index: 0,
+        name: "custom",
+        version: "2.0.0",
+        description: null,
+        category: null,
+        keywords: [],
+        installed: false,
+        icon: null,
+        installed_version: null,
+        update_available: false,
+      },
+      { source },
+    );
+    const view = renderApp();
+    await openManual(view);
+    click(button(view, "From a repository or URL"));
+    type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
+    flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
+
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "Installed packages could not be confirmed.",
+    );
+    expect(maybeButton(view, "Install")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_pinned");
+  });
+
   it("keeps a blocked browser sign-in reachable while it polls", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const view = renderApp();

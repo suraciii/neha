@@ -2245,14 +2245,17 @@ export class FakeCommands {
         return space.providers.map((known) => ({ ...known })) as T;
       case "model_list":
         return space.models.map((known) => ({ ...known })) as T;
-      case "bot_list":
-        // Each Chat's Bot answers, like the Space lists them, and a Bot the test
+      case "bot_list": // Each Chat's Bot answers, like the Space lists them, and a Bot the test
         // listed without a Chat comes after them. Only the Bots the caller may
         // use are listed, and each carries `viewer_chat`: the caller's own Chat
         // with it, or null.
-        return [...space.chats.map((known) => botFor(known.bot)), ...space.extraBots]
-          .filter(canUseBot)
-          .map(viewerBot) as T;
+        {
+          const snapshot = [...space.chats.map((known) => botFor(known.bot)), ...space.extraBots]
+            .filter(canUseBot)
+            .map(viewerBot);
+          if (listGate) await listGate;
+          return snapshot as T;
+        }
       case "chat_list":
         // Like the Space's JSON, each answer carries its own copies, with what
         // the Space projects the Chat to be doing and the Run it follows.
@@ -3461,8 +3464,9 @@ export class FakeCommands {
         } as T;
       }
       case "mcp_list": {
+        const snapshot = space.servers.map((server) => ({ ...server }));
         if (listGate) await listGate;
-        return space.servers.map((server) => ({ ...server })) as T;
+        return snapshot as T;
       }
       case "mcp_add": {
         const asked = args as {
@@ -3645,8 +3649,9 @@ export class FakeCommands {
         return { bot: asked.bot, server: asked.server, name: serverName ?? "server" } as T;
       }
       case "skill_list": {
+        const snapshot = space.skills.map((skill) => ({ ...skill }));
         if (listGate) await listGate;
-        return space.skills.map((skill) => ({ ...skill })) as T;
+        return snapshot as T;
       }
       case "skill_add": {
         const asked = args as {
@@ -3707,8 +3712,9 @@ export class FakeCommands {
         } as T;
       }
       case "plugin_list": {
+        const snapshot = space.packages.map((plugin) => ({ ...plugin }));
         if (listGate) await listGate;
-        return space.packages.map((plugin) => ({ ...plugin })) as T;
+        return snapshot as T;
       }
       case "plugin_detail": {
         const asked = args as { plugin: string };

@@ -165,6 +165,7 @@ const en = {
   "plugins.manual.source.back": "Back to manual add",
   "plugins.manual.source.exists":
     "A package with this name is already added. Updates will be available in a later version.",
+  "plugins.install.unconfirmed": "Installed packages could not be confirmed. Try again shortly.",
   "plugins.memberAdd": "Added by an Admin",
   "plugins.add": "Add",
   "plugins.updateAvailable": "Update available",
@@ -2172,6 +2173,7 @@ const zh: Record<MessageKey, string> = {
   "plugins.manual.source.review": "预览插件",
   "plugins.manual.source.back": "返回手动添加",
   "plugins.manual.source.exists": "同名包已存在；更新能力将在后续版本提供。",
+  "plugins.install.unconfirmed": "无法确认已安装包，稍后重试。",
   "plugins.memberAdd": "由管理员添加",
   "plugins.add": "添加",
   "plugins.updateAvailable": "有更新",
