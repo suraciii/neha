@@ -19,7 +19,7 @@ use neha::seq::Seq;
 
 use super::{
     ChatStatus, ChatView, CompactionView, FileView, GroupRunSummary, MessageView, PlanProgress,
-    RunStatus, State, ThreadReplyView, ThreadView,
+    RunStatus, State, ThreadReplyView, ThreadSummary, ThreadView, speaks_to_the_model,
 };
 
 /// The runs one Chat follows, for the state the projection shows.
@@ -531,6 +531,171 @@ impl State {
             self.project_chat_view(chat);
         } else if self.groups.contains_key(&chat) {
             self.project_group_view(chat);
+        }
+    }
+}
+
+impl State {
+    /// Returns the User's own Chat with a Bot, when it exists.
+    #[must_use]
+    pub fn chat_with(&self, bot: Id, account: Id) -> Option<&ChatView> {
+        self.chats
+            .values()
+            .find(|chat| chat.bot == bot && chat.owner == account)
+    }
+
+    /// Returns a File in a Conversation the User can read.
+    #[must_use]
+    pub fn owned_file(&self, file: Id, owner: Id) -> Option<&FileView> {
+        self.files
+            .iter()
+            .find(|view| view.id == file && self.reads_conversation(view.chat, owner))
+    }
+
+    /// Returns a File of a Chat.
+    #[must_use]
+    pub fn file_of(&self, chat: Id, file: Id) -> Option<&FileView> {
+        self.files
+            .iter()
+            .find(|view| view.id == file && view.chat == chat)
+    }
+
+    /// Returns a Chat's Messages after a cursor.
+    ///
+    /// Every Message stays in the array; the one a compaction ends at carries
+    /// `compacted: true` so a reader sees where the summary starts, and
+    /// carries that summary as `compacted_summary`.
+    #[must_use]
+    pub fn messages_of(&self, chat: Id, from: Option<Seq>) -> Vec<MessageView> {
+        let after = from.unwrap_or(Seq::ZERO);
+        self.messages
+            .iter()
+            .filter(|message| message.chat == chat && message.seq > after)
+            .map(|message| {
+                let boundary = if self.groups.contains_key(&chat) {
+                    None
+                } else {
+                    self.compaction(chat)
+                };
+                let at_boundary = boundary.is_some_and(|view| view.up_to_seq == message.seq);
+                MessageView {
+                    compacted: Some(at_boundary),
+                    compacted_summary: boundary
+                        .filter(|_| at_boundary)
+                        .map(|view| view.summary.clone()),
+                    ..message.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// Returns one Thread of a Group.
+    #[must_use]
+    pub fn thread(&self, group: Id, root: Id) -> Option<&ThreadView> {
+        self.group_threads
+            .get(&group)
+            .and_then(|threads| threads.get(&root))
+    }
+
+    /// Returns a Group's Threads, most recently active first.
+    #[must_use]
+    pub fn threads_of(&self, group: Id) -> Vec<ThreadSummary> {
+        let mut threads = self
+            .group_threads
+            .get(&group)
+            .map(|threads| threads.values().collect::<Vec<_>>())
+            .unwrap_or_default();
+        threads.sort_by(|left, right| {
+            right
+                .last_activity_seq
+                .cmp(&left.last_activity_seq)
+                .then_with(|| right.id.cmp(&left.id))
+        });
+        threads
+            .into_iter()
+            .map(|thread| ThreadSummary {
+                thread: thread.clone(),
+                status: self.thread_status(group, thread.id),
+            })
+            .collect()
+    }
+
+    /// Returns a Chat's current compaction boundary, when it has one.
+    #[must_use]
+    pub fn compaction(&self, chat: Id) -> Option<&CompactionView> {
+        self.compactions
+            .iter()
+            .find_map(|((entry_chat, thread, _), view)| {
+                (*entry_chat == chat && thread.is_none()).then_some(view)
+            })
+    }
+
+    /// Returns a Group Thread's current compaction boundary for one Bot.
+    #[must_use]
+    pub fn thread_compaction(&self, chat: Id, thread: Id, bot: Id) -> Option<&CompactionView> {
+        self.compactions.get(&(chat, Some(thread), bot))
+    }
+
+    /// Returns a Chat's Files after a cursor.
+    #[must_use]
+    pub fn files_of(&self, chat: Id, from: Option<Seq>) -> Vec<&FileView> {
+        let after = from.unwrap_or(Seq::ZERO);
+        self.files
+            .iter()
+            .filter(|file| file.chat == chat && file.seq > after)
+            .collect()
+    }
+
+    /// Builds the Model history for a Chat between two cursors.
+    ///
+    /// The span starts after `after` and ends at `until`, both inclusive of
+    /// the text a request already projects: a compaction replaces everything
+    /// up to its boundary with one summary, so the Messages after it are the
+    /// ones a request reads.
+    #[must_use]
+    pub fn history_between(&self, chat: Id, after: Seq, until: Seq) -> Vec<(Author, String)> {
+        self.messages
+            .iter()
+            .filter(|message| message.chat == chat && message.seq > after && message.seq <= until)
+            .filter(|message| speaks_to_the_model(message))
+            .map(|message| (message.author, self.model_text(message)))
+            .collect()
+    }
+
+    /// Builds the Model history for a Chat, oldest first.
+    ///
+    /// A Message that carries a File ends with a line that names the File, so
+    /// the Model can take it into its Workspace. A Message that carries only
+    /// a Card says nothing the Model could read, so it is left out.
+    #[must_use]
+    pub fn history(&self, chat: Id) -> Vec<(Author, String)> {
+        self.messages
+            .iter()
+            .filter(|message| message.chat == chat)
+            .filter(|message| speaks_to_the_model(message))
+            .map(|message| (message.author, self.model_text(message)))
+            .collect()
+    }
+
+    /// Returns what the Model reads for one Message.
+    pub(crate) fn model_text(&self, message: &MessageView) -> String {
+        self.message_text(&message.text, message.file)
+    }
+
+    /// Renders Message text and an optional File the way the Model reads it.
+    pub(crate) fn message_text(&self, text: &str, file_id: Option<Id>) -> String {
+        let Some(file) = file_id.and_then(|file| self.files.iter().find(|view| view.id == file))
+        else {
+            return text.to_owned();
+        };
+        let line = format!(
+            "[File id={} name={:?} type={} size={}]",
+            file.id, file.name, file.media_type, file.size
+        );
+        if text.trim().is_empty() {
+            line
+        } else {
+            format!("{text}\n\n{line}")
         }
     }
 }
