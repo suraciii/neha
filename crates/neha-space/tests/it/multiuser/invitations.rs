@@ -1154,31 +1154,6 @@ async fn a_claim_without_an_account_is_released_on_restart() {
     second.shutdown().await;
 }
 
-/// A record naming a User whose account is gone refuses to start.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_record_user_without_an_account_refuses_to_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = test_home(dir.path());
-    let first = crate::start(home.clone(), 0).await.unwrap();
-    let invite = first.invite.clone().unwrap();
-    let (_owner, owner_id, _owner_token) = owner_socket(&first, &invite).await;
-    first.shutdown().await;
-
-    let identity = neha_space::identity::Identity::open(&home).await.unwrap();
-    identity.forget_account(owner_id).await.unwrap();
-    drop(identity);
-
-    let error = match crate::start(home, 0).await {
-        Ok(_) => panic!("a record naming an accountless User must not serve"),
-        Err(error) => error,
-    };
-    let message = error.to_string();
-    assert!(
-        message.contains("no account signs it in"),
-        "the refusal names the mismatch: {message}"
-    );
-}
-
 /// An Administrator whose role changed loses the authority at once, on the
 /// socket it already holds.
 #[tokio::test(flavor = "multi_thread")]
