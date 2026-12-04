@@ -46,9 +46,7 @@ export default function AdminView(props: AdminViewProps) {
     const nextTab = adminTabs[next];
     if (nextTab === undefined) return;
     props.onTab(nextTab);
-    queueMicrotask(() =>
-      adminTabsElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus(),
-    );
+    adminTabsElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
 
   return (

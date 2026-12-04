@@ -13,7 +13,7 @@ import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { call, HostError } from "../model/hostApi";
-import { invitationTime, statusLabel } from "../model/hostFormat";
+import { invitationTime } from "../model/hostFormat";
 import type {
   Account,
   AdminAccount,
@@ -941,6 +941,12 @@ export default function HostApp() {
       }
       setNotice(t("host.operator.revoked"));
     });
+  }
+
+  function selectAdminTab(tab: AdminTab) {
+    setAdminTab(tab);
+    setArmedAccount(null);
+    setArmedSpace(null);
   }
 
   function protectedAccount(value: AdminAccount): boolean {
@@ -3014,7 +3020,7 @@ export default function HostApp() {
             >
               <AdminView
                 adminTab={adminTab()}
-                onTab={setAdminTab}
+                onTab={selectAdminTab}
                 adminAccounts={adminAccounts()}
                 adminSpaces={adminSpaces()}
                 busy={busy()}

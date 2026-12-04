@@ -3004,10 +3004,12 @@ describe("HostApp administration", () => {
       fireEvent.keyDown(required(tabs[0], "the Invitations tab is missing"), { key: "ArrowRight" }),
     );
     await waitFor(() => expect(tabs[1]?.getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(tabs[1]);
     flush(() =>
       fireEvent.keyDown(required(tabs[1], "the Accounts tab is missing"), { key: "End" }),
     );
     await waitFor(() => expect(tabs[2]?.getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(tabs[2]);
   });
 
   it("refuses a non-Operator without requesting Admin data", async () => {
@@ -3090,6 +3092,31 @@ describe("HostApp administration", () => {
       `/api/host/admin/accounts/${member.id}`,
       expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: false }) }),
     );
+  });
+
+  it("clears an armed Account action after visiting another Admin tab", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({ account: operator, quota: 1, accounts: [member] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
+    await waitFor(() => expect(view.container.textContent).toContain(member.email));
+    const disable = required(
+      rowByText(view.container, member.email).querySelector("button"),
+      "the Disable action is missing",
+    );
+    flush(() => fireEvent.click(disable));
+    expect(disable.textContent?.trim()).toBe("Confirm disable");
+
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
+    await waitFor(() => expect(view.container.textContent).toContain(member.email));
+    const again = required(
+      rowByText(view.container, member.email).querySelector("button"),
+      "the Disable action is missing",
+    );
+    expect(again.textContent?.trim()).toBe("Disable");
   });
 
   it("confirms Space disable and resume PATCHes and updates the row", async () => {
