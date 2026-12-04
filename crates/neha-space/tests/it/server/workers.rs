@@ -57,7 +57,8 @@ async fn a_legacy_hosted_workspace_moves_to_the_current_layout() {
     store.replay(&mut state).await.unwrap();
     store.close().await.unwrap();
 
-    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state).unwrap();
+    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state, false)
+        .unwrap();
 
     let target = home.bot_workspace_dir(computer, bot);
     assert_eq!(
@@ -71,7 +72,62 @@ async fn a_legacy_hosted_workspace_moves_to_the_current_layout() {
     );
 
     // A second start has nothing to move.
-    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state).unwrap();
+    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state, false)
+        .unwrap();
+}
+
+#[test]
+fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let computer = Id::new();
+    let legacy = home
+        .root()
+        .join("computers")
+        .join(computer.to_string())
+        .join("workspace");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("sentinel.txt"), "legacy work").unwrap();
+    let mut state = neha_space::state::State::default();
+    state.computers.insert(
+        computer,
+        neha_space::state::ComputerView {
+            id: computer,
+            owner: Id::new(),
+            kind: "hosted".to_owned(),
+            online: false,
+            workspace: legacy.to_string_lossy().into_owned(),
+            name: "Worker".to_owned(),
+            sharing: neha::record::ComputerSharing::Exclusive,
+            space: false,
+            screen: false,
+            supports_local_viewing: false,
+            supports_local_control: false,
+            screen_viewers: None,
+            app_control: false,
+            permissions: Vec::new(),
+            asleep: true,
+            starting: false,
+            supports_grants: false,
+            supports_full_access: false,
+            supports_cwd: false,
+            path_style: Default::default(),
+            sandboxed: None,
+        },
+    );
+
+    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state, true)
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("sentinel.txt")).unwrap(),
+        "legacy work"
+    );
+    assert!(!home.workspace_dir(computer).exists());
+    assert_eq!(
+        state.computers[&computer].workspace,
+        home.workspace_dir(computer).to_string_lossy()
+    );
 }
 
 #[cfg(unix)]
@@ -167,7 +223,8 @@ async fn a_legacy_migration_does_not_follow_an_in_home_alias() {
     // rather than moving one owner's work into the other's Workspace.
     let alias = home.workspace_dir(first);
     std::os::unix::fs::symlink(home.workspace_dir(second), &alias).unwrap();
-    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state).unwrap();
+    neha_space::test_support::server::migrate_legacy_hosted_workspaces(&home, &mut state, false)
+        .unwrap();
 
     assert_eq!(
         std::fs::read_to_string(first_legacy.join("sentinel-a")).unwrap(),

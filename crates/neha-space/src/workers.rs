@@ -10,6 +10,7 @@
 //! relative to the deployment's data directory.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,7 @@ pub struct WorkerConfig {
     space_id: Option<String>,
     public_host: Option<String>,
     image: Option<String>,
+    reset_lost_window: Duration,
     always_on: bool,
     idle: Duration,
     desktops_per_user: u32,
@@ -53,6 +55,21 @@ pub struct WorkerConfig {
 /// Ten minutes covers a User who is reading the screen or about to connect;
 /// the idle timer then takes over again.
 const WAKE_HOLD: Duration = Duration::from_secs(10 * 60);
+
+/// Total attempts for a mutating Supervisor request, including the first.
+const SUPERVISOR_ATTEMPTS: usize = 4;
+const SUPERVISOR_RETRY_BASE: Duration = Duration::from_millis(25);
+const SUPERVISOR_RETRY_MAX: Duration = Duration::from_millis(250);
+#[cfg(not(test))]
+const RESET_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const RESET_TIMEOUT: Duration = Duration::from_millis(150);
+#[cfg(test)]
+const DEFAULT_RESET_LOST_WINDOW: Duration = Duration::from_millis(50);
+#[cfg(not(test))]
+const DEFAULT_RESET_LOST_WINDOW: Duration = Duration::from_secs(30);
+const RESET_POLL_BASE: Duration = Duration::from_millis(50);
+const RESET_POLL_MAX: Duration = Duration::from_millis(500);
 
 impl WorkerConfig {
     /// Reads the deployment's worker settings, when it has any.
@@ -89,6 +106,7 @@ impl WorkerConfig {
             space_id: None,
             public_host: None,
             image,
+            reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
             always_on,
             idle,
             desktops_per_user,
@@ -111,6 +129,7 @@ impl WorkerConfig {
             space_id: None,
             public_host: None,
             image: None,
+            reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
             always_on,
             idle,
             desktops_per_user: 3,
@@ -136,6 +155,15 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_image(mut self, image: impl Into<String>) -> Self {
         self.image = Some(image.into());
+        self
+    }
+
+    /// Sets how long a reset may remain absent before the Supervisor is
+    /// considered to have lost it. Tests use a short deterministic window.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_reset_lost_window(mut self, window: Duration) -> Self {
+        self.reset_lost_window = window;
         self
     }
 
@@ -168,7 +196,91 @@ struct SupervisorClient {
     space_id: Option<String>,
     public_host: Option<String>,
     image: Option<String>,
+    reset_lost_window: Duration,
 }
+
+/// A reset outcome the Space can classify as safe or still unknown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResetError {
+    /// The Supervisor gave a final answer; the local reset mark may be cleared.
+    Definitive(String),
+    /// The request may still be running; the local reset mark must remain.
+    Unknown(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResetState {
+    None,
+    Running,
+    Complete,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ResetStatus {
+    state: ResetState,
+    generation: u64,
+}
+
+#[derive(Debug)]
+enum ResetStatusError {
+    Unavailable,
+    Invalid,
+}
+
+#[derive(Clone, Debug)]
+struct ResetTracking {
+    op_id: Id,
+    computer: Id,
+    before: u64,
+    target: Option<u64>,
+    started: tokio::time::Instant,
+    unreadable_since: Option<tokio::time::Instant>,
+    none_since: Option<tokio::time::Instant>,
+    saw_running: bool,
+    foreground: bool,
+}
+
+#[derive(Debug)]
+enum ResetPostOutcome {
+    Accepted(u64),
+    Rejected(ResetError),
+    Unknown,
+}
+
+#[derive(Debug)]
+enum ResetPoll {
+    Complete,
+    Failed(ResetError),
+    Released,
+    Pending,
+    Unavailable,
+    Invalid(ResetError),
+}
+
+impl ResetError {
+    /// Returns the actionable message for the caller.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Definitive(message) | Self::Unknown(message) => message,
+        }
+    }
+
+    /// Whether the Supervisor's result is still unknown.
+    #[must_use]
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown(_))
+    }
+}
+
+impl std::fmt::Display for ResetError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for ResetError {}
 
 impl SupervisorClient {
     fn new(config: &WorkerConfig) -> Result<Self, String> {
@@ -185,10 +297,17 @@ impl SupervisorClient {
             space_id: config.space_id.clone(),
             public_host: config.public_host.clone(),
             image: config.image.clone(),
+            reset_lost_window: config.reset_lost_window,
         })
     }
 
-    async fn create(&self, computer: Id, workspace: &str, token: &str) -> Result<(), String> {
+    async fn create(
+        &self,
+        computer: Id,
+        workspace: &str,
+        token: &str,
+        epoch: u64,
+    ) -> Result<(), String> {
         let mut body = json!({
             "computer": computer,
             "workspace": workspace,
@@ -199,64 +318,367 @@ impl SupervisorClient {
         if let Some(image) = &self.image {
             body["image"] = json!(image);
         }
-        self.client
+        let request = self
+            .client
             .post(format!("{}/v1/workers", self.base))
             .bearer_auth(&self.token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|error| supervisor_failure("create", &error))?
-            .error_for_status()
-            .map_err(|error| supervisor_failure("create", &error))?;
-        Ok(())
+            .header("X-Neha-Epoch", epoch.to_string())
+            .json(&body);
+        let response = self.send("create", request).await?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(supervisor_response_failure("create", response).await)
+        }
     }
 
-    async fn start(&self, computer: Id) -> Result<(), String> {
-        self.post(computer, "start").await
+    async fn start(&self, computer: Id, epoch: u64) -> Result<(), String> {
+        self.post(computer, "start", epoch).await
     }
 
-    async fn stop(&self, computer: Id) -> Result<(), String> {
-        self.post(computer, "stop").await
+    async fn stop(&self, computer: Id, epoch: u64) -> Result<(), String> {
+        self.post(computer, "stop", epoch).await
     }
 
-    async fn delete(&self, computer: Id) -> Result<(), String> {
+    async fn delete(&self, computer: Id, epoch: u64) -> Result<(), String> {
         let mut request = self
             .client
             .delete(format!("{}/v1/workers/{computer}", self.base))
-            .bearer_auth(&self.token);
+            .bearer_auth(&self.token)
+            .header("X-Neha-Epoch", epoch.to_string());
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| supervisor_failure("delete", &error))?;
+        let response = self.send("delete", request).await?;
         // The Supervisor answers 404 when the worker is already gone, which is
         // the state the caller asked for.
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(());
         }
-        response
-            .error_for_status()
-            .map_err(|error| supervisor_failure("delete", &error))?;
-        Ok(())
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(supervisor_response_failure("delete", response).await)
+        }
     }
 
-    async fn post(&self, computer: Id, action: &str) -> Result<(), String> {
+    async fn reset_status(&self, computer: Id) -> Result<ResetStatus, ResetStatusError> {
         let mut request = self
             .client
-            .post(format!("{}/v1/workers/{computer}/{action}", self.base))
+            .get(format!("{}/v1/workers/{computer}/reset", self.base))
             .bearer_auth(&self.token);
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        request
-            .send()
+        let response = self
+            .send("read reset", request)
             .await
-            .map_err(|error| supervisor_failure(action, &error))?
-            .error_for_status()
-            .map_err(|error| supervisor_failure(action, &error))?;
-        Ok(())
+            .map_err(|_| ResetStatusError::Unavailable)?;
+        if !response.status().is_success() {
+            return Err(ResetStatusError::Unavailable);
+        }
+        let value: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|_| ResetStatusError::Invalid)?;
+        let state = match value.get("state").and_then(serde_json::Value::as_str) {
+            Some("none") => ResetState::None,
+            Some("running") => ResetState::Running,
+            Some("complete") => ResetState::Complete,
+            Some("failed") => ResetState::Failed,
+            _ => {
+                return Err(ResetStatusError::Invalid);
+            }
+        };
+        let generation = value
+            .get("generation")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or(ResetStatusError::Invalid)?;
+        Ok(ResetStatus { state, generation })
+    }
+
+    async fn poll_reset(&self, computer: Id, tracking: &mut ResetTracking) -> ResetPoll {
+        let now = tokio::time::Instant::now();
+        let status = match self.reset_status(computer).await {
+            Ok(status) => status,
+            Err(ResetStatusError::Unavailable) => {
+                tracking.none_since = None;
+                let since = *tracking.unreadable_since.get_or_insert(now);
+                return if !tracking.saw_running
+                    && now.duration_since(since) >= self.reset_lost_window
+                {
+                    ResetPoll::Failed(ResetError::Definitive(
+                        "the Supervisor lost the reset; reset again".to_owned(),
+                    ))
+                } else {
+                    ResetPoll::Unavailable
+                };
+            }
+            Err(ResetStatusError::Invalid) => {
+                tracking.none_since = None;
+                let error = ResetError::Unknown("the Supervisor reset state is invalid".to_owned());
+                let since = *tracking.unreadable_since.get_or_insert(now);
+                return if !tracking.saw_running
+                    && now.duration_since(since) >= self.reset_lost_window
+                {
+                    ResetPoll::Failed(ResetError::Definitive(
+                        "the Supervisor lost the reset; reset again".to_owned(),
+                    ))
+                } else {
+                    ResetPoll::Invalid(error)
+                };
+            }
+        };
+        tracking.unreadable_since = None;
+        if status.state == ResetState::None {
+            tracking.none_since.get_or_insert(now);
+        } else {
+            tracking.none_since = None;
+        }
+        if status.generation < tracking.before {
+            return ResetPoll::Failed(ResetError::Definitive(
+                "the Supervisor lost the reset; reset again".to_owned(),
+            ));
+        }
+        if status.state == ResetState::None
+            && tracking
+                .none_since
+                .is_some_and(|since| now.duration_since(since) >= self.reset_lost_window)
+        {
+            return ResetPoll::Failed(ResetError::Definitive(
+                "the Supervisor lost the reset; reset again".to_owned(),
+            ));
+        }
+        let matches_target = match tracking.target {
+            Some(target) => status.generation == target,
+            None => status.generation > tracking.before,
+        };
+        if matches_target {
+            return match status.state {
+                ResetState::Complete => ResetPoll::Complete,
+                ResetState::Failed => ResetPoll::Failed(ResetError::Definitive(
+                    "the reset failed; reset again".to_owned(),
+                )),
+                ResetState::None => ResetPoll::Pending,
+                ResetState::Running => {
+                    tracking.saw_running = true;
+                    ResetPoll::Pending
+                }
+            };
+        }
+        let acceptable_newer = match tracking.target {
+            Some(target) => status.generation > target,
+            None => status.generation > tracking.before,
+        };
+        if acceptable_newer {
+            return match status.state {
+                ResetState::Complete | ResetState::Failed if tracking.target.is_some() => {
+                    ResetPoll::Released
+                }
+                ResetState::Complete => ResetPoll::Complete,
+                ResetState::Failed => ResetPoll::Failed(ResetError::Definitive(
+                    "the reset failed; reset again".to_owned(),
+                )),
+                ResetState::None => ResetPoll::Pending,
+                ResetState::Running => {
+                    tracking.saw_running = true;
+                    ResetPoll::Pending
+                }
+            };
+        }
+        if !tracking.saw_running && now.duration_since(tracking.started) >= self.reset_lost_window {
+            return ResetPoll::Failed(ResetError::Definitive(
+                "the Supervisor lost the reset; reset again".to_owned(),
+            ));
+        }
+        ResetPoll::Pending
+    }
+
+    async fn post_reset(&self, computer: Id, epoch: u64) -> ResetPostOutcome {
+        let mut request = self
+            .client
+            .post(format!("{}/v1/workers/{computer}/reset", self.base))
+            .bearer_auth(&self.token)
+            .header("X-Neha-Epoch", epoch.to_string());
+        if let Some(space_id) = &self.space_id {
+            request = request.query(&[("space_id", space_id)]);
+        }
+        let mut maybe_accepted = false;
+        let mut delay = SUPERVISOR_RETRY_BASE;
+        for attempt in 1..=SUPERVISOR_ATTEMPTS {
+            let Some(request) = request.try_clone() else {
+                return ResetPostOutcome::Unknown;
+            };
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(_) => return ResetPostOutcome::Unknown,
+            };
+            let status = response.status();
+            if matches!(
+                status,
+                reqwest::StatusCode::SERVICE_UNAVAILABLE | reqwest::StatusCode::TOO_MANY_REQUESTS
+            ) {
+                maybe_accepted = true;
+                if attempt == SUPERVISOR_ATTEMPTS {
+                    return ResetPostOutcome::Unknown;
+                }
+                let mut wait = delay;
+                if let Some(retry_after) = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+                {
+                    wait = wait.max(Duration::from_secs(retry_after).min(Duration::from_secs(5)));
+                }
+                tokio::time::sleep(wait).await;
+                delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
+                continue;
+            }
+            if maybe_accepted
+                && matches!(
+                    status,
+                    reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::CONFLICT
+                )
+            {
+                return ResetPostOutcome::Unknown;
+            }
+            if status.is_server_error() {
+                return ResetPostOutcome::Unknown;
+            }
+            if !status.is_success() {
+                return ResetPostOutcome::Rejected(ResetError::Definitive(
+                    supervisor_response_failure("reset", response).await,
+                ));
+            }
+            let body: serde_json::Value = match response.json().await {
+                Ok(body) => body,
+                Err(_) => return ResetPostOutcome::Unknown,
+            };
+            let Some(generation) = body.get("generation").and_then(serde_json::Value::as_u64)
+            else {
+                return ResetPostOutcome::Unknown;
+            };
+            return ResetPostOutcome::Accepted(generation);
+        }
+        ResetPostOutcome::Unknown
+    }
+
+    async fn wait_for_reset(
+        &self,
+        computer: Id,
+        tracking: &mut ResetTracking,
+    ) -> Result<(), ResetError> {
+        let mut delay = RESET_POLL_BASE;
+        loop {
+            match self.poll_reset(computer, tracking).await {
+                ResetPoll::Complete => return Ok(()),
+                ResetPoll::Failed(error) => return Err(error),
+                ResetPoll::Released => {
+                    return Err(ResetError::Unknown(
+                        "a newer reset generation replaced this operation".to_owned(),
+                    ));
+                }
+                ResetPoll::Invalid(error) => return Err(error),
+                ResetPoll::Pending | ResetPoll::Unavailable => {}
+            }
+            let remaining = RESET_TIMEOUT.saturating_sub(tracking.started.elapsed());
+            if remaining.is_zero() {
+                return Err(ResetError::Unknown(
+                    "the Supervisor reset did not finish; retry the reset".to_owned(),
+                ));
+            }
+            tokio::time::sleep(delay.min(remaining)).await;
+            delay = (delay * 2).min(RESET_POLL_MAX);
+        }
+    }
+
+    #[cfg(test)]
+    async fn reset(&self, computer: Id, epoch: u64) -> Result<(), ResetError> {
+        let before = match self.reset_status(computer).await {
+            Ok(status) => status.generation,
+            Err(_) => {
+                return Err(ResetError::Definitive(
+                    "cannot read the Supervisor reset generation; reset again".to_owned(),
+                ));
+            }
+        };
+        let mut tracking = ResetTracking {
+            op_id: Id::new(),
+            computer,
+            before,
+            target: None,
+            started: tokio::time::Instant::now(),
+            unreadable_since: None,
+            none_since: None,
+            saw_running: false,
+            foreground: true,
+        };
+        match self.post_reset(computer, epoch).await {
+            ResetPostOutcome::Accepted(target) => tracking.target = Some(target),
+            ResetPostOutcome::Rejected(error) => return Err(error),
+            ResetPostOutcome::Unknown => {
+                return Err(ResetError::Unknown(
+                    "the Supervisor reset request was not confirmed".to_owned(),
+                ));
+            }
+        }
+        self.wait_for_reset(computer, &mut tracking).await
+    }
+
+    async fn post(&self, computer: Id, action: &str, epoch: u64) -> Result<(), String> {
+        let mut request = self
+            .client
+            .post(format!("{}/v1/workers/{computer}/{action}", self.base))
+            .bearer_auth(&self.token)
+            .header("X-Neha-Epoch", epoch.to_string());
+        if let Some(space_id) = &self.space_id {
+            request = request.query(&[("space_id", space_id)]);
+        }
+        let response = self.send(action, request).await?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(supervisor_response_failure(action, response).await)
+        }
+    }
+
+    /// Retries only the Supervisor's bounded transient failures. A 409 or 400
+    /// is final; the caller needs its status and body to act on it.
+    async fn send(
+        &self,
+        operation: &str,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, String> {
+        let mut delay = SUPERVISOR_RETRY_BASE;
+        for attempt in 1..=SUPERVISOR_ATTEMPTS {
+            let request = request
+                .try_clone()
+                .ok_or_else(|| "the Supervisor request cannot be retried".to_owned())?;
+            let response = request
+                .send()
+                .await
+                .map_err(|error| supervisor_failure(operation, &error))?;
+            let retryable = matches!(
+                response.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE | reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
+            if !retryable || attempt == SUPERVISOR_ATTEMPTS {
+                return Ok(response);
+            }
+            let mut wait = delay;
+            if let Some(retry_after) = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+            {
+                wait = wait.max(Duration::from_secs(retry_after).min(Duration::from_secs(5)));
+            }
+            tokio::time::sleep(wait).await;
+            delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
+        }
+        unreachable!("the retry loop returns on its final attempt")
     }
 }
 
@@ -264,6 +686,7 @@ impl SupervisorClient {
 pub(crate) async fn stop_space_workers(
     config: &WorkerConfig,
     space_id: &str,
+    keep_data: bool,
 ) -> Result<(), String> {
     let space_id = space_id
         .parse::<Id>()
@@ -273,14 +696,11 @@ pub(crate) async fn stop_space_workers(
         .client
         .delete(format!("{}/v1/spaces/{space_id}/workers", client.base))
         .bearer_auth(&client.token)
-        .send()
-        .await
-        .map_err(|error| supervisor_failure("delete Space workers", &error))?;
+        .header("X-Neha-Epoch", "0")
+        .query(&[("keep_data", if keep_data { "true" } else { "false" })]);
+    let response = client.send("delete Space workers", response).await?;
     if response.status() != reqwest::StatusCode::NO_CONTENT {
-        return Err(format!(
-            "the Supervisor delete Space workers request answered {}; an older Supervisor may not support it",
-            response.status()
-        ));
+        return Err(supervisor_response_failure("delete Space workers", response).await);
     }
     Ok(())
 }
@@ -301,6 +721,8 @@ pub enum WorkerPhase {
 pub struct WorkerRuntime {
     config: WorkerConfig,
     client: SupervisorClient,
+    epoch: AtomicU64,
+    resets: Mutex<HashMap<Id, ResetTracking>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
     held_until: Mutex<HashMap<Id, Instant>>,
 }
@@ -312,6 +734,8 @@ impl WorkerRuntime {
         Ok(Arc::new(Self {
             config,
             client,
+            epoch: AtomicU64::new(0),
+            resets: Mutex::new(HashMap::new()),
             phases: Mutex::new(HashMap::new()),
             held_until: Mutex::new(HashMap::new()),
         }))
@@ -327,6 +751,17 @@ impl WorkerRuntime {
     #[must_use]
     pub fn always_on(&self) -> bool {
         self.config.always_on()
+    }
+
+    /// Returns the fencing epoch sent with every mutating Supervisor request.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// Records the fencing epoch acquired by this Space's lease.
+    pub fn set_epoch(&self, epoch: u64) {
+        self.epoch.store(epoch, Ordering::Relaxed);
     }
 
     /// Returns the phase this Space last saw, or Asleep before it saw one.
@@ -373,12 +808,14 @@ impl WorkerRuntime {
     /// Creates a worker container. The manager owns creation; a User's Wake
     /// only starts an existing worker.
     async fn create(&self, computer: Id, workspace: &str, token: &str) -> Result<(), String> {
-        self.client.create(computer, workspace, token).await
+        self.client
+            .create(computer, workspace, token, self.epoch())
+            .await
     }
 
     /// Starts a worker without a manual hold; the manager's tick uses it.
     async fn start(&self, computer: Id) -> Result<(), String> {
-        self.client.start(computer).await
+        self.client.start(computer, self.epoch()).await
     }
 
     /// Holds a Desktop awake because a User asked, and marks it starting.
@@ -395,20 +832,201 @@ impl WorkerRuntime {
     /// Stops a Desktop and ends any manual hold.
     pub async fn stop(&self, computer: Id) -> Result<(), String> {
         self.clear_hold(computer);
-        self.client.stop(computer).await?;
+        self.client.stop(computer, self.epoch()).await?;
         self.set_phase(computer, WorkerPhase::Asleep);
         Ok(())
     }
 
     /// Removes a Desktop's worker. A worker the Supervisor no longer has is
     /// already in the state the caller asked for.
-    pub async fn delete(&self, computer: Id) -> Result<(), String> {
-        let result = self.client.delete(computer).await;
-        if let Ok(mut phases) = self.phases.lock() {
-            phases.remove(&computer);
+    pub async fn delete(
+        &self,
+        computer: Id,
+        state: &Mutex<crate::state::State>,
+    ) -> Result<(), String> {
+        let result = self.client.delete(computer, self.epoch()).await;
+        if result.is_ok() {
+            self.forget_resets(computer);
+            if let Ok(mut state) = state.lock() {
+                state.end_reset(computer);
+            }
+            if let Ok(mut phases) = self.phases.lock() {
+                phases.remove(&computer);
+            }
+            self.clear_hold(computer);
         }
-        self.clear_hold(computer);
         result
+    }
+
+    /// Clears a Worker's Workspace and waits until the Supervisor reports it
+    /// complete. The Docker Supervisor answers synchronously; Kubernetes
+    /// accepts the request and completes a cleanup Job in the background.
+    pub async fn reset(&self, computer: Id) -> Result<(), ResetError> {
+        let before = match self.client.reset_status(computer).await {
+            Ok(status) => status.generation,
+            Err(_) => {
+                return Err(ResetError::Definitive(
+                    "cannot read the Supervisor reset generation; reset again".to_owned(),
+                ));
+            }
+        };
+        let op_id = Id::new();
+        let mut tracking = ResetTracking {
+            op_id,
+            computer,
+            before,
+            target: None,
+            started: tokio::time::Instant::now(),
+            unreadable_since: None,
+            none_since: None,
+            saw_running: false,
+            foreground: true,
+        };
+        if let Ok(mut resets) = self.resets.lock() {
+            resets.insert(op_id, tracking.clone());
+        }
+        let result = match self.client.post_reset(computer, self.epoch()).await {
+            ResetPostOutcome::Accepted(target) => {
+                tracking.target = Some(target);
+                self.set_reset_target(op_id, target);
+                self.client.wait_for_reset(computer, &mut tracking).await
+            }
+            ResetPostOutcome::Rejected(error) => Err(error),
+            ResetPostOutcome::Unknown => Err(ResetError::Unknown(
+                "the Supervisor reset request was not confirmed".to_owned(),
+            )),
+        };
+        self.save_reset_tracking(&tracking);
+        if matches!(&result, Err(error) if error.is_unknown()) {
+            self.handoff_reset(op_id);
+        } else {
+            self.forget_reset(computer, op_id);
+        }
+        result
+    }
+
+    fn set_reset_target(&self, op_id: Id, target: u64) {
+        if let Ok(mut resets) = self.resets.lock()
+            && let Some(tracking) = resets.get_mut(&op_id)
+        {
+            tracking.target = Some(target);
+        }
+    }
+
+    fn save_reset_tracking(&self, tracking: &ResetTracking) {
+        if let Ok(mut resets) = self.resets.lock()
+            && let Some(current) = resets.get_mut(&tracking.op_id)
+            && current.computer == tracking.computer
+        {
+            *current = tracking.clone();
+        }
+    }
+
+    fn handoff_reset(&self, op_id: Id) {
+        if let Ok(mut resets) = self.resets.lock()
+            && let Some(tracking) = resets.get_mut(&op_id)
+        {
+            tracking.foreground = false;
+        }
+    }
+
+    fn forget_reset(&self, computer: Id, op_id: Id) {
+        if let Ok(mut resets) = self.resets.lock()
+            && resets
+                .get(&op_id)
+                .is_some_and(|tracking| tracking.op_id == op_id && tracking.computer == computer)
+        {
+            resets.remove(&op_id);
+        }
+    }
+
+    fn forget_resets(&self, computer: Id) {
+        if let Ok(mut resets) = self.resets.lock() {
+            resets.retain(|_, tracking| tracking.computer != computer);
+        }
+    }
+
+    /// Resolves a reset whose original command returned an unknown result.
+    async fn reconcile_reset(&self, server: &SpaceServer, computer: Id) {
+        let tracking = self.resets.lock().ok().and_then(|resets| {
+            resets
+                .values()
+                .filter(|tracking| tracking.computer == computer && !tracking.foreground)
+                .max_by_key(|tracking| tracking.started)
+                .cloned()
+        });
+        let Some(mut tracking) = tracking else {
+            return;
+        };
+        if !self.is_current_reset(computer, tracking.op_id) {
+            return;
+        }
+        let outcome = match self.client.poll_reset(computer, &mut tracking).await {
+            ResetPoll::Complete => Some(Ok(())),
+            ResetPoll::Released => Some(Err(
+                "a newer reset generation replaced this operation".to_owned()
+            )),
+            ResetPoll::Failed(error) if !error.is_unknown() => {
+                Some(Err(error.message().to_owned()))
+            }
+            ResetPoll::Failed(_)
+            | ResetPoll::Invalid(_)
+            | ResetPoll::Pending
+            | ResetPoll::Unavailable => None,
+        };
+        if !self.is_current_reset(computer, tracking.op_id) {
+            return;
+        }
+        self.save_reset_tracking(&tracking);
+        let Some(outcome) = outcome else {
+            return;
+        };
+        if !self.is_current_reset(computer, tracking.op_id) {
+            return;
+        }
+        if let Ok(mut state) = server.state.lock() {
+            state.end_reset(computer);
+        }
+        self.forget_reset(computer, tracking.op_id);
+        server.runs.wake_all_deps(&server.run_deps());
+        match outcome {
+            Ok(()) => tracing::info!(
+                target: "neha::worker",
+                event = "worker.reset.recovered",
+                computer_id = %computer,
+                "a Worker reset completed after an unknown result"
+            ),
+            Err(error) => tracing::warn!(
+                target: "neha::worker",
+                event = "worker.reset.recovery_failed",
+                computer_id = %computer,
+                error_message = scrub_error(&error).as_str(),
+                "a Worker reset could not be confirmed; the Computer is available again"
+            ),
+        }
+    }
+
+    fn is_current_reset(&self, computer: Id, op_id: Id) -> bool {
+        self.resets.lock().ok().is_some_and(|resets| {
+            resets
+                .values()
+                .filter(|tracking| tracking.computer == computer)
+                .max_by_key(|tracking| tracking.started)
+                .is_some_and(|tracking| tracking.op_id == op_id)
+        })
+    }
+
+    fn tracked_reset_computers(&self) -> Vec<Id> {
+        self.resets
+            .lock()
+            .ok()
+            .map(|resets| {
+                resets
+                    .values()
+                    .map(|tracking| tracking.computer)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -430,6 +1048,26 @@ fn supervisor_failure(operation: &str, error: &reqwest::Error) -> String {
     format!("the Supervisor {operation} request failed")
 }
 
+/// Formats a non-success answer without trusting an arbitrary reason phrase.
+async fn supervisor_response_failure(operation: &str, response: reqwest::Response) -> String {
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    let detail = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| value.get("error").cloned())
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or(body);
+    let summary = scrub_error(&detail);
+    if summary.trim().is_empty() {
+        format!("the Supervisor {operation} request answered {status}")
+    } else {
+        format!(
+            "the Supervisor {operation} request answered {status}: {}",
+            summary.trim()
+        )
+    }
+}
+
 /// Starts the background lifecycle manager for one worker-backed Space.
 pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -446,6 +1084,17 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
             runtime.set_phase(computer, WorkerPhase::Asleep);
         }
         while !server.is_closed() {
+            let mut resetting: Vec<Id> = server
+                .state
+                .lock()
+                .map(|state| state.resetting_computers.iter().copied().collect())
+                .unwrap_or_default();
+            resetting.extend(runtime.tracked_reset_computers());
+            resetting.sort_unstable();
+            resetting.dedup();
+            for computer in resetting {
+                runtime.reconcile_reset(&server, computer).await;
+            }
             let (computers, active) = snapshot(&server);
             for (computer, workspace) in computers {
                 if !provisioned.contains(&computer) {
@@ -658,18 +1307,21 @@ fn warn_once(warned: &mut HashSet<Id>, computer: Id, error: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use axum::Json;
     use axum::Router;
     use axum::http::{HeaderMap, Uri};
-    use axum::routing::{delete, post};
+    use axum::response::IntoResponse as _;
+    use axum::routing::{delete, get, post};
     use neha::id::Id;
     use serde_json::{Value, json};
 
     use super::{
-        SupervisorClient, WorkerConfig, active_computers, stop_space_workers, workspace_path,
+        ResetError, ResetPoll, ResetTracking, SupervisorClient, WorkerConfig, WorkerRuntime,
+        active_computers, stop_space_workers, workspace_path,
     };
     use crate::screens::Screens;
     use crate::state::State;
@@ -677,13 +1329,23 @@ mod tests {
     #[tokio::test]
     async fn a_hosted_worker_names_its_space() {
         let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let epochs = Arc::new(Mutex::new(Vec::<String>::new()));
         let recorded = Arc::clone(&calls);
+        let recorded_epochs = Arc::clone(&epochs);
         let app = Router::new().route(
             "/v1/workers",
-            post(move |Json(body): Json<Value>| {
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
                 let recorded = Arc::clone(&recorded);
+                let recorded_epochs = Arc::clone(&recorded_epochs);
                 async move {
                     recorded.lock().unwrap().push(body);
+                    recorded_epochs.lock().unwrap().push(
+                        headers
+                            .get("x-neha-epoch")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
                     Json(json!({"container": "fake-worker"}))
                 }
             }),
@@ -709,6 +1371,7 @@ mod tests {
                 computer,
                 &format!("spaces/{space}/workspaces/{computer}"),
                 "worker-token",
+                0,
             )
             .await
             .unwrap();
@@ -721,6 +1384,97 @@ mod tests {
             calls[0]["workspace"],
             json!(format!("spaces/{space}/workspaces/{computer}"))
         );
+        assert_eq!(epochs.lock().unwrap()[0], "0");
+    }
+
+    #[tokio::test]
+    async fn a_runtime_sends_its_acquired_epoch() {
+        let epochs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = Arc::clone(&epochs);
+        let app = Router::new().route(
+            "/v1/workers/{computer}/stop",
+            post(move |headers: HeaderMap| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    recorded.lock().unwrap().push(
+                        headers
+                            .get("x-neha-epoch")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        assert_eq!(runtime.epoch(), 0);
+        runtime.set_epoch(42);
+
+        runtime.stop(Id::new()).await.unwrap();
+
+        assert_eq!(epochs.lock().unwrap()[0], "42");
+    }
+
+    #[test]
+    fn a_late_reset_completion_cannot_clear_a_newer_operation() {
+        let config = WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let computer = Id::new();
+        let old_op = Id::new();
+        let new_op = Id::new();
+        {
+            let mut resets = runtime.resets.lock().unwrap();
+            resets.insert(
+                old_op,
+                ResetTracking {
+                    op_id: old_op,
+                    computer,
+                    before: 0,
+                    target: Some(1),
+                    started: tokio::time::Instant::now(),
+                    unreadable_since: None,
+                    none_since: None,
+                    saw_running: false,
+                    foreground: false,
+                },
+            );
+            resets.insert(
+                new_op,
+                ResetTracking {
+                    op_id: new_op,
+                    computer,
+                    before: 1,
+                    target: Some(2),
+                    started: tokio::time::Instant::now(),
+                    unreadable_since: None,
+                    none_since: None,
+                    saw_running: false,
+                    foreground: false,
+                },
+            );
+        }
+
+        runtime.forget_reset(computer, old_op);
+
+        assert!(!runtime.resets.lock().unwrap().contains_key(&old_op));
+        assert!(runtime.resets.lock().unwrap().contains_key(&new_op));
+        assert!(!runtime.is_current_reset(computer, old_op));
+        assert!(runtime.is_current_reset(computer, new_op));
     }
 
     #[tokio::test]
@@ -737,8 +1491,13 @@ mod tests {
                 async move {
                     recorded.lock().unwrap().push((
                         uri.path().to_owned(),
+                        uri.query().unwrap_or_default().to_owned(),
                         headers
                             .get(reqwest::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned),
+                        headers
+                            .get("x-neha-epoch")
                             .and_then(|value| value.to_str().ok())
                             .map(str::to_owned),
                     ));
@@ -758,18 +1517,864 @@ mod tests {
         let space = "01a22190-0000-7000-8000-000000000000";
 
         status.store(204, Ordering::Relaxed);
-        stop_space_workers(&config, space).await.unwrap();
+        stop_space_workers(&config, space, true).await.unwrap();
         status.store(404, Ordering::Relaxed);
-        assert!(stop_space_workers(&config, space).await.is_err());
+        assert!(stop_space_workers(&config, space, false).await.is_err());
         status.store(502, Ordering::Relaxed);
-        assert!(stop_space_workers(&config, space).await.is_err());
+        assert!(stop_space_workers(&config, space, true).await.is_err());
 
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 3);
-        for (path, authorization) in calls.iter() {
+        for (path, _, authorization, epoch) in calls.iter() {
             assert_eq!(path, &format!("/v1/spaces/{space}/workers"));
             assert_eq!(authorization.as_deref(), Some("Bearer secret"));
+            assert_eq!(epoch.as_deref(), Some("0"));
         }
+        assert_eq!(calls[0].1, "keep_data=true");
+        assert_eq!(calls[1].1, "keep_data=false");
+        assert_eq!(calls[2].1, "keep_data=true");
+    }
+
+    #[tokio::test]
+    async fn reset_polls_until_complete_without_an_epoch_on_status_reads() {
+        let computer = Id::new();
+        let space = "01a22190-0000-7000-8000-000000000000";
+        let reads = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let posted = Arc::clone(&calls);
+        let read_calls = Arc::clone(&calls);
+        let read_count = Arc::clone(&reads);
+        let app = Router::new().route(
+            "/v1/workers/{computer}/reset",
+            post(move |uri: Uri, headers: HeaderMap| {
+                let posted = Arc::clone(&posted);
+                async move {
+                    posted.lock().unwrap().push((
+                        "post".to_owned(),
+                        uri.query().unwrap_or_default().to_owned(),
+                        headers
+                            .get("x-neha-epoch")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    ));
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({"generation": 1})),
+                    )
+                }
+            })
+            .get(move |uri: Uri, headers: HeaderMap| {
+                let read_calls = Arc::clone(&read_calls);
+                let read_count = Arc::clone(&read_count);
+                async move {
+                    read_calls.lock().unwrap().push((
+                        "get".to_owned(),
+                        uri.query().unwrap_or_default().to_owned(),
+                        headers
+                            .get("x-neha-epoch")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    ));
+                    let read = read_count.fetch_add(1, Ordering::SeqCst);
+                    let (state, generation) = match read {
+                        0 => ("none", 0),
+                        1 => ("running", 1),
+                        _ => ("complete", 1),
+                    };
+                    Json(json!({"state": state, "generation": generation}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        )
+        .with_space(space);
+        let client = SupervisorClient::new(&config).unwrap();
+
+        client.reset(computer, 9).await.unwrap();
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(
+            calls[1],
+            (
+                "post".to_owned(),
+                format!("space_id={space}"),
+                "9".to_owned()
+            )
+        );
+        assert_eq!(calls[0].0, "get");
+        assert_eq!(calls[2].0, "get");
+        assert_eq!(calls[2].1, format!("space_id={space}"));
+        assert!(calls[2].2.is_empty(), "status reads carry no epoch");
+        assert_eq!(calls[3].0, "get");
+    }
+
+    #[tokio::test]
+    async fn a_failed_reset_is_actionable() {
+        let computer = Id::new();
+        let posts = Arc::new(AtomicUsize::new(0));
+        let posted = Arc::clone(&posts);
+        let generations = Arc::clone(&posts);
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(move || {
+                    let posted = Arc::clone(&posted);
+                    async move {
+                        posted.fetch_add(1, Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::ACCEPTED,
+                            Json(json!({"generation": 1})),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(move || {
+                    let generations = Arc::clone(&generations);
+                    async move {
+                        let generation =
+                            u64::try_from(generations.load(Ordering::SeqCst)).unwrap_or(0);
+                        Json(json!({"state": "failed", "generation": generation}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        assert_eq!(
+            client.reset(computer, 0).await.unwrap_err(),
+            ResetError::Definitive("the reset failed; reset again".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reused_generation_from_an_accepted_post_confirms_the_reset() {
+        let computer = Id::new();
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({"generation": 1})),
+                    )
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(|| async { Json(json!({"state": "complete", "generation": 1})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        client.reset(computer, 0).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_retryable_reset_post_is_accepted_after_retry_after() {
+        let computer = Id::new();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let posted = Arc::clone(&attempts);
+        let generations = Arc::clone(&attempts);
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(move || {
+                    let posted = Arc::clone(&posted);
+                    async move {
+                        if posted.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                [(axum::http::header::RETRY_AFTER, "0")],
+                                Json(json!({"error": "not ready"})),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                axum::http::StatusCode::ACCEPTED,
+                                Json(json!({"generation": 1})),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(move || {
+                    let generations = Arc::clone(&generations);
+                    async move {
+                        let generation = u64::try_from(generations.load(Ordering::SeqCst))
+                            .unwrap_or(0)
+                            .min(1);
+                        Json(json!({"state": "complete", "generation": generation}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        client.reset(computer, 0).await.unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_conflict_after_a_transient_reset_post_remains_unknown() {
+        let computer = Id::new();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let posted = Arc::clone(&attempts);
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(move || {
+                    let posted = Arc::clone(&posted);
+                    async move {
+                        if posted.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                [(axum::http::header::RETRY_AFTER, "0")],
+                                Json(json!({"error": "not ready"})),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                axum::http::StatusCode::CONFLICT,
+                                Json(json!({"error": "a reset is already running"})),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(|| async { Json(json!({"state": "none", "generation": 0})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        let error = client.reset(computer, 0).await.unwrap_err();
+        assert!(matches!(error, ResetError::Unknown(_)), "{error:?}");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_reset_post_server_error_hands_off_for_coordination() {
+        let computer = Id::new();
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        Json(json!({"error": "write may have landed"})),
+                    )
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(|| async { Json(json!({"state": "none", "generation": 0})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        let error = client.reset(computer, 0).await.unwrap_err();
+        assert!(matches!(error, ResetError::Unknown(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_newer_running_generation_keeps_the_reset_protected() {
+        let computer = Id::new();
+        let complete = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::clone(&complete);
+        let app = Router::new().route(
+            "/v1/workers/{computer}/reset",
+            get(move || {
+                let finished = Arc::clone(&finished);
+                async move {
+                    let state = if finished.load(Ordering::SeqCst) == 0 {
+                        "running"
+                    } else {
+                        "complete"
+                    };
+                    Json(json!({"state": state, "generation": 2}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+        let mut tracking = ResetTracking {
+            op_id: Id::new(),
+            computer,
+            before: 0,
+            target: Some(1),
+            started: tokio::time::Instant::now(),
+            unreadable_since: None,
+            none_since: None,
+            saw_running: false,
+            foreground: false,
+        };
+
+        assert!(matches!(
+            client.poll_reset(computer, &mut tracking).await,
+            ResetPoll::Pending
+        ));
+        complete.store(1, Ordering::SeqCst);
+        assert!(matches!(
+            client.poll_reset(computer, &mut tracking).await,
+            ResetPoll::Released
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_brief_read_failure_does_not_release_a_long_running_reset() {
+        let computer = Id::new();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_count = Arc::clone(&reads);
+        let app = Router::new().route(
+            "/v1/workers/{computer}/reset",
+            get(move || {
+                let read_count = Arc::clone(&read_count);
+                async move {
+                    match read_count.fetch_add(1, Ordering::SeqCst) {
+                        0 => (
+                            axum::http::StatusCode::OK,
+                            Json(json!({"state": "running", "generation": 1})),
+                        ),
+                        1 => (
+                            axum::http::StatusCode::BAD_GATEWAY,
+                            Json(json!({"error": "brief"})),
+                        ),
+                        2 => (
+                            axum::http::StatusCode::OK,
+                            Json(json!({"state": "running", "generation": 1})),
+                        ),
+                        _ => (
+                            axum::http::StatusCode::OK,
+                            Json(json!({"state": "complete", "generation": 1})),
+                        ),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        )
+        .with_reset_lost_window(Duration::from_millis(50));
+        let client = SupervisorClient::new(&config).unwrap();
+        let mut tracking = ResetTracking {
+            op_id: Id::new(),
+            computer,
+            before: 0,
+            target: Some(1),
+            started: tokio::time::Instant::now(),
+            unreadable_since: None,
+            none_since: None,
+            saw_running: false,
+            foreground: false,
+        };
+
+        assert!(matches!(
+            client.poll_reset(computer, &mut tracking).await,
+            ResetPoll::Pending
+        ));
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert!(matches!(
+            client.poll_reset(computer, &mut tracking).await,
+            ResetPoll::Unavailable
+        ));
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert!(matches!(
+            client.poll_reset(computer, &mut tracking).await,
+            ResetPoll::Pending
+        ));
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert!(matches!(
+            client.poll_reset(computer, &mut tracking).await,
+            ResetPoll::Complete
+        ));
+    }
+
+    #[tokio::test]
+    async fn persistent_unreadable_reset_state_is_released_as_lost() {
+        let computer = Id::new();
+        let app = Router::new().route(
+            "/v1/workers/{computer}/reset",
+            get(|| async {
+                (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "unavailable"})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        )
+        .with_reset_lost_window(Duration::from_millis(50));
+        let client = SupervisorClient::new(&config).unwrap();
+        let mut tracking = ResetTracking {
+            op_id: Id::new(),
+            computer,
+            before: 0,
+            target: Some(1),
+            started: tokio::time::Instant::now() - Duration::from_millis(60),
+            unreadable_since: Some(tokio::time::Instant::now() - Duration::from_millis(60)),
+            none_since: None,
+            saw_running: false,
+            foreground: false,
+        };
+
+        assert!(matches!(
+            client.poll_reset(computer, &mut tracking).await,
+            ResetPoll::Failed(ResetError::Definitive(message))
+                if message.contains("lost the reset")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_keeps_reset_tracking() {
+        let computer = Id::new();
+        let app = Router::new().route(
+            "/v1/workers/{computer}",
+            delete(|| async {
+                (
+                    axum::http::StatusCode::CONFLICT,
+                    Json(json!({"error": "reset in progress"})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let op_id = Id::new();
+        runtime.resets.lock().unwrap().insert(
+            op_id,
+            ResetTracking {
+                op_id,
+                computer,
+                before: 0,
+                target: Some(1),
+                started: tokio::time::Instant::now(),
+                unreadable_since: None,
+                none_since: None,
+                saw_running: false,
+                foreground: false,
+            },
+        );
+        let state = std::sync::Mutex::new(crate::state::State::default());
+
+        assert!(runtime.delete(computer, &state).await.is_err());
+        assert!(runtime.resets.lock().unwrap().contains_key(&op_id));
+    }
+
+    #[tokio::test]
+    async fn a_successful_delete_clears_reset_tracking_and_mark() {
+        let computer = Id::new();
+        let app = Router::new().route(
+            "/v1/workers/{computer}",
+            delete(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let op_id = Id::new();
+        runtime.resets.lock().unwrap().insert(
+            op_id,
+            ResetTracking {
+                op_id,
+                computer,
+                before: 0,
+                target: Some(1),
+                started: tokio::time::Instant::now(),
+                unreadable_since: None,
+                none_since: None,
+                saw_running: true,
+                foreground: false,
+            },
+        );
+        let state = std::sync::Mutex::new(crate::state::State::default());
+        state.lock().unwrap().begin_reset(computer);
+
+        runtime.delete(computer, &state).await.unwrap();
+
+        assert!(runtime.resets.lock().unwrap().is_empty());
+        assert!(!state.lock().unwrap().is_resetting(computer));
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_reset_post_is_a_definitive_rejection() {
+        let computer = Id::new();
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::CONFLICT,
+                        Json(json!({"error": "stop the Worker before reset"})),
+                    )
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(|| async { Json(json!({"state": "none", "generation": 0})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        let error = client.reset(computer, 0).await.unwrap_err();
+        assert!(matches!(error, ResetError::Definitive(_)), "{error:?}");
+        assert!(error.message().contains("409"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_reset_post_hands_off_without_confirming_old_complete() {
+        let computer = Id::new();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::clone(&release);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_count = Arc::clone(&reads);
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(move || {
+                    let gate = Arc::clone(&gate);
+                    async move {
+                        gate.notified().await;
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(move || {
+                    let read_count = Arc::clone(&read_count);
+                    async move {
+                        let generation = if read_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                            0
+                        } else {
+                            1
+                        };
+                        Json(json!({"state": "complete", "generation": generation}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let mut client = SupervisorClient::new(&config).unwrap();
+        client.client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(25))
+            .build()
+            .unwrap();
+
+        let error = tokio::time::timeout(Duration::from_secs(1), client.reset(computer, 0))
+            .await
+            .expect("the reset status poll finishes")
+            .unwrap_err();
+        assert!(matches!(error, ResetError::Unknown(_)), "{error:?}");
+        release.notify_one();
+    }
+
+    #[tokio::test]
+    async fn an_old_complete_generation_does_not_confirm_a_new_reset() {
+        let computer = Id::new();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::clone(&release);
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(move || {
+                    let gate = Arc::clone(&gate);
+                    async move {
+                        gate.notified().await;
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(|| async { Json(json!({"state": "complete", "generation": 0})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let mut client = SupervisorClient::new(&config).unwrap();
+        client.client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(25))
+            .build()
+            .unwrap();
+
+        let error = tokio::time::timeout(Duration::from_secs(1), client.reset(computer, 0))
+            .await
+            .expect("the reset poll reaches its deadline")
+            .unwrap_err();
+        assert!(matches!(error, ResetError::Unknown(_)), "{error:?}");
+        release.notify_one();
+    }
+
+    #[tokio::test]
+    async fn a_temporary_reset_status_failure_is_retried() {
+        let computer = Id::new();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_count = Arc::clone(&reads);
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({"generation": 1})),
+                    )
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(move || {
+                    let read_count = Arc::clone(&read_count);
+                    async move {
+                        let read = read_count.fetch_add(1, Ordering::SeqCst);
+                        match read {
+                            0 => (
+                                axum::http::StatusCode::OK,
+                                Json(json!({"state": "none", "generation": 0})),
+                            ),
+                            1 | 2 => (
+                                axum::http::StatusCode::BAD_GATEWAY,
+                                Json(json!({"error": "temporary"})),
+                            ),
+                            _ => (
+                                axum::http::StatusCode::OK,
+                                Json(json!({"state": "complete", "generation": 1})),
+                            ),
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        )
+        .with_reset_lost_window(Duration::from_secs(1));
+        let client = SupervisorClient::new(&config).unwrap();
+
+        client.reset(computer, 0).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lost_reset_post_hands_off_for_manager_recovery() {
+        let computer = Id::new();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::clone(&release);
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}/reset",
+                post(move || {
+                    let gate = Arc::clone(&gate);
+                    async move {
+                        gate.notified().await;
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/v1/workers/{computer}/reset",
+                get(|| async { Json(json!({"state": "none", "generation": 0})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let mut client = SupervisorClient::new(&config).unwrap();
+        client.client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(25))
+            .build()
+            .unwrap();
+
+        let error = client.reset(computer, 0).await.unwrap_err();
+        assert!(matches!(error, ResetError::Unknown(_)), "{error:?}");
+        release.notify_one();
+    }
+
+    #[tokio::test]
+    async fn transient_supervisor_statuses_retry_and_terminal_errors_keep_their_body() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let counted_starts = Arc::clone(&starts);
+        let counted_stops = Arc::clone(&stops);
+        let app = Router::new().route(
+            "/v1/workers/{computer}/{action}",
+            post(
+                move |axum::extract::Path((_computer, action)): axum::extract::Path<(
+                    Id,
+                    String,
+                )>| {
+                    let counted = Arc::clone(&counted);
+                    let counted_starts = Arc::clone(&counted_starts);
+                    let counted_stops = Arc::clone(&counted_stops);
+                    async move {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        match action.as_str() {
+                            "start" => {
+                                let attempt = counted_starts.fetch_add(1, Ordering::SeqCst);
+                                if attempt == 0 {
+                                    (
+                                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                        Json(json!({"error": "not ready"})),
+                                    )
+                                } else if attempt == 2 {
+                                    (
+                                        axum::http::StatusCode::CONFLICT,
+                                        Json(json!({"error": "epoch is stale"})),
+                                    )
+                                } else {
+                                    (axum::http::StatusCode::NO_CONTENT, Json(json!({})))
+                                }
+                            }
+                            "stop" if counted_stops.fetch_add(1, Ordering::SeqCst) == 0 => (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                Json(json!({"error": "at capacity"})),
+                            ),
+                            _ => (axum::http::StatusCode::NO_CONTENT, Json(json!({}))),
+                        }
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+        let computer = Id::new();
+
+        client.start(computer, 3).await.unwrap();
+        client.stop(computer, 3).await.unwrap();
+        let conflict = client.start(computer, 3).await.unwrap_err();
+        assert!(conflict.contains("409"), "{conflict}");
+        assert!(conflict.contains("epoch is stale"), "{conflict}");
+        assert_eq!(attempts.load(Ordering::SeqCst), 5);
     }
 
     #[test]

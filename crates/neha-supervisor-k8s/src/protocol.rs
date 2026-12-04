@@ -62,6 +62,15 @@ impl ResetState {
 pub struct ResetStatusResponse {
     /// The reset state.
     pub state: ResetState,
+    /// The PVC reset generation; zero means no reset has been recorded.
+    pub generation: u64,
+}
+
+/// The body returned by an accepted `POST /v1/workers/{computer}/reset`.
+#[derive(Clone, Debug, Serialize)]
+pub struct ResetAcceptedResponse {
+    /// The generation this reset runs in.
+    pub generation: u64,
 }
 
 /// The ownership query accepted by single-Worker operations.

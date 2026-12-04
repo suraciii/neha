@@ -384,10 +384,14 @@ async fn reset_worker(
             space_id.as_deref().unwrap_or("-")
         ),
         async move {
-            supervisor
+            let generation = supervisor
                 .reset_worker(&computer, space_id.as_deref(), epoch)
                 .await?;
-            Ok(StatusCode::NO_CONTENT.into_response())
+            Ok((
+                StatusCode::ACCEPTED,
+                Json(json!({ "generation": generation })),
+            )
+                .into_response())
         },
     )
     .await
@@ -526,9 +530,7 @@ where
         Ok(Err(_)) => Err(Error::Internal(
             "the Supervisor task result was lost".to_owned(),
         )),
-        Err(_) => Err(Error::Conflict(
-            "request budget exhausted; the operation continues; retry".to_owned(),
-        )),
+        Err(_) => Err(Error::RequestBudgetExhausted),
     }
 }
 

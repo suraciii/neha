@@ -106,7 +106,7 @@ impl Home {
     /// Opens a home, creating the directories it needs.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, HomeError> {
         let mut home = Self::resolve(root)?;
-        home.prepare()?;
+        home.prepare(true)?;
 
         Ok(home)
     }
@@ -116,11 +116,11 @@ impl Home {
     /// This is the only preparation a startup may do: directory creation,
     /// scratch clearing, and the legacy database rename happen after the home
     /// lock, so they cannot disturb a Space that already serves the home.
-    pub(crate) fn prepare_after_lock(&mut self) -> Result<(), HomeError> {
+    pub(crate) fn prepare_after_lock(&mut self, worker_backed: bool) -> Result<(), HomeError> {
         if self.prepared {
             return Ok(());
         }
-        self.prepare()
+        self.prepare(!worker_backed)
     }
 
     /// Opens a home whose local ticket lives at `ticket_directory`.
@@ -149,10 +149,13 @@ impl Home {
     ///
     /// Startup calls this only after taking the home lock; `Home::open` does it
     /// for callers that own the home outright.
-    fn prepare(&mut self) -> Result<(), HomeError> {
+    fn prepare(&mut self, include_workspaces: bool) -> Result<(), HomeError> {
         self.validate_layout()?;
         fs::create_dir_all(&self.root)?;
         for name in DIRECTORIES {
+            if name == "workspaces" && !include_workspaces {
+                continue;
+            }
             fs::create_dir_all(self.root.join(name))?;
         }
         rename_legacy_database(&self.root)?;
@@ -454,7 +457,7 @@ mod tests {
             "resolution does not rename the record"
         );
 
-        home.prepare_after_lock().unwrap();
+        home.prepare_after_lock(false).unwrap();
 
         assert!(
             !dir.path().join("tmp").join("marker").exists(),
@@ -465,6 +468,18 @@ mod tests {
             "preparation renames the legacy record"
         );
         assert!(!dir.path().join("db").join("neha-1.sqlite3").exists());
+    }
+
+    #[test]
+    fn worker_preparation_leaves_the_workspace_parent_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut home = Home::resolve(dir.path()).unwrap();
+
+        home.prepare_after_lock(true).unwrap();
+
+        assert!(!dir.path().join("workspaces").exists());
+        assert!(dir.path().join("db").is_dir());
+        assert!(dir.path().join("state").is_dir());
     }
 
     #[test]

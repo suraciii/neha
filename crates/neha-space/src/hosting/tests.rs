@@ -1054,7 +1054,12 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .expect("a Hosted Computer identifier");
         let hosted_workspace =
             std::path::PathBuf::from(hosted["workspace"].as_str().expect("the Workspace"));
-        assert!(hosted_workspace.is_dir());
+        std::fs::create_dir_all(&hosted_workspace).expect("the local Workspace sentinel");
+        std::fs::write(
+            hosted_workspace.join("sentinel.txt"),
+            "Space must not touch this",
+        )
+        .expect("the local Workspace sentinel");
         let space_computer = Id::new();
         let space_workspace = server.home.workspace_dir(space_computer);
         std::fs::create_dir_all(&space_workspace).expect("the Space Computer Workspace");
@@ -1628,8 +1633,11 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .expect("the retained Space credential"),
             Some("space-secret".to_owned())
         );
-        assert!(!hosted_workspace.exists());
-        assert!(!space_workspace.exists());
+        assert_eq!(
+            std::fs::read_to_string(hosted_workspace.join("sentinel.txt")).unwrap(),
+            "Space must not touch this"
+        );
+        assert!(space_workspace.is_dir());
         assert!(
             deleted_workers
                 .lock()

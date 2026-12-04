@@ -22,6 +22,9 @@ pub enum Error {
     /// The write intent could not be prepared within its safety budget.
     #[error("the operation could not be prepared in time; retry")]
     PreparationTimeout,
+    /// The HTTP request budget expired while the operation continues.
+    #[error("request budget exhausted; the operation continues")]
+    RequestBudgetExhausted,
     /// The named Worker does not exist.
     #[error("{0}")]
     NotFound(String),
@@ -46,6 +49,7 @@ impl Error {
             Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             Self::UnresolvedOperation => StatusCode::SERVICE_UNAVAILABLE,
             Self::PreparationTimeout => StatusCode::SERVICE_UNAVAILABLE,
+            Self::RequestBudgetExhausted => StatusCode::SERVICE_UNAVAILABLE,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Kubernetes(_) => StatusCode::BAD_GATEWAY,
@@ -59,7 +63,10 @@ impl IntoResponse for Error {
         let status = self.status();
         let mut response =
             (status, axum::Json(json!({ "error": self.to_string() }))).into_response();
-        if matches!(self, Self::UnresolvedOperation | Self::PreparationTimeout) {
+        if matches!(
+            self,
+            Self::UnresolvedOperation | Self::PreparationTimeout | Self::RequestBudgetExhausted
+        ) {
             response.headers_mut().insert(
                 axum::http::header::RETRY_AFTER,
                 axum::http::HeaderValue::from_static("5"),
@@ -76,6 +83,16 @@ mod tests {
     #[test]
     fn an_unresolved_operation_is_retryable() {
         let response = Error::UnresolvedOperation.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers().get(axum::http::header::RETRY_AFTER),
+            Some(&axum::http::HeaderValue::from_static("5"))
+        );
+    }
+
+    #[test]
+    fn an_exhausted_request_budget_is_retryable() {
+        let response = Error::RequestBudgetExhausted.into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.headers().get(axum::http::header::RETRY_AFTER),

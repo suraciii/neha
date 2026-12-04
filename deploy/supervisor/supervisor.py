@@ -8,6 +8,7 @@ API is internal, token protected, and has no public port.
 
 from __future__ import annotations
 
+import errno
 import hmac
 import http.client
 import json
@@ -17,6 +18,7 @@ import socket
 import sys
 import threading
 import urllib.parse
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -40,12 +42,90 @@ WORKER_EGRESS = os.environ.get("NEHA_WORKER_EGRESS", "auto")
 WORKER_CPUS = os.environ.get("NEHA_WORKER_CPUS", "1.0")
 WORKER_MEMORY = os.environ.get("NEHA_WORKER_MEMORY", "1g")
 WORKER_PIDS = int(os.environ.get("NEHA_WORKER_PIDS", "256"))
+WORKER_UID = 10001
+WORKER_GID = 10001
 BIND = os.environ.get("NEHA_SUPERVISOR_BIND", "0.0.0.0")
 PORT = int(os.environ.get("NEHA_SUPERVISOR_PORT", "8787"))
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+RESET_STATES: dict[tuple[str | None, str], str] = {}
+RESET_GENERATIONS: dict[tuple[str | None, str], int] = {}
+RESET_STATE_LOCK = threading.Lock()
+COMPUTER_LOCKS: dict[tuple[str | None, str], Any] = {}
+COMPUTER_LOCKS_GUARD = threading.Lock()
+SPACE_LOCKS: dict[str, Any] = {}
+SPACE_LOCKS_GUARD = threading.Lock()
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+class SpaceGate:
+    def __init__(self) -> None:
+        self.condition = threading.Condition()
+        self.readers = 0
+        self.writer = False
+
+    @contextmanager
+    def shared(self):
+        with self.condition:
+            if self.writer:
+                raise ConflictError("a Space lifecycle cleanup is in progress")
+            self.readers += 1
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.readers -= 1
+                if not self.readers:
+                    self.condition.notify_all()
+
+    @contextmanager
+    def exclusive(self):
+        with self.condition:
+            if self.writer or self.readers:
+                raise ConflictError("another Space lifecycle operation is in progress")
+            self.writer = True
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.writer = False
+                self.condition.notify_all()
+
+
+@contextmanager
+def space_operation(space_id: str | None, exclusive: bool = False):
+    if space_id is None:
+        yield
+        return
+    with SPACE_LOCKS_GUARD:
+        gate = SPACE_LOCKS.setdefault(space_id, SpaceGate())
+    operation = gate.exclusive() if exclusive else gate.shared()
+    with operation:
+        yield
+
+
+@contextmanager
+def computer_operation(computer: str, space_id: str | None = None):
+    with space_operation(space_id):
+        key = (space_id, computer)
+        with COMPUTER_LOCKS_GUARD:
+            lock = COMPUTER_LOCKS.setdefault(key, threading.RLock())
+        if not lock.acquire(blocking=False):
+            raise ConflictError("another Worker lifecycle operation is in progress")
+        try:
+            yield
+        finally:
+            lock.release()
 
 
 class DockerError(RuntimeError):
+    pass
+
+
+class ConflictError(RuntimeError):
+    pass
+
+
+class WorkspaceMissing(ValueError):
     pass
 
 
@@ -108,14 +188,12 @@ def worker_name(computer: str) -> str:
     return f"neha-worker-{computer}"
 
 
-def workspace_host_path(workspace: str, space_id: str | None = None) -> str:
-    """Returns an absolute host path inside the deployment's workspaces.
-
-    The Supervisor container sees only the Workspace tree, read-only, at
-    CONTAINER_WORKSPACES_DIR. Resolving the real path there catches a symlink
-    the Space might plant; the returned host path maps the verified relative
-    path onto the Docker host's bind mount.
-    """
+def workspace_location(
+    workspace: str,
+    space_id: str | None = None,
+    expected_computer: str | None = None,
+) -> tuple[Path, Path]:
+    """Validates a Workspace name and returns its container-root candidate."""
     if not isinstance(workspace, str) or not workspace:
         raise ValueError("workspace is required")
     if space_id is not None:
@@ -127,44 +205,214 @@ def workspace_host_path(workspace: str, space_id: str | None = None) -> str:
         computer = workspace[len(prefix):]
         if not UUID.match(computer):
             raise ValueError("workspace is not a Computer Workspace")
-        candidate = CONTAINER_SPACES_DIR / space_id / "workspaces" / computer
-        try:
-            resolved = candidate.resolve(strict=True)
-        except FileNotFoundError as error:
-            raise ValueError("the Computer Workspace does not exist yet") from error
-        if not resolved.is_relative_to(CONTAINER_SPACES_DIR):
-            raise ValueError("workspace leaves the data directory")
-        if resolved != candidate:
-            raise ValueError("workspace is not the Computer Workspace root")
-        if not resolved.is_dir():
-            raise ValueError("the Computer Workspace is not a directory")
-        host = (HOST_DATA_DIR / "spaces" / space_id / "workspaces" / computer).resolve()
+        if expected_computer is not None and computer != expected_computer:
+            raise ValueError("workspace does not belong to the Computer")
+        root = CONTAINER_SPACES_DIR
+        parts = (space_id, "workspaces", computer)
+    else:
+        prefix = "workspaces/"
+        if not workspace.startswith(prefix):
+            raise ValueError("workspace is not a Computer Workspace")
+        computer = workspace[len(prefix):]
+        if not UUID.match(computer):
+            raise ValueError("workspace is not a Computer Workspace")
+        if expected_computer is not None and computer != expected_computer:
+            raise ValueError("workspace does not belong to the Computer")
+        root = CONTAINER_WORKSPACES_DIR
+        parts = (computer,)
+    root = root.resolve(strict=True)
+    return root, root.joinpath(*parts)
+
+
+def open_directory_at(parent_fd: int, name: str) -> int:
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ValueError("workspace is not a real directory") from error
+        raise
+
+
+def open_directory_chain(
+    root: Path, parts: tuple[str, ...], create: bool = False
+) -> tuple[int, int, str]:
+    """Opens every component relative to the previous fixed directory fd."""
+    try:
+        parent_fd = os.open(root, DIRECTORY_FLAGS)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ValueError("workspace root is not a real directory") from error
+        raise
+    try:
+        for index, part in enumerate(parts):
+            created = False
+            try:
+                child_fd = open_directory_at(parent_fd, part)
+            except FileNotFoundError:
+                if not create:
+                    raise WorkspaceMissing("the Computer Workspace does not exist yet")
+                try:
+                    os.mkdir(part, 0o755, dir_fd=parent_fd)
+                    created = True
+                except FileExistsError:
+                    pass
+                child_fd = open_directory_at(parent_fd, part)
+            try:
+                if created and hasattr(os, "geteuid") and os.geteuid() == 0:
+                    os.fchown(child_fd, WORKER_UID, WORKER_GID)
+            except Exception:
+                os.close(child_fd)
+                raise
+            if index == len(parts) - 1:
+                return parent_fd, child_fd, part
+            os.close(parent_fd)
+            parent_fd = child_fd
+    except Exception:
+        os.close(parent_fd)
+        raise
+    raise AssertionError("a directory chain has at least one component")
+
+
+def open_workspace_fd(
+    workspace: str,
+    space_id: str | None = None,
+    create: bool = False,
+    expected_computer: str | None = None,
+) -> tuple[int, int, str]:
+    root, candidate = workspace_location(workspace, space_id, expected_computer)
+    return open_directory_chain(root, candidate.relative_to(root).parts, create)
+
+
+def workspace_container_path(
+    workspace: str,
+    space_id: str | None = None,
+    create: bool = False,
+    expected_computer: str | None = None,
+) -> Path:
+    """Returns a verified Workspace root inside the Supervisor's data mount."""
+    _root, candidate = workspace_location(workspace, space_id, expected_computer)
+    parent_fd, workspace_fd, _name = open_workspace_fd(
+        workspace, space_id, create, expected_computer
+    )
+    os.close(workspace_fd)
+    os.close(parent_fd)
+    return candidate
+
+
+def workspace_host_path(
+    workspace: str,
+    space_id: str | None = None,
+    expected_computer: str | None = None,
+) -> str:
+    """Maps a verified container Workspace path onto the Docker host mount."""
+    path = workspace_container_path(workspace, space_id, False, expected_computer)
+    if space_id is not None:
+        relative = path.relative_to(CONTAINER_SPACES_DIR.resolve(strict=True))
+        host = (HOST_DATA_DIR / "spaces" / relative).resolve()
         if not host.is_relative_to(HOST_DATA_DIR / "spaces" / space_id):
             raise ValueError("workspace leaves the Space")
-        return str(host)
-    prefix = "workspaces/"
-    if not workspace.startswith(prefix):
-        raise ValueError("workspace is not a Computer Workspace")
-    relative = workspace[len(prefix):]
-    if not UUID.match(relative):
-        raise ValueError("workspace is not a Computer Workspace")
-
-    candidate = CONTAINER_WORKSPACES_DIR / relative
-    try:
-        resolved = candidate.resolve(strict=True)
-    except FileNotFoundError as error:
-        raise ValueError("the Computer Workspace does not exist yet") from error
-    if not resolved.is_relative_to(CONTAINER_WORKSPACES_DIR):
-        raise ValueError("workspace leaves the data directory")
-    if resolved != candidate:
-        raise ValueError("workspace is not the Computer Workspace root")
-    if not resolved.is_dir():
-        raise ValueError("the Computer Workspace is not a directory")
-
-    host = (HOST_DATA_DIR / "workspaces" / resolved.relative_to(CONTAINER_WORKSPACES_DIR)).resolve()
-    if not host.is_relative_to(HOST_DATA_DIR):
-        raise ValueError("workspace leaves the data directory")
+    else:
+        host = (HOST_DATA_DIR / "workspaces" / path.name).resolve()
+        if not host.is_relative_to(HOST_DATA_DIR):
+            raise ValueError("workspace leaves the data directory")
     return str(host)
+
+
+def workspace_for(computer: str, space_id: str | None = None) -> str:
+    if space_id is not None:
+        return f"spaces/{space_id}/workspaces/{computer}"
+    return f"workspaces/{computer}"
+
+
+def clear_directory_fd(directory_fd: int) -> None:
+    with os.scandir(directory_fd) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                child_fd = open_directory_at(directory_fd, entry.name)
+                try:
+                    clear_directory_fd(child_fd)
+                finally:
+                    os.close(child_fd)
+                os.rmdir(entry.name, dir_fd=directory_fd)
+            else:
+                os.unlink(entry.name, dir_fd=directory_fd)
+
+
+def reset_workspace(computer: str, space_id: str | None = None) -> None:
+    parent_fd, workspace_fd, _name = open_workspace_fd(
+        workspace_for(computer, space_id), space_id, True, computer
+    )
+    try:
+        clear_directory_fd(workspace_fd)
+    finally:
+        os.close(workspace_fd)
+        os.close(parent_fd)
+
+
+def remove_workspace(computer: str, space_id: str | None = None) -> None:
+    try:
+        parent_fd, workspace_fd, name = open_workspace_fd(
+            workspace_for(computer, space_id), space_id, False, computer
+        )
+    except WorkspaceMissing:
+        return
+    try:
+        try:
+            clear_directory_fd(workspace_fd)
+        finally:
+            os.close(workspace_fd)
+        os.rmdir(name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def remove_space_workspaces(space_id: str) -> None:
+    if not isinstance(space_id, str) or not UUID.fullmatch(space_id):
+        raise ValueError("space is not an identifier")
+    try:
+        parent_fd, workspaces_fd, name = open_directory_chain(
+            CONTAINER_SPACES_DIR, (space_id, "workspaces")
+        )
+    except WorkspaceMissing:
+        return
+    try:
+        try:
+            clear_directory_fd(workspaces_fd)
+        finally:
+            os.close(workspaces_fd)
+        os.rmdir(name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def reset_snapshot(computer: str, space_id: str | None = None) -> tuple[str, int]:
+    with RESET_STATE_LOCK:
+        key = (space_id, computer)
+        return RESET_STATES.get(key, "none"), RESET_GENERATIONS.get(key, 0)
+
+
+def begin_reset(computer: str, space_id: str | None = None) -> int:
+    with RESET_STATE_LOCK:
+        key = (space_id, computer)
+        generation = RESET_GENERATIONS.get(key, 0) + 1
+        RESET_GENERATIONS[key] = generation
+        RESET_STATES[key] = "running"
+        return generation
+
+
+def finish_reset(
+    computer: str, generation: int, state: str, space_id: str | None = None
+) -> None:
+    with RESET_STATE_LOCK:
+        key = (space_id, computer)
+        if RESET_GENERATIONS.get(key) == generation:
+            RESET_STATES[key] = state
+
+
+def forget_reset_state(computer: str, space_id: str | None = None) -> None:
+    with RESET_STATE_LOCK:
+        RESET_STATES.pop((space_id, computer), None)
+        RESET_GENERATIONS.pop((space_id, computer), None)
 
 
 def container_config(
@@ -173,13 +421,14 @@ def container_config(
     token: str,
     space_id: str | None = None,
     public_host: str | None = None,
+    image: str | None = None,
 ) -> dict[str, Any]:
     """Builds the create request for one worker.
 
     A worker has no public port, a read-only root, its own tmpfs, no Linux
     capabilities, and one bind mount: the Computer's Workspace root.
     """
-    host_workspace = workspace_host_path(workspace, space_id)
+    host_workspace = workspace_host_path(workspace, space_id, computer)
     if Path(host_workspace).name != computer:
         raise ValueError("workspace does not belong to the Computer")
     if WORKER_EGRESS == "restricted":
@@ -219,8 +468,10 @@ def container_config(
     labels = {"neha.worker": "1", "neha.computer": computer}
     if space_id is not None:
         labels["neha.space_id"] = space_id
+    if image is not None and (not isinstance(image, str) or not image.strip()):
+        raise ValueError("worker image is required when provided")
     return {
-        "Image": WORKER_IMAGE,
+        "Image": image.strip() if image is not None else WORKER_IMAGE,
         "Env": environment,
         "WorkingDir": "/workspace",
         "Labels": labels,
@@ -240,7 +491,9 @@ def container_config(
     }
 
 
-def find_worker(computer: str, space_id: str | None = None) -> str | None:
+def find_worker_info(
+    computer: str, space_id: str | None = None
+) -> dict[str, Any] | None:
     name = worker_name(computer)
     try:
         info = docker("GET", f"/containers/{urllib.parse.quote(name, safe='')}/json")
@@ -262,7 +515,12 @@ def find_worker(computer: str, space_id: str | None = None) -> str | None:
             raise ValueError("worker container belongs to a hosted Space")
     elif labels.get("neha.space_id") != space_id:
         raise ValueError("worker container belongs to another Space")
-    return info.get("Id") if isinstance(info, dict) else None
+    return info
+
+
+def find_worker(computer: str, space_id: str | None = None) -> str | None:
+    info = find_worker_info(computer, space_id)
+    return info.get("Id") if info else None
 
 
 def ensure_worker(
@@ -271,8 +529,23 @@ def ensure_worker(
     token: str,
     space_id: str | None = None,
     public_host: str | None = None,
+    image: str | None = None,
 ) -> str:
+    with computer_operation(computer, space_id):
+        return _ensure_worker(computer, workspace, token, space_id, public_host, image)
+
+
+def _ensure_worker(
+    computer: str,
+    workspace: str,
+    token: str,
+    space_id: str | None,
+    public_host: str | None,
+    image: str | None,
+) -> str:
+    workspace_location(workspace, space_id, computer)
     existing = find_worker(computer, space_id)
+    workspace_container_path(workspace, space_id, True, computer)
     if existing:
         return existing
     name = worker_name(computer)
@@ -280,7 +553,7 @@ def ensure_worker(
     created = docker(
         "POST",
         path,
-        container_config(computer, workspace, token, space_id, public_host),
+        container_config(computer, workspace, token, space_id, public_host, image),
     )
     if not isinstance(created, dict) or not created.get("Id"):
         raise DockerError("Docker did not return a container id")
@@ -295,30 +568,66 @@ def worker_id(computer: str, space_id: str | None = None) -> str:
 
 
 def action(computer: str, name: str, space_id: str | None = None) -> None:
+    with computer_operation(computer, space_id):
+        _action(computer, name, space_id)
+
+
+def _action(computer: str, name: str, space_id: str | None = None) -> None:
     container = worker_id(computer, space_id)
     docker("POST", f"/containers/{urllib.parse.quote(container, safe='')}/{name}")
 
 
-def delete_space_workers(space_id: str) -> None:
+def delete_worker(computer: str, space_id: str | None = None) -> bool:
+    with computer_operation(computer, space_id):
+        container = find_worker(computer, space_id)
+        if container is not None:
+            docker(
+                "DELETE",
+                f"/containers/{urllib.parse.quote(container, safe='')}?force=1",
+            )
+        remove_workspace(computer, space_id)
+        forget_reset_state(computer, space_id)
+        return container is not None
+
+
+def reset_worker(computer: str, space_id: str | None = None) -> int:
+    with computer_operation(computer, space_id):
+        info = find_worker_info(computer, space_id)
+        if info is not None and info.get("State", {}).get("Running") is True:
+            raise ConflictError("stop the Worker before reset")
+        generation = begin_reset(computer, space_id)
+        try:
+            reset_workspace(computer, space_id)
+        except Exception:
+            finish_reset(computer, generation, "failed", space_id)
+            raise
+        finish_reset(computer, generation, "complete", space_id)
+        return generation
+
+
+def delete_space_workers(space_id: str, keep_data: bool = True) -> None:
     if not isinstance(space_id, str) or not UUID.fullmatch(space_id):
         raise ValueError("space is not an identifier")
-    filters = json.dumps(
-        {"label": ["neha.worker=1", f"neha.space_id={space_id}"]}
-    )
-    query = urllib.parse.urlencode({"filters": filters, "all": "1"})
-    containers = docker("GET", f"/containers/json?{query}")
-    if not isinstance(containers, list):
-        raise DockerError("Docker returned no container list")
-    for container in containers:
-        if (
-            not isinstance(container, dict)
-            or not isinstance(container.get("Id"), str)
-            or not container["Id"]
-        ):
-            raise DockerError("Docker returned no container id")
-        path = urllib.parse.quote(container["Id"], safe="")
-        docker_ignoring_missing("POST", f"/containers/{path}/stop")
-        docker_ignoring_missing("DELETE", f"/containers/{path}?force=1")
+    with space_operation(space_id, exclusive=True):
+        filters = json.dumps(
+            {"label": ["neha.worker=1", f"neha.space_id={space_id}"]}
+        )
+        query = urllib.parse.urlencode({"filters": filters, "all": "1"})
+        containers = docker("GET", f"/containers/json?{query}")
+        if not isinstance(containers, list):
+            raise DockerError("Docker returned no container list")
+        for container in containers:
+            if (
+                not isinstance(container, dict)
+                or not isinstance(container.get("Id"), str)
+                or not container["Id"]
+            ):
+                raise DockerError("Docker returned no container id")
+            path = urllib.parse.quote(container["Id"], safe="")
+            docker_ignoring_missing("POST", f"/containers/{path}/stop")
+            docker_ignoring_missing("DELETE", f"/containers/{path}?force=1")
+        if not keep_data:
+            remove_space_workspaces(space_id)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -366,11 +675,25 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def do_GET(self) -> None:
-        path, _ = self.route()
+        path, parts = self.route()
         if path == "/healthz":
             self.reply(200, {"ok": True})
             return
-        self.reply(404)
+        if not self.authorized():
+            self.reply(401)
+            return
+        try:
+            if len(parts) == 4 and parts[:2] == ["v1", "workers"] and parts[3] == "reset":
+                computer = parts[2]
+                if not UUID.match(computer):
+                    raise ValueError("computer is not an identifier")
+                space_id = self.query_space()
+                state, generation = reset_snapshot(computer, space_id)
+                self.reply(200, {"state": state, "generation": generation})
+                return
+            self.reply(404)
+        except ValueError as error:
+            self.reply(400, {"error": str(error)})
 
     def do_POST(self) -> None:
         if not self.authorized():
@@ -384,6 +707,7 @@ class Handler(BaseHTTPRequestHandler):
                 workspace = request.get("workspace")
                 space_id = request.get("space_id")
                 public_host = request.get("public_host")
+                image = request.get("image")
                 token = request.get("token")
                 if not isinstance(computer, str) or not UUID.match(computer):
                     raise ValueError("computer is not an identifier")
@@ -395,10 +719,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("space is not an identifier")
                 if public_host is not None and not isinstance(public_host, str):
                     raise ValueError("public host is not a host")
+                if image is not None and (not isinstance(image, str) or not image.strip()):
+                    raise ValueError("worker image is required when provided")
                 if not isinstance(token, str) or not token:
                     raise ValueError("token is required")
                 container = ensure_worker(
-                    computer, workspace, token, space_id, public_host
+                    computer, workspace, token, space_id, public_host, image
                 )
                 self.reply(201, {"container": container})
                 return
@@ -406,16 +732,24 @@ class Handler(BaseHTTPRequestHandler):
                 computer, action_name = parts[2], parts[3]
                 if not UUID.match(computer):
                     raise ValueError("computer is not an identifier")
-                if action_name not in ("start", "stop"):
+                if action_name not in ("start", "stop", "reset"):
                     self.reply(404)
                     return
-                action(computer, action_name, self.query_space())
+                space_id = self.query_space()
+                if action_name == "reset":
+                    generation = reset_worker(computer, space_id)
+                    self.reply(202, {"generation": generation})
+                    return
+                else:
+                    action(computer, action_name, space_id)
                 self.reply(204)
                 return
             self.reply(404)
         except DockerError as error:
             print(f"supervisor: {error}", file=sys.stderr)
             self.reply(502, {"error": str(error)})
+        except ConflictError as error:
+            self.reply(409, {"error": str(error)})
         except ValueError as error:
             self.reply(400, {"error": str(error)})
         except Exception as error:  # noqa: BLE001 - the process stays available
@@ -432,28 +766,40 @@ class Handler(BaseHTTPRequestHandler):
                 space_id = parts[2]
                 if path != f"/v1/spaces/{space_id}/workers" or not UUID.fullmatch(space_id):
                     raise ValueError("space is not an identifier")
-                delete_space_workers(space_id)
+                query = urllib.parse.parse_qs(
+                    urllib.parse.urlparse(self.path).query, keep_blank_values=True
+                )
+                if "keep_data" not in query:
+                    # Older Space versions sent no query and only removed
+                    # containers. Preserve their Workspace data on upgrade.
+                    keep_data = True
+                else:
+                    values = query["keep_data"]
+                    if len(values) != 1 or values[0] not in ("true", "false"):
+                        raise ValueError("keep_data must be true or false")
+                    keep_data = values[0] == "true"
+                delete_space_workers(space_id, keep_data)
                 self.reply(204)
                 return
             if len(parts) == 3 and parts[:2] == ["v1", "workers"]:
                 computer = parts[2]
                 if not UUID.match(computer):
                     raise ValueError("computer is not an identifier")
-                container = find_worker(computer, self.query_space())
-                if container is None:
+                if not delete_worker(computer, self.query_space()):
                     self.reply(404)
                     return
-                docker(
-                    "DELETE",
-                    f"/containers/{urllib.parse.quote(container, safe='')}?force=1",
-                )
                 self.reply(204)
                 return
             self.reply(404)
         except DockerError as error:
             self.reply(502, {"error": str(error)})
+        except ConflictError as error:
+            self.reply(409, {"error": str(error)})
         except ValueError as error:
             self.reply(400, {"error": str(error)})
+        except Exception as error:  # noqa: BLE001 - the process stays available
+            print(f"supervisor: unexpected {error}", file=sys.stderr)
+            self.reply(500, {"error": "internal Supervisor error"})
 
 
 def main() -> int:

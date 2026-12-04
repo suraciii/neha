@@ -43,9 +43,12 @@ use super::*;
 /// is absent after the first start, and an existing new directory is never
 /// overwritten. Hosted views always name the derived root, even when no old
 /// directory exists.
+/// Worker-backed deployments normalize the view paths but leave every file to
+/// the Supervisor, including Workspaces left by an older process-local deployment.
 pub(super) fn migrate_legacy_hosted_workspaces(
     home: &Home,
     state: &mut SpaceState,
+    worker_backed: bool,
 ) -> Result<(), ServerError> {
     for computer in state.computers.values_mut() {
         if computer.kind != "hosted" {
@@ -55,6 +58,10 @@ pub(super) fn migrate_legacy_hosted_workspaces(
             .workspace_dir(computer.id)
             .to_string_lossy()
             .into_owned();
+    }
+
+    if worker_backed {
+        return Ok(());
     }
 
     let home_root = std::fs::canonicalize(home.root())?;
@@ -182,13 +189,14 @@ async fn replay_record(
     store: &Store,
     identity: &Identity,
     delegated: bool,
+    worker_backed: bool,
 ) -> Result<(SpaceState, Option<Invite>), ServerError> {
     let mut state = SpaceState::default();
     store.replay(&mut state).await?;
     state.reconcile_board_tasks();
     reconcile_identity(identity, &state).await?;
     flush_invitation_notices(store, identity).await?;
-    migrate_legacy_hosted_workspaces(home, &mut state)?;
+    migrate_legacy_hosted_workspaces(home, &mut state, worker_backed)?;
     let invite = if delegated || identity.has_accounts().await? {
         None
     } else {
@@ -338,7 +346,7 @@ impl SpaceServer {
         // changes the first one appends, and it must not clear the running
         // Space's scratch or rename its database while it is refused.
         let home_lock = HomeLock::acquire(&home)?;
-        home.prepare_after_lock()?;
+        home.prepare_after_lock(worker_config.is_some())?;
         let delegated = auth_mode.is_delegated();
         let session_cookie = session_cookie_name_for(&home, &auth_mode, public_url.as_deref());
         let browser_host = public_url
@@ -366,7 +374,8 @@ impl SpaceServer {
                 });
             }
         }
-        let (state, invite) = replay_record(&home, &store, &identity, delegated).await?;
+        let (state, invite) =
+            replay_record(&home, &store, &identity, delegated, worker_config.is_some()).await?;
         let (secrets, push, model) = open_services(&home, &store, public_url.as_deref()).await?;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);

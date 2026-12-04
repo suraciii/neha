@@ -1550,16 +1550,21 @@ async fn an_unreadable_space_directory_refuses_leave_without_revoking_membership
 async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
     let worker_calls = Arc::new(Mutex::new(0_usize));
     let recorded = Arc::clone(&worker_calls);
-    let supervisor = Router::new().route(
-        "/v1/workers",
-        post(move || {
-            let recorded = Arc::clone(&recorded);
-            async move {
-                *recorded.lock().unwrap() += 1;
-                StatusCode::NO_CONTENT
-            }
-        }),
-    );
+    let supervisor = Router::new()
+        .route(
+            "/v1/workers",
+            post(move || {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    *recorded.lock().unwrap() += 1;
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/v1/spaces/{space_id}/workers",
+            delete(|| async { StatusCode::NO_CONTENT }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a Supervisor listener");

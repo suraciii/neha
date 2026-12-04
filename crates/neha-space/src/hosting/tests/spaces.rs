@@ -257,7 +257,7 @@ async fn the_space_invite_page_serves_the_host_client() {
 async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let recorded = Arc::clone(&calls);
-    let batch_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let batch_calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let recorded_batches = Arc::clone(&batch_calls);
     let batch_status = Arc::new(AtomicU16::new(204));
     let answer = Arc::clone(&batch_status);
@@ -275,11 +275,18 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         .route(
             "/v1/spaces/{space_id}/workers",
             delete(
-                move |axum::extract::Path(space_id): axum::extract::Path<String>| {
+                move |axum::extract::Path(space_id): axum::extract::Path<String>,
+                      uri: axum::http::Uri| {
                     let recorded_batches = Arc::clone(&recorded_batches);
                     let answer = Arc::clone(&answer);
                     async move {
-                        recorded_batches.lock().unwrap().push(space_id);
+                        let query = uri.query().unwrap_or_default();
+                        let keep_data = query
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("keep_data="))
+                            .unwrap_or("missing")
+                            .to_owned();
+                        recorded_batches.lock().unwrap().push((space_id, keep_data));
                         StatusCode::from_u16(answer.load(Ordering::Relaxed)).unwrap()
                     }
                 },
@@ -389,7 +396,20 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         );
     }
 
+    let assert_batches_since = |before: usize, expected: &str| {
+        let calls = batch_calls.lock().expect("the batch calls");
+        let added = &calls[before..];
+        assert!(!added.is_empty(), "the operation made no batch request");
+        assert!(
+            added
+                .iter()
+                .all(|(id, keep_data)| id == &space.id.to_string() && keep_data == expected),
+            "the operation sent an unexpected keep_data value: {added:?}"
+        );
+    };
+
     batch_status.store(502, Ordering::Relaxed);
+    let before = batch_calls.lock().expect("the batch calls").len();
     let deleted = fixture
         ._running
         .hosting
@@ -397,15 +417,9 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         .await
         .expect("a worker cleanup failure does not undo the Space deletion");
     assert_eq!(deleted.status, "deleted");
-    assert!(
-        batch_calls
-            .lock()
-            .expect("the batch calls")
-            .contains(&space.id.to_string()),
-        "deleting a Space asks the Supervisor to remove all of its workers"
-    );
+    assert_batches_since(before, "true");
 
-    let failed_attempts = batch_calls.lock().expect("the batch calls").len();
+    let before = batch_calls.lock().expect("the batch calls").len();
     batch_status.store(204, Ordering::Relaxed);
     fixture
         ._running
@@ -413,9 +427,117 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         .purge_expired_spaces()
         .await
         .expect("the worker cleanup retry");
+    assert_batches_since(before, "true");
+
+    let operator = fixture
+        ._running
+        .hosting
+        .store
+        .create_account("operator@example.com", "Operator", "hash", true, 10)
+        .await
+        .expect("an Operator");
+    let before = batch_calls.lock().expect("the batch calls").len();
+    fixture
+        ._running
+        .hosting
+        .restore_deleted_space(&operator, space.id)
+        .await
+        .expect("restore the deleted Space");
+    assert_batches_since(before, "true");
+
+    batch_status.store(502, Ordering::Relaxed);
+    let before = batch_calls.lock().expect("the batch calls").len();
     assert!(
-        batch_calls.lock().expect("the batch calls").len() > failed_attempts,
-        "a sweep retries worker cleanup for a retained deleted Space"
+        fixture
+            ._running
+            .hosting
+            .set_space_disabled(&operator, space.id, true)
+            .await
+            .is_err(),
+        "a failed freeze cleanup is reported to the Operator"
+    );
+    assert_batches_since(before, "true");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space.id)
+            .await
+            .expect("the frozen Space")
+            .expect("the row remains")
+            .status,
+        "disabled"
+    );
+    batch_status.store(204, Ordering::Relaxed);
+    let before = batch_calls.lock().expect("the batch calls").len();
+    fixture
+        ._running
+        .hosting
+        .set_space_disabled(&operator, space.id, true)
+        .await
+        .expect("retry the frozen Space cleanup");
+    assert_batches_since(before, "true");
+
+    let before = batch_calls.lock().expect("the batch calls").len();
+    fixture
+        ._running
+        .hosting
+        .delete_space(&account, space.id, "Work")
+        .await
+        .expect("delete the Space again");
+    assert_batches_since(before, "true");
+    let old = neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000;
+    fixture
+        .set_space_deleted_at(&space.id.to_string(), old)
+        .await;
+    batch_status.store(502, Ordering::Relaxed);
+    let before = batch_calls.lock().expect("the batch calls").len();
+    fixture
+        ._running
+        .hosting
+        .purge_expired_spaces()
+        .await
+        .expect("the first purge attempt retains its row");
+    assert_batches_since(before, "false");
+    assert_eq!(
+        batch_calls.lock().expect("the batch calls").len(),
+        before + 1
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space.id)
+            .await
+            .expect("the retained Space")
+            .is_some(),
+        "a failed purge keeps the local row for a retry"
+    );
+    batch_status.store(204, Ordering::Relaxed);
+    let before = batch_calls.lock().expect("the batch calls").len();
+    fixture
+        ._running
+        .hosting
+        .purge_expired_spaces()
+        .await
+        .expect("purge the expired Space");
+    assert_batches_since(before, "false");
+    assert_eq!(
+        batch_calls.lock().expect("the batch calls").len(),
+        before + 1
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space.id)
+            .await
+            .expect("the purged Space")
+            .is_none(),
+        "the second purge finishes the retained row"
     );
 }
 

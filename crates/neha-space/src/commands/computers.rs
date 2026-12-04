@@ -252,7 +252,8 @@ pub(super) fn bots_on(state: &State, computer: Id) -> usize {
         .count()
 }
 
-/// Creates a Hosted Computer and its Workspace root.
+/// Creates a Hosted Computer. A worker-backed deployment lets the Supervisor
+/// create the Workspace root when it ensures the worker.
 ///
 /// A Hosted Computer is the Space's isolated environment. Do not record one
 /// on a machine where that environment cannot start: the User would get a Bot
@@ -266,15 +267,17 @@ fn new_hosted(
 ) -> Result<ComputerView, ApiError> {
     let computer = Id::new();
     let workspace = context.home.workspace_dir(computer);
-    if let Err(error) = std::fs::create_dir_all(&workspace) {
+    let worker_backed = context.worker.is_some();
+    if !worker_backed && let Err(error) = std::fs::create_dir_all(&workspace) {
         return Err(ApiError::internal(format!(
             "cannot create the Computer workspace: {error}"
         )));
     }
     // A containerized Space uses a worker container as the isolation
     // boundary; it must not need bubblewrap in the Space image. The manager
-    // creates the worker after the record commits.
-    if !context.workers {
+    // creates the worker after the record commits, and that successful create
+    // is also the Worker Workspace's writability probe.
+    if !worker_backed {
         // Probe the sandbox in a directory of its own: the Workspace root may
         // already hold another Bot's links, which are not this Computer's test.
         let probe = workspace.join(".probe");
@@ -301,7 +304,7 @@ fn new_hosted(
         id: computer,
         owner: account.id,
         kind: "hosted".to_owned(),
-        online: !context.workers,
+        online: !worker_backed,
         workspace: workspace.to_string_lossy().into_owned(),
         name,
         sharing,
@@ -503,12 +506,16 @@ pub(super) async fn computer_create(
     {
         Ok(appended) => appended,
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&workspace);
+            if context.worker.is_none() {
+                let _ = std::fs::remove_dir_all(&workspace);
+            }
             return Err(error);
         }
     };
     if appended.existing {
-        let _ = std::fs::remove_dir_all(&workspace);
+        if context.worker.is_none() {
+            let _ = std::fs::remove_dir_all(&workspace);
+        }
         return replay_owned_computer(context.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::not_found("no such Computer"));
@@ -686,9 +693,9 @@ pub(super) async fn computer_rename(
 
 /// Clears a Hosted Computer's Workspace.
 ///
-/// The reset only changes files on the Space's disk; it writes no event. The
-/// command identifier is claimed in the record before the clear, so a retry
-/// returns the first result and two retries cannot both clear the folder.
+/// The reset changes the Workspace through its owning runtime; it writes no
+/// event. The command identifier is claimed in the record before the clear,
+/// so a retry returns the first result and two retries cannot both clear it.
 pub(super) async fn computer_reset(
     context: &CommandContext<'_>,
     account: &Account,
@@ -786,41 +793,48 @@ pub(super) async fn computer_reset(
         return reset_replayed(record, account, computer);
     }
 
-    let root = context.home.root().to_path_buf();
-    let expected = Path::new("workspaces").join(computer.to_string());
-    let requested = workspace.clone();
-    let cleared = tokio::task::spawn_blocking(move || {
-        let workspace = std::fs::canonicalize(&requested)?;
-        if workspace != requested
-            || workspace == root
-            || !workspace.starts_with(&root)
-            || !workspace.ends_with(&expected)
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "the Workspace is not this Computer's folder under the Space home",
-            ));
+    if let Some(worker) = context.worker {
+        if let Err(error) = worker.reset(computer).await {
+            if !error.is_unknown() {
+                let _ = end_reset(context, computer);
+            }
+            return Err(ApiError::unavailable(format!(
+                "cannot reset the Computer workspace: {}",
+                error.message()
+            )));
         }
-        clear_workspace(&workspace)?;
-        Ok::<_, std::io::Error>(workspace)
-    })
-    .await;
-    let cleared = match cleared {
-        Ok(Ok(workspace)) => workspace,
-        Ok(Err(error)) => {
+    } else {
+        let root = context.home.root().to_path_buf();
+        let expected = Path::new("workspaces").join(computer.to_string());
+        let requested = workspace.clone();
+        let cleared = tokio::task::spawn_blocking(move || {
+            let workspace = std::fs::canonicalize(&requested)?;
+            if workspace != requested
+                || workspace == root
+                || !workspace.starts_with(&root)
+                || !workspace.ends_with(&expected)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "the Workspace is not this Computer's folder under the Space home",
+                ));
+            }
+            clear_workspace(&workspace)?;
+            Ok::<_, std::io::Error>(workspace)
+        })
+        .await;
+        let failed = match cleared {
+            Ok(Ok(_)) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(error) = failed {
             let _ = end_reset(context, computer);
             return Err(ApiError::internal(format!(
                 "cannot reset the Computer workspace: {error}"
             )));
         }
-        Err(error) => {
-            let _ = end_reset(context, computer);
-            return Err(ApiError::internal(format!(
-                "cannot reset the Computer workspace: {error}"
-            )));
-        }
-    };
-    let _ = cleared;
+    }
     let result = json!({
         "computer": computer,
         "bots": bots,
@@ -1426,11 +1440,14 @@ async fn computer_delete_with_space(
         view
     };
     if let Some(worker) = context.worker {
-        worker.delete(computer).await.map_err(|error| {
-            ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
-        })?;
+        worker
+            .delete(computer, context.state)
+            .await
+            .map_err(|error| {
+                ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
+            })?;
     }
-    if remove_workspace_first {
+    if context.worker.is_none() && remove_workspace_first {
         remove_computer_workspace(&view.workspace).map_err(|error| {
             ApiError::internal(format!(
                 "the departed Member's Computer Workspace could not be removed: {error}"
@@ -1459,7 +1476,7 @@ async fn computer_delete_with_space(
     // The worker is gone and the record no longer names the Desktop, so its
     // Workspace is a leftover. A failure to remove it leaves a directory but
     // must not undo the deletion.
-    if !remove_workspace_first {
+    if context.worker.is_none() && !remove_workspace_first {
         let _ = remove_computer_workspace(&view.workspace);
     }
 
