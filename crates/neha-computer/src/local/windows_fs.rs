@@ -26,7 +26,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_DISK, FileDispositionInfo,
     FileDispositionInfoEx, FileStandardInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, ReOpenFile,
+    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, READ_CONTROL, ReOpenFile,
     SetFileInformationByHandle,
 };
 
@@ -36,9 +36,15 @@ use super::{ByteError, RuntimeError};
 const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
 const FILE_TRAVERSE: u32 = 0x0000_0020;
+const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
+const FILE_ADD_FILE: u32 = 0x0000_0002;
+const FILE_ADD_SUBDIRECTORY: u32 = 0x0000_0004;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
 const SYNCHRONIZE: u32 = 0x0010_0000;
+const DIRECTORY_READ_ACCESS: u32 =
+    FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | FILE_TRAVERSE | SYNCHRONIZE;
+const DIRECTORY_WRITE_ACCESS: u32 = DIRECTORY_READ_ACCESS | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
 const FILE_OPEN: u32 = 1;
 const FILE_CREATE: u32 = 2;
 const FILE_CREATED: usize = 2;
@@ -97,26 +103,43 @@ unsafe extern "system" {
 
 /// Opens one ordinary directory without following a reparse point.
 pub(super) fn open_directory_path(path: &Path) -> std::io::Result<File> {
+    open_directory_path_with_final_access(path, DIRECTORY_READ_ACCESS)
+}
+
+/// Opens a directory whose final handle also carries create-child access.
+pub(super) fn open_directory_for_write(path: &Path) -> std::io::Result<File> {
+    open_directory_path_with_final_access(path, DIRECTORY_WRITE_ACCESS)
+}
+
+fn open_directory_path_with_final_access(path: &Path, final_access: u32) -> std::io::Result<File> {
     if !path.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("the directory path is not absolute: {}", path.display()),
         ));
     }
+    let names = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(OsString::from("..")),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     let mut current = open_volume_root(path)?;
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
-            Component::Normal(name) => {
-                current = open_relative_directory(&current, name, FILE_GENERIC_READ)?;
-            }
-            Component::ParentDir => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "a directory path cannot contain `..`",
-                ));
-            }
+    for (index, name) in names.iter().enumerate() {
+        if name == ".." {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a directory path cannot contain `..`",
+            ));
         }
+        let access = if index + 1 == names.len() {
+            final_access
+        } else {
+            DIRECTORY_READ_ACCESS
+        };
+        current = open_relative_directory(&current, name, access)?;
     }
     Ok(current)
 }
@@ -130,7 +153,7 @@ fn open_volume_root(path: &Path) -> std::io::Result<File> {
         }
     }
     let file = OpenOptions::new()
-        .access_mode(FILE_GENERIC_READ | FILE_TRAVERSE | SYNCHRONIZE)
+        .access_mode(DIRECTORY_READ_ACCESS)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(root)?;
     verify_directory(&file)?;
@@ -207,7 +230,7 @@ pub(super) fn final_target_path(path: &Path) -> std::io::Result<PathBuf> {
                 "the file path contains `..`",
             ));
         }
-        match open_relative_directory(&current, name, FILE_GENERIC_READ) {
+        match open_relative_directory(&current, name, DIRECTORY_READ_ACCESS) {
             Ok(directory) => {
                 current = directory;
                 final_path = opened_path(&current)?;
@@ -237,10 +260,13 @@ pub(super) fn final_target_path(path: &Path) -> std::io::Result<PathBuf> {
             }
             opened_path(&file)
         }
-        Err(_) => {
-            final_path.push(last);
-            Ok(final_path)
-        }
+        Err(_) => match open_relative_directory(&current, last, DIRECTORY_READ_ACCESS) {
+            Ok(directory) => opened_path(&directory),
+            Err(_) => {
+                final_path.push(last);
+                Ok(final_path)
+            }
+        },
     }
 }
 
@@ -256,7 +282,7 @@ pub(super) fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, File
             "a write root cannot be a drive root",
         ));
     }
-    let file = open_directory_path(&path)?;
+    let file = open_directory_for_write(&path)?;
     Ok((opened_path(&file)?, file))
 }
 
@@ -266,13 +292,19 @@ pub(super) fn open_or_create_machine_folder(
     name: &OsStr,
     _folder_path: &Path,
 ) -> Result<File, RuntimeError> {
-    match open_relative_directory(workspace, name, FILE_GENERIC_READ) {
+    match open_relative_directory(workspace, name, DIRECTORY_WRITE_ACCESS) {
         Ok(folder) => Ok(folder),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let parent = reopen_for_write(workspace).map_err(RuntimeError::Io)?;
-            create_relative_directory(&parent, name)
-                .map(|(folder, _)| folder)
-                .map_err(RuntimeError::Io)
+            match create_relative_directory(workspace, name) {
+                Ok((folder, _)) => Ok(folder),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    let parent = reopen_for_write(workspace).map_err(RuntimeError::Io)?;
+                    create_relative_directory(&parent, name)
+                        .map(|(folder, _)| folder)
+                        .map_err(RuntimeError::Io)
+                }
+                Err(error) => Err(RuntimeError::Io(error)),
+            }
         }
         Err(error) => Err(RuntimeError::Io(error)),
     }
@@ -324,7 +356,7 @@ fn scan_directory(
             ));
         }
         if entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            let opened = open_relative_directory(directory, &entry.name, FILE_GENERIC_READ)
+            let opened = open_relative_directory(directory, &entry.name, DIRECTORY_READ_ACCESS)
                 .map_err(RuntimeError::Io)?;
             if file_id(&opened).map_err(RuntimeError::Io)? != entry.file_id {
                 return Err(RuntimeError::Io(std::io::Error::new(
@@ -402,7 +434,7 @@ fn open_absolute_file(path: &Path) -> std::io::Result<File> {
                 "the file path contains `..`",
             ));
         }
-        current = open_relative_directory(&current, name, FILE_GENERIC_READ)?;
+        current = open_relative_directory(&current, name, DIRECTORY_READ_ACCESS)?;
     }
     if last == ".." {
         return Err(std::io::Error::new(
@@ -466,9 +498,14 @@ pub(super) fn write_machine_file(
             .map_err(|error| ByteError::Failed(format!("cannot use the write root: {error}")))?,
     ];
     let mut created_dirs = Vec::new();
-    for name in parents {
+    for (index, name) in parents.iter().enumerate() {
         let parent = handles.last().expect("the root handle is present");
-        match open_relative_directory(parent, name, FILE_GENERIC_READ) {
+        let access = if index + 1 == parents.len() {
+            DIRECTORY_WRITE_ACCESS
+        } else {
+            DIRECTORY_READ_ACCESS
+        };
+        match open_relative_directory(parent, name, access) {
             Ok(directory) => {
                 let directory_path = match opened_path(&directory) {
                     Ok(path) => path,
@@ -499,23 +536,32 @@ pub(super) fn write_machine_file(
                     cleanup_dirs(created_dirs);
                     return Err(error);
                 }
-                let writable = match reopen_for_write(parent) {
-                    Ok(writable) => writable,
+                let (directory, directory_created) = match create_relative_directory(parent, name) {
+                    Ok(opened) => opened,
+                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                        let writable = match reopen_for_write(parent) {
+                            Ok(writable) => writable,
+                            Err(error) => {
+                                drop(handles);
+                                cleanup_dirs(created_dirs);
+                                return Err(ByteError::Failed(error.to_string()));
+                            }
+                        };
+                        match create_relative_directory(&writable, name) {
+                            Ok(opened) => opened,
+                            Err(error) => {
+                                drop(handles);
+                                cleanup_dirs(created_dirs);
+                                return Err(ByteError::Failed(error.to_string()));
+                            }
+                        }
+                    }
                     Err(error) => {
                         drop(handles);
                         cleanup_dirs(created_dirs);
                         return Err(ByteError::Failed(error.to_string()));
                     }
                 };
-                let (directory, directory_created) =
-                    match create_relative_directory(&writable, name) {
-                        Ok(opened) => opened,
-                        Err(error) => {
-                            drop(handles);
-                            cleanup_dirs(created_dirs);
-                            return Err(ByteError::Failed(error.to_string()));
-                        }
-                    };
                 let directory_path = match opened_path(&directory) {
                     Ok(path) => path,
                     Err(error) => {
@@ -653,22 +699,32 @@ fn open_target_file(parent: &File, name: &OsStr) -> Result<(File, bool), String>
         }
         Err(_) => {}
     }
-    let writable = reopen_for_write(parent).map_err(|error| error.to_string())?;
-    let file = open_relative(
-        &writable,
-        name,
-        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
-        FILE_CREATE,
-        options,
-        FILE_ATTRIBUTE_NORMAL,
-    )
-    .map_err(|error| error.to_string())?
-    .0;
+    let create = |parent: &File| {
+        open_relative(
+            parent,
+            name,
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+            FILE_CREATE,
+            options,
+            FILE_ATTRIBUTE_NORMAL,
+        )
+    };
+    let (file, created) = match create(parent) {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            let writable = reopen_for_write(parent).map_err(|error| error.to_string())?;
+            create(&writable)
+                .map_err(|error| format!("NtCreateFile(FILE_CREATE file) failed: {error}"))?
+        }
+        Err(error) => {
+            return Err(format!("NtCreateFile(FILE_CREATE file) failed: {error}"));
+        }
+    };
     if let Err(error) = verify_regular_file(&file) {
         delete_open_file(&file);
         return Err(error.to_string());
     }
-    Ok((file, true))
+    Ok((file, created))
 }
 
 fn refuse_unsafe_target(parent: &File, name: &OsStr) -> std::io::Result<()> {
@@ -709,7 +765,13 @@ fn open_relative_directory(parent: &File, name: &OsStr, access: u32) -> std::io:
         FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
         FILE_ATTRIBUTE_DIRECTORY,
     )
-    .map(|(file, _)| file)?;
+    .map(|(file, _)| file)
+    .map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("NtCreateFile(FILE_OPEN directory) failed: {error}"),
+        )
+    })?;
     verify_directory(&file)?;
     Ok(file)
 }
@@ -731,11 +793,14 @@ fn create_relative_directory(parent: &File, name: &OsStr) -> std::io::Result<(Fi
             Ok((directory, created))
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let directory = open_relative_directory(parent, name, FILE_GENERIC_READ)?;
+            let directory = open_relative_directory(parent, name, DIRECTORY_READ_ACCESS)?;
             verify_directory(&directory)?;
             Ok((directory, false))
         }
-        Err(error) => Err(error),
+        Err(error) => Err(std::io::Error::new(
+            error.kind(),
+            format!("NtCreateFile(FILE_CREATE directory) failed: {error}"),
+        )),
     }
 }
 
@@ -749,6 +814,12 @@ fn open_relative_file_metadata(parent: &File, name: &OsStr) -> std::io::Result<F
         FILE_ATTRIBUTE_NORMAL,
     )
     .map(|(file, _)| file)
+    .map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("NtCreateFile(FILE_OPEN metadata) failed: {error}"),
+        )
+    })
 }
 
 fn open_relative(
@@ -836,13 +907,16 @@ fn reopen_for_write(file: &File) -> std::io::Result<File> {
     let handle = unsafe {
         ReOpenFile(
             file.as_raw_handle(),
-            FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_TRAVERSE | SYNCHRONIZE,
+            DIRECTORY_WRITE_ACCESS,
             SHARE_ALL,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return Err(std::io::Error::last_os_error());
+        return Err(std::io::Error::new(
+            std::io::Error::last_os_error().kind(),
+            format!("ReOpenFile failed: {}", std::io::Error::last_os_error()),
+        ));
     }
     // SAFETY: `handle` is a fresh owned handle returned by ReOpenFile.
     Ok(unsafe { File::from_raw_handle(handle as RawHandle) })

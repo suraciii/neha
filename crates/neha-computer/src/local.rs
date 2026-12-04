@@ -435,7 +435,14 @@ impl LocalRuntime {
         let workspace = workspace.to_path_buf();
         #[cfg(not(windows))]
         std::fs::create_dir_all(&workspace)?;
-        open_directory_path(&workspace).map_err(RuntimeError::Io)
+        #[cfg(windows)]
+        {
+            windows_fs::open_directory_for_write(&workspace).map_err(RuntimeError::Io)
+        }
+        #[cfg(not(windows))]
+        {
+            open_directory_path(&workspace).map_err(RuntimeError::Io)
+        }
     }
 
     /// Checks that this machine can start a fenced shell.
@@ -707,12 +714,14 @@ impl LocalRuntime {
             .into_iter()
             .map(|path| {
                 let dos = windows_fs::normalize_dos_path(&path);
-                neha::folder::normalize_recorded_for(
-                    &dos.to_string_lossy(),
-                    neha::folder::PathStyle::Windows,
-                )
-                .map(PathBuf::from)
-                .unwrap_or(dos)
+                windows_fs::final_target_path(&dos).unwrap_or_else(|_| {
+                    neha::folder::normalize_recorded_for(
+                        &dos.to_string_lossy(),
+                        neha::folder::PathStyle::Windows,
+                    )
+                    .map(PathBuf::from)
+                    .unwrap_or(dos)
+                })
             })
             .collect::<Vec<_>>();
         self.denied = denied;

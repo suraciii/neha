@@ -227,6 +227,28 @@ async fn a_windows_denied_short_name_creates_nothing_below_it() {
 }
 
 #[tokio::test]
+async fn a_windows_machine_creates_nested_files_under_a_grant() {
+    let workspace = tempfile::tempdir().unwrap();
+    let grant = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
+        .unwrap()
+        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
+        .unwrap();
+    let target = grant
+        .path()
+        .join("allowed-one")
+        .join("allowed-two")
+        .join("file.txt");
+    let write = runtime.execute(Action::WriteFile {
+        path: target.to_string_lossy().into_owned(),
+        content: "created".to_owned(),
+    });
+    let write = write.await;
+    assert_eq!(write.status, ActionStatus::Succeeded, "{write:?}");
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "created");
+}
+
+#[tokio::test]
 async fn a_windows_failed_target_rolls_back_every_created_ancestor() {
     let workspace = tempfile::tempdir().unwrap();
     let grant = tempfile::tempdir().unwrap();
