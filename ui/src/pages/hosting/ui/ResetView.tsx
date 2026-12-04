@@ -1,10 +1,24 @@
 //! The password reset route.
 
-import { createSignal, Show } from "solid-js";
+import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { call } from "../model/hostApi";
 
 export interface ResetViewProps {
+  email: string;
+  setEmail: (value: string) => void;
+  code: string;
+  setCode: (value: string) => void;
+  newPassword: string;
+  setNewPassword: (value: string) => void;
+  confirmPassword: string;
+  setConfirmPassword: (value: string) => void;
+  codeSent: boolean;
+  setCodeSent: (value: boolean) => void;
+  done: boolean;
+  setDone: (value: boolean) => void;
+  sending: boolean;
+  setSending: (value: boolean) => void;
   busy: () => boolean;
   withBusy: <T>(action: () => Promise<T>) => Promise<T | undefined>;
   setError: (message: string | null) => void;
@@ -12,24 +26,17 @@ export interface ResetViewProps {
 }
 
 export default function ResetView(props: ResetViewProps) {
-  const [resetEmail, setResetEmail] = createSignal("");
-  const [resetCode, setResetCode] = createSignal("");
-  const [resetNewPassword, setResetNewPassword] = createSignal("");
-  const [resetConfirmPassword, setResetConfirmPassword] = createSignal("");
-  const [resetCodeSent, setResetCodeSent] = createSignal(false);
-  const [resetDone, setResetDone] = createSignal(false);
-  const [sending, setSending] = createSignal(false);
   let resetCodeInput: HTMLInputElement | undefined;
   let resetConfirmInput: HTMLInputElement | undefined;
   let resetBackLink: HTMLAnchorElement | undefined;
 
-  function updateResetEmail(value: string) {
-    setResetEmail(value);
-    setResetCode("");
-    setResetNewPassword("");
-    setResetConfirmPassword("");
-    setResetCodeSent(false);
-    setResetDone(false);
+  function updateEmail(value: string) {
+    props.setEmail(value);
+    props.setCode("");
+    props.setNewPassword("");
+    props.setConfirmPassword("");
+    props.setCodeSent(false);
+    props.setDone(false);
     props.setError(null);
     props.setNotice(null);
   }
@@ -37,26 +44,26 @@ export default function ResetView(props: ResetViewProps) {
   function requestReset(event: SubmitEvent) {
     event.preventDefault();
     void props.withBusy(async () => {
-      setSending(true);
+      props.setSending(true);
       try {
-        const address = resetEmail().trim();
+        const address = props.email.trim();
         await call("POST", "/api/host/password/request", { email: address });
-        setResetCode("");
-        setResetNewPassword("");
-        setResetConfirmPassword("");
-        setResetCodeSent(true);
-        setResetDone(false);
+        props.setCode("");
+        props.setNewPassword("");
+        props.setConfirmPassword("");
+        props.setCodeSent(true);
+        props.setDone(false);
         props.setNotice(t("host.reset.sent"));
         queueMicrotask(() => resetCodeInput?.focus());
       } finally {
-        setSending(false);
+        props.setSending(false);
       }
     });
   }
 
   function resetPassword(event: SubmitEvent) {
     event.preventDefault();
-    if (resetNewPassword() !== resetConfirmPassword()) {
+    if (props.newPassword !== props.confirmPassword) {
       props.setNotice(null);
       props.setError(t("host.reset.password_mismatch"));
       resetConfirmInput?.focus();
@@ -64,23 +71,23 @@ export default function ResetView(props: ResetViewProps) {
     }
     void props.withBusy(async () => {
       await call("POST", "/api/host/password/reset", {
-        email: resetEmail().trim(),
-        code: resetCode().trim(),
-        password: resetNewPassword(),
+        email: props.email.trim(),
+        code: props.code.trim(),
+        password: props.newPassword,
       });
-      setResetEmail("");
-      setResetCode("");
-      setResetNewPassword("");
-      setResetConfirmPassword("");
-      setResetCodeSent(false);
-      setResetDone(true);
+      props.setEmail("");
+      props.setCode("");
+      props.setNewPassword("");
+      props.setConfirmPassword("");
+      props.setCodeSent(false);
+      props.setDone(true);
       queueMicrotask(() => resetBackLink?.focus());
     });
   }
 
   return (
     <Show
-      when={resetDone()}
+      when={props.done}
       fallback={
         <section class="host__card host__reset">
           <h1>{t("host.reset.title")}</h1>
@@ -92,8 +99,8 @@ export default function ResetView(props: ResetViewProps) {
                 <input
                   class="input"
                   type="email"
-                  value={resetEmail()}
-                  onInput={(event) => updateResetEmail(event.currentTarget.value)}
+                  value={props.email}
+                  onInput={(event) => updateEmail(event.currentTarget.value)}
                   autocomplete="email"
                   disabled={props.busy()}
                   required
@@ -103,17 +110,17 @@ export default function ResetView(props: ResetViewProps) {
                 class="btn btn--quiet host__send-code"
                 type="submit"
                 disabled={props.busy()}
-                aria-controls={resetCodeSent() ? "host-reset-code" : undefined}
+                aria-controls={props.codeSent ? "host-reset-code" : undefined}
               >
-                {sending()
+                {props.sending
                   ? t("host.reset.sending_code")
-                  : resetCodeSent()
+                  : props.codeSent
                     ? t("host.reset.resend_code")
                     : t("host.reset.send_code")}
               </button>
             </div>
           </form>
-          <Show when={resetCodeSent()}>
+          <Show when={props.codeSent}>
             <form onSubmit={resetPassword} aria-busy={props.busy() ? "true" : "false"}>
               <label class="field" for="host-reset-code">
                 <span class="field__label">{t("host.reset.code")}</span>
@@ -127,8 +134,8 @@ export default function ResetView(props: ResetViewProps) {
                   inputmode="numeric"
                   pattern="[0-9]{6}"
                   maxlength={6}
-                  value={resetCode()}
-                  onInput={(event) => setResetCode(event.currentTarget.value)}
+                  value={props.code}
+                  onInput={(event) => props.setCode(event.currentTarget.value)}
                   autocomplete="one-time-code"
                   aria-describedby="host-reset-code-hint"
                   disabled={props.busy()}
@@ -143,8 +150,8 @@ export default function ResetView(props: ResetViewProps) {
                 <input
                   class="input"
                   type="password"
-                  value={resetNewPassword()}
-                  onInput={(event) => setResetNewPassword(event.currentTarget.value)}
+                  value={props.newPassword}
+                  onInput={(event) => props.setNewPassword(event.currentTarget.value)}
                   autocomplete="new-password"
                   minlength={8}
                   disabled={props.busy()}
@@ -159,8 +166,8 @@ export default function ResetView(props: ResetViewProps) {
                   }}
                   class="input"
                   type="password"
-                  value={resetConfirmPassword()}
-                  onInput={(event) => setResetConfirmPassword(event.currentTarget.value)}
+                  value={props.confirmPassword}
+                  onInput={(event) => props.setConfirmPassword(event.currentTarget.value)}
                   autocomplete="new-password"
                   minlength={8}
                   disabled={props.busy()}

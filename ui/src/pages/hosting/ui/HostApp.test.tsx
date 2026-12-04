@@ -2833,6 +2833,45 @@ describe("HostApp password reset", () => {
     }
   });
 
+  it("keeps reset progress when the route leaves and returns", async () => {
+    window.history.replaceState(null, "", "/reset");
+    mockHostApi({ account: null, quota: 1, emailVerification: true });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
+    const requestForm = formWithInput(view.container, 'input[autocomplete="email"]');
+    const emailInput = inputBySelector(requestForm, 'input[autocomplete="email"]');
+    flush(() => fireEvent.input(emailInput, { target: { value: "member@example.test" } }));
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
+      ),
+    );
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
+    flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
+
+    window.history.pushState(null, "", "/");
+    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull(),
+    );
+
+    window.history.pushState(null, "", "/reset");
+    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]').value).toBe(
+      "654321",
+    );
+    expect(inputBySelector(view.container, 'input[autocomplete="email"]').value).toBe(
+      "member@example.test",
+    );
+  });
+
   it("reports unconfigured email delivery without claiming a code was sent", async () => {
     window.history.replaceState(null, "", "/reset");
     mockHostApi({ account: null, quota: 1, passwordRequestStatus: 503 });

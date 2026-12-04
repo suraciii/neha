@@ -487,7 +487,14 @@ export default function HostApp() {
   const [password, setPassword] = createSignal("");
   const [inviteCode, setInviteCode] = createSignal("");
   const [inviteCodeSent, setInviteCodeSent] = createSignal(false);
-  const [sendingCode, setSendingCode] = createSignal<"invite" | "reset" | "space" | null>(null);
+  const [sendingCode, setSendingCode] = createSignal<"invite" | "space" | null>(null);
+  const [resetEmail, setResetEmail] = createSignal("");
+  const [resetCode, setResetCode] = createSignal("");
+  const [resetNewPassword, setResetNewPassword] = createSignal("");
+  const [resetConfirmPassword, setResetConfirmPassword] = createSignal("");
+  const [resetCodeSent, setResetCodeSent] = createSignal(false);
+  const [resetDone, setResetDone] = createSignal(false);
+  const [resetSending, setResetSending] = createSignal(false);
   const [inviteLogin, setInviteLogin] = createSignal(false);
   const [inviteQuota, setInviteQuota] = createSignal<number | null>(null);
   const [inviteQuotaFailed, setInviteQuotaFailed] = createSignal(false);
@@ -2334,7 +2341,26 @@ export default function HostApp() {
           </Show>
 
           <Show when={resetting()}>
-            <ResetView busy={busy} withBusy={withBusy} setError={setError} setNotice={setNotice} />
+            <ResetView
+              email={resetEmail()}
+              setEmail={setResetEmail}
+              code={resetCode()}
+              setCode={setResetCode}
+              newPassword={resetNewPassword()}
+              setNewPassword={setResetNewPassword}
+              confirmPassword={resetConfirmPassword()}
+              setConfirmPassword={setResetConfirmPassword}
+              codeSent={resetCodeSent()}
+              setCodeSent={setResetCodeSent}
+              done={resetDone()}
+              setDone={setResetDone}
+              sending={resetSending()}
+              setSending={setResetSending}
+              busy={busy}
+              withBusy={withBusy}
+              setError={setError}
+              setNotice={setNotice}
+            />
           </Show>
           <Show
             when={
