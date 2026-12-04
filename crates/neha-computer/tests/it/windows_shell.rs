@@ -470,6 +470,32 @@ async fn a_windows_workspace_junction_is_refused_before_it_is_followed() {
 }
 
 #[tokio::test]
+async fn a_windows_runtime_accepts_verified_verbatim_paths() {
+    let workspace = tempfile::tempdir().unwrap();
+    let hidden = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(workspace.path()).unwrap();
+    let hidden = std::fs::canonicalize(hidden.path()).unwrap();
+    assert!(workspace.to_string_lossy().starts_with("\\\\?\\"));
+    assert!(hidden.to_string_lossy().starts_with("\\\\?\\"));
+    LocalRuntime::machine_with_hidden(&workspace, vec![hidden]).unwrap();
+}
+
+#[tokio::test]
+async fn a_windows_read_probe_failure_is_not_reported_as_hidden() {
+    let root = tempfile::tempdir().unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let missing = root.path().join("missing-hidden-directory");
+    assert!(
+        !neha_computer::local::test_support::windows_probe_sandbox_at(
+            root.path(),
+            temporary.path(),
+            &[missing],
+        )
+        .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn a_long_windows_command_uses_the_temporary_ps1_path() {
     let folder = tempfile::tempdir().unwrap();
     let runtime = LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap();

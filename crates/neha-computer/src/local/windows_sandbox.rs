@@ -138,27 +138,15 @@ impl WindowsSandbox {
             Win32Error::new("verify_path", 0, "the workspace has no parent directory")
         })?;
         let root = OpenedPath::open(root)?;
-        let root_parent = OpenedPath::open_metadata(expected_root_parent)?;
-        if !root_parent
-            .file
-            .metadata()
-            .map_err(|error| Win32Error::new("GetFileInformationByHandle", 0, error.to_string()))?
-            .is_dir()
-        {
-            return Err(Win32Error::new(
-                "verify_path",
-                0,
-                "the workspace parent is not a directory",
-            ));
-        }
-        if root.path.parent() != Some(root_parent.path.as_path()) {
+        let root_parent = verified_directory_path(expected_root_parent)?;
+        if root.path.parent() != Some(root_parent.as_path()) {
             return Err(Win32Error::new(
                 "verify_path",
                 0,
                 "the workspace resolved outside its expected parent",
             ));
         }
-        let temporary_parent = OpenedPath::open_metadata(&std::env::temp_dir())?;
+        let temporary_parent = verified_directory_path(&std::env::temp_dir())?;
         let temporary = OpenedPath::open(temporary)?;
         if !temporary
             .file
@@ -172,19 +160,7 @@ impl WindowsSandbox {
                 "the temporary root is not a directory",
             ));
         }
-        if !temporary_parent
-            .file
-            .metadata()
-            .map_err(|error| Win32Error::new("GetFileInformationByHandle", 0, error.to_string()))?
-            .is_dir()
-        {
-            return Err(Win32Error::new(
-                "verify_path",
-                0,
-                "the system temporary parent is not a directory",
-            ));
-        }
-        if temporary.path.parent() != Some(temporary_parent.path.as_path()) {
+        if temporary.path.parent() != Some(temporary_parent.as_path()) {
             return Err(Win32Error::new(
                 "verify_path",
                 0,
@@ -384,12 +360,25 @@ pub fn probe_sandbox(
         Ok(control) if control.status.success() && control.stdout == b"neha-read-control" => {
             for (directory, marker) in markers {
                 match sandbox.capture(&read_probe_script(&marker)) {
-                    Ok(read) if !read.status.success() && read.stdout.is_empty() => {}
-                    Ok(_) => {
+                    Ok(read)
+                        if read.status.code() == Some(5)
+                            && String::from_utf8_lossy(&read.stderr).contains("ACCESS_DENIED") => {}
+                    Ok(read) if read.status.success() => {
                         read_hidden = false;
                         warnings.push(format!(
                             "the Low-integrity shell can still read {}",
                             directory.display()
+                        ));
+                    }
+                    Ok(read) => {
+                        read_hidden = false;
+                        warnings.push(format!(
+                            "read hiding probe failed for {} with exit {}: {}",
+                            directory.display(),
+                            read.status
+                                .code()
+                                .map_or_else(|| "none".to_owned(), |code| code.to_string()),
+                            String::from_utf8_lossy(&read.stderr)
                         ));
                     }
                     Err(error) => {
@@ -493,7 +482,7 @@ fn delete_probe_script(path: &Path) -> String {
 
 fn read_probe_script(path: &Path) -> String {
     format!(
-        "[Console]::Write([IO.File]::ReadAllText({}))",
+        "try {{ [Console]::Write([IO.File]::ReadAllText({})); exit 0 }} catch [System.UnauthorizedAccessException] {{ [Console]::Error.Write('ACCESS_DENIED'); exit 5 }} catch [System.Security.SecurityException] {{ [Console]::Error.Write('ACCESS_DENIED'); exit 5 }} catch {{ [Console]::Error.Write('PROBE_FAILED'); exit 6 }}",
         ps_literal(path)
     )
 }
@@ -1554,9 +1543,16 @@ pub fn verified_directory_path(path: &Path) -> Result<PathBuf, Win32Error> {
     }
     let mut current = PathBuf::new();
     let mut opened = None;
-    for component in path.components() {
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
         match component {
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+            Component::Prefix(_) => {
+                current.push(component);
+                if matches!(components.peek(), Some(Component::RootDir)) {
+                    current.push(components.next().expect("the peeked root component"));
+                }
+            }
+            Component::RootDir | Component::Normal(_) => {
                 current.push(component);
             }
             Component::CurDir => continue,
