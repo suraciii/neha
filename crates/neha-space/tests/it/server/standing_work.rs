@@ -69,10 +69,13 @@ impl Fixture {
         let bot = self.local.bot;
         let chat = self.local.chat;
         let directory = self._directory;
+        // Stop the Space while its Computer is still connected: the stop
+        // interrupts an in-flight check, rather than the socket close
+        // recording a Computer result recovery would settle as a failure.
+        self.running.shutdown().await;
         let _ = self.local.device.close(None).await;
         let _ = self.local.socket.close(None).await;
         let _ = self.events.close(None).await;
-        self.running.shutdown().await;
         clock.advance(asleep);
 
         let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
