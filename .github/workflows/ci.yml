@@ -101,11 +101,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
-      # The integration suites spend most of their time waiting on local
-      # servers, subprocesses, and S3. Eight threads use the four-core runner
-      # better than the default four without the risk of unbounded
-      # oversubscription.
-      RUST_TEST_THREADS: '8'
       # Run the fence and S3 tests against the package and store below.
       NEHA_TEST_BWRAP: '1'
       NEHA_TEST_S3: '1'
@@ -160,6 +155,13 @@ jobs:
         run: eng/s3.sh up
 
       - name: Run tests with evidence
+        env:
+          # The integration suites spend most of their time waiting on local
+          # servers, subprocesses, and S3. Eight threads use the four-core
+          # runner better than the default four. Set this on the step, not the
+          # job: rust-cache includes job env in its key, and changing it here
+          # would miss the cache saved on main.
+          RUST_TEST_THREADS: '8'
         run: just verify "$RUNNER_TEMP/verification" test
 
       - name: Collect the S3 store's logs
