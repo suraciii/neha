@@ -1,0 +1,3859 @@
+use std::collections::VecDeque;
+use std::future::Future;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use neha::id::Id;
+use neha::usage::Usage;
+use neha_computer::{
+    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, Picture, ToolOutput,
+};
+use serde_json::{Value, json};
+
+use super::{
+    Authorization, BudgetExceeded, Compaction, Dispatched, LoopError, QuestionAnswer, RecordedCall,
+    Recorder, Resume, RunOutcome, RunRequest, Runtime, VaultAnswer, Waiting, WaitingApproval,
+    WaitingCredential, Yield, call_id, run,
+};
+use crate::model::{
+    Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, Role, ToolCall, ToolSpec,
+};
+use crate::tools::{self, MemoryCall, SpaceCall};
+use neha::memory::{MemoryKind, MemoryScope};
+
+#[tokio::test]
+async fn an_exhausted_run_budget_stops_before_the_model() {
+    let model = FakeModel::with(Vec::new());
+    let mut recorder = TestRecorder {
+        over_budget: true,
+        ..TestRecorder::default()
+    };
+    let outcome = run(
+        &FakeRuntime::default(),
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+    match outcome {
+        RunOutcome::Reply {
+            text, succeeded, ..
+        } => {
+            assert!(!succeeded);
+            assert!(text.contains("safe point"));
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert!(model.requests.lock().unwrap().is_empty());
+}
+
+fn shell_calls(count: usize) -> Vec<ToolCall> {
+    (0..count)
+        .map(|index| {
+            call(
+                &format!("call-{index}"),
+                "shell",
+                json!({"command": "true"}),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_single_reply_cannot_exceed_the_action_budget() {
+    let model = FakeModel::with(vec![calls_reply(shell_calls(5))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        action_limit: Some(2),
+        ..TestRecorder::default()
+    };
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    match outcome {
+        RunOutcome::Reply {
+            text, succeeded, ..
+        } => {
+            assert!(!succeeded);
+            assert!(text.contains("Action limit"), "{text}");
+            assert!(text.contains("actions used: 2"), "{text}");
+            assert!(text.contains("limit: 2"), "{text}");
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert_eq!(recorder.started.len(), 2);
+    assert_eq!(runtime.actions.lock().unwrap().len(), 2);
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_deadline_that_passes_during_the_model_request_stops_the_first_action() {
+    let model = FakeModel::with(vec![calls_reply(shell_calls(3))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        wall_clock_after_reply: true,
+        ..TestRecorder::default()
+    };
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    match outcome {
+        RunOutcome::Reply {
+            text, succeeded, ..
+        } => {
+            assert!(!succeeded);
+            assert!(text.contains("wall-clock limit"), "{text}");
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert!(recorder.started.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_deadline_that_passes_mid_step_stops_the_remaining_actions() {
+    let model = FakeModel::with(vec![calls_reply(shell_calls(3))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        wall_clock_after_actions: Some(1),
+        ..TestRecorder::default()
+    };
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    match outcome {
+        RunOutcome::Reply {
+            text, succeeded, ..
+        } => {
+            assert!(!succeeded);
+            assert!(text.contains("wall-clock limit"), "{text}");
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert_eq!(recorder.started.len(), 1);
+    assert_eq!(runtime.actions.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_deadline_that_passes_during_approval_stops_before_action_started() {
+    let model = FakeModel::with(vec![call_reply("shell", json!({"command": "true"}))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        wall_clock_after_approval: true,
+        ..TestRecorder::default()
+    };
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    match outcome {
+        RunOutcome::Reply {
+            text, succeeded, ..
+        } => {
+            assert!(!succeeded);
+            assert!(text.contains("wall-clock limit"), "{text}");
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert_eq!(recorder.approvals.len(), 1);
+    assert!(recorder.started.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_deadline_that_passes_during_compaction_stops_before_the_request() {
+    let model = FakeModel::with(vec![reply("unused")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+        wall_clock_after_compact: true,
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("go")], 10).with_context_window(100);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(!succeeded);
+    assert!(text.contains("wall-clock limit"), "{text}");
+    assert_eq!(recorder.compacted.len(), 1);
+    assert!(model.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_deadline_that_passes_during_retry_compaction_stops_the_retry() {
+    let model = FakeModel::with(vec![too_large(), reply("unused")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("s")]))]),
+        wall_clock_after_compact: true,
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 100)
+        .with_context_window(1_000_000);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(!succeeded);
+    assert!(text.contains("wall-clock limit"), "{text}");
+    assert_eq!(recorder.compacted.len(), 1);
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[derive(Default)]
+struct FakeModel {
+    replies: Mutex<VecDeque<Result<ModelReply, ModelFailure>>>,
+    requests: Mutex<Vec<ModelRequest>>,
+}
+
+impl FakeModel {
+    fn with(replies: Vec<Result<ModelReply, ModelFailure>>) -> Self {
+        Self {
+            replies: Mutex::new(replies.into()),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Model for FakeModel {
+    fn complete(
+        &self,
+        request: ModelRequest,
+    ) -> impl Future<Output = Result<ModelReply, ModelFailure>> + Send {
+        self.requests.lock().unwrap().push(request);
+        let reply = self.replies.lock().unwrap().pop_front().unwrap();
+        async move { reply }
+    }
+}
+
+/// A Computer whose workspace is a list of files.
+#[derive(Default)]
+struct FakeRuntime {
+    actions: Mutex<Vec<Action>>,
+    files: Mutex<Vec<(String, Vec<u8>)>>,
+    served: Mutex<Vec<SpaceCall>>,
+    /// The reasons each `yield_point` answers with, in order; `None` once
+    /// they run out.
+    yields: Mutex<VecDeque<Option<Yield>>>,
+    /// Whether each `yield_point` call was for an action that changes the
+    /// screen's keyboard or mouse.
+    input_checks: Mutex<Vec<bool>>,
+    /// The reason a served call stands the run aside with, once.
+    aside_after_serve: Mutex<Option<Yield>>,
+    /// The picture every action hands back after it runs.
+    picture: Option<Picture>,
+    /// How many screenshots fail before the rest succeed.
+    fail_screenshots: Mutex<usize>,
+    fail_writes: bool,
+    lost: bool,
+    slow_writes: bool,
+}
+
+impl FakeRuntime {
+    /// A Computer that goes away before it answers.
+    fn lost() -> Self {
+        Self {
+            lost: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl ComputerRuntime for FakeRuntime {
+    #[allow(clippy::manual_async_fn)]
+    fn execute(&self, action: Action) -> impl Future<Output = ActionResult> + Send {
+        self.actions.lock().unwrap().push(action.clone());
+        let lost = self.lost;
+        let fail_screenshot = matches!(
+            action,
+            Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+            }
+        ) && {
+            let mut left = self.fail_screenshots.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                true
+            } else {
+                false
+            }
+        };
+        async move {
+            if lost {
+                return ActionResult {
+                    status: ActionStatus::Unknown,
+                    output: ToolOutput::full("the Computer went offline"),
+                    error: Some("the Computer went offline".to_owned()),
+                };
+            }
+            if fail_screenshot {
+                return ActionResult::failed("the screen could not be captured");
+            }
+            ActionResult::succeeded(ToolOutput::full("42"))
+        }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn read_bytes(&self, path: &str) -> impl Future<Output = Result<Vec<u8>, ByteError>> + Send {
+        let found = self
+            .files
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(stored, _)| stored == path)
+            .map(|(_, bytes)| bytes.clone());
+        let lost = self.lost;
+        async move {
+            if lost {
+                return Err(ByteError::Lost("the Computer went offline".to_owned()));
+            }
+            found.ok_or_else(|| ByteError::Failed(format!("cannot read {path}")))
+        }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn write_bytes(
+        &self,
+        path: &str,
+        bytes: Vec<u8>,
+    ) -> impl Future<Output = Result<(), ByteError>> + Send {
+        let written = if self.lost {
+            Err(ByteError::Lost("the Computer went offline".to_owned()))
+        } else if self.slow_writes {
+            Err(ByteError::TimedOut(
+                "the Computer did not answer in time".to_owned(),
+            ))
+        } else if self.fail_writes {
+            Err(ByteError::Failed("the workspace is full".to_owned()))
+        } else {
+            self.files.lock().unwrap().push((path.to_owned(), bytes));
+            Ok(())
+        };
+        async move { written }
+    }
+}
+
+impl Runtime for FakeRuntime {
+    #[allow(clippy::manual_async_fn)]
+    fn serve(
+        &self,
+        _action: Id,
+        call: SpaceCall,
+    ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send {
+        self.served.lock().unwrap().push(call);
+        async move { Ok(ActionResult::succeeded(ToolOutput::full("the skill body"))) }
+    }
+
+    fn take_picture(&self) -> Option<Picture> {
+        self.picture.clone()
+    }
+
+    fn begin_decision(&self) {}
+
+    #[allow(clippy::manual_async_fn)]
+    fn yield_point(&self, screen_input: bool) -> impl Future<Output = Option<Yield>> + Send {
+        self.input_checks.lock().unwrap().push(screen_input);
+        let reason = self.yields.lock().unwrap().pop_front().flatten();
+        async move { reason }
+    }
+
+    fn standing_aside(&self) -> Option<Yield> {
+        self.aside_after_serve.lock().unwrap().take()
+    }
+}
+
+/// The record, in the order the loop wrote it.
+#[derive(Default)]
+struct TestRecorder {
+    steps: Vec<(u32, Usage, u32)>,
+    skipped: Vec<(u32, Vec<neha::record::SkippedCall>)>,
+    replies: Vec<(u32, Option<String>, Vec<RecordedCall>, Usage)>,
+    approvals: Vec<(u32, String, Id)>,
+    /// The answers `approve` returns in order; Allow once it runs out.
+    decisions: VecDeque<Authorization>,
+    started: Vec<(u32, String, Id)>,
+    /// The calls each action start checkpointed, in order.
+    start_skips: Vec<(u32, Vec<neha::record::SkippedCall>)>,
+    finished: Vec<(u32, ActionStatus)>,
+    /// The picture each finished action handed the record, in order.
+    pictures: Vec<Option<Picture>>,
+    memories: Vec<(u32, tools::MemoryCall)>,
+    plans: Vec<(u32, tools::PlanCall)>,
+    /// The Vault calls the loop asked about, in order.
+    vaults: Vec<(u32, String, String)>,
+    /// The answers `vault` returns in order; an answer once it runs out.
+    vault_answers: VecDeque<VaultAnswer>,
+    refusals: Vec<(u32, String, String)>,
+    /// The compactions `compact` returns, in order; `None` once it runs out.
+    compactions: VecDeque<Option<Compaction>>,
+    /// The steps and Messages `compact` was asked about.
+    compacted: Vec<(u32, Vec<Message>)>,
+    /// The instructions `instruction` returns, in order; `None` once it
+    /// runs out.
+    instructions: VecDeque<Option<String>>,
+    /// The answers `cancelled` returns, in order; `false` once it runs out.
+    stops: VecDeque<bool>,
+    /// Whether the Run budget is already exhausted.
+    over_budget: bool,
+    /// The Action limit the fake recorder enforces after each dispatch.
+    action_limit: Option<u32>,
+    /// Whether the wall-clock budget passes as soon as a reply is recorded.
+    wall_clock_after_reply: bool,
+    /// How many Actions must start before the wall-clock budget passes.
+    wall_clock_after_actions: Option<usize>,
+    /// Whether the wall-clock budget passes while compaction waits.
+    wall_clock_after_compact: bool,
+    /// Whether the wall-clock budget passes while approval waits.
+    wall_clock_after_approval: bool,
+    /// The method that fails, named by its entry in `order`.
+    fail_at: Option<&'static str>,
+    order: Vec<&'static str>,
+}
+
+impl TestRecorder {
+    /// A record that refuses the first action it is asked about.
+    fn that_waits() -> Self {
+        Self {
+            decisions: VecDeque::from([Authorization::Wait(Dispatched::default())]),
+            ..Self::default()
+        }
+    }
+
+    fn record(&mut self, entry: &'static str) -> Result<(), LoopError> {
+        self.order.push(entry);
+        if self.fail_at == Some(entry) {
+            return Err(LoopError::Record("no".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+impl Recorder for TestRecorder {
+    async fn cancelled(&mut self) -> bool {
+        self.stops.pop_front().unwrap_or(false)
+    }
+
+    async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
+        if self.over_budget {
+            return Some(BudgetExceeded::Actions { used: 1, limit: 1 });
+        }
+        if let Some(limit) = self.action_limit
+            && self.started.len() >= limit as usize
+        {
+            return Some(BudgetExceeded::Actions {
+                used: self.started.len(),
+                limit,
+            });
+        }
+        if self.wall_clock_after_reply && !self.replies.is_empty()
+            || self
+                .wall_clock_after_actions
+                .is_some_and(|after| self.started.len() >= after)
+            || self.wall_clock_after_compact && !self.compacted.is_empty()
+            || self.wall_clock_after_approval && !self.approvals.is_empty()
+        {
+            return Some(BudgetExceeded::WallClock {
+                elapsed: Duration::from_secs(61),
+                limit: Duration::from_secs(60),
+            });
+        }
+        None
+    }
+
+    async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
+        Ok(self.instructions.pop_front().flatten())
+    }
+
+    async fn step(
+        &mut self,
+        step: u32,
+        usage: Usage,
+        calls: u32,
+        skipped: Vec<neha::record::SkippedCall>,
+    ) -> Result<(), LoopError> {
+        self.record("step")?;
+        self.steps.push((step, usage, calls));
+        self.skipped.push((step, skipped));
+        Ok(())
+    }
+
+    async fn reply(
+        &mut self,
+        step: u32,
+        content: Option<String>,
+        calls: Vec<RecordedCall>,
+        usage: Usage,
+        _steers: Vec<Id>,
+        _continuation: Option<Continuation>,
+    ) -> Result<(), LoopError> {
+        self.record("reply")?;
+        self.replies.push((step, content, calls, usage));
+        Ok(())
+    }
+
+    async fn approve(
+        &mut self,
+        step: u32,
+        call: &RecordedCall,
+        action: Id,
+        _skipped: &[neha::record::SkippedCall],
+        _handoff: bool,
+    ) -> Result<Authorization, LoopError> {
+        self.record("approve")?;
+        self.approvals.push((step, call.tool.clone(), action));
+        Ok(self
+            .decisions
+            .pop_front()
+            .unwrap_or(Authorization::Allow(Dispatched::default())))
+    }
+
+    async fn authorized_action(
+        &mut self,
+        _action: Id,
+        _call: &RecordedCall,
+    ) -> Result<Authorization, LoopError> {
+        Ok(Authorization::Allow(Dispatched::default()))
+    }
+
+    async fn action_started(
+        &mut self,
+        step: u32,
+        action: Id,
+        tool: String,
+        _arguments: Value,
+        _dispatched: &Dispatched,
+        skipped: &[neha::record::SkippedCall],
+    ) -> Result<(), LoopError> {
+        self.record("action_started")?;
+        self.started.push((step, tool, action));
+        self.start_skips.push((step, skipped.to_vec()));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn action_finished(
+        &mut self,
+        step: u32,
+        _action: Id,
+        _tool: String,
+        status: ActionStatus,
+        _output: ToolOutput,
+        _error: Option<String>,
+        picture: Option<Picture>,
+        _skipped: &[neha::record::SkippedCall],
+    ) -> Result<(), LoopError> {
+        self.record("action_finished")?;
+        self.finished.push((step, status));
+        self.pictures.push(picture);
+        Ok(())
+    }
+
+    async fn memory(
+        &mut self,
+        step: u32,
+        _call: &RecordedCall,
+        request: &tools::MemoryCall,
+    ) -> Result<ToolOutput, LoopError> {
+        self.record("memory")?;
+        self.memories.push((step, request.clone()));
+
+        Ok(ToolOutput::full("{\"memory\":\"remembered\"}"))
+    }
+
+    async fn memory_refused(
+        &mut self,
+        step: u32,
+        call: &RecordedCall,
+        answer: String,
+    ) -> Result<ToolOutput, LoopError> {
+        self.record("memory_refused")?;
+        self.refusals
+            .push((step, call.call.clone(), answer.clone()));
+
+        Ok(ToolOutput::full(answer))
+    }
+
+    async fn plan(
+        &mut self,
+        step: u32,
+        _call: &RecordedCall,
+        request: &tools::PlanCall,
+    ) -> Result<ToolOutput, LoopError> {
+        self.record("plan")?;
+        self.plans.push((step, request.clone()));
+
+        Ok(ToolOutput::full(tools::plan_output(&request.entries)))
+    }
+
+    async fn vault(&mut self, step: u32, call: &RecordedCall) -> Result<VaultAnswer, LoopError> {
+        self.record("vault")?;
+        self.vaults
+            .push((step, call.tool.clone(), call.call.clone()));
+
+        Ok(self
+            .vault_answers
+            .pop_front()
+            .unwrap_or_else(|| VaultAnswer::Answered("the Vault answered".to_owned())))
+    }
+
+    async fn question(
+        &mut self,
+        _step: u32,
+        _call: &RecordedCall,
+    ) -> Result<QuestionAnswer, LoopError> {
+        Ok(QuestionAnswer::Answered("the Question answered".to_owned()))
+    }
+
+    async fn compact(
+        &mut self,
+        step: u32,
+        messages: &[Message],
+    ) -> Result<Option<Compaction>, LoopError> {
+        self.record("compact")?;
+        self.compacted.push((step, messages.to_vec()));
+
+        Ok(self.compactions.pop_front().unwrap_or(None))
+    }
+}
+
+/// The reply of a run that did not wait.
+fn reply_outcome(outcome: Result<RunOutcome, LoopError>) -> (String, Usage, bool) {
+    match outcome.unwrap() {
+        RunOutcome::Reply {
+            text,
+            usage,
+            succeeded,
+        } => (text, usage, succeeded),
+        RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
+        RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::StandingAside { reason, .. } => {
+            panic!("the run stood aside for {reason:?}")
+        }
+    }
+}
+
+/// Why a run stood aside.
+fn stood_aside(outcome: Result<RunOutcome, LoopError>) -> Yield {
+    match outcome.unwrap() {
+        RunOutcome::StandingAside { reason, .. } => reason,
+        other => panic!("the run did not stand aside: {other:?}"),
+    }
+}
+
+/// The action a run waited for.
+fn waiting(outcome: Result<RunOutcome, LoopError>) -> WaitingApproval {
+    match outcome.unwrap() {
+        RunOutcome::Waiting {
+            waiting: Waiting::Approval(approval),
+        } => approval,
+        RunOutcome::Waiting {
+            waiting: Waiting::Credential(credential),
+        } => panic!("the run waited for a credential: {credential:?}"),
+        RunOutcome::Waiting {
+            waiting: Waiting::Question(question),
+        } => panic!("the run waited for a Question: {question:?}"),
+        RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
+        RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::StandingAside { reason, .. } => {
+            panic!("the run stood aside for {reason:?}")
+        }
+    }
+}
+
+/// The credential request a run waited for.
+fn waiting_credential(outcome: Result<RunOutcome, LoopError>) -> WaitingCredential {
+    match outcome.unwrap() {
+        RunOutcome::Waiting {
+            waiting: Waiting::Credential(credential),
+        } => credential,
+        RunOutcome::Waiting {
+            waiting: Waiting::Approval(approval),
+        } => panic!("the run waited for an approval: {approval:?}"),
+        RunOutcome::Waiting {
+            waiting: Waiting::Question(question),
+        } => panic!("the run waited for a Question: {question:?}"),
+        RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
+        RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::StandingAside { reason, .. } => {
+            panic!("the run stood aside for {reason:?}")
+        }
+    }
+}
+
+fn reply(text: &str) -> Result<ModelReply, ModelFailure> {
+    Ok(ModelReply {
+        content: Some(text.to_owned()),
+        tool_calls: Vec::new(),
+        usage: Usage {
+            output: 1,
+            ..Usage::default()
+        },
+        continuation: None,
+    })
+}
+
+fn call(id: &str, name: &str, arguments: Value) -> ToolCall {
+    ToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        arguments: arguments.to_string(),
+    }
+}
+
+fn calls_reply(tool_calls: Vec<ToolCall>) -> Result<ModelReply, ModelFailure> {
+    Ok(ModelReply {
+        content: None,
+        tool_calls,
+        usage: Usage {
+            output: 2,
+            ..Usage::default()
+        },
+        continuation: None,
+    })
+}
+
+fn call_reply(name: &str, arguments: Value) -> Result<ModelReply, ModelFailure> {
+    calls_reply(vec![call("call-1", name, arguments)])
+}
+
+fn recorded(id: &str, tool: &str, arguments: Value) -> RecordedCall {
+    RecordedCall {
+        call: id.to_owned(),
+        tool: tool.to_owned(),
+        arguments,
+        ..RecordedCall::default()
+    }
+}
+
+/// Resumes the second step, which waited on the call after `from`.
+fn resume(calls: Vec<RecordedCall>, from: usize, approved_action: Id) -> Resume {
+    Resume {
+        step: 2,
+        content: None,
+        calls,
+        from,
+        approved_action: Some(approved_action),
+        usage: Usage {
+            uncached_input: 3,
+            output: 7,
+            ..Usage::default()
+        },
+        recovered: false,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    }
+}
+
+/// The `(tool_call_id, content)` of every tool Message in a request.
+fn tool_messages(request: &ModelRequest) -> Vec<(String, String)> {
+    request
+        .messages
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .map(|message| {
+            (
+                message.tool_call_id.clone().unwrap(),
+                message.content.clone().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_final_answer_ends_the_run() {
+    let model = FakeModel::with(vec![reply("hello")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, usage, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "hello");
+    assert!(succeeded);
+    assert_eq!(usage.output, 1);
+    assert_eq!(recorder.steps.len(), 1);
+    assert!(recorder.started.is_empty());
+    assert_eq!(
+        recorder.replies,
+        [(
+            1,
+            Some("hello".to_owned()),
+            Vec::new(),
+            Usage {
+                output: 1,
+                ..Usage::default()
+            }
+        )]
+    );
+    assert!(recorder.approvals.is_empty());
+}
+
+/// A stop that lands before a step starts runs none of it and reaches no
+/// Provider: the check is before the instruction and every other record
+/// read of the step, not only before the Model request.
+#[tokio::test]
+async fn a_stop_before_a_step_never_asks_the_model() {
+    let model = FakeModel::with(vec![reply("must not be asked")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        stops: VecDeque::from([true]),
+        instructions: VecDeque::from([Some("a new instruction".to_owned())]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await;
+
+    assert!(matches!(outcome, Ok(RunOutcome::Cancelled)), "{outcome:?}");
+    assert_eq!(
+        recorder.instructions.len(),
+        1,
+        "a stop before the step must not read the instruction it would send"
+    );
+    assert!(
+        model.requests.lock().unwrap().is_empty(),
+        "a stop before the step must reach no Provider"
+    );
+}
+
+/// A stop that lands while the step reads the record — the instruction,
+/// the projection, a compaction — still reaches no Provider: the second
+/// check stands between that setup and `Model::complete`.
+#[tokio::test]
+async fn a_stop_during_step_setup_never_asks_the_model() {
+    let model = FakeModel::with(vec![reply("must not be asked")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        stops: VecDeque::from([false, true]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await;
+
+    assert!(matches!(outcome, Ok(RunOutcome::Cancelled)), "{outcome:?}");
+    assert!(
+        model.requests.lock().unwrap().is_empty(),
+        "a stop during the step's setup must reach no Provider"
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_runs_through_the_computer_and_returns_to_the_model() {
+    let model = FakeModel::with(vec![
+        call_reply(
+            "write_file",
+            json!({"path": "hello.txt", "content": "hello neha"}),
+        ),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.started.len(), 1);
+    assert_eq!(recorder.started[0].1, "write_file");
+    assert_eq!(recorder.finished[0].1, ActionStatus::Succeeded);
+    assert_eq!(
+        recorder.order,
+        [
+            "reply",
+            "approve",
+            "action_started",
+            "action_finished",
+            "step",
+            "reply",
+            "step",
+        ]
+    );
+    let actions = runtime.actions.lock().unwrap();
+    assert_eq!(
+        actions[0],
+        Action::WriteFile {
+            path: "hello.txt".to_owned(),
+            content: "hello neha".to_owned(),
+        }
+    );
+    let requests = model.requests.lock().unwrap();
+    let second = requests[1].messages.last().unwrap();
+    assert_eq!(second.role, crate::model::Role::Tool);
+    assert_eq!(second.content.as_deref(), Some("42"));
+}
+
+#[tokio::test]
+async fn a_picture_an_action_made_reaches_the_record_and_the_model() {
+    let picture = Picture {
+        media_type: "image/jpeg",
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        width: 1280,
+        height: 800,
+        display_width: 1280,
+        display_height: 800,
+    };
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        picture: Some(picture.clone()),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.pictures,
+        [Some(picture.clone())],
+        "the record receives the picture with the action's result"
+    );
+    let requests = model.requests.lock().unwrap();
+    let result = requests[1].messages.last().unwrap();
+    assert_eq!(result.role, crate::model::Role::Tool);
+    assert_eq!(
+        result.picture,
+        Some(picture),
+        "the next request carries the picture beside the same result"
+    );
+}
+
+#[tokio::test]
+async fn a_space_call_is_served_by_the_space_and_returns_to_the_model() {
+    let model = FakeModel::with(vec![
+        call_reply("skill", json!({"name": "weekly-report"})),
+        call_reply(
+            "run_skill_script",
+            json!({"skill": "weekly-report", "script": "collect.sh", "arguments": ["q4"]}),
+        ),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder
+            .started
+            .iter()
+            .map(|(_, tool, _)| tool.as_str())
+            .collect::<Vec<_>>(),
+        ["skill", "run_skill_script"]
+    );
+    assert!(
+        recorder
+            .finished
+            .iter()
+            .all(|(_, status)| *status == ActionStatus::Succeeded)
+    );
+    // The Computer ran nothing: both calls went to the Space.
+    assert!(runtime.actions.lock().unwrap().is_empty());
+    let served = runtime.served.lock().unwrap();
+    assert_eq!(
+        served.as_slice(),
+        [
+            SpaceCall::Skill {
+                name: "weekly-report".to_owned(),
+            },
+            SpaceCall::Script {
+                skill: "weekly-report".to_owned(),
+                script: "collect.sh".to_owned(),
+                arguments: vec!["q4".to_owned()],
+            },
+        ]
+    );
+    let requests = model.requests.lock().unwrap();
+    for request in &requests[..2] {
+        let names: Vec<&str> = request
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(names.contains(&"skill") && names.contains(&"run_skill_script"));
+    }
+    assert_eq!(
+        requests[2].messages.last().unwrap().content.as_deref(),
+        Some("the skill body")
+    );
+}
+
+#[tokio::test]
+async fn the_space_names_the_tools_the_model_sees() {
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let extra = ToolSpec {
+        name: "mcp__docs__search".to_owned(),
+        description: "Search the docs.".to_owned(),
+        parameters: json!({"type": "object"}),
+    };
+
+    let _ = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100).with_tools(vec![extra]),
+    )
+    .await;
+
+    let requests = model.requests.lock().unwrap();
+    let names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(names, ["mcp__docs__search"]);
+}
+
+#[tokio::test]
+async fn an_action_that_waits_is_not_started() {
+    let model = FakeModel::with(vec![call_reply(
+        "shell",
+        json!({"command": "rm -rf build"}),
+    )]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::that_waits();
+
+    let approval = waiting(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(
+        approval,
+        WaitingApproval {
+            step: 1,
+            index: 0,
+            call: "call-1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: json!({"command": "rm -rf build"}),
+            action: recorder.approvals[0].2,
+        }
+    );
+    assert_eq!(recorder.order, ["reply", "approve"]);
+    assert!(recorder.started.is_empty());
+    assert!(recorder.steps.is_empty(), "the step did not complete");
+    assert!(runtime.actions.lock().unwrap().is_empty());
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reply_continuation_reaches_the_next_step() {
+    let continuation = Continuation {
+        protocol: "anthropic_messages".to_owned(),
+        provider: "provider".to_owned(),
+        model: "model".to_owned(),
+        state: json!({"blocks": [{"type": "thinking", "signature": "sig"}]}),
+    };
+    let model = FakeModel::with(vec![
+        Ok(ModelReply {
+            content: Some("let me look".to_owned()),
+            tool_calls: vec![call("call-7", "read_file", json!({"path": "a.txt"}))],
+            usage: Usage::default(),
+            continuation: Some(continuation.clone()),
+        }),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].continuation, None);
+    assert_eq!(requests[1].continuation, Some(continuation));
+}
+
+#[tokio::test]
+async fn a_normalized_call_id_drops_the_native_continuation() {
+    let continuation = Continuation {
+        protocol: "openai_responses".to_owned(),
+        provider: "provider".to_owned(),
+        model: "model".to_owned(),
+        state: json!({"items": [{"type": "reasoning", "id": "rs_1"}]}),
+    };
+    let model = FakeModel::with(vec![
+        Ok(ModelReply {
+            content: Some("let me look".to_owned()),
+            tool_calls: vec![call("   ", "read_file", json!({"path": "a.txt"}))],
+            usage: Usage::default(),
+            continuation: Some(continuation),
+        }),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    // The record keeps the normalized id.
+    assert_eq!(recorder.replies[0].2[0].call, "call-1-0");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].continuation, None,
+        "a normalized call id drops the native continuation that pairs the raw id"
+    );
+    // The live assistant turn and the tool result answer under one id.
+    let assistant = requests[1]
+        .messages
+        .iter()
+        .find(|message| message.role == Role::Assistant && !message.tool_calls.is_empty())
+        .expect("the assistant turn is in the next request");
+    assert_eq!(assistant.tool_calls[0].id, "call-1-0");
+    assert_eq!(
+        tool_messages(&requests[1]),
+        [("call-1-0".to_owned(), "42".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_reply_is_recorded_before_its_actions_are_approved() {
+    let model = FakeModel::with(vec![
+        Ok(ModelReply {
+            content: Some("let me look".to_owned()),
+            tool_calls: vec![call("call-7", "read_file", json!({"path": "a.txt"}))],
+            usage: Usage {
+                output: 3,
+                ..Usage::default()
+            },
+            continuation: None,
+        }),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert_eq!(
+        recorder.replies,
+        [
+            (
+                1,
+                Some("let me look".to_owned()),
+                vec![recorded("call-7", "read_file", json!({"path": "a.txt"}))],
+                Usage {
+                    output: 3,
+                    ..Usage::default()
+                },
+            ),
+            (
+                2,
+                Some("done".to_owned()),
+                Vec::new(),
+                Usage {
+                    output: 1,
+                    ..Usage::default()
+                },
+            )
+        ]
+    );
+    // The action the Space approves is the one that starts.
+    assert_eq!(recorder.approvals.len(), 1);
+    assert_eq!(
+        recorder.approvals[0],
+        (1, "read_file".to_owned(), recorder.started[0].2)
+    );
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_hold_an_approval_stops_the_loop() {
+    let model = FakeModel::with(vec![call_reply("shell", json!({"command": "ls"}))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        fail_at: Some("approve"),
+        ..TestRecorder::default()
+    };
+
+    let error = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await;
+
+    assert!(matches!(error, Err(LoopError::Record(_))));
+    assert_eq!(recorder.order, ["reply", "approve"]);
+    assert!(recorder.started.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_resumed_step_runs_the_approved_action_under_its_id() {
+    let approved_action = Id::new();
+    let calls = vec![
+        recorded(
+            "call-1",
+            "write_file",
+            json!({"path": "a.txt", "content": "a"}),
+        ),
+        recorded("call-2", "read_file", json!({"path": "a.txt"})),
+        recorded("call-3", "list_files", json!({"path": "."})),
+    ];
+    // The Space rebuilt the first call's result at the end of the history.
+    let history = vec![Message::tool_result("call-1", "wrote a.txt")];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, usage, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100).with_resume(resume(calls, 1, approved_action)),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.replies,
+        [(
+            3,
+            Some("done".to_owned()),
+            Vec::new(),
+            Usage {
+                output: 1,
+                ..Usage::default()
+            }
+        )],
+        "the resumed step's final reply is recorded"
+    );
+    // The approved action keeps its id and is not asked for again.
+    assert_eq!(
+        recorder.started[0],
+        (2, "read_file".to_owned(), approved_action)
+    );
+    assert_eq!(recorder.finished[0].1, ActionStatus::Succeeded);
+    // A later action asks, and runs under the id it was asked with.
+    assert_eq!(recorder.approvals.len(), 1);
+    assert_eq!(recorder.approvals[0].1, "list_files");
+    assert_eq!(recorder.started[1].2, recorder.approvals[0].2);
+    assert_eq!(
+        recorder.order,
+        [
+            "action_started",
+            "action_finished",
+            "approve",
+            "action_started",
+            "action_finished",
+            "step",
+            "reply",
+            "step",
+        ]
+    );
+    // Step numbering continues from the resumed step.
+    assert_eq!(
+        recorder.steps,
+        [
+            (2, resume(Vec::new(), 0, approved_action).usage, 3),
+            (3, reply("done").unwrap().usage, 0),
+        ]
+    );
+    assert_eq!(
+        usage,
+        resume(Vec::new(), 0, approved_action).usage + reply("done").unwrap().usage
+    );
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [
+            Action::ReadFile {
+                path: "a.txt".to_owned(),
+            },
+            Action::ListFiles {
+                path: ".".to_owned(),
+            },
+        ]
+    );
+    // The Model sees the reply's calls, then every result in order.
+    let requests = model.requests.lock().unwrap();
+    let messages = &requests[0].messages;
+    assert_eq!(
+        messages[1].tool_calls,
+        [
+            ToolCall {
+                id: "call-1".to_owned(),
+                name: "write_file".to_owned(),
+                arguments: json!({"path": "a.txt", "content": "a"}).to_string(),
+            },
+            ToolCall {
+                id: "call-2".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: json!({"path": "a.txt"}).to_string(),
+            },
+            ToolCall {
+                id: "call-3".to_owned(),
+                name: "list_files".to_owned(),
+                arguments: json!({"path": "."}).to_string(),
+            },
+        ]
+    );
+    assert_eq!(
+        tool_messages(&requests[0]),
+        [
+            ("call-1".to_owned(), "wrote a.txt".to_owned()),
+            ("call-2".to_owned(), "42".to_owned()),
+            ("call-3".to_owned(), "42".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_later_call_of_a_resumed_step_asks_again() {
+    let approved_action = Id::new();
+    let calls = vec![
+        recorded(
+            "call-1",
+            "write_file",
+            json!({"path": "a.txt", "content": "a"}),
+        ),
+        recorded("call-2", "shell", json!({"command": "rm -rf build"})),
+    ];
+    let model = FakeModel::with(Vec::new());
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::that_waits();
+
+    let approval = waiting(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_resume(resume(
+                calls,
+                0,
+                approved_action,
+            )),
+        )
+        .await,
+    );
+
+    assert_eq!(
+        approval,
+        WaitingApproval {
+            step: 2,
+            index: 1,
+            call: "call-2".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: json!({"command": "rm -rf build"}),
+            action: recorder.approvals[0].2,
+        }
+    );
+    assert_ne!(approval.action, approved_action);
+    assert_eq!(
+        recorder.started,
+        [(2, "write_file".to_owned(), approved_action)]
+    );
+    assert_eq!(recorder.finished.len(), 1);
+    assert_eq!(
+        recorder.order,
+        ["action_started", "action_finished", "approve"]
+    );
+    assert!(recorder.steps.is_empty(), "the step did not complete");
+    assert!(model.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_call_stays_refused_after_a_resume() {
+    // The Model repeated a field. The strict parse refuses the call, but
+    // the JSON the record keeps has lost the duplicate and would parse.
+    let raw = r#"{"path":"b.txt","content":"a","content":"b"}"#;
+    let refusal = crate::tools::parse("write_file", raw).unwrap_err();
+    let model = FakeModel::with(vec![calls_reply(vec![
+        call("call-1", "read_file", json!({"path": "a.txt"})),
+        ToolCall {
+            id: "call-2".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: raw.to_owned(),
+        },
+    ])]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::that_waits();
+
+    let approval = waiting(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(approval.index, 0);
+    let calls = recorder.replies[0].2.clone();
+    assert_eq!(calls[1].refused, Some(refusal.clone()));
+    assert_eq!(calls[1].arguments, json!({"path": "b.txt", "content": "b"}));
+
+    // The User allowed the first call; the run resumes with both to do.
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_resume(resume(
+                calls,
+                0,
+                approval.action,
+            )),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert_eq!(
+        recorder.started[0],
+        (2, "read_file".to_owned(), approval.action)
+    );
+    // The refused call is neither asked nor run, and fails as it did.
+    assert_eq!(recorder.started[1].1, "write_file");
+    assert_ne!(recorder.started[1].2, approval.action);
+    assert!(recorder.approvals.is_empty());
+    assert_eq!(recorder.finished[1].1, ActionStatus::Failed);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::ReadFile {
+            path: "a.txt".to_owned(),
+        }]
+    );
+    assert_eq!(
+        tool_messages(&model.requests.lock().unwrap()[0]),
+        [
+            ("call-1".to_owned(), "42".to_owned()),
+            ("call-2".to_owned(), refusal),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_call_never_takes_the_approved_action() {
+    // A refused call cannot have been approved; a resume that says so
+    // still runs nothing and leaves the approved identifier unused.
+    let approved_action = Id::new();
+    let refusal = "the content is larger than 65536 bytes";
+    let calls = vec![RecordedCall {
+        refused: Some(refusal.to_owned()),
+        ..recorded(
+            "call-1",
+            "write_file",
+            json!({"truncated": true, "bytes": 200_000}),
+        )
+    }];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_resume(resume(
+                calls,
+                0,
+                approved_action,
+            )),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert_eq!(recorder.started.len(), 1);
+    assert_eq!(recorder.started[0].1, "write_file");
+    assert_ne!(recorder.started[0].2, approved_action);
+    assert!(recorder.approvals.is_empty());
+    assert_eq!(recorder.finished[0].1, ActionStatus::Failed);
+    assert!(runtime.actions.lock().unwrap().is_empty());
+    assert_eq!(
+        tool_messages(&model.requests.lock().unwrap()[0]),
+        [("call-1".to_owned(), refusal.to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_reply_that_repeats_a_call_identifier_fails_the_run() {
+    // Two calls under one identifier, and a Model identifier that equals
+    // the one the loop gives a call the Model left without one.
+    for (ids, repeated) in [
+        (["call-1", "call-1"], "call-1"),
+        (["call-1-1", ""], "call-1-1"),
+    ] {
+        let model = FakeModel::with(vec![calls_reply(vec![
+            call(ids[0], "read_file", json!({"path": "a.txt"})),
+            call(ids[1], "read_file", json!({"path": "b.txt"})),
+        ])]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder::default();
+
+        let error = run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await;
+
+        assert!(
+            matches!(&error, Err(LoopError::RepeatedCall(id)) if id == repeated),
+            "{ids:?}: {error:?}"
+        );
+        assert!(recorder.order.is_empty(), "nothing is recorded");
+        assert!(runtime.actions.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_recovered_step_with_every_result_continues_without_running_again() {
+    let calls = vec![
+        recorded(
+            "call-1",
+            "write_file",
+            json!({"path": "a.txt", "content": "a"}),
+        ),
+        recorded("call-2", "read_file", json!({"path": "a.txt"})),
+    ];
+    let usage_for_resume = Usage {
+        output: 3,
+        ..Usage::default()
+    };
+    let history = vec![
+        Message::tool_result("call-1", "wrote a.txt"),
+        Message::tool_result("call-2", "a"),
+    ];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _usage, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100).with_resume(Resume {
+                step: 2,
+                content: Some("working".to_owned()),
+                calls,
+                from: 2,
+                approved_action: None,
+                usage: usage_for_resume,
+                recovered: true,
+                handoff: false,
+                skipped: Vec::new(),
+                observation_recorded: false,
+                continuation: None,
+            }),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(recorder.started.is_empty(), "no recorded action runs again");
+    assert!(recorder.approvals.is_empty(), "no recorded call asks again");
+    assert_eq!(
+        recorder.steps,
+        [
+            (2, usage_for_resume, 2),
+            (3, reply("done").unwrap().usage, 0),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_step_with_repeated_identifiers_fails_the_run() {
+    let calls = vec![
+        recorded("call-1", "read_file", json!({"path": "a.txt"})),
+        recorded("call-1", "read_file", json!({"path": "b.txt"})),
+    ];
+    let model = FakeModel::with(Vec::new());
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let error = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100).with_resume(resume(calls, 0, Id::new())),
+    )
+    .await;
+
+    assert!(matches!(&error, Err(LoopError::RepeatedCall(id)) if id == "call-1"));
+    assert!(recorder.order.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_call_the_model_left_without_an_id_answers_under_its_position() {
+    assert_eq!(call_id("", 3, 0), "call-3-0");
+    assert_eq!(call_id("call-9", 1, 2), "call-9");
+    assert_eq!(call_id("call-3-0", 3, 0), "call-3-0");
+}
+
+#[test]
+fn a_blank_call_id_gets_the_stable_fallback() {
+    assert_eq!(call_id("", 1, 0), "call-1-0");
+    assert_eq!(call_id("   ", 2, 3), "call-2-3");
+    assert_eq!(call_id("call-abc", 1, 0), "call-abc");
+}
+
+#[tokio::test]
+async fn the_space_can_rebuild_the_id_of_an_id_less_call() {
+    let model = FakeModel::with(vec![
+        calls_reply(vec![call("   ", "list_files", json!({"path": "."}))]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    let recorded = &recorder.replies[0].2[0];
+    assert_eq!(recorded.call, "call-1-0");
+    assert_eq!(
+        tool_messages(&model.requests.lock().unwrap()[1]),
+        [("call-1-0".to_owned(), "42".to_owned())]
+    );
+    assert_eq!(call_id(&recorded.call, 1, 0), "call-1-0");
+}
+
+#[tokio::test]
+async fn an_action_whose_result_never_returned_ends_the_run() {
+    let model = FakeModel::with(vec![
+        call_reply(
+            "write_file",
+            json!({"path": "hello.txt", "content": "hello neha"}),
+        ),
+        reply("the Model must not be asked again"),
+    ]);
+    let runtime = FakeRuntime::lost();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert!(!succeeded);
+    assert_eq!(text, "I lost my Computer before the action returned.");
+    assert_eq!(recorder.finished[0].1, ActionStatus::Unknown);
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn every_tool_call_in_a_step_runs_and_returns() {
+    let calls = Ok(ModelReply {
+        content: None,
+        tool_calls: vec![
+            ToolCall {
+                id: "call-1".to_owned(),
+                name: "write_file".to_owned(),
+                arguments: json!({"path": "a.txt", "content": "a"}).to_string(),
+            },
+            ToolCall {
+                id: "call-2".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: json!({"path": "a.txt"}).to_string(),
+            },
+        ],
+        usage: Usage {
+            output: 2,
+            ..Usage::default()
+        },
+        continuation: None,
+    });
+    let model = FakeModel::with(vec![calls, reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (_, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(recorder.started.len(), 2);
+    assert_eq!(recorder.finished.len(), 2);
+    let requests = model.requests.lock().unwrap();
+    let tool_messages = requests[1]
+        .messages
+        .iter()
+        .filter(|message| message.role == crate::model::Role::Tool)
+        .count();
+    assert_eq!(tool_messages, 2);
+    assert_eq!(
+        requests[1].messages.last().unwrap().tool_call_id.as_deref(),
+        Some("call-2")
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_tool_is_recorded_and_returned_to_the_model() {
+    let model = FakeModel::with(vec![
+        call_reply("no_such_tool", json!({"x": 1})),
+        reply("the tool did not exist"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (_, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(recorder.started[0].1, "no_such_tool");
+    assert_eq!(recorder.finished[0].1, ActionStatus::Failed);
+    assert!(
+        recorder.approvals.is_empty(),
+        "a call that runs nothing asks nobody"
+    );
+    assert_eq!(
+        recorder.replies[0].2[0].refused.as_deref(),
+        Some("there is no tool named no_such_tool"),
+        "the record says why the call was refused"
+    );
+    let requests = model.requests.lock().unwrap();
+    let tool_message = requests[1]
+        .messages
+        .iter()
+        .find(|message| message.role == crate::model::Role::Tool)
+        .unwrap();
+    assert!(
+        tool_message
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("no tool named"),
+        "{tool_message:?}"
+    );
+}
+
+#[tokio::test]
+async fn bad_arguments_are_returned_to_the_model() {
+    let mut reply_with_bad_arguments = call_reply("write_file", json!({}));
+    if let Ok(reply) = &mut reply_with_bad_arguments {
+        reply.tool_calls[0].arguments = "not json".to_owned();
+    }
+    let model = FakeModel::with(vec![reply_with_bad_arguments, reply("bad call")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (_, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(recorder.finished[0].1, ActionStatus::Failed);
+    assert!(
+        recorder.approvals.is_empty(),
+        "a call that runs nothing asks nobody"
+    );
+    let requests = model.requests.lock().unwrap();
+    let tool_message = requests[1]
+        .messages
+        .iter()
+        .find(|message| message.role == crate::model::Role::Tool)
+        .unwrap();
+    assert!(
+        tool_message
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("expected"),
+        "{tool_message:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_failure_becomes_a_failure_message() {
+    let model = FakeModel::with(vec![Err(ModelFailure {
+        code: neha::error::ErrorCode::Unavailable,
+        detail: "down".to_owned(),
+        usage: Usage {
+            uncached_input: 40,
+            output: 12,
+            ..Usage::default()
+        },
+        context_too_large: false,
+        budget_exceeded: false,
+    })]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, usage, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert!(!succeeded);
+    assert!(text.contains("down"));
+    assert_eq!(usage.budgeted(), 52);
+    assert!(recorder.steps.is_empty());
+}
+
+#[tokio::test]
+async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
+    let mut replies: Vec<_> = (0..9)
+        .map(|_| call_reply("list_files", json!({"path": "."})))
+        .collect();
+    replies.push(reply("done"));
+    let model = FakeModel::with(replies);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(text, "done");
+    // Nine tool steps, then the step that carries the answer.
+    assert_eq!(recorder.steps.len(), 10);
+    assert_eq!(recorder.started.len(), 9);
+}
+
+#[tokio::test]
+async fn a_recorder_failure_stops_the_loop() {
+    let model = FakeModel::with(vec![reply("hello")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        fail_at: Some("step"),
+        ..TestRecorder::default()
+    };
+
+    let error = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await;
+
+    assert!(matches!(error, Err(LoopError::Record(_))));
+}
+
+#[test]
+fn a_history_message_keeps_its_role() {
+    let message = Message::user("hello");
+
+    assert_eq!(message.role, crate::model::Role::User);
+    assert_eq!(message.content.as_deref(), Some("hello"));
+}
+
+#[test]
+fn a_run_can_be_spawned() {
+    fn is_send<T: Send>(_: &T) {}
+    let runtime = FakeRuntime::default();
+    let model = FakeModel::with(Vec::new());
+    let mut recorder = TestRecorder::default();
+
+    is_send(&run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    ));
+}
+
+#[tokio::test]
+async fn a_memory_call_never_asks_and_returns_its_result_to_the_model() {
+    let model = FakeModel::with(vec![
+        call_reply(
+            "remember",
+            json!({"kind": "rule", "scope": "owner", "text": "keep notes"}),
+        ),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.order,
+        ["reply", "memory", "step", "reply", "step"],
+        "a memory call asks for no approval and starts no action"
+    );
+    assert!(recorder.approvals.is_empty());
+    assert!(recorder.started.is_empty());
+    assert!(recorder.finished.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+    assert_eq!(
+        recorder.memories,
+        [(
+            1,
+            MemoryCall::Remember {
+                kind: MemoryKind::Rule,
+                scope: MemoryScope::Owner,
+                text: "keep notes".to_owned(),
+                replaces: Vec::new(),
+            }
+        )]
+    );
+    // The Model reads the result under the call's own identifier.
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        tool_messages(&requests[1]),
+        [(
+            "call-1".to_owned(),
+            "{\"memory\":\"remembered\"}".to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_plan_call_never_asks_and_returns_its_answer_to_the_model() {
+    let model = FakeModel::with(vec![
+        call_reply(
+            "plan",
+            json!({"entries": [
+                {"title": "Read the receipts", "state": "done"},
+                {"title": "Buy the pass", "state": "doing"},
+            ]}),
+        ),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.order,
+        ["reply", "plan", "step", "reply", "step"],
+        "a plan call asks for no approval and starts no action"
+    );
+    assert!(recorder.approvals.is_empty());
+    assert!(recorder.started.is_empty());
+    assert!(recorder.finished.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+    assert_eq!(recorder.plans.len(), 1);
+    assert_eq!(recorder.plans[0].0, 1);
+    assert_eq!(recorder.plans[0].1.entries.len(), 2);
+    // The Model reads the result under the call's own identifier.
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        tool_messages(&requests[1]),
+        [("call-1".to_owned(), "Plan updated: 1 of 2 done.".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_plan_call_asks_nothing_and_records_no_plan() {
+    let model = FakeModel::with(vec![
+        call_reply(
+            "plan",
+            json!({"entries": [{"title": "x", "state": "blocked"}]}),
+        ),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(recorder.plans.is_empty(), "a refusal records no plan");
+    assert!(recorder.approvals.is_empty());
+    assert!(recorder.started.is_empty());
+    let requests = model.requests.lock().unwrap();
+    let refusal = &tool_messages(&requests[1])[0].1;
+    assert!(
+        refusal.contains("blocked"),
+        "the Model reads the refusal: {refusal}"
+    );
+}
+
+#[tokio::test]
+async fn a_plan_that_clears_the_list_answers_as_cleared() {
+    let model = FakeModel::with(vec![
+        call_reply("plan", json!({"entries": []})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (_, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(recorder.plans.len(), 1);
+    assert!(recorder.plans[0].1.entries.is_empty());
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        tool_messages(&requests[1]),
+        [("call-1".to_owned(), "Plan cleared.".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_step_replays_a_memory_answer_before_the_approved_action() {
+    // The step asked to remember something, then to run a shell command,
+    // and waited on the shell command. The memory call's answer is in the
+    // record, so the resumed step replays it instead of running the call
+    // again.
+    let approved_action = Id::new();
+    let calls = vec![
+        recorded(
+            "call-1",
+            "remember",
+            json!({"kind": "note", "scope": "owner", "text": "the build uses nix"}),
+        ),
+        recorded("call-2", "shell", json!({"command": "nix build"})),
+    ];
+    // The history ends with the memory answer the record keeps.
+    let history = vec![
+        Message::user("go"),
+        Message::tool_result("call-1".to_owned(), "{\"memory\":\"recorded\"}".to_owned()),
+    ];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100).with_resume(resume(calls, 1, approved_action)),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        recorder.memories.is_empty(),
+        "a replay reads the recorded answer and never runs the memory call again"
+    );
+    assert_eq!(
+        recorder.started,
+        [(2, "shell".to_owned(), approved_action)],
+        "the approved action keeps its id and is not asked again"
+    );
+    assert!(recorder.approvals.is_empty());
+    // The Model reads the recorded memory answer, then the action's result.
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        tool_messages(&requests[0]),
+        [
+            ("call-1".to_owned(), "{\"memory\":\"recorded\"}".to_owned()),
+            ("call-2".to_owned(), "42".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_memory_call_records_its_answer() {
+    // Bad arguments make the loop refuse a memory call before it runs; the
+    // refusal is still the memory tool's answer, so the record keeps it.
+    let model = FakeModel::with(vec![
+        calls_reply(vec![call("call-1", "remember", json!({"kind": "note"}))]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.refusals.len(), 1, "the refusal is recorded");
+    assert_eq!(recorder.refusals[0].0, 1);
+    assert_eq!(recorder.refusals[0].1, "call-1");
+    assert!(recorder.memories.is_empty());
+    // The Model reads the recorded answer, and the loop asked nothing and
+    // started no action for the refused call.
+    let refusal = recorder.refusals[0].2.clone();
+    assert!(recorder.approvals.is_empty());
+    assert!(recorder.started.is_empty());
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        tool_messages(&requests[1]),
+        [("call-1".to_owned(), refusal)]
+    );
+}
+
+#[tokio::test]
+async fn a_vault_call_never_asks_and_returns_its_answer_to_the_model() {
+    let model = FakeModel::with(vec![call_reply("list_vault", json!({})), reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.order,
+        ["reply", "vault", "step", "reply", "step"],
+        "a Vault call asks for no approval and starts no action"
+    );
+    assert!(recorder.approvals.is_empty());
+    assert!(recorder.started.is_empty());
+    assert!(recorder.finished.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+    assert_eq!(
+        recorder.vaults,
+        [(1, "list_vault".to_owned(), "call-1".to_owned())]
+    );
+    // The Model reads the result under the call's own identifier.
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        tool_messages(&requests[1]),
+        [("call-1".to_owned(), "the Vault answered".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_vault_call_with_bad_arguments_still_reaches_the_recorder() {
+    // The loop refused the call before anything ran, but the Space still
+    // answers it: a Vault refusal is a tool result the record keeps.
+    let model = FakeModel::with(vec![
+        calls_reply(vec![call(
+            "call-1",
+            "request_credential",
+            json!({"label": "Deploy key"}),
+        )]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.order,
+        ["reply", "vault", "step", "reply", "step"],
+        "the recorder answers a refused Vault call"
+    );
+    assert_eq!(recorder.vaults.len(), 1);
+    assert!(
+        recorder.replies[0].2[0].refused.is_some(),
+        "the loop kept the parse refusal"
+    );
+    assert!(recorder.approvals.is_empty());
+    assert!(recorder.started.is_empty());
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        tool_messages(&requests[1]),
+        [("call-1".to_owned(), "the Vault answered".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_vault_request_that_waits_ends_the_run_with_a_credential() {
+    let arguments = json!({
+        "label": "Deploy key",
+        "purpose": "Push the release",
+        "kind": "secret",
+        "name": "site-api-key",
+    });
+    let model = FakeModel::with(vec![call_reply("request_credential", arguments.clone())]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    recorder.vault_answers.push_back(VaultAnswer::Wait);
+
+    let credential = waiting_credential(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(
+        credential,
+        WaitingCredential {
+            step: 1,
+            index: 0,
+            call: "call-1".to_owned(),
+            tool: "request_credential".to_owned(),
+            arguments,
+        }
+    );
+    assert_eq!(recorder.order, ["reply", "vault"]);
+    assert!(recorder.approvals.is_empty());
+    assert!(recorder.started.is_empty());
+    assert!(
+        recorder.steps.is_empty(),
+        "the step did not complete before the User answers"
+    );
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_resumed_step_replays_a_vault_answer_before_the_approved_action() {
+    // The step listed the Vault, then ran a shell command, and waited on
+    // the command. The list's answer is in the record, so the resumed step
+    // replays it instead of asking the Space again.
+    let approved_action = Id::new();
+    let calls = vec![
+        recorded("call-1", "list_vault", json!({})),
+        recorded(
+            "call-2",
+            "shell",
+            json!({"command": "printenv SITE_API_KEY"}),
+        ),
+    ];
+    let history = vec![
+        Message::user("go"),
+        Message::tool_result(
+            "call-1".to_owned(),
+            "The Vault holds no entry you may use.".to_owned(),
+        ),
+    ];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100).with_resume(resume(calls, 1, approved_action)),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        recorder.vaults.is_empty(),
+        "a replay reads the recorded answer and never asks the Vault again"
+    );
+    assert_eq!(
+        recorder.started,
+        [(2, "shell".to_owned(), approved_action)],
+        "the approved action keeps its id and is not asked again"
+    );
+    assert!(recorder.approvals.is_empty());
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        tool_messages(&requests[0]),
+        [
+            (
+                "call-1".to_owned(),
+                "The Vault holds no entry you may use.".to_owned()
+            ),
+            ("call-2".to_owned(), "42".to_owned()),
+        ]
+    );
+}
+
+fn too_large() -> Result<ModelReply, ModelFailure> {
+    Err(ModelFailure {
+        code: neha::error::ErrorCode::InvalidArgument,
+        detail: "the request is larger than the Model's context".to_owned(),
+        usage: Usage::default(),
+        context_too_large: true,
+        budget_exceeded: false,
+    })
+}
+
+fn compaction(messages: Vec<Message>) -> Compaction {
+    Compaction {
+        system: None,
+        messages,
+    }
+}
+
+#[tokio::test]
+async fn every_request_reads_the_instruction_the_recorder_rebuilds() {
+    let model = FakeModel::with(vec![
+        call_reply("plan", json!({"entries": []})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    recorder
+        .instructions
+        .push_back(Some("the first instruction".to_owned()));
+    recorder
+        .instructions
+        .push_back(Some("the second instruction".to_owned()));
+
+    let (_, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("the request's instruction", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].messages[0].content.as_deref(),
+        Some("the first instruction"),
+        "the first request reads the rebuilt instruction"
+    );
+    assert_eq!(
+        requests[1].messages[0].content.as_deref(),
+        Some("the second instruction"),
+        "the step after a record operation reads the rebuilt instruction"
+    );
+}
+
+#[tokio::test]
+async fn a_request_keeps_its_instruction_when_the_recorder_has_none() {
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (_, _, _) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("the request's instruction", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        requests[0].messages[0].content.as_deref(),
+        Some("the request's instruction")
+    );
+}
+
+#[tokio::test]
+async fn the_projection_keeps_the_three_newest_tool_results_raw() {
+    let history = vec![
+        Message::user("go"),
+        Message::tool_result_with_picture(
+            "old",
+            "a".repeat(4_000),
+            Some(Picture {
+                media_type: "image/jpeg",
+                bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+                width: 1280,
+                height: 800,
+                display_width: 1280,
+                display_height: 800,
+            }),
+        ),
+        Message::tool_result("older", "b".repeat(4_000)),
+        Message::tool_result("newest", "c".repeat(4_000)),
+        Message::tool_result("newer", "d".repeat(4_000)),
+    ];
+    let model = FakeModel::with(vec![Err(ModelFailure {
+        code: neha::error::ErrorCode::InvalidArgument,
+        detail: "unused".to_owned(),
+        usage: Usage::default(),
+        context_too_large: false,
+        budget_exceeded: false,
+    })]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let request = RunRequest::new("system", history, 100)
+        .with_context_window(4_000)
+        // The test measures the tool results, not the schema cost: a small
+        // window would otherwise count the built-in schemas.
+        .with_tools(Vec::new());
+
+    let _ = run(&runtime, &model, &mut recorder, request).await;
+
+    let requests = model.requests.lock().unwrap();
+    let results = tool_messages(&requests[0]);
+    assert_eq!(results.len(), 4, "every result still answers its call");
+    assert!(
+        results[0].1.contains("call old"),
+        "the oldest result becomes a placeholder naming its call: {}",
+        results[0].1
+    );
+    let pruned = requests[0]
+        .messages
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("old"))
+        .expect("the pruned result still answers its call");
+    assert!(
+        pruned.picture.is_none(),
+        "a pruned result drops the picture with its text"
+    );
+    for expected in ["b".repeat(4_000), "c".repeat(4_000), "d".repeat(4_000)] {
+        assert!(
+            results.iter().any(|(_, content)| *content == expected),
+            "the three newest results stay raw"
+        );
+    }
+    assert_eq!(
+        recorder.compacted.len(),
+        0,
+        "a projection that fits after pruning takes no summary"
+    );
+    assert!(recorder.compactions.is_empty(), "the fake never compacted");
+}
+
+#[tokio::test]
+async fn the_projection_prunes_at_the_input_budget_not_the_threshold() {
+    // The window leaves 70,000 tokens for input but compacts at 4,464, so
+    // the projection fits its input budget and is sent whole.
+    let history = vec![
+        Message::user("go"),
+        Message::tool_result("a", "a".repeat(4_000)),
+        Message::tool_result("b", "b".repeat(4_000)),
+        Message::tool_result("c", "c".repeat(4_000)),
+        Message::tool_result("d", "d".repeat(4_000)),
+    ];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let request = RunRequest::new("system", history, 0).with_context_window(70_000);
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    for (_, content) in tool_messages(&requests[0]) {
+        assert!(
+            !content.starts_with("[tool result removed"),
+            "the input budget had room, so nothing was pruned"
+        );
+    }
+    assert_eq!(
+        recorder.compacted.len(),
+        1,
+        "the compaction threshold is smaller than the input budget"
+    );
+}
+
+#[tokio::test]
+async fn a_too_large_failure_in_a_window_with_no_input_space_does_not_compact() {
+    // A window smaller than the Model's own output leaves no input space:
+    // a Provider error ends the run instead of trying to compact into it.
+    let model = FakeModel::with(vec![too_large()]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("s")]))]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 200)
+        .with_context_window(100);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(!succeeded);
+    assert!(text.contains("larger than the Model's context"), "{text}");
+    assert!(
+        recorder.compacted.is_empty(),
+        "a window with no input space is not compacted"
+    );
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_over_budget_projection_compacts_once_with_a_new_prompt() {
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(Compaction {
+            system: Some("system with new notes".to_owned()),
+            messages: vec![Message::user("summary")],
+        })]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("go")], 10).with_context_window(100);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.compacted.len(), 1, "the step compacted once");
+    assert_eq!(recorder.compacted[0].0, 1);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "the compacted step asked the Model once");
+    assert_eq!(
+        requests[0].messages[0],
+        Message::system("system with new notes"),
+        "the new notes reach the next request's system prompt"
+    );
+    assert_eq!(requests[0].messages[1], Message::user("summary"));
+}
+
+#[tokio::test]
+async fn a_context_too_large_failure_retries_a_strictly_shorter_projection() {
+    let model = FakeModel::with(vec![too_large(), reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("s")]))]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 100)
+        .with_context_window(1_000_000);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.compacted.len(), 1, "the failure compacted once");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "the request was retried once");
+    assert_eq!(requests[1].messages[1], Message::user("s"));
+}
+
+#[tokio::test]
+async fn an_unknown_window_still_retries_a_shorter_projection() {
+    // Without a known window the loop cannot compact on its estimate, but a
+    // Provider that reports the input as too long still gets one attempt.
+    let model = FakeModel::with(vec![too_large(), reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("s")]))]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 100);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.compacted.len(), 1);
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_context_too_large_failure_with_a_longer_projection_is_not_retried() {
+    let model = FakeModel::with(vec![too_large()]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+        ..TestRecorder::default()
+    };
+    let request =
+        RunRequest::new("system", vec![Message::user("go")], 100).with_context_window(1_000_000);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(!succeeded);
+    assert!(text.contains("larger than the Model's context"), "{text}");
+    assert_eq!(recorder.compacted.len(), 1, "the loop asked once");
+    assert_eq!(
+        model.requests.lock().unwrap().len(),
+        1,
+        "a projection that is not shorter is not retried"
+    );
+}
+
+#[tokio::test]
+async fn a_context_too_large_failure_without_a_cut_ends_the_run() {
+    let model = FakeModel::with(vec![too_large()]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let request =
+        RunRequest::new("system", vec![Message::user("go")], 100).with_context_window(1_000_000);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(!succeeded);
+    assert!(text.contains("larger than the Model's context"), "{text}");
+    assert_eq!(recorder.compacted.len(), 1, "the loop asked once");
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_second_context_too_large_failure_ends_the_run() {
+    let model = FakeModel::with(vec![too_large(), too_large()]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("s")]))]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 100)
+        .with_context_window(1_000_000);
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(!succeeded);
+    assert_eq!(recorder.compacted.len(), 1, "only one compaction and retry");
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_provider_error_that_is_not_context_length_does_not_compact() {
+    let model = FakeModel::with(vec![Err(ModelFailure {
+        code: neha::error::ErrorCode::InvalidArgument,
+        detail: "the Provider rejected the request: unsupported context parameter".to_owned(),
+        usage: Usage::default(),
+        context_too_large: false,
+        budget_exceeded: false,
+    })]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 100)
+        .with_context_window(1_000_000);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(!succeeded);
+    assert!(text.contains("unsupported context parameter"), "{text}");
+    assert!(
+        recorder.compacted.is_empty(),
+        "an unrelated failure compacts nothing"
+    );
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unknown_window_neither_prunes_nor_compacts() {
+    let mut long = "x".repeat(40_000);
+    let history = vec![Message::user(std::mem::take(&mut long))];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", history, 100);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(recorder.compacted.is_empty());
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        requests[0].messages[1].content.as_deref(),
+        Some("x".repeat(40_000).as_str())
+    );
+}
+
+/// The tools a run offers when its Bot can ask the User to take over.
+fn takeover_tools() -> Vec<ToolSpec> {
+    let mut tools = tools::specs();
+    tools.push(tools::takeover_spec());
+
+    tools
+}
+
+/// A reply whose Model answer stands a run aside for a takeover request.
+fn takeover_reply() -> ModelReply {
+    ModelReply {
+        content: Some("I need you for this".to_owned()),
+        tool_calls: vec![call(
+            "call-1",
+            "request_takeover",
+            json!({"reason": "Sign in to the bank, then tell me."}),
+        )],
+        usage: Usage {
+            output: 4,
+            ..Usage::default()
+        },
+        continuation: None,
+    }
+}
+
+#[tokio::test]
+async fn a_yield_before_an_action_leaves_it_unrun_and_unrecorded() {
+    // The step asks for two actions; the run stands aside before the
+    // second one.
+    let model = FakeModel::with(vec![Ok(ModelReply {
+        content: Some("look".to_owned()),
+        tool_calls: vec![
+            call("call-1", "read_file", json!({"path": "a.txt"})),
+            call(
+                "call-2",
+                "write_file",
+                json!({"path": "b.txt", "content": "b"}),
+            ),
+        ],
+        usage: Usage {
+            output: 2,
+            ..Usage::default()
+        },
+        continuation: None,
+    })]);
+    let runtime = FakeRuntime {
+        yields: Mutex::new(VecDeque::from([None, Some(Yield::Control)])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let reason = stood_aside(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(reason, Yield::Control);
+    // Only the first action ran and was recorded; the one the run stood
+    // before runs nothing and is recorded neither as started nor finished.
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::ReadFile {
+            path: "a.txt".to_owned(),
+        }]
+    );
+    assert_eq!(recorder.started.len(), 1);
+    assert_eq!(recorder.finished.len(), 1);
+    assert!(
+        recorder.steps.is_empty(),
+        "a step that stood aside does not complete"
+    );
+    // The Model's request for the step is recorded, so the record can
+    // resume it.
+    assert_eq!(recorder.replies.len(), 1);
+    assert_eq!(recorder.replies[0].2.len(), 2);
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_yield_before_a_skill_script_leaves_it_unapproved_and_unrun() {
+    // A skill script runs on the Computer, so a User who holds the screen
+    // stands the run aside before the Space asks for an approval or
+    // delivers the script.
+    let model = FakeModel::with(vec![call_reply(
+        "run_skill_script",
+        json!({"skill": "weekly-report", "script": "collect.sh", "arguments": []}),
+    )]);
+    let runtime = FakeRuntime {
+        yields: Mutex::new(VecDeque::from([Some(Yield::Control)])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let reason = stood_aside(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(reason, Yield::Control);
+    assert!(
+        recorder.approvals.is_empty(),
+        "a script the run will not start asks for no approval"
+    );
+    assert!(
+        recorder.started.is_empty(),
+        "the script is recorded neither as started nor as finished"
+    );
+    assert!(
+        runtime.served.lock().unwrap().is_empty(),
+        "the Space never delivered the script to the Computer"
+    );
+    assert_eq!(
+        recorder.replies.len(),
+        1,
+        "the reply is recorded, so the record can resume the step"
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_run_executes_the_action_it_stood_before_exactly_once() {
+    // The Space rebuilds the step from the record: call 1 finished, call 2
+    // is the one the run stood before.
+    let calls = vec![
+        recorded("call-1", "read_file", json!({"path": "a.txt"})),
+        recorded(
+            "call-2",
+            "write_file",
+            json!({"path": "b.txt", "content": "b"}),
+        ),
+    ];
+    let history = vec![Message::tool_result("call-1", "42")];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: Some("look".to_owned()),
+        calls,
+        from: 1,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100).with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::WriteFile {
+            path: "b.txt".to_owned(),
+            content: "b".to_owned(),
+        }],
+        "the stood-aside action runs exactly once"
+    );
+    assert_eq!(recorder.started.len(), 1);
+    assert_eq!(recorder.steps[0].0, 1, "the resumed step completes");
+    // A runtime that yields nothing keeps today's behavior: the run goes
+    // on to the next step.
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_served_takeover_request_stands_the_run_aside_and_is_not_served_again() {
+    let model = FakeModel::with(vec![Ok(takeover_reply()), reply("done")]);
+    let runtime = FakeRuntime::default();
+    *runtime.aside_after_serve.lock().unwrap() = Some(Yield::Takeover {
+        reason: "Sign in to the bank, then tell me.".to_owned(),
+    });
+    let mut recorder = TestRecorder::default();
+
+    let reason = stood_aside(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_tools(takeover_tools()),
+        )
+        .await,
+    );
+
+    assert_eq!(
+        reason,
+        Yield::Takeover {
+            reason: "Sign in to the bank, then tell me.".to_owned(),
+        }
+    );
+    assert_eq!(
+        *runtime.served.lock().unwrap(),
+        [SpaceCall::Takeover {
+            reason: "Sign in to the bank, then tell me.".to_owned(),
+        }]
+    );
+    // The call is recorded as the answered action it is, so the resume
+    // replays its result instead of asking the User twice.
+    assert_eq!(recorder.started.len(), 1);
+    assert_eq!(recorder.started[0].1, "request_takeover");
+    assert_eq!(recorder.finished.len(), 1);
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+
+    // A run resumed after the record replays the answered call and asks
+    // the Model for the next step.
+    let calls = vec![recorded(
+        "call-1",
+        "request_takeover",
+        json!({"reason": "Sign in to the bank, then tell me."}),
+    )];
+    let history = vec![Message::tool_result(
+        "call-1",
+        "I asked the User to take control of the screen.",
+    )];
+    let resume_model = FakeModel::with(vec![reply("done")]);
+    let mut resumed = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: Some("I need you for this".to_owned()),
+        calls,
+        from: 1,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: true,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &resume_model,
+            &mut resumed,
+            RunRequest::new("system", history, 100).with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        runtime.served.lock().unwrap().len(),
+        1,
+        "the resume replays the recorded answer instead of asking again"
+    );
+    assert!(
+        resumed.started.is_empty(),
+        "the answered call does not run again"
+    );
+    assert_eq!(resumed.steps[0].0, 1);
+    assert_eq!(resume_model.requests.lock().unwrap().len(), 1);
+}
+
+/// The calls of a reply made just before a User took the screen.
+fn pre_handoff_calls() -> Vec<RecordedCall> {
+    vec![
+        recorded("call-1", "screenshot", json!({})),
+        recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
+        recorded("call-3", "type", json!({"text": "hello"})),
+    ]
+}
+
+#[tokio::test]
+async fn the_loop_marks_which_computer_actions_change_the_screen() {
+    // The runtime decides what a stale screen pauses; the loop tells it
+    // which actions could touch the keyboard or mouse.
+    let model = FakeModel::with(vec![
+        calls_reply(vec![
+            call("call-1", "shell", json!({"command": "pwd"})),
+            call("call-2", "left_click", json!({"x": 1, "y": 2})),
+        ]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let tools = tools::specs()
+        .into_iter()
+        .chain(tools::screen_specs())
+        .collect();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100).with_tools(tools),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.input_checks.lock().unwrap(),
+        vec![false, true],
+        "only the click changes the screen's desktop"
+    );
+}
+
+#[tokio::test]
+async fn a_handoff_resume_records_the_actions_it_no_longer_runs_as_not_run() {
+    // The User took the screen after the reply's screenshot ran: the
+    // click and the typing it asked for were never made, and the screen
+    // changed under them.
+    let calls = pre_handoff_calls();
+    let history = vec![Message::tool_result("call-1", "the old picture")];
+    let model = FakeModel::with(vec![reply("looked again")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    recorder
+        .instructions
+        .push_back(Some("take a fresh screenshot".to_owned()));
+    let resume = Resume {
+        step: 1,
+        content: Some("I will click and type".to_owned()),
+        calls,
+        from: 1,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: true,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100)
+                .with_tools(tools::screen_specs())
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "looked again");
+    assert!(succeeded);
+    assert!(
+        runtime.actions.lock().unwrap().is_empty(),
+        "no click or type runs against the coordinates the reply assumed"
+    );
+    assert!(
+        recorder.started.is_empty() && recorder.finished.is_empty(),
+        "a call that never ran records no action"
+    );
+    assert_eq!(recorder.steps[0], (1, Usage::default(), 3));
+    let skipped = &recorder.skipped[0].1;
+    assert_eq!(skipped.len(), 2, "the click and the typing: {skipped:?}");
+    assert_eq!(skipped[0].call, "call-2");
+    assert_eq!(skipped[1].call, "call-3");
+    for skip in skipped {
+        assert!(
+            skip.text.contains("did not run"),
+            "the Model reads that the call never ran: {skip:?}"
+        );
+        assert!(skip.text.contains("screenshot"), "{skip:?}");
+    }
+    // The Model's next request carries the fresh-screenshot instruction
+    // and one result per call of the reply, the skipped ones included.
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].messages[0].content.as_deref(),
+        Some("take a fresh screenshot")
+    );
+    let results = tool_messages(&requests[0]);
+    assert_eq!(results.len(), 3);
+    assert_eq!(
+        results[0],
+        ("call-1".to_owned(), "the old picture".to_owned())
+    );
+    assert!(results[1].1.contains("did not run"));
+    assert!(results[2].1.contains("did not run"));
+}
+
+#[tokio::test]
+async fn a_replayed_screenshot_after_the_handoff_counts_as_the_observation() {
+    // A restart after the screenshot's result and before the step's made
+    // the resumed reply replay that picture. The record says it was taken
+    // after the handoff resume, so it is the look the guard needs: the
+    // click of the same reply is still refused, and the next decision may
+    // act.
+    let picture = screenshot_picture();
+    let calls = vec![
+        recorded("call-1", "screenshot", json!({})),
+        recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
+    ];
+    let history = vec![Message::tool_result_with_picture(
+        "call-1",
+        "the picture the reply was made without",
+        Some(picture),
+    )];
+    let model = FakeModel::with(vec![
+        call_reply("left_click", json!({"x": 10, "y": 20})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls,
+        from: 1,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: true,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100)
+                .with_tools(tools::screen_specs())
+                .with_observe_before_input(true)
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::Pointer {
+                pointer: neha_computer::screen_driver::Pointer::Click {
+                    x: 10,
+                    y: 20,
+                    button: 1,
+                    count: 1,
+                }
+            }
+        }],
+        "only the next decision's click runs"
+    );
+    let skipped = &recorder.skipped[0].1;
+    assert_eq!(skipped.len(), 1, "the reply's own click is refused");
+    assert!(
+        skipped[0].text.contains("Take a screenshot first"),
+        "{skipped:?}"
+    );
+    assert_eq!(recorder.started.len(), 1, "one action starts, in step 2");
+    assert_eq!(recorder.started[0].0, 2);
+}
+
+#[tokio::test]
+async fn a_screenshot_taken_before_the_handoff_is_no_observation() {
+    // The reply ran its screenshot and then asked the User to take over.
+    // The User changed the screen and gave it back: the replay of that
+    // reply must not count the old picture as the fresh look, so the
+    // Model's next click is refused and a new screenshot is required.
+    let picture = screenshot_picture();
+    let calls = vec![
+        recorded("call-1", "screenshot", json!({})),
+        recorded(
+            "call-2",
+            "request_takeover",
+            json!({"reason": "Sign in to the bank, then tell me."}),
+        ),
+    ];
+    let history = vec![
+        Message::tool_result_with_picture("call-1", "the old picture", Some(picture)),
+        Message::tool_result("call-2", "I asked the User to take control of the screen."),
+    ];
+    let model = FakeModel::with(vec![
+        // The decision made after the picture: it clicks on coordinates the
+        // old picture showed.
+        call_reply("left_click", json!({"x": 10, "y": 20})),
+        call_reply("screenshot", json!({})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        picture: Some(screenshot_picture()),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls,
+        from: 2,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: true,
+        handoff: true,
+        skipped: Vec::new(),
+        // The screenshot's result is in the record, but it predates the
+        // handoff resume: the picture shows the screen the User changed.
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100)
+                .with_tools(tools::screen_specs())
+                .with_observe_before_input(true)
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+        }],
+        "the click on the old picture never runs; only the fresh screenshot does"
+    );
+    let skipped = &recorder.skipped;
+    assert!(
+        skipped[0].1.is_empty(),
+        "the replayed reply ran both calls before the handoff: {skipped:?}"
+    );
+    assert_eq!(recorder.steps[0].2, 2);
+    assert_eq!(skipped[1].0, 2);
+    assert_eq!(skipped[1].1.len(), 1, "{skipped:?}");
+    assert!(
+        skipped[1].1[0].text.contains("Take a screenshot first"),
+        "the Model is told to look again: {:?}",
+        skipped[1].1
+    );
+    assert!(
+        recorder
+            .started
+            .iter()
+            .all(|(_, tool, _)| tool == "screenshot"),
+        "no input action ever starts: {:?}",
+        recorder.started
+    );
+    let requests = model.requests.lock().unwrap();
+    assert!(
+        tool_messages(&requests[1])
+            .iter()
+            .any(|(_, text)| text.contains("Take a screenshot first")),
+        "the refusal reaches the Model: {:?}",
+        tool_messages(&requests[1])
+    );
+}
+
+#[tokio::test]
+async fn a_control_wait_resume_does_not_count_an_older_screenshot() {
+    // A reply after a handoff ran its screenshot and was then interrupted
+    // by a User's control: the resume of that reply replays the picture,
+    // but it predates this handoff resume too. The next decision's click
+    // is refused until the Model takes a fresh picture.
+    let picture = screenshot_picture();
+    let calls = vec![
+        recorded("call-1", "screenshot", json!({})),
+        recorded("call-2", "left_click", json!({"x": 10, "y": 20})),
+    ];
+    let history = vec![Message::tool_result_with_picture(
+        "call-1",
+        "the picture taken before the User took the screen",
+        Some(picture),
+    )];
+    let model = FakeModel::with(vec![
+        call_reply("left_click", json!({"x": 10, "y": 20})),
+        call_reply("screenshot", json!({})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        picture: Some(screenshot_picture()),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls,
+        from: 1,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: true,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100)
+                .with_tools(tools::screen_specs())
+                .with_observe_before_input(true)
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+        }],
+        "the click on the old picture never runs; only the fresh screenshot does"
+    );
+    let skipped = &recorder.skipped;
+    assert_eq!(skipped[0].0, 1, "the pending click is skipped: {skipped:?}");
+    assert_eq!(skipped[0].1.len(), 1);
+    assert_eq!(skipped[1].0, 2);
+    assert!(
+        skipped[1].1[0].text.contains("Take a screenshot first"),
+        "the next decision's click is refused too: {:?}",
+        skipped[1].1
+    );
+    assert!(
+        recorder
+            .started
+            .iter()
+            .all(|(_, tool, _)| tool == "screenshot"),
+        "no input action ever starts: {:?}",
+        recorder.started
+    );
+}
+
+#[tokio::test]
+async fn a_handoff_resume_reads_the_skips_a_wait_recorded() {
+    // A wait recorded the call the run stood aside under: the resumed
+    // step reads its result at its position and skips the rest of the
+    // pre-handoff reply, so no call runs twice or goes missing.
+    let skip_text = "the approved call did not run";
+    let calls = vec![
+        recorded("call-1", "shell", json!({"command": "a"})),
+        recorded("call-2", "shell", json!({"command": "b"})),
+    ];
+    // The replayed result is the skip the wait recorded for call zero.
+    let history = vec![Message::tool_result("call-1", skip_text)];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls,
+        from: 1,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: true,
+        skipped: vec![neha::record::SkippedCall {
+            call: "call-1".to_owned(),
+            text: skip_text.to_owned(),
+            index: Some(0),
+        }],
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100)
+                .with_tools(tools::specs())
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        runtime.actions.lock().unwrap().is_empty(),
+        "the pre-handoff reply runs nothing"
+    );
+    assert_eq!(recorder.steps[0].2, 2);
+    let skipped = &recorder.skipped[0].1;
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert_eq!(skipped[0].index, Some(0));
+    assert_eq!(skipped[1].index, Some(1));
+    let requests = model.requests.lock().unwrap();
+    let results = tool_messages(&requests[0]);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].1, skip_text);
+    assert!(
+        results[1].1.contains("did not run"),
+        "the second call is skipped too: {:?}",
+        results[1]
+    );
+}
+
+#[tokio::test]
+async fn a_handoff_resume_refuses_input_before_the_screen_was_observed() {
+    // The resumed step met a click it no longer runs, and the Model then
+    // asked for typing without looking: the loop refuses it and takes the
+    // screenshot the run needs.
+    let calls = vec![recorded("call-2", "left_click", json!({"x": 1, "y": 2}))];
+    let model = FakeModel::with(vec![
+        calls_reply(vec![call("call-9", "type", json!({"text": "hi"}))]),
+        call_reply("screenshot", json!({})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls,
+        from: 0,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: true,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100)
+                .with_tools(tools::screen_specs())
+                .with_observe_before_input(true)
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+        }],
+        "the screen is observed before anything acts on it"
+    );
+    // The click of the pre-handoff reply and the typing of the next one
+    // are both recorded as calls that did not run.
+    let skipped: Vec<&neha::record::SkippedCall> = recorder
+        .skipped
+        .iter()
+        .flat_map(|(_, calls)| calls.iter())
+        .collect();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert!(skipped[0].text.contains("did not run"));
+    assert!(
+        skipped[1].text.contains("Take a screenshot first"),
+        "the refusal tells the Model what to do: {:?}",
+        skipped[1]
+    );
+    assert!(
+        recorder
+            .started
+            .iter()
+            .all(|(_, tool, _)| tool == "screenshot"),
+        "no input action ever started: {:?}",
+        recorder.started
+    );
+    // The Model's second request reads the refusal, and the third carries
+    // the screenshot's result.
+    let requests = model.requests.lock().unwrap();
+    assert!(
+        tool_messages(&requests[1])
+            .iter()
+            .any(|(_, text)| text.contains("Take a screenshot first")),
+        "the refusal reaches the Model: {:?}",
+        tool_messages(&requests[1])
+    );
+    assert_eq!(
+        tool_messages(&requests[2])
+            .last()
+            .map(|(_, text)| text.as_str()),
+        Some("42"),
+        "the screenshot's result reaches the next request"
+    );
+}
+
+/// The picture a successful screenshot hands the record.
+fn screenshot_picture() -> Picture {
+    Picture {
+        media_type: "image/jpeg",
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        width: 1280,
+        height: 800,
+        display_width: 1280,
+        display_height: 800,
+    }
+}
+
+#[tokio::test]
+async fn a_post_handoff_reply_acts_only_after_the_model_decides_again() {
+    // One reply asks for the screenshot and a click made without seeing
+    // its picture: the screenshot runs, the click is refused, and the
+    // Model decides again from the picture before any input runs.
+    let model = FakeModel::with(vec![
+        calls_reply(vec![
+            call("call-1", "screenshot", json!({})),
+            call("call-2", "left_click", json!({"x": 10, "y": 20})),
+        ]),
+        call_reply("left_click", json!({"x": 10, "y": 20})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        picture: Some(screenshot_picture()),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100)
+                .with_tools(tools::screen_specs())
+                .with_observe_before_input(true),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let actions = runtime.actions.lock().unwrap();
+    assert_eq!(
+        actions.len(),
+        2,
+        "the click of the screenshot's own reply never runs; the next decision's does: {actions:?}"
+    );
+    assert_eq!(
+        actions[0],
+        Action::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+        }
+    );
+    assert!(
+        matches!(
+            &actions[1],
+            Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Pointer {
+                    pointer: neha_computer::screen_driver::Pointer::Click { x: 10, y: 20, .. }
+                }
+            }
+        ),
+        "the next decision's click runs: {:?}",
+        actions[1]
+    );
+    drop(actions);
+    let skipped: Vec<&neha::record::SkippedCall> = recorder
+        .skipped
+        .iter()
+        .flat_map(|(_, calls)| calls.iter())
+        .collect();
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].call, "call-2");
+    assert!(
+        skipped[0].text.contains("Take a screenshot first"),
+        "{skipped:?}"
+    );
+    // The next request reads the refusal, so the Model knows to look.
+    let requests = model.requests.lock().unwrap();
+    assert!(
+        tool_messages(&requests[1])
+            .iter()
+            .any(|(_, text)| text.contains("Take a screenshot first")),
+        "the refusal reaches the Model: {:?}",
+        tool_messages(&requests[1])
+    );
+}
+
+#[tokio::test]
+async fn a_failed_screenshot_does_not_clear_the_handoff_guard() {
+    let model = FakeModel::with(vec![
+        call_reply("screenshot", json!({})),
+        call_reply("left_click", json!({"x": 1, "y": 2})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        picture: Some(screenshot_picture()),
+        fail_screenshots: std::sync::Mutex::new(1),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100)
+                .with_tools(tools::screen_specs())
+                .with_observe_before_input(true),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+        }],
+        "the click after a failed screenshot is refused"
+    );
+    let skipped: Vec<&neha::record::SkippedCall> = recorder
+        .skipped
+        .iter()
+        .flat_map(|(_, calls)| calls.iter())
+        .collect();
+    assert!(
+        skipped.iter().any(|skip| skip.call == "call-1"),
+        "the refused click is recorded: {skipped:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_handoff_resume_skips_a_script_that_runs_on_the_computer() {
+    // The reply made before the handoff asked for a skill's script. The
+    // script is delivered to the Computer, so it is skipped like a shell
+    // command: it asks nobody and runs nothing.
+    let calls = vec![recorded(
+        "call-1",
+        "run_skill_script",
+        json!({"skill": "weekly-report", "script": "collect.sh", "arguments": []}),
+    )];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls,
+        from: 0,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: true,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100)
+                .with_tools(tools::specs())
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        runtime.served.lock().unwrap().is_empty(),
+        "the script never reaches the Space"
+    );
+    assert!(
+        recorder.approvals.is_empty(),
+        "the skipped script asks nobody"
+    );
+    assert_eq!(recorder.steps[0], (1, Usage::default(), 1));
+    let skipped = &recorder.skipped[0].1;
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].call, "call-1");
+    assert!(skipped[0].text.contains("did not run"), "{skipped:?}");
+}
+
+#[test]
+fn an_empty_final_reply_is_valid_only_when_the_run_allows_silence() {
+    let refused = super::final_reply(None, Usage::default(), false);
+    assert!(matches!(
+        refused,
+        RunOutcome::Reply {
+            succeeded: false,
+            ..
+        }
+    ));
+    let silent = super::final_reply(None, Usage::default(), true);
+    assert!(matches!(silent, RunOutcome::Reply { succeeded: true, text, .. } if text.is_empty()));
+}
