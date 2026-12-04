@@ -72,6 +72,22 @@ describe("i18n", () => {
     expect(t("bot.activity.section.run")).toBe("运行");
     expect(t("settings.computers.create.action")).toBe("创建桌面");
     expect(t("settings.account.sessions")).toBe("会话");
+    expect(t("group.new.title")).toBe("新建群组");
+    expect(t("group.new.create")).toBe("创建群组");
+    expect(t("bot.primary.label")).toBe("常用 Bot");
+    expect(t("roster.primary.set")).toBe("设为常用 Bot");
+    expect(t("roster.primary.clear")).toBe("取消常用 Bot");
+    expect(t("roster.primary.error")).toBe("无法更改常用 Bot。");
+    expect(t("bot.manage.label")).toBe("管理你的 Bot 与群组");
+    expect(t("settings.people.firstBot")).toBe("First Bot");
+    expect(t("bot.computer.hostedNote")).toContain("沙箱");
+    expect(t("bot.computer.hostedNote")).toContain("Workspace");
+    expect(t("integrations.bots")).toBe("Bot");
+    expect(t("skills.bots")).toBe("Bot");
+    expect(t("chat.approval.reason.spaceManagement")).toBe("这个动作会管理你的 Bot 与群组。");
+    expect(t("settings.vault.bots.all")).toBe("Bot：全部");
+    expect(t("settings.vault.bots.chosen", { names: "Nova" })).toBe("Bot：Nova");
+    expect(t("settings.vault.field.bots")).toBe("Bot");
   });
 
   it("names high-risk Settings confirmations and their consequences", () => {
@@ -318,13 +334,15 @@ describe("i18n", () => {
     expect(t("settings.appearance.system")).toBe("System");
     expect(t("settings.appearance.light")).toBe("Light");
     expect(t("settings.appearance.dark")).toBe("Dark");
-    expect(t("settings.appearance.system.hint")).toContain("device");
+    expect(t("settings.appearance.system.hint")).toBe(
+      "Switch between light and dark with your device.",
+    );
     flush(() => setLocale("zh-CN"));
     expect(t("settings.section.preferences")).toBe("偏好设置");
     expect(t("settings.appearance.system")).toBe("跟随系统");
     expect(t("settings.appearance.light")).toBe("浅色");
     expect(t("settings.appearance.dark")).toBe("深色");
-    expect(t("settings.appearance.system.hint")).toContain("设备");
+    expect(t("settings.appearance.system.hint")).toBe("随设备的浅色或深色外观切换。");
   });
 
   it("names per-User notification scopes separately from the device switch", () => {
@@ -333,14 +351,16 @@ describe("i18n", () => {
     expect(t("notify.space.label")).toBe("Space notifications");
     expect(t("notify.device.on")).toBe("Notifications are on for this device.");
     expect(t("settings.section.notifications")).toBe("Notifications");
-    expect(t("settings.notifications.active.text")).toContain("reports only the conversation");
+    expect(t("settings.notifications.active.text")).toContain("suppresses push notifications");
+    expect(t("settings.notifications.active.text")).not.toContain("work content");
     flush(() => setLocale("zh-CN"));
     expect(t("notify.bot.mute", { name: "Scout" })).toBe("静音 Scout 的通知");
     expect(t("notify.group.unmute", { name: "Launch" })).toBe("取消 Launch 的通知静音");
     expect(t("notify.space.label")).toBe("Space 通知");
     expect(t("notify.device.on")).toBe("这台设备的通知已开启。");
     expect(t("settings.section.notifications")).toBe("通知");
-    expect(t("settings.notifications.active.text")).toContain("只发送聊天或群组");
+    expect(t("settings.notifications.active.text")).toContain("不会为这个聊天或群组发送通知");
+    expect(t("settings.notifications.active.text")).not.toContain("客户端只发送");
   });
 
   it("groups Settings under Personal and Space", () => {
@@ -463,9 +483,13 @@ describe("i18n", () => {
   });
 
   it("invites a User to join as a Member, never as the Admin", () => {
-    expect(t("auth.join.hint")).not.toContain("Admin");
+    expect(t("auth.join.hint")).toBe(
+      "Create your account with a display name and a password. The invitation works once, while the Space runs.",
+    );
     flush(() => setLocale("zh-CN"));
-    expect(t("auth.join.hint")).not.toContain("管理员");
+    expect(t("auth.join.hint")).toBe(
+      "用显示名称和密码创建你的账户。邀请只能使用一次，且仅在 Space 运行期间有效。",
+    );
   });
 
   it("names the state a roster row shows, in the reader's language", () => {

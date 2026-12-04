@@ -1,7 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Account, AuthenticatorStart, Session, User } from "@/shared/api";
 import { type BridgeResult, spacePageBridge } from "@/shared/desktop";
-import { locale, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
+import { dateTimeLabel } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
 import type { SessionsStatus } from "../../model/store";
 import AccountAuthenticator from "../AccountAuthenticator";
@@ -41,7 +42,7 @@ function sessionLabel(session: Session): string {
 // When a session signed in or last used it, in the reader's language. The Space
 // states microseconds since the epoch.
 function sessionStamp(microseconds: number): string {
-  return new Date(Math.floor(microseconds / 1_000)).toLocaleString(locale());
+  return dateTimeLabel(new Date(Math.floor(microseconds / 1_000)).toISOString());
 }
 
 export default function AccountSection(

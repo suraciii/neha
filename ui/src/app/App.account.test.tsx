@@ -68,9 +68,16 @@ function field<T extends HTMLElement>(view: View, name: string): T {
   return element<T>(view, `[name="${name}"]`);
 }
 
-// The time a session row shows, as the panel renders it.
+// The time a session row shows: the client's full date and 24-hour time without
+// seconds. The expected shape comes from the date-format contract.
 function stamp(microseconds: number): string {
-  return new Date(Math.floor(microseconds / 1_000)).toLocaleString(locale());
+  const date = new Date(Math.floor(microseconds / 1_000));
+  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  if (locale() === "zh-CN") {
+    return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日 ${time}`;
+  }
+  const day = date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return `${day}, ${time}`;
 }
 
 // The session rows the Account panel lists.
@@ -216,6 +223,11 @@ describe("Settings Account", () => {
     expect(panel).toContain(`Signed in ${stamp(SESSION_SIGNED_IN)}`);
     expect(panel).toContain(`Last seen ${stamp(SESSION_LAST_SEEN)}`);
     expect(space.asked).toContain("session_list");
+
+    flush(() => setLocale("zh-CN"));
+    const chinese = panelText(view, "账户");
+    expect(chinese).toContain(`登录于 ${stamp(SESSION_SIGNED_IN)}`);
+    expect(chinese).toContain(`上次使用 ${stamp(SESSION_LAST_SEEN)}`);
   });
 
   it("shows Sessions loading until their read answers", async () => {
@@ -413,15 +425,9 @@ describe("Settings Account", () => {
     vi.spyOn(api, "passkeys").mockResolvedValue([{ id: "pk1", createdAt }]);
     const view = await openAccount();
 
-    await waitFor(() =>
-      expect(panelText(view, "Account")).toContain(
-        `Added ${new Date(createdAt / 1000).toLocaleString("en-US")}`,
-      ),
-    );
+    await waitFor(() => expect(panelText(view, "Account")).toContain(`Added ${stamp(createdAt)}`));
     flush(() => setLocale("zh-CN"));
-    expect(panelText(view, "账户")).toContain(
-      `添加于 ${new Date(createdAt / 1000).toLocaleString("zh-CN")}`,
-    );
+    expect(panelText(view, "账户")).toContain(`添加于 ${stamp(createdAt)}`);
   });
 
   it("signs out everywhere after a second press", async () => {
