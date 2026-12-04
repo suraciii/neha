@@ -276,7 +276,9 @@ The daemon declares control when capture, coordinate mapping, input injection an
 
 The Computer checks the owner of the pointer target or keyboard focus before injecting each event. A protected Neha process tree or unverified target refuses the event.
 
-The daemon attempts to release every key and button injected by the controlling session on release, disconnect or expiry. Cleanup applies the same target protection. A pending release blocks further Local input and application actions until it can settle.
+The daemon releases a session’s held keys and buttons on release, disconnect or expiry. Pending releases block Local input and application actions while the daemon verifies the target.
+
+When an X11 recipient disappears, the daemon reads the server’s button mask. A raised button settles its pending release. A button still down needs a release on the machine.
 
 X11 checks `_NET_WM_PID` and probes idle pointer and keyboard routes under a server grab before XTest injection.
 

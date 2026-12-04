@@ -72,6 +72,21 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
         .map(|root| root.root)
         .ok_or_else(|| unsupported("the display has no screen"))?;
     let event = map_event(event, driver.size())?;
+    if let ControlEvent::Button {
+        button,
+        pressed: false,
+    } = event
+    {
+        let original = held_button(display, button)
+            .ok_or_else(|| unsupported("no verified press is held for this button"))?;
+        if !button_is_down(&connection, root, button)? {
+            // The machine already released the physical button. There is no
+            // synthetic up to deliver, and a destroyed recipient must not keep
+            // the desktop blocked forever.
+            clear_button(display, button, original);
+            return Ok(());
+        }
+    }
     let held = held_target(display)?;
     let pointer_held = held.is_some()
         && matches!(
@@ -161,11 +176,7 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
                 pressed: false,
             } => {
                 if let Some(original) = pressed_target {
-                    let key = (display.to_owned(), button);
-                    let mut targets = button_targets();
-                    if targets.get(&key) == Some(&original) {
-                        targets.remove(&key);
-                    }
+                    clear_button(display, button, original);
                 }
             }
             _ => {}
@@ -182,6 +193,36 @@ fn button_targets() -> MutexGuard<'static, HashMap<(String, u8), ButtonTarget>> 
 
 fn held_button(display: &str, button: u8) -> Option<ButtonTarget> {
     button_targets().get(&(display.to_owned(), button)).copied()
+}
+
+/// Whether the X server still reports this pointer button down. Core X11's
+/// mask covers buttons one through eight; an older button cannot be proven up
+/// and is treated as still held.
+fn button_is_down(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    button: u8,
+) -> Result<bool, String> {
+    use x11rb::protocol::xproto::KeyButMask;
+
+    if button == 0 || button > 8 {
+        return Ok(true);
+    }
+    let reply = connection
+        .query_pointer(root)
+        .map_err(unsupported)?
+        .reply()
+        .map_err(unsupported)?;
+    let bit = 1u16 << (8 + button - 1);
+    Ok(reply.mask & KeyButMask::from(bit) != KeyButMask::default())
+}
+
+fn clear_button(display: &str, button: u8, original: ButtonTarget) {
+    let key = (display.to_owned(), button);
+    let mut targets = button_targets();
+    if targets.get(&key) == Some(&original) {
+        targets.remove(&key);
+    }
 }
 
 /// Returns the one client receiving held pointer input, or fails when held

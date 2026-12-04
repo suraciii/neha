@@ -142,7 +142,7 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
 async fn local_control_verifies_the_receiving_x11_application() {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{
-        ConnectionExt as _, EventMask, GrabMode, GrabStatus, InputFocus,
+        ChangeWindowAttributesAux, ConnectionExt as _, EventMask, GrabMode, GrabStatus, InputFocus,
     };
 
     let root = tempfile::tempdir().expect("a temporary workspace");
@@ -228,7 +228,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
     })
     .await
     .expect("the external xterm waiter finishes");
-    let (connection, external, point) = external;
+    let (mut connection, external, point) = external;
     assert!(
         local.control_available(),
         "a viewable window with verifiable ownership enables control"
@@ -320,9 +320,144 @@ async fn local_control_verifies_the_receiving_x11_application() {
     assert_eq!(written_line(&button_events, 1).await, "press");
     assert_eq!(written_line(&button_events, 2).await, "release");
     let helper_pid = std::fs::read_to_string(&button_ready).expect("the helper PID is written");
-    let _ = std::process::Command::new("kill")
-        .arg(helper_pid.trim())
-        .status();
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: true,
+            }],
+        )
+        .expect("the helper receives a second press");
+    driver
+        .pointer(Pointer::Move {
+            x: u32::from(point.0),
+            y: u32::from(point.1),
+        })
+        .expect("the pointer leaves the grabbing helper");
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Pointer {
+                x: point.0,
+                y: point.1,
+            }],
+        )
+        .expect("held motion may cross another verified application");
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: false,
+            }],
+        )
+        .expect("the release returns to the helper that received the press");
+    assert_eq!(written_line(&button_events, 3).await, "press");
+    assert_eq!(written_line(&button_events, 4).await, "release");
+
+    // If the receiver disappears while its button is still down, cleanup keeps
+    // blocking. Once the machine releases that physical button, the same
+    // cleanup clears the debt without sending a synthetic up anywhere else.
+    local
+        .inject("bot-1", &[ControlEvent::Pointer { x: 140, y: 100 }])
+        .expect("the pointer returns to the helper");
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: true,
+            }],
+        )
+        .expect("the helper receives the press that outlives its window");
+    assert_eq!(written_line(&button_events, 5).await, "press");
+    let helper_window = window_with_pid(
+        &mut connection,
+        root_window,
+        pid_atom,
+        helper_pid
+            .trim()
+            .parse()
+            .expect("the helper PID is a number"),
+    )
+    .expect("the helper window is found");
+    let replacement = test_window(&connection, root_window, pid_atom, 150, 20, None);
+    let replacement_events =
+        ChangeWindowAttributesAux::default().event_mask(EventMask::BUTTON_RELEASE);
+    connection
+        .change_window_attributes(replacement, &replacement_events)
+        .expect("the replacement release mask is selected")
+        .check()
+        .expect("the replacement release mask is checked");
+    connection
+        .destroy_window(helper_window)
+        .expect("the original receiver is destroyed")
+        .check()
+        .expect("the original receiver destruction is checked");
+    driver
+        .pointer(Pointer::Move { x: 200, y: 70 })
+        .expect("the pointer moves to the replacement window");
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: false,
+            }],
+        )
+        .expect_err("a held button with a destroyed recipient keeps cleanup pending");
+    assert!(error.starts_with("unsupported:"), "{error}");
+    driver
+        .pointer(Pointer::Move { x: 600, y: 50 })
+        .expect("the pointer moves to the empty root before the local release");
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    let (release_connection, release_screen) =
+        x11rb::connect(Some(&display)).expect("the local release connection opens");
+    let release_root = release_connection.setup().roots[release_screen].root;
+    release_connection
+        .xtest_fake_input(
+            x11rb::protocol::xproto::BUTTON_RELEASE_EVENT,
+            1,
+            0,
+            release_root,
+            0,
+            0,
+            0,
+        )
+        .expect("the local button release is injected by the test")
+        .check()
+        .expect("the local button release is checked");
+    driver
+        .pointer(Pointer::Move { x: 200, y: 70 })
+        .expect("the pointer returns to the replacement window");
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: false,
+            }],
+        )
+        .expect("an already released physical button clears the stale debt");
+    while let Some(event) = connection
+        .poll_for_event()
+        .expect("the replacement event queue is read")
+    {
+        assert!(
+            !matches!(event, x11rb::protocol::Event::ButtonRelease(_)),
+            "the replacement receives no synthetic up"
+        );
+    }
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Pointer {
+                x: point.0,
+                y: point.1,
+            }],
+        )
+        .expect("the next controller can use the desktop after cleanup settles");
 
     // Unknown keysyms are refused before the driver can borrow a spare keycode
     // and rewrite the shared keyboard map.
@@ -527,6 +662,9 @@ async fn local_control_verifies_the_receiving_x11_application() {
         .inject("bot-1", &[ControlEvent::Pointer { x: 200, y: 70 }])
         .expect_err("an unowned window is not a verified target");
     assert!(error.starts_with("unsupported:"), "{error}");
+    let _ = std::process::Command::new("kill")
+        .arg(helper_pid.trim())
+        .status();
 
     desktops.stop("bot-1").await;
 }
