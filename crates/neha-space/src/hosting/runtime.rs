@@ -172,7 +172,7 @@ impl Hosting {
     }
 
     /// Serializes restores of one Space without retaining arbitrary identifiers.
-    async fn restore_lifecycle_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) async fn restore_lifecycle_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.restores.lock().await;
         if let Some(lock) = locks.get(&space_id).and_then(std::sync::Weak::upgrade) {
             return lock;
@@ -679,6 +679,8 @@ impl Hosting {
         disabled: bool,
     ) -> Result<HostSpace, HostingError> {
         Self::require_operator(operator, "only an Operator can administer Spaces")?;
+        let lifecycle = self.restore_lifecycle_lock(id).await;
+        let _lifecycle = lifecycle.lock().await;
         let mut space = self
             .store
             .space(id)

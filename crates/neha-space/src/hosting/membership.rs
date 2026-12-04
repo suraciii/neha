@@ -252,6 +252,11 @@ impl Hosting {
     ) -> Result<(), HostingError> {
         let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
         let _cleanup = cleanup_lock.lock().await;
+        // Freeze, restore, and delete take the same per-Space lifecycle lock.
+        // Holding it from the status read through the host commit means the
+        // branch below cannot be undone by a concurrent restore.
+        let lifecycle = self.restore_lifecycle_lock(space_id).await;
+        let _lifecycle = lifecycle.lock().await;
         let space = self
             .store
             .space(space_id)
