@@ -137,8 +137,6 @@ pub fn machine_base(
             #[cfg(windows)]
             let runtime = {
                 let folder = folder_for(workspace, bot)?;
-                std::fs::create_dir_all(&folder)
-                    .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
                 LocalRuntime::machine_with_hidden(&folder, hidden.to_vec())
                     .map_err(|error| error.to_string())?
                     .with_denied(denied.to_vec())

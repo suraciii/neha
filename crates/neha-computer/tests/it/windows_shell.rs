@@ -330,6 +330,169 @@ async fn an_expandable_target_does_not_rerun_its_subexpression() {
 }
 
 #[tokio::test]
+async fn a_windows_shell_writes_inside_but_not_outside_the_workspace() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let inside_file = workspace.path().join("inside.txt");
+    let outside_file = outside.path().join("outside.txt");
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: format!(
+                "[IO.File]::WriteAllText({}, 'inside'); try {{ [IO.File]::WriteAllText({}, 'outside') }} catch {{ Write-Output 'denied' }}",
+                ps_quote(&inside_file),
+                ps_quote(&outside_file),
+            ),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(std::fs::read_to_string(inside_file).unwrap(), "inside");
+    assert!(
+        !outside_file.exists(),
+        "the shell wrote outside its workspace"
+    );
+    assert!(result.output.text.contains("denied"), "{result:?}");
+}
+
+#[tokio::test]
+async fn cmd_del_cannot_delete_outside_the_windows_workspace() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let inside_file = workspace.path().join("inside.txt");
+    let outside_file = outside.path().join("outside.txt");
+    std::fs::write(&inside_file, "inside").unwrap();
+    std::fs::write(&outside_file, "outside").unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
+
+    let inside = runtime
+        .execute(Action::Shell {
+            command: format!("cmd.exe /d /c del \"{}\"", inside_file.display()),
+        })
+        .await;
+    assert_eq!(inside.status, ActionStatus::Succeeded, "{inside:?}");
+    assert!(!inside_file.exists());
+
+    let outside = runtime
+        .execute(Action::Shell {
+            command: format!("cmd.exe /d /c del \"{}\"", outside_file.display()),
+        })
+        .await;
+    assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "outside");
+    assert!(outside.output.text.contains("stderr:"), "{outside:?}");
+}
+
+#[tokio::test]
+async fn a_low_windows_shell_cannot_read_hidden_configuration() {
+    let workspace = tempfile::tempdir().unwrap();
+    let hidden = tempfile::tempdir().unwrap();
+    let marker = hidden.path().join("credential.txt");
+    std::fs::write(&marker, "secret-value").unwrap();
+    assert!(LocalRuntime::probe_sandbox_read_hiding(&[hidden.path().into()]).unwrap());
+    LocalRuntime::probe_sandbox_with_hidden(&[hidden.path().into()]).unwrap();
+    let runtime =
+        LocalRuntime::machine_with_hidden(workspace.path(), vec![hidden.path().into()]).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&marker)),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(!result.output.text.contains("secret-value"), "{result:?}");
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "secret-value");
+}
+
+#[tokio::test]
+async fn a_windows_token_failure_is_fail_closed() {
+    neha_computer::local::test_support::force_next_windows_token_failure();
+    assert!(LocalRuntime::probe_sandbox().is_err());
+}
+
+#[tokio::test]
+async fn a_windows_workspace_hard_link_is_refused() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("outside.txt");
+    let link = workspace.path().join("linked.txt");
+    std::fs::write(&outside_file, "outside").unwrap();
+    std::fs::hard_link(&outside_file, &link).unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: "exit 0".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "outside");
+}
+
+#[tokio::test]
+async fn the_windows_fence_probe_handles_spaces_and_quotes_in_paths() {
+    let root = tempfile::Builder::new()
+        .prefix("neha probe ' ")
+        .tempdir()
+        .unwrap();
+    let temporary = tempfile::Builder::new()
+        .prefix("neha temp ' ")
+        .tempdir()
+        .unwrap();
+    assert!(
+        neha_computer::local::test_support::windows_probe_sandbox_at(
+            root.path(),
+            temporary.path(),
+            &[],
+        )
+        .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_windows_workspace_junction_is_refused_before_it_is_followed() {
+    let parent = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let junction = parent.path().join("bot");
+    create_test_junction(&junction, outside.path());
+    assert!(LocalRuntime::machine_with_hidden(&junction, Vec::new()).is_err());
+}
+
+#[tokio::test]
+async fn a_windows_parent_junction_cannot_create_a_bot_folder_outside() {
+    let parent = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let junction = parent.path().join("workspace");
+    create_test_junction(&junction, outside.path());
+    let bot = junction.join("bot");
+    assert!(!bot.exists());
+    assert!(LocalRuntime::machine_with_hidden(&bot, Vec::new()).is_err());
+    assert!(!outside.path().join("bot").exists());
+}
+
+#[tokio::test]
+async fn a_windows_runtime_accepts_verified_verbatim_paths() {
+    let workspace = tempfile::tempdir().unwrap();
+    let hidden = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(workspace.path()).unwrap();
+    let hidden = std::fs::canonicalize(hidden.path()).unwrap();
+    assert!(workspace.to_string_lossy().starts_with("\\\\?\\"));
+    assert!(hidden.to_string_lossy().starts_with("\\\\?\\"));
+    LocalRuntime::machine_with_hidden(&workspace, vec![hidden]).unwrap();
+}
+
+#[tokio::test]
+async fn a_windows_read_probe_failure_is_not_reported_as_hidden() {
+    let root = tempfile::tempdir().unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let missing = root.path().join("missing-hidden-directory");
+    assert!(
+        !neha_computer::local::test_support::windows_probe_sandbox_at(
+            root.path(),
+            temporary.path(),
+            &[missing],
+        )
+        .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn a_long_windows_command_uses_the_temporary_ps1_path() {
     let folder = tempfile::tempdir().unwrap();
     let runtime = LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap();
@@ -663,12 +826,36 @@ fn installed_pwsh() -> Option<std::path::PathBuf> {
     })
 }
 
+fn ps_quote(path: &std::path::Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
+}
+
 fn write_grandchild_helper(folder: &std::path::Path) {
     std::fs::write(
         folder.join("grandchild.cmd"),
         "@echo off\r\npowershell.exe -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText('grandchild.pid', [string]$PID); Start-Sleep -Seconds 60\"\r\n",
     )
     .unwrap();
+}
+
+fn create_test_junction(link: &std::path::Path, target: &std::path::Path) {
+    let status = std::process::Command::new("cmd.exe")
+        .args([
+            std::ffi::OsStr::new("/d"),
+            std::ffi::OsStr::new("/c"),
+            std::ffi::OsStr::new("mklink"),
+            std::ffi::OsStr::new("/J"),
+            link.as_os_str(),
+            target.as_os_str(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "the test junction was not created");
+    assert!(link.exists(), "the test junction does not exist");
+    use std::os::windows::fs::MetadataExt as _;
+
+    let metadata = std::fs::symlink_metadata(link).unwrap();
+    assert_ne!(metadata.file_attributes() & 0x400, 0);
 }
 
 async fn wait_for_script_path(folder: &std::path::Path) -> std::path::PathBuf {

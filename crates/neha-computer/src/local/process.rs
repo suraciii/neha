@@ -5,6 +5,8 @@
 //! from there: its in-flight registration, time limit, process-tree cleanup,
 //! output draining, and bounded result.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -13,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Child;
 
 use crate::action::{ActionResult, ActionStatus, ToolOutput};
@@ -58,18 +60,62 @@ impl ActiveShell {
 /// below it is released.
 pub(super) async fn run(
     mut child: Child,
-    mut in_flight: InFlight<'_>,
+    in_flight: InFlight<'_>,
     timeout: Duration,
 ) -> ActionResult {
     let pid = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let stdout = stdout.map(|stdout| Box::pin(stdout) as BoxedRead);
+    let stderr = stderr.map(|stderr| Box::pin(stderr) as BoxedRead);
+    let wait = tokio::spawn(async move { child.wait().await });
+    let wait = Box::pin(async move {
+        wait.await
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+    });
+    run_running(
+        RunningShell {
+            pid,
+            stdout,
+            stderr,
+            wait,
+        },
+        in_flight,
+        timeout,
+    )
+    .await
+}
+
+pub(super) type BoxedRead = Pin<Box<dyn AsyncRead + Send>>;
+pub(super) type BoxedWait =
+    Pin<Box<dyn Future<Output = std::io::Result<std::process::ExitStatus>> + Send>>;
+
+/// One spawned shell's process handle, pipes, and exit future.
+pub(super) struct RunningShell {
+    pub(super) pid: Option<u32>,
+    pub(super) stdout: Option<BoxedRead>,
+    pub(super) stderr: Option<BoxedRead>,
+    pub(super) wait: BoxedWait,
+}
+
+/// Runs one spawned shell child and collects its bounded result.
+pub(super) async fn run_running(
+    shell: RunningShell,
+    mut in_flight: InFlight<'_>,
+    timeout: Duration,
+) -> ActionResult {
+    let RunningShell {
+        pid,
+        stdout,
+        stderr,
+        wait,
+    } = shell;
     let stdout_task = stdout.map(|stdout| tokio::spawn(read_bounded(stdout)));
     let stderr_task = stderr.map(|stderr| tokio::spawn(read_bounded(stderr)));
     let deadline = tokio::time::Instant::now() + timeout;
 
     let mut timed_out = false;
-    let status = match tokio::time::timeout_at(deadline, child.wait()).await {
+    let status = match tokio::time::timeout_at(deadline, wait).await {
         Ok(Ok(status)) => Some(status),
         Ok(Err(error)) => {
             kill_tree(pid);
@@ -80,7 +126,8 @@ pub(super) async fn run(
             timed_out = true;
             kill_tree(pid);
             in_flight.close_job();
-            let _ = child.wait().await;
+            // The wait future was consumed by `timeout_at`; the Job has ended
+            // the process, and the operating system reaps its handle.
             None
         }
     };
