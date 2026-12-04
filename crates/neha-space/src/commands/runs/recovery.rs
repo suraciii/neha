@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 #[cfg(test)]
 use neha::record::ActionStatus as RecordedActionStatus;
@@ -21,11 +20,10 @@ use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
 use crate::diagnostics::scrub_error;
-use crate::expiry::Expiry;
 use crate::home::Home;
-use crate::model::ModelClient;
 #[cfg(test)]
 use crate::runs::PendingRun;
+use crate::runs::RunDeps;
 #[cfg(test)]
 use crate::runs::record_recovered_action as record_recovered_action_with;
 use crate::runs::{
@@ -39,7 +37,7 @@ use crate::server::ApiError;
 use crate::state::State;
 use crate::store::Store;
 
-use super::execution::{finish_quiet_run, finish_run_with, offered_tools};
+use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
 use super::redaction::Scrubbed;
 
@@ -49,29 +47,35 @@ use super::redaction::Scrubbed;
 /// record, so the Model continues where it stopped and no recorded action runs
 /// again. A structure the record cannot resume fails the run instead of
 /// guessing: only the action the User allowed has no result yet.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resume_run(
-    store: &Store,
-    state: &Mutex<State>,
-    home: &Home,
-    blobs: &Blobs,
-    instructions_only: bool,
-    model: &ModelClient,
-    secrets: &Secrets,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    tool_timeout: Duration,
-    links: &ComputerLinks,
-    screens: &crate::screens::Screens,
-    approvals: &tokio::sync::Mutex<()>,
-    groups: &crate::commands::GroupLocks,
-    deps: &crate::runs::RunDeps,
-    provider_commit: &tokio::sync::Mutex<()>,
+    deps: &RunDeps,
     run: &crate::state::RunView,
-    runs: &RunQueue,
-    expiry: &Expiry,
-    standing: &crate::standing::StandingControl,
-    plane: &Arc<CommandPlane>,
 ) -> Result<Finished, ApiError> {
+    let RunDeps {
+        store,
+        state,
+        home,
+        blobs,
+        instructions_only,
+        secrets,
+        events,
+        links,
+        provider_commit,
+        runs,
+        plane,
+        ..
+    } = deps;
+    let store: &Store = store;
+    let state: &Mutex<State> = state;
+    let home: &Home = home;
+    let blobs: &Blobs = blobs;
+    let instructions_only: bool = *instructions_only;
+    let secrets: &Secrets = secrets;
+    let events: &tokio::sync::broadcast::Sender<Event> = events;
+    let links: &ComputerLinks = links;
+    let provider_commit: &tokio::sync::Mutex<()> = provider_commit;
+    let runs: &RunQueue = runs;
+    let plane: &Arc<CommandPlane> = plane;
     if !plane.delegated_member_active(run.acting).await? {
         return Err(ApiError::forbidden(
             "the acting User is no longer a Member of this Space",
@@ -92,28 +96,7 @@ pub(crate) async fn resume_run(
     }
     if run.quiet {
         let pending = resume_pending(state, secrets, run).await?;
-        return finish_quiet_run(
-            store,
-            state,
-            home,
-            blobs,
-            instructions_only,
-            secrets,
-            model,
-            events,
-            tool_timeout,
-            links,
-            screens,
-            approvals,
-            groups,
-            deps,
-            pending,
-            runs,
-            expiry,
-            standing,
-            plane,
-        )
-        .await;
+        return finish_quiet_run(deps, pending).await;
     }
     let (resumable, recovering) = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
@@ -179,32 +162,17 @@ pub(crate) async fn resume_run(
             return Err(ApiError::internal("the resumed step is missing"));
         };
         return finish_run_with(
-            store,
-            state,
-            home,
-            blobs,
-            instructions_only,
-            secrets,
-            model,
-            events,
-            tool_timeout,
-            links,
-            screens,
-            approvals,
-            groups,
             deps,
-            pending,
-            history,
-            None,
-            Some(resume),
-            base_usage,
-            None,
-            std::sync::Arc::new(AtomicBool::new(false)),
-            offered,
-            runs,
-            expiry,
-            standing,
-            plane,
+            FinishInput {
+                pending,
+                history,
+                continuation: None,
+                resume: Some(resume),
+                base_usage,
+                recovery: None,
+                attempted: std::sync::Arc::new(AtomicBool::new(false)),
+                offered,
+            },
         )
         .await;
     }
@@ -387,34 +355,20 @@ pub(crate) async fn resume_run(
                     }
                 };
                 return finish_run_with(
-                    store,
-                    state,
-                    home,
-                    blobs,
-                    instructions_only,
-                    secrets,
-                    model,
-                    events,
-                    tool_timeout,
-                    links,
-                    screens,
-                    approvals,
-                    groups,
                     deps,
-                    pending,
-                    history,
-                    continuation,
-                    resume,
-                    base_usage,
-                    Some((next_step, unknown)),
-                    std::sync::Arc::new(AtomicBool::new(false)),
-                    // The plan named every call with this catalog; the resumed
-                    // loop uses the same one instead of discovering again.
-                    recovered_offered,
-                    runs,
-                    expiry,
-                    standing,
-                    plane,
+                    FinishInput {
+                        pending,
+                        history,
+                        continuation,
+                        resume,
+                        base_usage,
+                        recovery: Some((next_step, unknown)),
+                        attempted: std::sync::Arc::new(AtomicBool::new(false)),
+                        // The plan named every call with this catalog; the
+                        // resumed loop uses the same one instead of discovering
+                        // again.
+                        offered: recovered_offered,
+                    },
                 )
                 .await;
             }
@@ -469,8 +423,8 @@ pub(crate) fn prepare_recovery(
 }
 
 /// Records a recovered action with the command-side runtime's scrubber.
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_recovered_action(
     store: &Store,
     state: &Mutex<State>,
