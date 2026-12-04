@@ -515,7 +515,7 @@ async fn signing_out_a_browser_clears_its_cookie() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn signing_out_one_space_validates_scope_and_keeps_other_sessions() {
+async fn signing_out_one_space_keeps_other_sessions() {
     let (_dir, running, invite) = running().await;
     let joined = join(&running, &invite, "Ada", "correct horse battery").await;
     let first_token = joined["token"].as_str().unwrap().to_owned();
@@ -524,9 +524,9 @@ async fn signing_out_one_space_validates_scope_and_keeps_other_sessions() {
     let client = reqwest::Client::new();
 
     let out = client
-        .post(format!("{}/api/logout", running.url()))
+        .post(format!("{}/api/logout/space", running.url()))
         .bearer_auth(&first_token)
-        .json(&json!({"scope": "space"}))
+        .json(&json!({}))
         .send()
         .await
         .unwrap();
@@ -550,20 +550,10 @@ async fn signing_out_one_space_validates_scope_and_keeps_other_sessions() {
         .unwrap();
     assert_eq!(other.status(), reqwest::StatusCode::OK);
 
-    for scope in ["all", "unknown"] {
-        let refused = client
-            .post(format!("{}/api/logout", running.url()))
-            .bearer_auth(&second_token)
-            .json(&json!({"scope": scope}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(refused.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
-    }
     let refused = client
-        .post(format!("{}/api/logout", running.url()))
+        .post(format!("{}/api/logout/space", running.url()))
         .bearer_auth(&second_token)
-        .json(&json!({"scope": "space", "all": true}))
+        .json(&json!({"all": true}))
         .send()
         .await
         .unwrap();
@@ -576,7 +566,7 @@ async fn signing_out_one_space_validates_scope_and_keeps_other_sessions() {
         .unwrap();
     assert_eq!(other.status(), reqwest::StatusCode::OK);
 
-    // Omitting scope keeps the ordinary current-session sign-out.
+    // The ordinary path keeps its current-session sign-out.
     let out = client
         .post(format!("{}/api/logout", running.url()))
         .bearer_auth(&second_token)

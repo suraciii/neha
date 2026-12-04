@@ -1771,6 +1771,7 @@ describe("HostApp Space leaving", () => {
     name: string;
     options: { spaceLeaveStatus?: number; spaceLeaveFailure?: Error };
     message: string;
+    clearsConfirmation?: boolean;
   }> = [
     {
       name: "403",
@@ -2407,6 +2408,7 @@ describe("HostApp Space invitations", () => {
       spaceInviteRevokeFailure?: Error;
     };
     message: string;
+    clearsConfirmation?: boolean;
   }> = [
     {
       name: "403",
@@ -2417,11 +2419,13 @@ describe("HostApp Space invitations", () => {
       name: "404",
       options: { spaceInviteRevokeStatus: 404 },
       message: "This invitation is no longer available. The list has been refreshed.",
+      clearsConfirmation: true,
     },
     {
       name: "409",
       options: { spaceInviteRevokeStatus: 409 },
       message: "This invitation is no longer pending. The list has been refreshed.",
+      clearsConfirmation: true,
     },
     {
       name: "network failure",
@@ -2430,43 +2434,51 @@ describe("HostApp Space invitations", () => {
     },
   ];
 
-  it.each(failures)("keeps the dialog and row after a $name", async ({ options, message }) => {
-    mockHostApi({
-      account,
-      quota: 2,
-      spaces: [space],
-      spaceInvitations: [pending],
-      ...options,
-    });
-    const view = render(() => <HostApp />);
+  it.each(failures)(
+    "keeps the dialog and row after a $name",
+    async ({ options, message, clearsConfirmation }) => {
+      mockHostApi({
+        account,
+        quota: 2,
+        spaces: [space],
+        spaceInvitations: [pending],
+        ...options,
+      });
+      const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = await openLoadedInvitationsDialog(view.container);
-    flush(() =>
-      fireEvent.click(
-        required(
-          buttonByText(invitationRow(dialog, pending.id), "Revoke"),
-          "the Revoke action is missing",
+      await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+      const { dialog } = await openLoadedInvitationsDialog(view.container);
+      flush(() =>
+        fireEvent.click(
+          required(
+            buttonByText(invitationRow(dialog, pending.id), "Revoke"),
+            "the Revoke action is missing",
+          ),
         ),
-      ),
-    );
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(dialog, "Confirm revoke"), "the Confirm revoke action is missing"),
-      ),
-    );
+      );
+      flush(() =>
+        fireEvent.click(
+          required(buttonByText(dialog, "Confirm revoke"), "the Confirm revoke action is missing"),
+        ),
+      );
 
-    await waitFor(() => expect(dialog.textContent).toContain(message));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(invitationRow(dialog, pending.id).textContent).toContain("Pending");
-    expect(view.container.textContent).not.toContain("was revoked");
-    const confirm = required(
-      buttonByText(dialog, "Confirm revoke"),
-      "the Confirm revoke action is missing",
-    );
-    await waitFor(() => expect(confirm.disabled).toBe(false));
-    expect(document.activeElement).toBe(confirm);
-  });
+      await waitFor(() => expect(dialog.textContent).toContain(message));
+      expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(invitationRow(dialog, pending.id).textContent).toContain("Pending");
+      expect(view.container.textContent).not.toContain("was revoked");
+      if (clearsConfirmation) {
+        expect(buttonByText(dialog, "Confirm revoke")).toBeUndefined();
+        expect(document.activeElement?.getAttribute("aria-label")).toBe("Close invitations");
+        return;
+      }
+      const confirm = required(
+        buttonByText(dialog, "Confirm revoke"),
+        "the Confirm revoke action is missing",
+      );
+      await waitFor(() => expect(confirm.disabled).toBe(false));
+      expect(document.activeElement).toBe(confirm);
+    },
+  );
 
   it("localizes invitation states and revocation in Chinese", async () => {
     setLocale("zh-CN");

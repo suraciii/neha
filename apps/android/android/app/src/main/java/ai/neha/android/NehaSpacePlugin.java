@@ -223,7 +223,7 @@ public class NehaSpacePlugin extends Plugin {
     private static boolean signOut(String origin) {
         String cookieHeader = null;
         try {
-            cookieHeader = CookieManager.getInstance().getCookie(origin);
+            cookieHeader = spaceCookies(CookieManager.getInstance().getCookie(origin));
         } catch (RuntimeException ignored) {
             // A missing or unreadable jar must not prevent local removal.
             return false;
@@ -233,8 +233,8 @@ public class NehaSpacePlugin extends Plugin {
         boolean confirmed = false;
         HttpURLConnection connection = null;
         try {
-            byte[] body = "{\"scope\":\"space\"}".getBytes(StandardCharsets.UTF_8);
-            URL url = new URL(origin + "/api/logout");
+            byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+            URL url = new URL(origin + "/api/logout/space");
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("POST");
             connection.setInstanceFollowRedirects(false);
@@ -249,7 +249,7 @@ public class NehaSpacePlugin extends Plugin {
                 output.write(body);
             }
             int status = connection.getResponseCode();
-            confirmed = status >= 200 && status < 300;
+            confirmed = (status >= 200 && status < 300) || status == 401;
         } catch (IOException | RuntimeException ignored) {
             // Offline or refused Spaces are still removed from this device.
         } finally {
@@ -257,6 +257,27 @@ public class NehaSpacePlugin extends Plugin {
         }
         expireCookies(origin, cookieHeader);
         return confirmed;
+    }
+
+    /** Only the Space's own credentials; the deployment root cookie stays. */
+    private static String spaceCookies(String header) {
+        if (header == null || header.isEmpty()) return null;
+        StringBuilder kept = new StringBuilder();
+        for (String part : header.split(";")) {
+            int equals = part.indexOf('=');
+            if (equals <= 0) continue;
+            String name = part.substring(0, equals).trim();
+            if (!isSpaceCookieName(name)) continue;
+            if (kept.length() > 0) kept.append("; ");
+            kept.append(part.trim());
+        }
+        return kept.length() == 0 ? null : kept.toString();
+    }
+
+    private static boolean isSpaceCookieName(String name) {
+        return name.startsWith("neha_session_")
+            || name.startsWith("neha_space_")
+            || name.startsWith("__Host-neha_space_");
     }
 
     private static void expireCookies(String origin, String cookieHeader) {
@@ -268,7 +289,7 @@ public class NehaSpacePlugin extends Plugin {
                 int equals = part.indexOf('=');
                 if (equals <= 0) continue;
                 String name = part.substring(0, equals).trim();
-                if (name.isEmpty() || name.startsWith("$")) continue;
+                if (!isSpaceCookieName(name)) continue;
                 cookies.setCookie(origin, name + "=; Max-Age=0; Path=/" + secure);
             }
         } catch (RuntimeException ignored) {

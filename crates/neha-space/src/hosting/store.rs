@@ -2969,11 +2969,20 @@ impl HostStore {
     /// Ends every credential for one host session in one Space, leaving the
     /// root session and the same host session's other Spaces signed in.
     pub async fn revoke_space_session(&self, space: Id, host_session: Id) -> Result<(), HostError> {
+        let mut connection = self.pool.begin().await?;
         sqlx::query("DELETE FROM space_sessions WHERE space_id = ? AND host_session_id = ?")
             .bind(space.to_string())
             .bind(host_session.to_string())
-            .execute(&self.pool)
+            .execute(&mut *connection)
             .await?;
+        // A handoff that has not been exchanged yet would mint a fresh Space
+        // credential after the sign-out. Consumed handoffs are already dead.
+        sqlx::query("DELETE FROM handoffs WHERE space_id = ? AND host_session_id = ?")
+            .bind(space.to_string())
+            .bind(host_session.to_string())
+            .execute(&mut *connection)
+            .await?;
+        connection.commit().await?;
         Ok(())
     }
 

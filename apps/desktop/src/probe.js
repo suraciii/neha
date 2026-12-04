@@ -28,18 +28,35 @@ function target(origin) {
   };
 }
 
-/** The status one Space answers with, without following its redirects. */
-function probe(origin, timeout = 8_000) {
+/** One request to a Space, without following its redirects. */
+function send(origin, { method = "GET", path = "/", headers = {}, body = null, timeout = 8_000 } = {}) {
   return new Promise((resolve, reject) => {
     const { transport, options } = target(origin);
-    const request = transport.request(options, (response) => {
-      response.resume();
-      resolve({ status: response.statusCode ?? 0 });
-    });
+    const request = transport.request(
+      {
+        ...options,
+        method,
+        path,
+        headers: {
+          ...options.headers,
+          ...headers,
+          ...(body === null ? {} : { "content-length": Buffer.byteLength(body) }),
+        },
+      },
+      (response) => {
+        response.resume();
+        resolve({ status: response.statusCode ?? 0 });
+      },
+    );
     request.setTimeout(timeout, () => request.destroy(new Error("the Space did not answer")));
     request.on("error", reject);
-    request.end();
+    request.end(body ?? undefined);
   });
 }
 
-module.exports = { probe, target };
+/** The status one Space answers with, without following its redirects. */
+function probe(origin, timeout = 8_000) {
+  return send(origin, { timeout });
+}
+
+module.exports = { probe, send, target };

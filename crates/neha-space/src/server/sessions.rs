@@ -858,15 +858,41 @@ pub(super) struct LogoutRequest {
     /// End every session of the account, not only this one.
     #[serde(default)]
     all: bool,
-    /// Limit a delegated sign-out to the current Space's local session.
-    #[serde(default)]
-    scope: Option<LogoutScope>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum LogoutScope {
-    Space,
+/// Signs the caller out of this Space only.
+///
+/// This is a separate path from `/api/logout` so an older deployment, whose
+/// logout always ends the host session, never treats it as a full sign-out.
+pub(super) async fn logout_space(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    Authed { account, session }: Authed,
+    Json(request): Json<LogoutRequest>,
+) -> Result<Response, ApiError> {
+    if request.all {
+        return Err(ApiError::invalid_argument(
+            "a Space-only sign-out cannot end every session",
+        ));
+    }
+    if server.auth_mode.is_delegated() {
+        server.revoke_space_session(session.id).await?;
+    }
+    server
+        .identity
+        .end_session(account.id, session.id)
+        .await
+        .map_err(identity_error)?;
+    let _ = server.revocations.send(session.id);
+    let mut response = Json(serde_json::json!({"signed_out": true})).into_response();
+    if browser_request(&server, &headers) {
+        for (name, value) in server.clear_session_headers() {
+            if let Some(name) = name {
+                response.headers_mut().append(name, value);
+            }
+        }
+    }
+    Ok(response)
 }
 
 /// Signs the caller out of one Space, or every client of the caller out.
@@ -876,18 +902,10 @@ pub(super) async fn logout(
     Authed { account, session }: Authed,
     Json(request): Json<LogoutRequest>,
 ) -> Result<Response, ApiError> {
-    let space_only = matches!(request.scope, Some(LogoutScope::Space));
-    if space_only && request.all {
-        return Err(ApiError::invalid_argument(
-            "scope=space cannot be combined with all=true",
-        ));
-    }
     // An ordinary delegated sign-out ends the host session first: the host is
     // the authority, and its revocation broadcast already removes the local
     // rows. Ending them again would ask whether the caller is still live after
-    // the host just ended it and turn a successful sign-out into a 401. A
-    // Space-only sign-out removes just this Space's credential instead, then
-    // ends its local projection below.
+    // the host just ended it and turn a successful sign-out into a 401.
     let delegated = server.auth_mode.is_delegated();
     let mut host_ended = false;
     if request.all {
@@ -902,12 +920,8 @@ pub(super) async fn logout(
             host_ended = true;
         }
     } else if delegated {
-        if space_only {
-            server.revoke_space_session(session.id).await?;
-        } else {
-            server.revoke_host_session(session.id).await?;
-            host_ended = true;
-        }
+        server.revoke_host_session(session.id).await?;
+        host_ended = true;
     }
     let revoked = if host_ended {
         Vec::new()

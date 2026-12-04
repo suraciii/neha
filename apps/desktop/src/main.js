@@ -25,7 +25,7 @@ const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
 
 const selection = require("./selection");
-const { probe } = require("./probe");
+const { probe, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
 const logs = require("./logs");
@@ -801,11 +801,12 @@ async function dropCatalogSpace(key) {
 }
 
 /** Clears the cookies one Space holds, keeping the deployment root session. */
-async function clearSpaceCookies(origin) {
+async function clearSpaceCookies(origin, onlyName = null) {
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
     for (const cookie of cookies) {
       if (!selection.isSpaceCookie(cookie.name)) continue;
+      if (onlyName !== null && cookie.name !== onlyName) continue;
       await session.defaultSession.cookies.remove(origin, cookie.name);
     }
   } catch (error) {
@@ -1103,33 +1104,41 @@ async function removeSpace(key) {
   if (key === selection.LOCAL_KEY) {
     return { ok: false, message: "the Local Space cannot be removed from this app" };
   }
+  if (selection.addressOf(model, key) === null) {
+    return { ok: false, message: "that Space is not saved here" };
+  }
   const entry = spaces.get(key);
   // The session lives on the page the Space served, which is not always the
   // address the User typed: a loopback address redirects to the Space's own
   // host, and that host holds the cookie.
   const origin = entry?.origin ?? key;
+  let cookieName = null;
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
-    const cookie = cookies.find((item) => selection.isSpaceCookie(item.name) && item.value);
-    if (cookie) {
-      const response = await fetch(`${origin.replace(/\/+$/, "")}/api/logout`, {
+    const candidates = cookies.filter((item) => selection.isSpaceCookie(item.name) && item.value);
+    // A shared host can expose another port's cookies. Without one unambiguous
+    // Space credential, forget the row and leave the server session alone.
+    if (candidates.length === 1) {
+      cookieName = candidates[0].name;
+      const response = await send(origin, {
         method: "POST",
+        path: "/api/logout/space",
         headers: {
-          authorization: `Bearer ${cookie.value}`,
+          cookie: `${cookieName}=${candidates[0].value}`,
+          accept: "application/json",
           "content-type": "application/json",
         },
-        body: JSON.stringify({ scope: "space" }),
-        redirect: "error",
-        signal: AbortSignal.timeout(5_000),
+        body: "{}",
+        timeout: 5_000,
       });
-      if (!response.ok) {
+      if (!(response.status >= 200 && response.status < 300)) {
         throw new Error(`the Space refused the sign-out (${response.status})`);
       }
     }
   } catch (error) {
     log("the Space did not confirm the sign-out:", error.message);
   }
-  await clearSpaceCookies(origin);
+  await clearSpaceCookies(origin, cookieName);
   if (entry) {
     const wasActive = activeKey === entry.key;
     spaces.delete(entry.key);

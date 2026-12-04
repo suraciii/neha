@@ -30,6 +30,7 @@ use crate::state::RunStatus;
 use crate::store::{AppendRequest, Projection, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
 
+use super::sessions::logout_space;
 use super::*;
 
 /// Moves a Hosted Workspace written before one root per Computer into the
@@ -518,6 +519,7 @@ impl SpaceServer {
             .route("/api/me", get(me))
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
+            .route("/api/logout/space", post(logout_space))
             .route("/api/push", get(push_status))
             .route(
                 "/api/push/subscriptions",

@@ -119,9 +119,10 @@ to this computer and never changes the Space's record.
 The Local Space's label is fixed at **This computer**. Its row offers neither
 Rename nor Remove.
 
-Removing forgets the Space on this computer and clears the cookies it can see
-for that Space. It keeps the deployment root session that the other saved Spaces
-share, and it never leaves or deletes the Space. The Space stays hidden from the
+Removing asks the Space to end this computer's Space session, then forgets the
+entry and clears the Space cookies it can see. It keeps the deployment root
+session that the other saved Spaces share, and it never leaves or deletes the
+Space. The Space stays hidden from the
 Account catalog until the User adds it again.
 
 Remove is not Leave Space and not Delete Space.
@@ -179,8 +180,8 @@ Back closes an open Add another form or Remove confirmation before it leaves
 the app.
 
 A Space switched to keeps the WebView's cookie session. Remove signs this device
-out with a best-effort `POST /api/logout`, clears the host-only `Path=/` cookies
-it can see, and forgets the local entry even when sign-out fails or cannot be
+out with a best-effort `POST /api/logout/space`, clears the Space cookies it can
+see, and forgets the local entry even when sign-out fails or cannot be
 confirmed.
 
 Remove does not promise to clear cookies on other paths, such as an MCP sign-in

@@ -233,7 +233,7 @@
     panel.setAttribute("role", "group");
     panel.setAttribute("aria-label", `Confirm removing and signing out ${space.label}`);
     const text = document.createElement("p");
-    text.textContent = `Remove ${space.label} from Neha? This signs this device out. It does not leave or delete the Space.`;
+    text.textContent = `Remove ${space.label} from Neha? This signs this device out when the Space answers. It does not leave or delete the Space.`;
     const buttons = document.createElement("div");
     buttons.className = "confirm-actions";
     const cancelButton = control("Cancel", "quiet row-action", () => cancelConfirmation());

@@ -3979,14 +3979,40 @@ async fn signing_out_one_space_keeps_the_root_and_other_spaces_signed_in() {
     let root_cookie = fixture.set_up().await;
     let (first, first_cookie) = fixture.open_space(&root_cookie, "Work").await;
     let (second, second_cookie) = fixture.open_space(&root_cookie, "Home").await;
+    let spaces = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Spaces");
+    let first_id = spaces["spaces"]
+        .as_array()
+        .expect("Spaces")
+        .iter()
+        .find(|space| space["name"] == "Work")
+        .and_then(|space| space["id"].as_str())
+        .expect("the first Space id")
+        .to_owned();
+    let pending = fixture
+        .post(
+            &format!("/api/host/spaces/{first_id}/enter"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .expect("a pending handoff");
+    let pending = reqwest::Url::parse(pending["url"].as_str().expect("a URL")).expect("a URL");
 
     let logout = fixture
         .client
-        .post(format!("{}/api/logout", fixture.base))
+        .post(format!("{}/api/logout/space", fixture.base))
         .header(reqwest::header::HOST, &first)
         .header(reqwest::header::ORIGIN, format!("https://{first}"))
         .header(reqwest::header::COOKIE, &first_cookie)
-        .json(&json!({"scope": "space"}))
+        .json(&json!({}))
         .send()
         .await
         .expect("a response");
@@ -4006,18 +4032,34 @@ async fn signing_out_one_space_keeps_the_root_and_other_spaces_signed_in() {
 
     let refused = fixture
         .client
-        .post(format!("{}/api/logout", fixture.base))
+        .post(format!("{}/api/logout/space", fixture.base))
         .header(reqwest::header::HOST, &second)
         .header(reqwest::header::ORIGIN, format!("https://{second}"))
         .header(reqwest::header::COOKIE, &second_cookie)
-        .json(&json!({"scope": "space", "all": true}))
+        .json(&json!({"all": true}))
         .send()
         .await
         .expect("a response");
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
 
-    let first = fixture.get("/api/me", &first, Some(&first_cookie)).await;
-    assert_eq!(first.status(), StatusCode::UNAUTHORIZED);
+    let first_me = fixture.get("/api/me", &first, Some(&first_cookie)).await;
+    assert_eq!(first_me.status(), StatusCode::UNAUTHORIZED);
+    let code = pending
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .expect("a handoff code");
+    let replay = fixture
+        .get(&format!("/__auth?code={code}"), &first, None)
+        .await;
+    assert!(replay.status().is_redirection());
+    assert_eq!(
+        replay
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=failed")
+    );
     let root = fixture
         .get("/api/host/me", DOMAIN, Some(&root_cookie))
         .await;
