@@ -353,12 +353,29 @@ impl SpaceServer {
         role: Role,
     ) -> Result<crate::identity::Account, ApiError> {
         let _provisioning = self.provisioning.lock().await;
-        if let Some(account) = self
+        if let Some(mut account) = self
             .identity
             .delegated_account(DELEGATED_ISSUER, subject)
             .await
             .map_err(identity_error)?
         {
+            let joined = self
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("the Space state is locked"))?
+                .users
+                .contains_key(&account.id);
+            if !joined {
+                // A Member who left keeps the local identity row. Re-entering
+                // with a fresh invitation must use that invitation's role,
+                // never the Admin/Owner role from before the leave.
+                self.identity
+                    .set_role(account.id, role)
+                    .await
+                    .map_err(identity_error)?;
+                account.role = role;
+                account.is_admin = role.administers();
+            }
             self.ensure_delegated_join(&account).await?;
             return Ok(account);
         }

@@ -1613,7 +1613,15 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
     let third_accepted: Value = serde_json::from_str(&third_body).expect("the third handoff");
     let third_handoff = reqwest::Url::parse(third_accepted["url"].as_str().expect("a handoff URL"))
         .expect("a handoff URL");
-    fixture.exchange_handoff(&third_handoff, address).await;
+    let (_third_host, _third_space_cookie) =
+        fixture.exchange_handoff(&third_handoff, address).await;
+    let third_subject = fixture._running.hosting.subject(space_key, third.id);
+    let third_local = server
+        .identity
+        .delegated_account(crate::server::DELEGATED_ISSUER, &third_subject)
+        .await
+        .expect("the third identity")
+        .expect("the local third Member");
 
     execute_test_command(
         &server,
@@ -1624,7 +1632,22 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
     )
     .await
     .expect("the delegated ownership transfer");
-    // Any host read reconciles the Record into the host directory.
+    // The Your Spaces list is the first host read: it must reconcile before
+    // authorizing anything else.
+    let listed = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&member_cookie))
+        .await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    assert!(
+        listed
+            .json::<Value>()
+            .await
+            .expect("the new Owner's Spaces")["spaces"]
+            .as_array()
+            .expect("Spaces")
+            .iter()
+            .any(|entry| entry["id"] == json!(space_id))
+    );
     let members = fixture
         .get(
             &format!("/api/host/spaces/{space_id}/members"),
@@ -1652,29 +1675,59 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
             .expect("the new Owner role"),
         Some("owner".to_owned())
     );
+    execute_test_command(
+        &server,
+        &member_local,
+        CommandCall::UserSetRole {
+            user: third_local.id,
+            role: neha::role::Role::Admin,
+        },
+    )
+    .await
+    .expect("the new Owner promotes the third Admin");
     let removed = fixture
         .post(
             &format!("/api/host/spaces/{space_id}/members/{}/remove", third.id),
             DOMAIN,
-            Some(&root_cookie),
+            Some(&member_cookie),
             json!({}),
         )
         .await;
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
 
-    let listed = fixture
-        .get("/api/host/spaces", DOMAIN, Some(&member_cookie))
+    let reinvited = fixture
+        .create_space_invitation(&member_cookie, space_id)
         .await;
-    assert_eq!(listed.status(), StatusCode::OK);
-    assert!(
-        listed
+    let rejoin_token = space_invitation_token(&reinvited);
+    let rejoined = fixture
+        .accept_space_invitation(&third_cookie, &rejoin_token)
+        .await;
+    assert_eq!(rejoined.status(), StatusCode::OK);
+    let rejoined = rejoined.json::<Value>().await.expect("the rejoin handoff");
+    let rejoin_handoff = reqwest::Url::parse(rejoined["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (rejoin_host, rejoin_cookie) = fixture.exchange_handoff(&rejoin_handoff, address).await;
+    assert_eq!(
+        fixture
+            .get("/api/me", &rejoin_host, Some(&rejoin_cookie))
+            .await
             .json::<Value>()
             .await
-            .expect("the new Owner's Spaces")["spaces"]
-            .as_array()
-            .expect("Spaces")
-            .iter()
-            .any(|entry| entry["id"] == json!(space_id))
+            .expect("the rejoined Member")["role"],
+        json!("member")
+    );
+
+    let old_owner_delete = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/delete"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Authority"}),
+        )
+        .await;
+    assert!(
+        old_owner_delete.status().is_client_error(),
+        "the previous Owner cannot delete after transfer"
     );
 }
 

@@ -532,7 +532,11 @@ export default function HostApp() {
     spaces().filter((space) => space.owner_account_id === account()?.id).length;
 
   function ownsSpace(space: Space): boolean {
-    return space.owner_account_id === account()?.id;
+    return space.role === "owner" || space.owner_account_id === account()?.id;
+  }
+
+  function managesSpace(space: Space): boolean {
+    return space.role === "admin" || ownsSpace(space);
   }
 
   let inviteUrlInput: HTMLInputElement | undefined;
@@ -1460,13 +1464,13 @@ export default function HostApp() {
   }
 
   function requestSpaceMembers(space: Space, trigger: HTMLButtonElement) {
-    if (busy() || !ownsSpace(space)) return;
+    if (busy() || !managesSpace(space)) return;
     spaceMembersTrigger = trigger;
     setViewingMembers(space);
   }
 
   function requestSpaceInvitations(space: Space, trigger: HTMLButtonElement) {
-    if (busy() || !ownsSpace(space)) return;
+    if (busy() || !managesSpace(space)) return;
     spaceInvitationsTrigger = trigger;
     setViewingInvitations(space);
   }
@@ -2609,7 +2613,9 @@ export default function HostApp() {
                             <div class="host__space-actions">
                               <Show when={!ownsSpace(space)}>
                                 <span class="host__badge">
-                                  {t("host.space_invite.role.member")}
+                                  {space.role === "admin"
+                                    ? t("host.space_invite.role.admin")
+                                    : t("host.space_invite.role.member")}
                                 </span>
                                 <button
                                   class="btn btn--quiet"
@@ -2621,7 +2627,7 @@ export default function HostApp() {
                                   {t("host.space_leave.action")}
                                 </button>
                               </Show>
-                              <Show when={ownsSpace(space)}>
+                              <Show when={managesSpace(space)}>
                                 <button
                                   class="btn btn--quiet"
                                   type="button"

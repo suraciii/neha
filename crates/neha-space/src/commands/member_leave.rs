@@ -124,6 +124,10 @@ pub(crate) async fn remove(
     if !exists {
         return Ok(());
     }
+    // Take the role lock for the whole disposal. A concurrent transfer would
+    // otherwise make the captured Owner stale and the final UserRemoved
+    // unreplayable, or let this cleanup dispose the new Owner's resources.
+    let _roles = context.roles.lock().await;
     let owner = context
         .state
         .lock()
@@ -133,6 +137,9 @@ pub(crate) async fn remove(
         .find(|user| user.role.owns())
         .map(|user| user.id)
         .ok_or_else(|| ApiError::internal("the Space has no Owner"))?;
+    if owner == account.id {
+        return Err(ApiError::forbidden("the Space Owner cannot leave"));
+    }
 
     // Stop every Run that acts for the departing Member or runs on one of
     // their Bots before any resource cleanup can yield to another operation.

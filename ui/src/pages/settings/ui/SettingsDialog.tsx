@@ -460,7 +460,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 standingWorkPaused={standingPaused()}
                 loaded={props.spaceSettingsLoaded}
                 status={props.policiesStatus}
-                canManage={administers()}
+                canManage={administers() && props.hosted !== null}
                 busy={props.busy}
                 onRefresh={props.onRefreshPolicies}
                 onWelcomeBot={props.onWelcomeBot}
@@ -533,7 +533,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 hosted={props.hosted}
                 users={props.users}
                 status={props.usersStatus}
-                canManage={administers() && props.hosted === false}
+                canManage={administers() && props.hosted !== null}
                 busy={props.busy}
                 onSetRole={props.onSetRole}
                 onTransfer={props.onTransfer}

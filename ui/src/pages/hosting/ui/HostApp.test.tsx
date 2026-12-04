@@ -2291,7 +2291,7 @@ describe("HostApp Space members", () => {
     {
       name: "403",
       options: { spaceMemberRemoveStatus: 403 },
-      message: "Only the Space Owner can remove members.",
+      message: "Only the Space Owner or an Admin can remove a Member.",
     },
     {
       name: "404",
@@ -2644,7 +2644,7 @@ describe("HostApp Space invitations", () => {
     {
       name: "403",
       options: { spaceInviteRevokeStatus: 403 },
-      message: "Only the Space Owner can revoke invitations.",
+      message: "Only the Space Owner or an Admin can revoke invitations.",
     },
     {
       name: "404",

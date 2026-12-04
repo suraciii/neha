@@ -19,6 +19,9 @@ impl Hosting {
         name: &str,
         address: Option<&str>,
     ) -> Result<HostSpace, HostingError> {
+        // The Record may have transferred this Space before the host cache
+        // heard about it. Refresh the Owner before authorizing the change.
+        self.sync_open_directories().await?;
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 64 {
             return Err(HostingError::Message(
@@ -74,9 +77,36 @@ impl Hosting {
         }
     }
 
+    /// Makes the host directory current for one management action even when
+    /// the target was never opened in this process. An active cold Space opens
+    /// once so its Record can repair the cached Owner; a failure is fail-closed.
+    async fn refresh_directory_for(
+        self: &Arc<Self>,
+        space: &HostSpace,
+    ) -> Result<(), HostingError> {
+        // An opening Space already owns the lifecycle; a caller may also hold
+        // the Spaces lock while it settles. Do not wait on either here.
+        if self.opening.lock().await.contains_key(&space.id) {
+            return Ok(());
+        }
+        if self.spaces.lock().await.contains_key(&space.id) {
+            return self.sync_open_directories().await;
+        }
+        if space.status == "active" {
+            self.open_runtime(&space.address)
+                .await
+                .map(|_| ())
+                .map_err(|_| {
+                    HostingError::Unavailable("the Space directory is unavailable".to_owned())
+                })?;
+            return Ok(());
+        }
+        self.sync_open_directories().await
+    }
+
     /// Renames one Space the account owns.
     pub async fn rename_space(
-        &self,
+        self: &Arc<Self>,
         account: &HostAccount,
         id: Id,
         name: &str,
@@ -93,10 +123,16 @@ impl Hosting {
             .await?
             .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
             .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
         if space.owner_account_id != account.id {
             return Err(HostingError::Message("no such Space".to_owned()));
         }
-        self.store.rename_space(id, name).await?;
+        self.store.rename_space(id, account.id, name).await?;
         Ok(())
     }
 
@@ -115,6 +151,12 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
         if space.owner_account_id != account.id {
             return Err(HostingError::NotFound("no such Space"));
         }
@@ -126,7 +168,12 @@ impl Hosting {
 
         let deleted = self
             .store
-            .delete_space(id, confirm_name, Timestamp::now().as_microseconds())
+            .delete_space(
+                id,
+                account.id,
+                confirm_name,
+                Timestamp::now().as_microseconds(),
+            )
             .await?;
         self.stop_space_runtime(id).await;
         if let Err(error) = self.stop_space_workers(id).await {

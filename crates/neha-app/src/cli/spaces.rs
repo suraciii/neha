@@ -26,7 +26,7 @@ pub(super) enum SpaceCommand {
         /// The address, identifier, or name from `neha space list`.
         space: String,
     },
-    /// Create a one-time invitation to a Space you own.
+    /// Create a one-time invitation to a Space you own or administer.
     Invite {
         /// The Space address or identifier from `neha space list`.
         space: String,
@@ -37,12 +37,12 @@ pub(super) enum SpaceCommand {
         #[arg(long, value_name = "ID", conflicts_with = "list")]
         revoke: Option<String>,
     },
-    /// List the active Members of a Space you own.
+    /// List the active Members of a Space you own or administer.
     Members {
         /// The Space address or identifier from `neha space list`.
         space: String,
     },
-    /// Manage the Members of a Space you own.
+    /// Manage the Members of a Space you own or administer.
     Member {
         #[command(subcommand)]
         command: MemberCommand,
@@ -101,7 +101,7 @@ pub(super) enum SpaceCommand {
 
 #[derive(Subcommand)]
 pub(super) enum MemberCommand {
-    /// Remove a non-Owner Member from a Space you own.
+    /// Remove a Member from a Space you own or administer.
     Remove {
         /// The Space address or identifier from `neha space list`.
         space: String,
@@ -376,9 +376,12 @@ fn owned_space<'a>(
     target: &str,
 ) -> Result<&'a HostSpace> {
     let space = pick(spaces, target)?;
-    if space.owner_account_id != credential.account.id {
+    let role = space.role.as_deref();
+    let manages = role.is_some_and(|role| matches!(role, "owner" | "admin"))
+        || (role.is_none() && space.owner_account_id == credential.account.id);
+    if !manages {
         bail!(
-            "only the Space Owner can manage Members or invitations in {} ({}); this Account is not its Owner",
+            "only the Space Owner or an Admin can manage Members or invitations in {} ({}); this Account is neither",
             crate::cli::escape_text(&space.name),
             crate::cli::escape_text(&space.address)
         );
@@ -1042,6 +1045,7 @@ mod tests {
             name: "Work".to_owned(),
             owner_account_id: "owner-account".to_owned(),
             status: "active".to_owned(),
+            role: None,
         };
         let mut output = Vec::new();
         confirm_space_delete(&space, &mut "Work\r\n".as_bytes(), &mut output).unwrap();
@@ -1069,6 +1073,7 @@ mod tests {
             name: "Work".to_owned(),
             owner_account_id: "owner-account".to_owned(),
             status: "active".to_owned(),
+            role: None,
         };
         for answer in ["Work\n", "yes\n", "YES\r\n"] {
             let mut output = Vec::new();
@@ -1281,6 +1286,7 @@ mod tests {
             name: "Work".to_owned(),
             owner_account_id: "owner-account".to_owned(),
             status: "active".to_owned(),
+            role: None,
         };
         let member = HostSpaceMember {
             account_id: "member-account".to_owned(),

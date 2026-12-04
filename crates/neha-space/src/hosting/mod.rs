@@ -185,6 +185,7 @@ pub struct Hosting {
     trusted_proxies: Option<TrustedProxies>,
     password_work: Arc<tokio::sync::Semaphore>,
     account_changes: tokio::sync::Mutex<()>,
+    directory_sync: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
     max_spaces: Option<u32>,
 }
@@ -390,6 +391,7 @@ impl Hosting {
             trusted_proxies,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
+            directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
             max_spaces,
         });
@@ -449,7 +451,7 @@ impl Hosting {
     /// Reconciles the host's cached Space directory from every open Space's
     /// Record. A hosted role change or ownership transfer is authoritative in
     /// the Record, so each host read refreshes the rows it authorizes from.
-    pub(crate) async fn sync_open_directories(&self) {
+    pub(crate) async fn sync_open_directories(&self) -> Result<(), HostingError> {
         let runtimes = self
             .spaces
             .lock()
@@ -458,16 +460,9 @@ impl Hosting {
             .map(|(space, runtime)| (*space, Arc::clone(runtime)))
             .collect::<Vec<_>>();
         for (space, runtime) in runtimes {
-            if let Err(error) = self.sync_directory(space, &runtime.server).await {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.directory_sync_failed",
-                    space = %space,
-                    error = %error,
-                    "the Space directory will be refreshed on the next host read"
-                );
-            }
+            self.sync_directory(space, &runtime.server).await?;
         }
+        Ok(())
     }
 
     /// Writes one Space's current Owner and roles from its Record into the
@@ -477,6 +472,8 @@ impl Hosting {
         space: Id,
         server: &Arc<crate::server::SpaceServer>,
     ) -> Result<(), HostingError> {
+        // A slow older snapshot must not overwrite a newer role or Owner.
+        let _serial = self.directory_sync.lock().await;
         let roles = {
             let state = server
                 .state

@@ -2437,6 +2437,7 @@ impl HostStore {
     pub async fn delete_space(
         &self,
         id: Id,
+        owner: Id,
         expected_name: &str,
         now: i64,
     ) -> Result<HostSpace, HostError> {
@@ -2456,15 +2457,20 @@ impl HostStore {
             {
                 return Err(HostError::SpaceNotFound);
             }
+            if space.owner_account_id != owner {
+                return Err(HostError::SpaceNotFound);
+            }
             if expected_name.is_empty() || space.name != expected_name {
                 return Err(HostError::ConfirmationMismatch);
             }
             let updated = sqlx::query(
                 "UPDATE spaces SET status = 'deleted', deleted_at = ? \
-                 WHERE id = ? AND deleted_at IS NULL AND status IN ('active', 'disabled')",
+                 WHERE id = ? AND owner_account_id = ? AND deleted_at IS NULL \
+                   AND status IN ('active', 'disabled')",
             )
             .bind(now)
             .bind(id.to_string())
+            .bind(owner.to_string())
             .execute(&mut *connection)
             .await?;
             if updated.rows_affected() == 0 {
@@ -2838,15 +2844,20 @@ impl HostStore {
     }
 
     /// Renames one Space.
-    pub async fn rename_space(&self, id: Id, name: &str) -> Result<(), HostError> {
-        sqlx::query(
+    pub async fn rename_space(&self, id: Id, owner: Id, name: &str) -> Result<(), HostError> {
+        let changed = sqlx::query(
             "UPDATE spaces SET name = ? \
-             WHERE id = ? AND deleted_at IS NULL AND status != 'deleted'",
+             WHERE id = ? AND owner_account_id = ? AND deleted_at IS NULL \
+               AND status != 'deleted'",
         )
         .bind(name)
         .bind(id.to_string())
+        .bind(owner.to_string())
         .execute(&self.pool)
         .await?;
+        if changed.rows_affected() == 0 {
+            return Err(HostError::SpaceNotFound);
+        }
         Ok(())
     }
 
@@ -4767,6 +4778,7 @@ mod tests {
         let refused = store
             .delete_space(
                 space_id,
+                owner.id,
                 "Before",
                 neha::time::Timestamp::now().as_microseconds(),
             )
@@ -4780,20 +4792,26 @@ mod tests {
             .await
             .expect("the active Space");
         let empty = store
-            .delete_space(space_id, "", neha::time::Timestamp::now().as_microseconds())
+            .delete_space(
+                space_id,
+                owner.id,
+                "",
+                neha::time::Timestamp::now().as_microseconds(),
+            )
             .await;
         assert!(
             matches!(empty, Err(HostError::ConfirmationMismatch)),
             "{empty:?}"
         );
         store
-            .rename_space(space_id, "After")
+            .rename_space(space_id, owner.id, "After")
             .await
             .expect("the concurrent rename");
 
         let refused = store
             .delete_space(
                 space_id,
+                owner.id,
                 "Before",
                 neha::time::Timestamp::now().as_microseconds(),
             )
@@ -4820,6 +4838,7 @@ mod tests {
         let deleted = store
             .delete_space(
                 space_id,
+                owner.id,
                 "After",
                 neha::time::Timestamp::now().as_microseconds(),
             )
@@ -4830,6 +4849,7 @@ mod tests {
         let repeated = store
             .delete_space(
                 space_id,
+                owner.id,
                 "After",
                 neha::time::Timestamp::now().as_microseconds(),
             )
@@ -4859,7 +4879,12 @@ mod tests {
                 .expect("the Space");
             store.activate_space(id).await.expect("the active Space");
             store
-                .delete_space(id, address, neha::time::Timestamp::now().as_microseconds())
+                .delete_space(
+                    id,
+                    owner.id,
+                    address,
+                    neha::time::Timestamp::now().as_microseconds(),
+                )
                 .await
                 .expect("the deleted Space");
         }
@@ -4915,7 +4940,12 @@ mod tests {
             .expect("the Space");
         store.activate_space(id).await.expect("the active Space");
         store
-            .delete_space(id, "Work", neha::time::Timestamp::now().as_microseconds())
+            .delete_space(
+                id,
+                owner.id,
+                "Work",
+                neha::time::Timestamp::now().as_microseconds(),
+            )
             .await
             .expect("the deleted Space");
 

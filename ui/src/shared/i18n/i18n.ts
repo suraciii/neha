@@ -1572,7 +1572,7 @@ const en = {
   "host.space_members.remove_confirm": "Confirm remove",
   "host.space_members.remove_confirm_aria": "Confirm removing {email}",
   "host.space_members.removing": "Removing…",
-  "host.space_members.forbidden": "Only the Space Owner can remove members.",
+  "host.space_members.forbidden": "Only the Space Owner or an Admin can remove a Member.",
   "host.space_members.not_found":
     "This member is no longer available. Refresh the page and try again.",
   "host.space_members.failed": "The member could not be removed. Try again.",
@@ -1602,7 +1602,7 @@ const en = {
   "host.space_invitations.revoke_confirm": "Confirm revoke",
   "host.space_invitations.revoke_confirm_aria": "Confirm revoking invitation {id}",
   "host.space_invitations.revoking": "Revoking…",
-  "host.space_invitations.forbidden": "Only the Space Owner can revoke invitations.",
+  "host.space_invitations.forbidden": "Only the Space Owner or an Admin can revoke invitations.",
   "host.space_invitations.not_found":
     "This invitation is no longer available. The list has been refreshed.",
   "host.space_invitations.not_pending":
@@ -1788,6 +1788,7 @@ const en = {
   "host.space_invite.inviter": "Invited by",
   "host.space_invite.role": "Role",
   "host.space_invite.role.member": "Member",
+  "host.space_invite.role.admin": "Admin",
   "host.space_invite.login_hint":
     "Sign in with an existing Account. If you do not have one, ask the Operator for an Account invitation.",
   "host.space_invite.current": "Signed in as {email}",
@@ -1802,7 +1803,7 @@ const en = {
   "host.space_invite.joining": "Joining…",
   "host.space_invite.opening": "Opening the Space…",
   "host.space_invite.back": "Back to Your Spaces",
-  "host.space_invite.forbidden": "Only the Space Owner can invite people.",
+  "host.space_invite.forbidden": "Only the Space Owner or an Admin can invite people.",
   "host.space_register.login_hint":
     "Sign in with an existing Account, or create an Account to join this Space.",
   "host.space_register.tabs_label": "Account access",
@@ -3370,7 +3371,7 @@ const zh: Record<MessageKey, string> = {
   "host.space_members.remove_confirm": "确认移除",
   "host.space_members.remove_confirm_aria": "确认移除 {email}",
   "host.space_members.removing": "正在移除…",
-  "host.space_members.forbidden": "只有 Space 所有者可以移除成员。",
+  "host.space_members.forbidden": "只有 Space 所有者或管理员可以移除成员。",
   "host.space_members.not_found": "这个成员已不可用，请刷新页面后重试。",
   "host.space_members.failed": "无法移除这个成员，请重试。",
   "host.space_members.removed": "已从 {name} 移除 {email}。",
@@ -3397,7 +3398,7 @@ const zh: Record<MessageKey, string> = {
   "host.space_invitations.revoke_confirm": "确认撤销",
   "host.space_invitations.revoke_confirm_aria": "确认撤销邀请 {id}",
   "host.space_invitations.revoking": "正在撤销…",
-  "host.space_invitations.forbidden": "只有 Space 所有者可以撤销邀请。",
+  "host.space_invitations.forbidden": "只有 Space 所有者或管理员可以撤销邀请。",
   "host.space_invitations.not_found": "这个邀请已不可用，列表已刷新。",
   "host.space_invitations.not_pending": "这个邀请已不再是待使用状态，列表已刷新。",
   "host.space_invitations.failed": "无法撤销这个邀请，请重试。",
@@ -3567,6 +3568,7 @@ const zh: Record<MessageKey, string> = {
   "host.space_invite.inviter": "邀请人",
   "host.space_invite.role": "角色",
   "host.space_invite.role.member": "成员",
+  "host.space_invite.role.admin": "管理员",
   "host.space_invite.login_hint":
     "请使用已有账号登录。如果还没有账号，请先让 Operator 发送账号邀请。",
   "host.space_invite.current": "已登录：{email}",
@@ -3579,7 +3581,7 @@ const zh: Record<MessageKey, string> = {
   "host.space_invite.joining": "正在加入…",
   "host.space_invite.opening": "正在打开 Space…",
   "host.space_invite.back": "返回你的 Spaces",
-  "host.space_invite.forbidden": "只有 Space 所有者可以邀请他人。",
+  "host.space_invite.forbidden": "只有 Space 所有者或管理员可以邀请他人。",
   "host.space_register.login_hint": "请使用已有账号登录，或创建账号加入这个 Space。",
   "host.space_register.tabs_label": "账号访问方式",
   "host.space_register.create": "创建账号",
