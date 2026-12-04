@@ -245,7 +245,7 @@ describe("the Bot details panel", () => {
 
     flush(() => setLocale("zh-CN"));
     expect(element(view, ".bot-usage h2").textContent).toBe("用量");
-    expect(element(view, ".bot-usage").textContent).toContain("覆盖范围自 2026年1月1日 09:30");
+    expect(element(view, ".bot-usage").textContent).toContain("覆盖范围自 2026 年 1 月 1 日 09:30");
     expect(usageGroups(view).map((group) => group.title)).toEqual([
       "所有保留的运行",
       "近 7 天",

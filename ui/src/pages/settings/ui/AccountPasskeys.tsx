@@ -1,7 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { ApiError, PasskeyView } from "@/shared/api";
 import { ApiError as ApiFailure, api } from "@/shared/api";
-import { locale, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
+import { dateTimeLabel } from "@/shared/lib/format";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import type { SettingsReadStatus } from "../model/store";
 import InlineConfirm from "./InlineConfirm";
@@ -304,7 +305,7 @@ export default function AccountPasskeys(props: {
                       <span class="row__name">{passkeyName(key)}</span>
                       <span class="row__meta">
                         {t("settings.account.passkeys.addedAt", {
-                          time: new Date(key.createdAt / 1000).toLocaleString(locale()),
+                          time: dateTimeLabel(new Date(key.createdAt / 1000).toISOString()),
                         })}
                       </span>
                       <Show when={sessionCountLabel(key)}>

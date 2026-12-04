@@ -97,7 +97,6 @@ export default function PreferencesSection(props: {
               </span>
               <span class="row__text">
                 <span class="row__name">English</span>
-                <span class="row__meta">English (en-US)</span>
               </span>
               <input
                 class="settings-choice__input"
@@ -114,7 +113,6 @@ export default function PreferencesSection(props: {
               </span>
               <span class="row__text">
                 <span class="row__name">简体中文</span>
-                <span class="row__meta">简体中文 (zh-CN)</span>
               </span>
               <input
                 class="settings-choice__input"

@@ -8,6 +8,10 @@ export function tokenCount(value: number, language: Locale = locale()): string {
 export function dateTimeLabel(value: string, language: Locale = locale()): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
+  if (language === "zh-CN") {
+    const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+    return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日 ${time}`;
+  }
   return new Intl.DateTimeFormat(language, {
     dateStyle: "medium",
     timeStyle: "short",
