@@ -4757,7 +4757,12 @@ async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
     assert_eq!(updated.result["version"], json!("1.3.0"));
     let current_digest = updated.result["digest"].as_str().unwrap().to_owned();
 
-    for version in ["1.2.0", "1.3.0+build.7"] {
+    for version in [
+        "1.2.0",
+        "1.3.0+build.7",
+        "18446744073709551616.0.0",
+        "not-semver",
+    ] {
         fixture.replace(version, index_package_version(version));
         super::super::plugin_browse(&context, &admin, true)
             .await
@@ -4795,33 +4800,6 @@ async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
         assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
     }
 
-    // A version that is not SemVer keeps the update path's old behavior.
-    fixture.replace("current", index_package_version("current"));
-    super::super::plugin_browse(&context, &admin, true)
-        .await
-        .unwrap();
-    let preview = super::super::plugin_preview_index(
-        &context,
-        &admin,
-        fixture.base.clone(),
-        "reports".to_owned(),
-    )
-    .await
-    .unwrap();
-    let unparsed = super::super::plugin_install_index(
-        &context,
-        &admin,
-        Id::new(),
-        "unparsed-version".to_owned(),
-        fixture.base,
-        "reports".to_owned(),
-        preview.result["digest"].as_str().unwrap().to_owned(),
-        preview.result["source"].as_str().unwrap().to_owned(),
-        Some(current_digest),
-    )
-    .await
-    .unwrap();
-    assert_eq!(unparsed.result["version"], json!("current"));
     fixture.task.abort();
 }
 

@@ -1199,20 +1199,6 @@ async fn replay_install(
     Ok(Some(warned_replay(outcome, &failures)))
 }
 
-/// Whether two parseable package versions are not strictly newer.
-///
-/// A missing or unparseable version keeps the existing replace behavior; only
-/// two SemVer values where the offered one has no newer precedence are refused.
-fn is_version_not_newer(old: Option<&str>, new: Option<&str>) -> bool {
-    match (
-        old.and_then(|version| semver::Version::parse(version).ok()),
-        new.and_then(|version| semver::Version::parse(version).ok()),
-    ) {
-        (Some(_), Some(_)) => !crate::package_index::newer_version(new, old),
-        _ => false,
-    }
-}
-
 /// Installs one package that was already read.
 ///
 /// Reading a package is the whole install: no code from it runs. Every check
@@ -1341,7 +1327,8 @@ pub(super) async fn install_read(
                     "the installed package changed; review the update again",
                 ));
             };
-            if is_version_not_newer(current.version.as_deref(), version.as_deref()) {
+            if !crate::package_index::newer_version(version.as_deref(), current.version.as_deref())
+            {
                 return Err(ApiError::invalid_argument(
                     "the package offers an older version; remove it first or install a newer one",
                 ));

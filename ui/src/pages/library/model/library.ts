@@ -626,6 +626,13 @@ export function createLibrary(deps: LibraryDeps) {
     if (
       reason instanceof ProtocolError &&
       reason.code === "invalid_argument" &&
+      reason.message.includes("installed package changed")
+    ) {
+      return t("plugins.update.stale");
+    }
+    if (
+      reason instanceof ProtocolError &&
+      reason.code === "invalid_argument" &&
       reason.message.includes("changed since it was previewed")
     ) {
       return t("plugins.update.changed");

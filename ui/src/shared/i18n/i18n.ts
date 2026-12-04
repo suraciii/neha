@@ -175,6 +175,8 @@ const en = {
     "The plugin changed while this update was being prepared. Refresh and try again.",
   "plugins.update.notNewer":
     "The index does not declare a newer package version. Remove it or wait for a newer version.",
+  "plugins.update.stale":
+    "The installed plugin changed before the update could finish. Refresh and try again.",
   "plugins.manage": "Manage",
   "plugins.packages": "Installed plugins",
   "plugins.installedVersion": "Installed {version}",
@@ -2218,6 +2220,7 @@ const zh: Record<MessageKey, string> = {
   "plugins.updateAvailable": "有更新",
   "plugins.update.changed": "插件在准备更新期间发生变化，请刷新后重试。",
   "plugins.update.notNewer": "索引声明的版本不是更新；请先移除或等待新版本。",
+  "plugins.update.stale": "已安装插件在更新完成前发生变化，请刷新后重试。",
   "plugins.manage": "管理",
   "plugins.packages": "已安装插件",
   "plugins.installedVersion": "已安装 {version}",

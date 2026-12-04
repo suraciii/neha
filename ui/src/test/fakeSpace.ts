@@ -4013,7 +4013,10 @@ export class FakeCommands {
         }
         if (asked.expected_installed_digest !== undefined) {
           const current = space.packages.find((pkg) => pkg.name === asked.name);
-          if (current?.digest !== asked.expected_installed_digest) {
+          if (
+            current?.digest !== asked.expected_installed_digest ||
+            space.packageOrigins[current.plugin] !== asked.index
+          ) {
             throw refuseCommand(
               "invalid_argument",
               "the installed package changed since this update was prepared",

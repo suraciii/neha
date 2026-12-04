@@ -592,7 +592,7 @@ describe("installed package details", () => {
     expect(space.bot.mcps).toContain("s2");
   });
 
-  it("rebuilds components but keeps the package identity when the install source changes", async () => {
+  it("rejects a cross-source update and keeps the version, credential, and Bot binding", async () => {
     space.packageOrigins.g1 = "https://other.example.com";
     space.packages = space.packages.map((pkg) =>
       pkg.plugin === "g1" ? { ...pkg, enabled: false } : pkg,
@@ -605,19 +605,30 @@ describe("installed package details", () => {
     space.bot.mcps = ["s2"];
     const view = renderApp();
     await openDetails(view);
+    const release = space.holdCommand("plugin_install_index");
 
-    click(button(view, "Update"));
-    await waitFor(() =>
-      expect(space.packages.find((pkg) => pkg.plugin === "g1")?.version).toBe("1.3.0"),
-    );
-    const installed = space.packages.find((pkg) => pkg.name === "reports");
-    expect(installed?.plugin).toBe("g1");
-    expect(installed?.enabled).toBe(false);
-    expect(installed?.servers[0]?.server).not.toBe("s2");
-    expect(
-      space.servers.find((server) => server.server === installed?.servers[0]?.server)?.credential,
-    ).toBe("none");
-    expect(space.bot.mcps).not.toContain("s2");
+    try {
+      click(button(view, "Update"));
+      await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
+      release();
+      await waitFor(() =>
+        expect(view.container.textContent).toContain(
+          "The installed plugin changed before the update could finish.",
+        ),
+      );
+      const installed = space.packages.find((pkg) => pkg.plugin === "g1");
+      expect(installed?.version).toBe("1.2.0");
+      expect(installed?.enabled).toBe(false);
+      expect(installed?.servers[0]?.server).toBe("s2");
+      expect(space.servers.find((server) => server.server === "s2")).toMatchObject({
+        connected: true,
+        credential: "space",
+      });
+      expect(space.bot.mcps).toContain("s2");
+      expect(button(view, "Update")).toBeTruthy();
+    } finally {
+      release();
+    }
   });
 
   it("keeps the current package page and shows an update refusal", async () => {
