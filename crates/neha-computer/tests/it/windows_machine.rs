@@ -48,7 +48,7 @@ async fn a_windows_machine_reads_and_lists_the_whole_machine() {
 }
 
 #[tokio::test]
-async fn windows_grants_and_cwd_are_writable_but_the_outside_is_not() {
+async fn windows_grants_and_cwd_are_file_tool_write_roots_only() {
     let workspace = tempfile::tempdir().unwrap();
     let grant = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
@@ -72,18 +72,21 @@ async fn windows_grants_and_cwd_are_writable_but_the_outside_is_not() {
         });
         assert_eq!(write.await.status, ActionStatus::Succeeded, "{path:?}");
     }
+    let shell_file = workspace.path().join("shell.txt");
     let shell = runtime
         .execute(Action::Shell {
             command: format!(
-                "[IO.File]::WriteAllText({}, 'shell-grant'); [IO.File]::WriteAllText({}, 'shell-cwd')",
+                "[IO.File]::WriteAllText({}, 'shell-root'); try {{ [IO.File]::WriteAllText({}, 'shell-grant') }} catch {{ Write-Output 'grant-denied' }}; try {{ [IO.File]::WriteAllText({}, 'shell-cwd') }} catch {{ Write-Output 'cwd-denied' }}",
+                ps_quote(&shell_file),
                 ps_quote(&grant_file),
                 ps_quote(&cwd_file),
             ),
         })
         .await;
     assert_eq!(shell.status, ActionStatus::Succeeded, "{shell:?}");
-    assert_eq!(std::fs::read_to_string(&grant_file).unwrap(), "shell-grant");
-    assert_eq!(std::fs::read_to_string(&cwd_file).unwrap(), "shell-cwd");
+    assert_eq!(std::fs::read_to_string(shell_file).unwrap(), "shell-root");
+    assert_eq!(std::fs::read_to_string(&grant_file).unwrap(), "file-tool");
+    assert_eq!(std::fs::read_to_string(&cwd_file).unwrap(), "file-tool");
 
     let write = runtime.execute(Action::WriteFile {
         path: outside_file.to_string_lossy().into_owned(),
@@ -136,6 +139,23 @@ async fn windows_hidden_and_denied_paths_use_case_insensitive_component_boundari
 }
 
 #[tokio::test]
+async fn a_windows_denied_verbatim_path_is_compared_in_dos_form() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("denied.txt");
+    std::fs::write(&file, "denied").unwrap();
+    let verbatim = std::fs::canonicalize(&file).unwrap();
+    assert!(verbatim.to_string_lossy().starts_with("\\\\?\\"));
+    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
+        .unwrap()
+        .with_denied(vec![verbatim]);
+    let read = runtime.execute(Action::ReadFile {
+        path: file.to_string_lossy().into_owned(),
+    });
+    assert_eq!(read.await.status, ActionStatus::Failed);
+}
+
+#[tokio::test]
 async fn windows_full_access_reads_writes_and_shells_outside_the_bot_folder() {
     let workspace = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
@@ -165,39 +185,6 @@ async fn windows_full_access_reads_writes_and_shells_outside_the_bot_folder() {
         .await;
     assert_eq!(shell.status, ActionStatus::Succeeded, "{shell:?}");
     assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "shell");
-}
-
-#[tokio::test]
-async fn removing_a_windows_grant_revokes_its_shell_write_access() {
-    let workspace = tempfile::tempdir().unwrap();
-    let grant = tempfile::tempdir().unwrap();
-    let first_file = grant.path().join("first.txt");
-    let second_file = grant.path().join("second.txt");
-    let base = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
-    let granted = base
-        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
-        .unwrap();
-    let first = granted
-        .execute(Action::Shell {
-            command: format!(
-                "[IO.File]::WriteAllText({}, 'first')",
-                ps_quote(&first_file)
-            ),
-        })
-        .await;
-    assert_eq!(first.status, ActionStatus::Succeeded, "{first:?}");
-    drop(granted);
-
-    let revoked = base.with_machine_access(false, &[], None).unwrap();
-    let second = revoked
-        .execute(Action::Shell {
-            command: format!(
-                "try {{ [IO.File]::WriteAllText({}, 'second') }} catch {{ Write-Output 'denied' }}",
-                ps_quote(&second_file),
-            ),
-        })
-        .await;
-    assert!(!second_file.exists(), "{second:?}");
 }
 
 #[tokio::test]

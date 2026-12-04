@@ -864,18 +864,8 @@ impl LocalRuntime {
         process.env("TMP", &temporary).env("TEMP", &temporary);
         let root = self.root.clone();
         let hidden = self.hidden.clone();
-        let write_roots = self
-            .write_roots
-            .iter()
-            .map(|(root, _)| root.clone())
-            .collect::<Vec<_>>();
         let sandbox = match tokio::task::spawn_blocking(move || {
-            super::windows_sandbox::WindowsSandbox::new_with_write_roots(
-                &root,
-                &temporary,
-                &hidden,
-                &write_roots,
-            )
+            super::windows_sandbox::WindowsSandbox::new(&root, &temporary, &hidden)
         })
         .await
         {

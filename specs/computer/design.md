@@ -93,7 +93,7 @@ Bots assigned to one Computer share its files and logins. On a Local Computer th
 
 On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
 
-On Windows, a Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder, a fresh daemon-created temporary directory outside it, and the run's grants and working directory.
+On Windows, a Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and a fresh daemon-created temporary directory outside it. Grants and the run's working directory remain file-tool write roots and receive no shell capability.
 
 Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check.
 
@@ -101,7 +101,7 @@ ACL reads and writes use verified non-reparse handles, and each write root is sc
 
 Windows machine file tools open directories with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` and compare hidden or denied paths by the opened handle's final path. Reparse points and hard links are refused.
 
-Windows comparisons ignore ASCII case and require a component boundary. A removed grant's capability ACE is revoked best-effort; a failed revoke is logged and remains inert to later tokens.
+Windows comparisons ignore ASCII case and require a component boundary. The shell fence covers only the Bot folder and private temporary directory, matching the DSH write boundary.
 
 The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. An extended startup attribute list limits inheritance to the three pipe handles.
 
@@ -139,7 +139,7 @@ On a Local Computer with full access, the shell starts no sandbox, and the file 
 
 A record that widened a Bot to full access before the owner's answer was versioned replays as granted. The owner turns full access on again with an explicit answer.
 
-On a Local Computer, a run MAY name another existing directory as its working directory. That directory is a write root for that run alone, and it grants nothing to a later run.
+On a Local Computer, a run MAY name another existing directory as its working directory. That directory is a file-tool write root for that run alone, and it grants nothing to a later run. A Unix shell also writes there; the Windows shell fence does not.
 
 On a POSIX Computer, a grant and a run's working directory keep every component name exactly: `logs` and `logs ` are different folders.
 

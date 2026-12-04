@@ -18,8 +18,6 @@
 //! hidden roots and the write fence do not apply then; only the approvals a
 //! Space asks for still stand.
 
-#[cfg(windows)]
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -75,11 +73,6 @@ fn default_cli_dir() -> Option<PathBuf> {
         .and_then(|path| path.parent().map(Path::to_path_buf))
 }
 
-#[cfg(windows)]
-fn windows_grant_history() -> Arc<std::sync::Mutex<HashSet<PathBuf>>> {
-    Arc::new(std::sync::Mutex::new(HashSet::new()))
-}
-
 /// A Computer runtime backed by one directory.
 pub struct LocalRuntime {
     /// The only root writes may reach: the managed workspace, or the Bot's
@@ -130,19 +123,14 @@ pub struct LocalRuntime {
     /// The folders writes may reach besides `root`: the owner's grants and,
     /// without full access, the run's own directory. Each is opened as a
     /// directory descriptor so a later path swap cannot redirect a write, and
-    /// no root sits inside `root`. They are candidates, not all mounted: the
-    /// shell mounts only the roots that pass its own scan, and an inner root
-    /// stays a candidate because an outer root the scan refuses must not take
-    /// it down too.
+    /// no root sits inside `root`. Unix shells mount only the roots that pass
+    /// their own scan, and an inner root stays a candidate because an outer
+    /// root the scan refuses must not take it down too. Windows file tools use
+    /// these handles directly; its shell fence does not include them.
     write_roots: Vec<(PathBuf, std::fs::File)>,
-    /// Windows capability roots granted by the most recent access decision.
-    /// The history is shared with per-request copies so a removed grant can be
-    /// revoked best-effort after the owner changes access.
-    #[cfg(windows)]
-    windows_grants: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     /// The directory a run works in. It is where relative paths resolve and
-    /// where the shell starts; without full access it is also one of the write
-    /// roots.
+    /// where the shell starts; without full access it is also a file-tool write
+    /// root.
     cwd: Option<PathBuf>,
     /// Environment entries a shell command sees, on top of the fixed PATH,
     /// HOME, and TMPDIR. A Space puts its short-lived Bot token here. The
@@ -286,8 +274,6 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            windows_grants: windows_grant_history(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -389,8 +375,6 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: true,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            windows_grants: windows_grant_history(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -426,8 +410,6 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: true,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            windows_grants: windows_grant_history(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -623,8 +605,6 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            windows_grants: windows_grant_history(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -695,8 +675,6 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            windows_grants: windows_grant_history(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -724,6 +702,19 @@ impl LocalRuntime {
     /// refuse the paths themselves even when a file appears later.
     #[must_use]
     pub fn with_denied(mut self, denied: Vec<PathBuf>) -> Self {
+        #[cfg(windows)]
+        let denied = denied
+            .into_iter()
+            .map(|path| {
+                let dos = windows_fs::normalize_dos_path(&path);
+                neha::folder::normalize_recorded_for(
+                    &dos.to_string_lossy(),
+                    neha::folder::PathStyle::Windows,
+                )
+                .map(PathBuf::from)
+                .unwrap_or(dos)
+            })
+            .collect::<Vec<_>>();
         self.denied = denied;
         self
     }
@@ -805,8 +796,6 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            windows_grants: self.windows_grants.clone(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(env)),
             cli_dir: self.cli_dir.clone(),
@@ -828,8 +817,6 @@ impl LocalRuntime {
             self.full_access = true;
             self.write_roots.clear();
             self.cwd = cwd.map(|(path, _file)| path);
-            #[cfg(windows)]
-            self.update_windows_grants(std::iter::empty());
             return Ok(());
         }
 
@@ -874,33 +861,8 @@ impl LocalRuntime {
         // nothing. The rest stay as candidates because the shell decides which
         // of them it can mount after its own scan.
         roots.retain(|(root, _)| !path_within(root, &self.root));
-        #[cfg(windows)]
-        self.update_windows_grants(roots.iter().map(|(root, _)| root.clone()));
         self.write_roots = roots;
         Ok(())
-    }
-
-    /// Revokes capability roots that disappeared from the latest access
-    /// decision. A failed revoke is logged and left inert: no later token
-    /// carries the removed SID until the root is granted again.
-    #[cfg(windows)]
-    fn update_windows_grants(&self, roots: impl IntoIterator<Item = PathBuf>) {
-        let current = roots.into_iter().collect::<HashSet<_>>();
-        let mut history = self
-            .windows_grants
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let previous = std::mem::replace(&mut *history, current.clone());
-        for removed in previous.difference(&current) {
-            if let Err(error) = windows_sandbox::revoke_write_root(removed) {
-                tracing::warn!(
-                    target: "neha::computer",
-                    event = "computer.fence.grant_revoke_failed",
-                    path = %removed.display(),
-                    error = %error,
-                );
-            }
-        }
     }
 
     /// Opens the directory a run works in.
@@ -1152,8 +1114,6 @@ pub mod test_support {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            windows_grants: super::windows_grant_history(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: None,
