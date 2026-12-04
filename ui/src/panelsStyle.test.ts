@@ -120,9 +120,6 @@ describe("the Chat's Computer panel", () => {
     for (const forbidden of ["<button", "<a ", "<input", "<video", "<canvas", "<img"]) {
       expect(computer, `the panel holds no ${forbidden}`).not.toContain(forbidden);
     }
-    // The honest note stays, and the live frame stays a frame.
-    expect(computer).toContain('t("computer.panel.live")');
-    expect(computer).toContain('t("computer.panel.noScreenNote")');
     expect(declaration(rule(computerCss, ".computer"), "border-left")).toBe(
       "1px solid var(--line)",
     );

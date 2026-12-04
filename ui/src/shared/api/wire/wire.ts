@@ -65,6 +65,7 @@ import type {
   MemoryView,
   MessageView,
   ModelView,
+  PlatformPermission,
   ProviderView,
   RuleView,
   RunWaitView,
@@ -149,6 +150,7 @@ export type {
   PageView,
   PlanEntry,
   PlanState,
+  PlatformPermission,
   ProviderProtocol,
   ProviderView as Provider,
   QuestionDecision,
@@ -341,6 +343,12 @@ export type QuestionView = WireQuestionView & { closed?: boolean };
 export type Conversation = (Chat & { kind?: "chat" }) | (Group & { kind?: "group" });
 export const isGroup = (conversation: Conversation): conversation is Group =>
   "members" in conversation;
+
+// A Local Computer can declare a screen capability before the Space can open
+// it. Only a Hosted Computer's screen is available to this client.
+export function computerOffersScreen(computer: ComputerView | null | undefined): boolean {
+  return computer?.kind === "hosted" && computer.screen === true;
+}
 
 // A Group Approval is complete only for its Acting User. Every other member
 // receives the bounded audience projection and can never answer it.

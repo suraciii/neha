@@ -40,6 +40,7 @@ import {
   api,
   Commands,
   type Computer,
+  computerOffersScreen,
   type InFlightMode,
   type TaskView,
 } from "@/shared/api";
@@ -465,7 +466,7 @@ export default function App() {
           bot: null,
         }),
     });
-    if (chatState.activeChat?.bot === bot.id && chatState.activeComputer?.screen === true) {
+    if (chatState.activeChat?.bot === bot.id && computerOffersScreen(chatState.activeComputer)) {
       setScreenOpen(true);
     }
   }

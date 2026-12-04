@@ -138,7 +138,8 @@ describe("record subscription", () => {
 
     expect(commands.supportsStandingWork()).toBe(false);
     await commands.subscribe(handlers);
-    const socket = FakeSocket.instances[0]!;
+    const socket = FakeSocket.instances[0];
+    if (!socket) throw new Error("no Space socket");
     expect(PROTOCOL_VERSION).toBe(SERVER_PROTOCOL_VERSION);
     expect(commands.supportsStandingWork()).toBe(true);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
@@ -163,6 +164,7 @@ describe("record subscription", () => {
         "primary_bot",
         "presence",
         "standing_work",
+        "computer_changes",
       ],
     });
     await commands.close();
@@ -311,6 +313,7 @@ describe("record subscription", () => {
         "primary_bot",
         "presence",
         "standing_work",
+        "computer_changes",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
@@ -335,6 +338,29 @@ describe("record subscription", () => {
       expect.objectContaining({ seq: "6", kind: "neha.message.added" }),
     );
     expect(handlers.onCursor).toHaveBeenLastCalledWith("6");
+    await commands.close();
+  });
+
+  it("reports an ephemeral Computer change without moving the record cursor", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const onComputerChanged = vi.fn();
+    const onCursor = vi.fn();
+    const onEvent = vi.fn();
+    const commands = new Commands();
+    commands.onComputerChanged = onComputerChanged;
+
+    await commands.subscribe({ onSnapshot: vi.fn(), onCursor, onEvent });
+    await Promise.resolve();
+    const socket = FakeSocket.instances[0];
+    if (!socket) throw new Error("no Space socket");
+    const cursors = onCursor.mock.calls.length;
+    socket.message({ type: "computer_changed", computer: "p1" });
+    socket.message({ type: "computer_changed", computer: "" });
+
+    expect(onComputerChanged).toHaveBeenCalledTimes(1);
+    expect(onComputerChanged).toHaveBeenCalledWith("p1");
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onCursor).toHaveBeenCalledTimes(cursors);
     await commands.close();
   });
 

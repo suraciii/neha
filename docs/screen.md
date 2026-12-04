@@ -2,7 +2,7 @@
 
 A Bot on a worker-backed Hosted Computer has a screen of its own: a desktop and a browser, with that Bot's own browser profile. The Chat shows that screen in a panel, so you can see what the Bot is doing and take over when it needs you.
 
-A Chat whose Computer has no screen offers no **Screen** control. Its Computer panel says a Hosted Computer without a display runs commands and files only, and that a Local Computer's screen arrives later.
+A Local Computer's panel shows whether its daemon can access a screen and lists the desktop permissions it reports. On Linux, the daemon checks the X11 display named by `DISPLAY` when it connects. A missing or inaccessible display reports no screen. macOS and Windows currently report no screen. An `unknown` permission means Neha has not checked its state.
 
 A Hosted Computer the Space runs inside its own process has no screen: it has no container to run a desktop in.
 
@@ -40,7 +40,7 @@ The Bot then sees a JPEG of its desktop, kept with the action that took it. Its 
 
 ## What the panel does not do yet
 
-- A Local Computer has no screen yet: its machine will declare one, and its own keyboard and mouse taking control comes with that work.
+- A Local Computer can report a screen, but watching, taking control, and asking the Bot to operate applications on it are unavailable.
 - A screen shows one display; multiple displays are not specified.
 - Typing Chinese or another composed script into a controlled screen is not available yet: the panel sends the keys a keyboard would send, and an input method's composed text does not reach the desktop. Ask the Bot to type such text with its own screen tool.
 - Nothing carries the clipboard between your machine and a screen.

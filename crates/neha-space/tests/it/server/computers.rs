@@ -2,6 +2,111 @@
 
 use super::*;
 
+#[tokio::test]
+async fn local_screen_observations_belong_to_the_active_channel() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, token) = paired_computer(&mut socket, &running).await;
+    let mut notices = open_socket_with(
+        &running,
+        &owner,
+        &[neha::surface::COMPUTER_CHANGES_CAPABILITY],
+    )
+    .await;
+    let changed = ServerFrame::ComputerChanged { computer };
+    let mut device = raw_computer(&running, &token).await;
+    let permissions = json!([{"kind":"atspi", "state":"unknown"}]);
+    let mut hello = json!({"type":"hello", "version":CHANNEL_VERSION, "computer":computer,
+        "workspace":"/tmp", "sandbox":true, "supports_screen":true, "permissions":permissions});
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+    assert_eq!(next_frame(&mut notices).await, changed);
+    let view = |views: Value| {
+        views
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == json!(computer))
+            .unwrap()
+            .clone()
+    };
+    let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+    assert_eq!(listed["screen"], true);
+    assert_eq!(listed["permissions"], permissions);
+
+    send_device(
+        &mut device,
+        DeviceFrame::Permissions {
+            permissions: vec![neha_computer::channel::PlatformPermission {
+                kind: "atspi".into(),
+                state: "denied".into(),
+            }],
+        },
+    )
+    .await;
+    assert_eq!(next_frame(&mut notices).await, changed);
+    let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+    assert_eq!(
+        listed["permissions"],
+        json!([{"kind":"atspi", "state":"denied"}])
+    );
+
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+    assert_eq!(next_frame(&mut notices).await, changed);
+    let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+    assert_eq!(listed["screen"], false);
+    assert_eq!(listed["permissions"], json!([]));
+    hello.as_object_mut().unwrap().remove("supports_screen");
+    hello.as_object_mut().unwrap().remove("permissions");
+    let mut reconnected = raw_computer(&running, &token).await;
+    reconnected
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+    let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
+    assert_eq!(listed["screen"], false);
+    assert_eq!(listed["permissions"], json!([]));
+    assert_eq!(next_frame(&mut notices).await, changed);
+    // Revoke at the authority without a socket broadcast. The next change
+    // must check the session itself before revealing even the Computer ID.
+    let auth = running
+        .test_fields()
+        .identity
+        .authenticate_session(&owner)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .end_session(auth.account.id, auth.session.id)
+            .await
+            .unwrap()
+    );
+    drop(reconnected);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = notices.next().await {
+            if let Message::Text(text) = message {
+                assert!(!matches!(
+                    serde_json::from_str::<ServerFrame>(&text),
+                    Ok(ServerFrame::ComputerChanged { .. })
+                ));
+            }
+        }
+    })
+    .await
+    .expect("the Space closes a removed session");
+    drop(notices);
+    drop(socket);
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_on_a_real_computer_round_trips_an_action() {
     let (_dir, running, invite) = running().await;

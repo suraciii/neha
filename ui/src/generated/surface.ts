@@ -1724,7 +1724,11 @@ groups: Array<SearchGroup>, };
 /**
  * A frame the Space sends.
  */
-export type ServerFrame = { "type": "hello", 
+export type ServerFrame = { "type": "computer_changed", 
+/**
+ * The Computer whose channel or permission observations changed.
+ */
+computer: string, } | { "type": "hello", 
 /**
  * The protocol version the Space speaks.
  */

@@ -15,6 +15,7 @@ test-support = []
 neha = { path = "../neha" }
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
+ts-rs.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
 
 # The screen: pixels and JPEG on every machine the desktop runs on, input only

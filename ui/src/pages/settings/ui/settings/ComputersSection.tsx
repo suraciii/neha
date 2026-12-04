@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { Bot, Computer } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
+import { permissionSummary, t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
 import CommandSnippet from "../CommandSnippet";
@@ -23,7 +23,7 @@ function sharingOf(computer: Computer): string {
 // What a Computer is doing now: a Desktop has a worker phase, and a Computer
 // without a screen keeps the online/offline word.
 function stateOf(computer: Computer): string {
-  if (computer.screen) {
+  if (computerOffersScreen(computer)) {
     if (computer.starting) return t("computer.state.starting");
     if (computer.asleep) return t("computer.state.asleep");
     return t("computer.state.awake");
@@ -331,6 +331,14 @@ export default function ComputersSection(
                       {kindOf(computer)} · {sharingOf(computer)} · {stateOf(computer)}
                     </span>
                     <span class="row__meta mono">{computer.workspace}</span>
+                    <Show
+                      when={computer.kind === "local" && (computer.permissions?.length ?? 0) > 0}
+                    >
+                      <span class="row__meta">
+                        {t("computer.panel.permissions")} ·{" "}
+                        {permissionSummary(computer.permissions ?? [])}
+                      </span>
+                    </Show>
                     <span class="chips">
                       <Show
                         when={botsOn(computer).length > 0}
@@ -339,7 +347,7 @@ export default function ComputersSection(
                         <For each={botsOn(computer)}>
                           {(bot) => (
                             <Show
-                              when={computer.screen}
+                              when={computerOffersScreen(computer)}
                               fallback={
                                 <span class="chip">
                                   {bot.name} · {accessOf(bot, computer)}
@@ -463,7 +471,7 @@ export default function ComputersSection(
                   </Show>
                   {/* A Desktop wakes and sleeps explicitly; a Computer
                       without a screen has no worker to wake. */}
-                  <Show when={computer.screen && computer.asleep}>
+                  <Show when={computerOffersScreen(computer) && computer.asleep}>
                     <button
                       class="btn btn--quiet"
                       type="button"
@@ -479,7 +487,7 @@ export default function ComputersSection(
                   </Show>
                   <Show
                     when={
-                      computer.screen &&
+                      computerOffersScreen(computer) &&
                       !computer.asleep &&
                       (computer.online || computer.starting) &&
                       !props.computersCapability.always_on

@@ -1068,9 +1068,7 @@ pub(crate) fn declaration_carries(tool: &crate::mcp::McpTool, credential: &str) 
 
 /// Whether one run offers the screen tools.
 ///
-/// A screen is a working desktop, and a desktop runs in a worker container:
-/// a process-local Hosted Computer has none, and a Local Computer has no
-/// screen. A screenshot is a picture, so the Model must read images.
+/// A Bot drives an isolated Hosted desktop. Its Model must read images.
 ///
 /// `model` is the Model the run calls, never the Bot's current choice: a
 /// change between building the offer and selecting the adapter cannot hand
@@ -1080,7 +1078,7 @@ pub(crate) fn screens_offered_in(
     computer: &ComputerView,
     links: &ComputerLinks,
 ) -> bool {
-    links.offers_screen(&computer.kind) && model.reads_images
+    links.offers_screen(computer.id, &computer.kind) && model.reads_images
 }
 
 /// Whether one run offers the screen tools, reading the Computer behind the lock.

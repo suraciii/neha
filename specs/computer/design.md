@@ -23,7 +23,7 @@ A Hosted Computer depends on [Space](../space/product.md) for the Workspace it k
 
 ## The channel
 
-A Local Computer runs Neha as a persistent process. The process holds one outgoing connection to the Space for control and data, and one more for each client watching one of its screens; it listens on no network port.
+A Local Computer runs Neha as a persistent process. The process holds one outgoing connection to the Space for control and data and listens on no network port.
 
 A machine joins a Space by pairing; [Identity](../identity/design.md#codes) covers the local ticket, pairing code, and the machine token the paired Computer keeps. A Local Computer reports the Space origin it reaches in its greeting, and the Space gives that origin to the Bot's shell commands.
 
@@ -228,7 +228,9 @@ A File crosses between a Workspace and the Space only as a copy: a Bot takes byt
 
 A Computer is online while its channel is up. The Space shows it as offline after its channel has been down for longer than a set time.
 
-Channel version 10 carries `path_style` and `supports_cwd` with the access capabilities. A greeting that omits either field uses POSIX paths and derives working-directory support from its grant capability. A Computer view projects the last declared values after the channel disconnects.
+Channel version 11 carries `path_style` and `supports_cwd` with the access capabilities. A greeting that omits either field uses POSIX paths and derives working-directory support from its grant capability. A Computer view projects the last declared access values after the channel disconnects.
+
+A Space refuses other versions, including v10, until both ends run the same release.
 
 A process-local Hosted Computer has no channel of its own and is online while the Space runs. A worker-backed Hosted Computer has a channel and is offline while its worker is stopped or disconnected.
 
@@ -240,7 +242,15 @@ A tool of an MCP server never runs on the Computer. A `streamable-http` server r
 
 A worker-backed Hosted Computer keeps one screen for each Bot that has one, with a browser on it. The browser's profile is in that Bot's directory inside the Workspace, so a sign-in survives a run and a restart. A Local Computer has one screen, the machine's.
 
-The view marks a Computer's screen as a user-visible capability: the projection leaves `screen` false, and the view overlays whether this Space runs its Hosted Computers in worker containers. A watch on a process-local Hosted Computer is refused before the Space opens a screen session, because no channel could carry its picture.
+The v11 greeting reports `supports_screen` and a `permissions` list of `{kind, state}` observations. When the capability is absent, only a worker-backed Hosted Computer defaults to a screen. Missing permissions default to an empty list.
+
+The Space projects the current connection's observations as `ComputerView.screen` and `permissions`. A `query_permissions` frame requests a complete `permissions` frame to replace the observations on that connection. Disconnecting clears them.
+
+A client that advertises `computer_changes` receives `computer_changed` with the Computer ID when its channel connects, disconnects, or reports different permissions. Only a client authorized to read that Computer directly or through a Bot receives the notice. Open panels reload their views through the same authorized queries.
+
+An asleep Hosted worker offers a screen so that watching can wake it. The Local backend captures the Linux X11 display when it opens successfully. The Space refuses a Local watch before opening a viewer session.
+
+The Local daemon bounds X11 discovery before opening its channel. If the display misses the deadline, the daemon connects with `supports_screen` false and reports its platform permissions.
 
 A screen's picture and its input take separate paths. The Computer serves the picture as a frame stream that accepts no input, so a client cannot move the pointer through it. A viewer's keyboard and mouse arrive separately, and the Computer injects them only while that viewer's User holds control.
 
@@ -280,7 +290,7 @@ A Bot asks for control with a Takeover request. The User takes control or declin
 
 The record keeps each change of control as `neha.computer.control` (a move of the Bot away from its screen ends the control with the action `moved`), each wait of a run as `neha.run.waiting`, and the end of a wait as `neha.run.resumed`.
 
-On a Local Computer, input from its own keyboard or mouse that Neha did not inject gives control to the User. A Bot does not replay an action that this interrupted, and observes the screen again before it acts after the User is done.
+Local application targeting that excludes Neha’s own process tree, remote viewing, and control handoff are unimplemented.
 
 A screen's actions and its picture share the Computer's control connection only as commands; the picture never travels on it.
 
@@ -292,6 +302,7 @@ A screen's actions and its picture share the Computer's control connection only 
 | --- | --- |
 | macOS | `accessibility`, `screen_recording` |
 | Linux | `atspi`, `portal_screencast` |
+| Windows | None |
 
 A Computer whose screen actions require no operating-system permission reports an empty list. An `unknown` state means the Computer could not observe the permission, or has not answered yet, and it is never a report of denial.
 

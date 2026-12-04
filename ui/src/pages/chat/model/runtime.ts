@@ -281,6 +281,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     presence.connectionChanged(connected);
     if (connected && mutesLoaded) void notifications.loadMutes();
   };
+  commands.onComputerChanged = (computer) => {
+    computerChangeGeneration += 1;
+    void refreshComputer(computer);
+  };
   // Opening a Conversation is a lease change of its own: report it now rather
   // than waiting for the next renewal tick.
   createEffect(
@@ -360,9 +364,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // A screen belongs to one Bot on one Computer: another Chat, or the same Chat
   // moved to another Computer, closes the panel rather than showing a desktop
   // the Bot no longer works on.
+  let screenComputer = "";
   createEffect(
-    () => `${activeId() ?? ""}/${chatState.activeComputer?.id ?? ""}`,
-    () => {
+    () =>
+      `${activeId() ?? ""}/${chatState.activeComputer?.id ?? ""}/${chatState.activeComputer?.kind ?? ""}/${chatState.activeComputer?.screen === true}`,
+    (key) => {
+      if (key === screenComputer) return;
+      screenComputer = key;
       setScreenOpen(false);
       setTakeoverClaim(false);
     },
@@ -386,6 +394,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     callback?.();
   }
   let runGeneration = 0;
+  let computerChangeGeneration = 0;
   let following = false;
   let refreshTimer: number | null = null;
   let refreshAgain = false;
@@ -1347,6 +1356,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
               }
             }
             queueCalibrate();
+            // A resumed snapshot may have missed ephemeral Computer notices.
+            if (resumed) void refreshAfterResume();
           },
           onEvent: (event) => {
             saveCursor(event.seq);
@@ -3045,6 +3056,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // The Chat on screen keeps its view (and its apps' frames) until they close.
     paneHandoff.handOffChat(conversation.id);
     const generation = ++runGeneration;
+    const computerGeneration = computerChangeGeneration;
     followed = null;
     setActivity(null);
     setStoppedActivity(null);
@@ -3122,6 +3134,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         answered = bot.chat ? { ...conversation, ...bot.chat } : conversation;
       }
       if (generation !== runGeneration) return;
+      const computerChanged = computerGeneration !== computerChangeGeneration;
       // The answer about the Bot names its Chat too, and it is the newest word
       // about what that Chat does: the page takes it over the list's copy, so
       // the header, the badge and the composer all read the same projection.
@@ -3151,8 +3164,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             )
           : [],
         activeBot: bot?.bot ?? null,
-        activeComputer: bot?.computer ?? null,
+        // A BotShow answer that started before an ephemeral Computer notice is
+        // older than that notice. Leave the snapshot empty until calibration
+        // rereads it rather than committing the stale answer.
+        activeComputer: computerChanged ? null : (bot?.computer ?? null),
       });
+      if (computerChanged) void refreshOpenComputers();
       applyApprovalEvents();
       applyRequestEvents();
       if (isGroup(answered)) {
@@ -4058,14 +4075,87 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  let computersRefreshGeneration = 0;
+  let computerViewGeneration = 0;
+
   // Reads the Computers this Space can use, which the Settings surface lists and
-  // a Bot page moves between.
+  // a Bot page moves between. The open Chat and Bot page keep their own view,
+  // so replace those snapshots when the refreshed list contains them.
   async function refreshComputers() {
+    const generation = ++computersRefreshGeneration;
     try {
-      await deps.readComputers();
+      const computers = await deps.readComputers();
+      if (generation !== computersRefreshGeneration || computers === null) return;
+      const activeComputerId =
+        chatState.activeComputer?.id ?? chatState.activeBot?.computer ?? null;
+      const pageComputerId = chatState.pageComputer?.id ?? chatState.pageBot?.computer ?? null;
+      updateChat({
+        activeComputer:
+          activeComputerId === null
+            ? null
+            : (computers.find((known) => known.id === activeComputerId) ??
+              chatState.activeComputer),
+        pageComputer:
+          pageComputerId === null
+            ? null
+            : (computers.find((known) => known.id === pageComputerId) ?? chatState.pageComputer),
+      });
     } catch {
       // A failed read keeps the Computers the page already shows.
     }
+  }
+
+  // A BotShow answer is the authorized path for a Computer another User owns,
+  // which the personal Computers list never carries.
+  async function refreshBotComputer(id: string) {
+    const generation = ++computerViewGeneration;
+    try {
+      const shown = await commands.command<BotResult>("bot_show", { bot: id });
+      if (generation !== computerViewGeneration || chatState.activeBot?.id !== id) return;
+      updateChat({ activeBot: shown.bot, activeComputer: shown.computer });
+    } catch {
+      // A failed refresh leaves the last authorized view in place.
+    }
+  }
+
+  // Refreshes the Settings list and every open Computer snapshot. Owned views
+  // come from ComputerList; a Computer another User owns is absent from that
+  // list, so its open Chat uses the authorized BotShow path. An open Bot page
+  // always reloads through BotShow, which also retires any older page read.
+  async function refreshOpenComputers() {
+    const refreshes = [refreshComputers()];
+    if (chatState.activeBot && chatState.activeComputer?.owner !== account()?.id) {
+      refreshes.push(refreshBotComputer(chatState.activeBot.id));
+    }
+    const opened = pageBotId();
+    if (opened !== null) {
+      // A page read that started before this refresh is older than the live
+      // Computer projection, even when its BotShow answer arrives later.
+      botPage.invalidateBotReads();
+      refreshes.push(botPage.reloadPageBot(opened));
+    }
+    await Promise.all(refreshes);
+  }
+
+  // A resumed snapshot may have missed ephemeral Computer notices while the
+  // browser was offline. Reread until no newer notice arrived during the read.
+  async function refreshAfterResume() {
+    let generation: number;
+    do {
+      generation = computerChangeGeneration;
+      await refreshOpenComputers();
+    } while (generation !== computerChangeGeneration);
+  }
+
+  // Ephemeral capability and permission notices carry no record event. Refresh
+  // only when the notice names a Computer this page currently shows.
+  async function refreshComputer(computer: string) {
+    const active =
+      chatState.activeComputer?.id === computer || chatState.activeBot?.computer === computer;
+    const page =
+      chatState.pageComputer?.id === computer || chatState.pageBot?.computer === computer;
+    if (!active && !page && !chatState.computers.some((known) => known.id === computer)) return;
+    await refreshOpenComputers();
   }
 
   // Clears a Hosted Computer's Workspace from the Computers list, which is
@@ -4211,6 +4301,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runReads.clear();
     runChangeListeners.clear();
     commands.onConnectionChange = null;
+    commands.onComputerChanged = null;
+    computersRefreshGeneration += 1;
+    computerViewGeneration += 1;
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer);
       refreshTimer = null;

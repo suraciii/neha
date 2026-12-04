@@ -98,11 +98,11 @@ A Hosted Computer with no Bot MAY be deleted. On a Desktop deletion removes its 
 
 ## The panel
 
-A Computer declares whether it has a screen. Only a worker-backed Hosted Computer has one: each Bot gets a desktop with its own browser profile. A Hosted Computer the Space runs inside its own process has no display, and a Local Computer has no screen yet.
+A Computer declares whether it has a screen. On a worker-backed Hosted Computer each Bot gets a desktop with its own browser profile. A Hosted Computer the Space runs inside its own process has no display.
 
-A Chat with a Bot whose Computer declares a screen shows it as a panel. The panel shows the screen live, what the Bot is doing, and who has control. A Chat without one offers no Screen control; its Computer panel says what that Computer does instead, and a Local Computer's screen arrives later.
+A Chat offers the Screen panel for a worker-backed Hosted desktop. The panel shows the screen live, what the Bot is doing, and who has control.
 
-A Local Computer has one screen, the machine's, and the Bots on it share it; the User who touches its own keyboard or mouse takes control. That screen is not available yet ([Gaps](#gaps)).
+A Local Computer reports its screen capability and platform permissions in the Computer panel. Linux reports a screen when its daemon can open the configured X11 display. Windows and macOS report no screen.
 
 A Desktop's panel states Asleep, Setting up, or Awake. Its screen frame says that the Desktop is asleep or starting until the screen opens.
 
@@ -128,25 +128,25 @@ A User who already holds the screen takes the request by accepting it, and I'm d
 
 The browser client shows this panel as the third column of a wide Chat. This section states the target above; the column is its current stand-in.
 
-The column draws the screen in a rounded frame. When the Computer declares a screen, the frame says the Chat's Screen control opens it.
+The column draws the screen in a rounded frame. For a worker-backed Hosted desktop the frame points to the Chat's Screen control.
 
-A Hosted Computer without one says it has no screen and runs commands and files only, and a Local Computer says its screen arrives later. It states the Computer's name, kind, status, sharing, and Workspace, and the Chat's current work, in quiet hairline rows.
+A Hosted Computer without one says it has no screen and runs commands and files only, and a Local Computer shows its reported screen capability. It states the Computer's name, kind, status, sharing, and Workspace, and the Chat's current work, in quiet hairline rows.
 
 The column itself offers none of the controls above. [client](../client/product.md#the-computer-panel) owns the column's anatomy and copy.
 
 ## Permissions
 
-A Local Computer that declares screen-control support reports the operating-system permissions its screen actions need. A Computer whose screen actions require no operating-system permission reports an empty list, and a Hosted Computer reports no operating-system permission.
+A Local Computer reports the operating-system permissions its screen actions need. A Computer whose screen actions require no operating-system permission reports an empty list, and a Hosted Computer reports no operating-system permission.
 
 [Design](design.md#permissions) owns each permission's kind and how its state reads.
 
 The machine's owner grants a permission in the machine's own system settings; Neha never grants one. A User on another machine reads that the authorization happens on the Computer's machine and cannot open those settings from there.
 
-A User can check the permissions again, and the Computer reports its current state.
+The Space refreshes a connected Computer’s permission observations.
 
 ## What a Bot can do
 
-A Bot runs commands and reads and writes files. On a Computer that has a screen, it also operates that screen, and on a Hosted Computer that screen carries a browser. Programs with windows of their own run only on a Local Computer.
+A Bot runs commands and reads and writes files. On a worker-backed Hosted Computer it also operates its own desktop and browser. The Local Computer panel shows screen capability and permissions.
 
 A Bot on a Hosted Computer starts in its own directory inside its Computer's Workspace, and its shell can reach the rest of that Workspace.
 
@@ -214,8 +214,7 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - A process-local Hosted Computer has no on-demand stop; it is always awake.
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
-- A Local Computer has no screen yet: its machine will declare one at its greeting, and its panel, Take control, and its own keyboard and mouse arriving as control come with that work.
-- A Local Computer's permission report is not yet available.
+- Operating applications, watching, and taking control of a Local screen are unavailable. Local permission probes report `unknown`.
 - A Hosted Computer has no Vault credential yet.
 - A screen shows one display. Multiple displays are not specified.
 - The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's screen is separate for attention and control, not for security.

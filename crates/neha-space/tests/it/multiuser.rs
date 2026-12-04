@@ -2601,6 +2601,8 @@ async fn group_fixture_with_presence(
                 computer: computer.to_string(),
                 workspace: "/home/ada/.neha/workspace".to_owned(),
                 sandbox: true,
+                supports_screen: None,
+                permissions: vec![],
                 supports_grants: Some(true),
                 supports_full_access: Some(true),
                 supports_cwd: Some(true),

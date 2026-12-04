@@ -277,6 +277,7 @@ const computer = {
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
+  permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
   supports_grants: true,
@@ -298,6 +299,7 @@ const otherComputer = {
   sharing: "shared" as Computer["sharing"],
   space: false,
   screen: false,
+  permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
   supports_grants: true,
@@ -319,6 +321,7 @@ const hostedComputer = {
   space: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
+  permissions: [] as Computer["permissions"],
   asleep: false,
   starting: false,
   supports_grants: false,
@@ -898,6 +901,7 @@ let holdingMemories = false;
 // the Space answers it.
 let botShowGate: Promise<void> | null = null;
 let openBotShow: (() => void) | null = null;
+let botShowSnapshot = false;
 let listGate: Promise<void> | null = null;
 let openList: (() => void) | null = null;
 // One package's own page can be held open, so a test can leave the view while
@@ -1476,6 +1480,7 @@ export const space = {
     space.computer.workspace = "/w";
     space.computer.id = "p1";
     space.computer.screen = false;
+    space.computer.permissions = [];
     space.computer.asleep = false;
     space.computer.starting = false;
     space.otherComputer.kind = "local";
@@ -1486,6 +1491,7 @@ export const space = {
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
+    space.otherComputer.permissions = [];
     space.otherComputer.asleep = false;
     space.otherComputer.starting = false;
     space.computer.supports_grants = true;
@@ -1500,6 +1506,7 @@ export const space = {
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
+    space.hostedComputer.permissions = [];
     space.hostedComputer.online = true;
     space.hostedComputer.asleep = false;
     space.hostedComputer.starting = false;
@@ -1670,10 +1677,12 @@ export const space = {
     space.invitationRevokes = [];
     space.refuse = {};
     space.seq = 100;
+    FakeCommands.current = null;
     ruleGate = null;
     openBotShow?.();
     openBotShow = null;
     botShowGate = null;
+    botShowSnapshot = false;
     sendAckLost = null;
     sendAckGate = null;
     openSendAck = null;
@@ -1718,7 +1727,8 @@ export const space = {
   },
   // Holds one Bot's details read open, so a test can see the panel before the
   // Space has answered it.
-  holdBotShow() {
+  holdBotShow(snapshot = false) {
+    botShowSnapshot = snapshot;
     botShowGate = new Promise<void>((resolve) => {
       openBotShow = resolve;
     });
@@ -1727,6 +1737,7 @@ export const space = {
     openBotShow?.();
     openBotShow = null;
     botShowGate = null;
+    botShowSnapshot = false;
   },
   // Holds a create open, so a test can act while the Space has not answered it.
   holdCreates() {
@@ -2057,6 +2068,12 @@ export class FakeCommands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
   onHello: ((release: string | null) => void) | null = null;
   onOutdated: ((release: string | null) => void) | null = null;
+  onComputerChanged: ((computer: string) => void) | null = null;
+  static current: FakeCommands | null = null;
+
+  constructor() {
+    FakeCommands.current = this;
+  }
 
   supportsStandingWork(): boolean {
     return space.standingWorkSupported;
@@ -3014,6 +3031,7 @@ export class FakeCommands {
           sharing: asked.sharing,
           space: false,
           screen: true,
+          permissions: [],
           asleep: space.computersCapability.desktops,
           starting: false,
           supports_grants: false,
@@ -3071,26 +3089,36 @@ export class FakeCommands {
       }
       case "bot_show": {
         const asked = args as { bot: string };
-        if (botShowGate) await botShowGate;
-        const known = botFor(asked.bot);
-        if (!canUseBot(known)) {
-          throw refuseCommand("not_found", "no such Bot");
+        const answer = () => {
+          const known = botFor(asked.bot);
+          if (!canUseBot(known)) {
+            throw refuseCommand("not_found", "no such Bot");
+          }
+          const own = space.chats.find(
+            (entry) => entry.bot === known.id && entry.owner === space.account.id,
+          );
+          const computer = computerFor(known.computer);
+          return {
+            bot: viewerBot(known),
+            computer: {
+              ...computer,
+              // A Bot the caller does not own keeps its Computer kind, but not
+              // the owner's local path.
+              ...(known.owner === space.account.id ? {} : { workspace: "" }),
+            },
+            // The caller's Chat, or null for an allowed User who has none yet.
+            chat: own ? project(own) : null,
+          } as T;
+        };
+        if (botShowGate) {
+          if (botShowSnapshot) {
+            const snapshot = answer();
+            await botShowGate;
+            return snapshot;
+          }
+          await botShowGate;
         }
-        const own = space.chats.find(
-          (entry) => entry.bot === known.id && entry.owner === space.account.id,
-        );
-        const computer = computerFor(known.computer);
-        return {
-          bot: viewerBot(known),
-          computer: {
-            ...computer,
-            // A Bot the caller does not own keeps its Computer kind, but not
-            // the owner's local path.
-            ...(known.owner === space.account.id ? {} : { workspace: "" }),
-          },
-          // The caller's Chat, or null for an allowed User who has none yet.
-          chat: own ? project(own) : null,
-        } as T;
+        return answer();
       }
       case "bot_sharing": {
         // Only the owner changes a Bot's access. The answer is the Bot as its
@@ -4367,4 +4395,9 @@ export class FakeCommands {
       }
     }
   }
+}
+
+// The ephemeral notice the real Space sends outside the record stream.
+export function emitComputerChanged(computer: string): void {
+  FakeCommands.current?.onComputerChanged?.(computer);
 }

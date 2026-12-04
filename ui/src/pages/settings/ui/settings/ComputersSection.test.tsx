@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Computer } from "@/shared/api";
+import type { Bot, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { botUsageOf } from "@/test/fakeSpace";
 import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
 import { createComputersSectionState } from "./sectionState";
@@ -19,6 +20,25 @@ const capability: DesktopCapability = {
   always_on: false,
 };
 
+const bot: Bot = {
+  id: "b1",
+  owner: "u1",
+  name: "Scout",
+  computer: "c1",
+  chat: "h1",
+  created: "2026-01-01T00:00:00.000Z",
+  access: { kind: "owner_only" },
+  manage_bots: false,
+  full_access: false,
+  grants: [],
+  thinking: null,
+  model: null,
+  response_mode: "mentions",
+  usage: botUsageOf(),
+  skills: [],
+  mcps: [],
+};
+
 function makeComputer(overrides: Partial<Computer> = {}): Computer {
   return {
     id: "c1",
@@ -30,6 +50,7 @@ function makeComputer(overrides: Partial<Computer> = {}): Computer {
     sharing: "exclusive",
     space: false,
     screen: true,
+    permissions: [],
     asleep: false,
     starting: false,
     supports_grants: true,
@@ -203,6 +224,40 @@ describe("ComputersSection confirmations", () => {
         expected !== null,
       );
     }
+  });
+
+  it("keeps a Local screen capability out of Desktop state and open controls", () => {
+    const onOpenDesktop = vi.fn();
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "local",
+          name: "Local",
+          kind: "local",
+          screen: true,
+          asleep: true,
+          online: true,
+          permissions: [
+            { kind: "accessibility", state: "unknown" },
+            { kind: "screen_recording", state: "denied" },
+          ],
+        }),
+      ],
+      bots: [{ ...bot, computer: "local" }],
+      onOpenDesktop,
+    });
+    const row = view.container.querySelector(".computer-rows .row");
+    expect(row?.textContent).toContain("Online");
+    expect(row?.textContent).not.toContain("Asleep");
+    expect(
+      within(row as HTMLElement).queryByRole("button", { name: "Open Scout desktop" }),
+    ).toBeNull();
+    expect(within(row as HTMLElement).queryByRole("button", { name: "Wake Local" })).toBeNull();
+    expect(within(row as HTMLElement).queryByRole("button", { name: "Stop Local" })).toBeNull();
+    expect(row?.textContent).toContain(
+      "Permissions · Accessibility Unknown · Screen Recording Denied",
+    );
+    expect(onOpenDesktop).not.toHaveBeenCalled();
   });
 
   it("keeps Stop unavailable for owner Computers in an always-on Space", () => {

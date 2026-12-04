@@ -275,6 +275,8 @@ async fn handle_socket(
     }
 
     let (mut sink, mut stream) = socket.split();
+    let mut computer_changes = server.links.changes();
+    let wants_computer_changes = capabilities.contains(neha::surface::COMPUTER_CHANGES_CAPABILITY);
     let (out, mut pending) = mpsc::channel::<ServerFrame>(128);
     let writer = tokio::spawn(async move {
         while let Some(frame) = pending.recv().await {
@@ -313,6 +315,21 @@ async fn handle_socket(
             // The Space is stopping: end this socket so its handler can drop
             // the server handle that keeps the home lock.
             _ = stopping.recv() => break,
+            changed = computer_changes.recv(), if wants_computer_changes => {
+                // A lagged connection reconnects and reloads all its views.
+                let Ok(computer) = changed else { break; };
+                let readable = {
+                    let state = server.state.lock().expect("state lock");
+                    state.computers.get(&computer).is_some_and(|c| c.owner == account.id)
+                        || state.bots.values().any(|bot| bot.computer == computer && state.can_use_bot(bot.id, account.id).is_some())
+                };
+                if readable {
+                    if !server.session_is_live(account.id, session.id).await.unwrap_or(false) {
+                        break;
+                    }
+                    if send(&out, ServerFrame::ComputerChanged { computer }).await.is_err() { break; }
+                }
+            }
             revoked = revocations.recv() => {
                 // A command or a sign-out ended this session; finish the frames
                 // already queued and tell the client why its next request will

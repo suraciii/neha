@@ -68,6 +68,9 @@ pub const VAULT_UPDATE_CAPABILITY: &str = "vault_update";
 /// who holds a screen, why a run stands aside for it, and when it works again.
 pub const SCREEN_CAPABILITY: &str = "screen";
 
+/// A client that reloads Computer views when live channel observations change.
+pub const COMPUTER_CHANGES_CAPABILITY: &str = "computer_changes";
+
 /// The capability a caller names to receive the Page event kinds.
 pub const PAGE_CAPABILITY: &str = "page";
 
@@ -1962,6 +1965,11 @@ pub struct SearchResults {
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerFrame {
+    /// A readable Computer's live view changed. Re-read it through an authorized command.
+    ComputerChanged {
+        /// The Computer whose channel or permission observations changed.
+        computer: Id,
+    },
     /// Answers `hello`.
     Hello {
         /// The protocol version the Space speaks.

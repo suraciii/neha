@@ -25,9 +25,20 @@ use neha::folder::PathStyle;
 /// screen's control generation: the Space states it with every control notice,
 /// and a screen-input action carries the decision it was chosen from so the
 /// Computer refuses one the screen moved past. Version 10 declares the target
-/// Computer's path style and whether it serves a named working directory. The
+/// Computer's path style and whether it serves a named working directory.
+/// Version 11 declares screen capability and platform permission observations. The
 /// Space and the Computer ship together, so a mismatch is an upgrade.
-pub const CHANNEL_VERSION: u32 = 10;
+pub const CHANNEL_VERSION: u32 = 11;
+
+/// One platform's observation of a desktop permission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export_to = "state.ts")]
+pub struct PlatformPermission {
+    /// Platform-defined name, such as `screen_recording`.
+    pub kind: String,
+    /// `unknown` until the platform can report a state.
+    pub state: String,
+}
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -91,6 +102,8 @@ pub enum HostFrame {
     /// The Space sends it only after it accepted the Hello and registered the
     /// channel, so a daemon that receives it knows the connection is usable.
     Welcome,
+    /// Requests a fresh observation of the machine's desktop permissions.
+    QueryPermissions,
     /// Runs one tool action in the Bot's folder.
     Action {
         /// The id the Space assigned this request.
@@ -314,6 +327,13 @@ pub enum DeviceFrame {
         /// Absent in a v9 greeting; the Space then uses POSIX.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path_style: Option<PathStyle>,
+        /// Whether this machine offers a screen backend. A missing declaration
+        /// leaves the Space's deployment default in effect.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supports_screen: Option<bool>,
+        /// Desktop permissions observed at connection time.
+        #[serde(default)]
+        permissions: Vec<PlatformPermission>,
         /// The Space origin this daemon reaches, so the Space can give a Bot's
         /// shell commands that origin when the Computer is not on its machine.
         ///
@@ -321,6 +341,11 @@ pub enum DeviceFrame {
         /// then uses its own listener origin.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<String>,
+    },
+    /// Replaces this channel's permission observations after a query.
+    Permissions {
+        /// The complete current list, including an empty list.
+        permissions: Vec<PlatformPermission>,
     },
     /// Returns the result of an action.
     Result {
@@ -471,8 +496,8 @@ mod tests {
     }
 
     #[test]
-    fn both_ends_are_pinned_to_version_ten_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 10);
+    fn both_ends_are_pinned_to_version_eleven_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 11);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }
 
@@ -480,6 +505,10 @@ mod tests {
     fn every_host_frame_round_trips_as_its_pinned_json() {
         let cases = [
             (HostFrame::Welcome, json!({"type": "welcome"})),
+            (
+                HostFrame::QueryPermissions,
+                json!({"type": "query_permissions"}),
+            ),
             (
                 HostFrame::Action {
                     id: 7,
@@ -898,6 +927,8 @@ mod tests {
                     supports_full_access: Some(false),
                     supports_cwd: None,
                     path_style: None,
+                    supports_screen: Some(false),
+                    permissions: vec![],
                     origin: None,
                 },
                 json!({
@@ -908,6 +939,8 @@ mod tests {
                     "sandbox": true,
                     "supports_grants": true,
                     "supports_full_access": false,
+                    "supports_screen": false,
+                    "permissions": [],
                 }),
             ),
             (
@@ -989,6 +1022,12 @@ mod tests {
                 json!({ "type": "screen_stopped", "session": "session-1" }),
             ),
             (DeviceFrame::Pong, json!({ "type": "pong" })),
+            (
+                DeviceFrame::Permissions {
+                    permissions: vec![],
+                },
+                json!({"type":"permissions", "permissions":[]}),
+            ),
         ];
 
         for (frame, expected) in cases {

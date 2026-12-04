@@ -1,0 +1,174 @@
+//! Screens a resident Computer can provide. A Hosted desktop is isolated per
+//! Bot. A Local desktop belongs to the person at the machine.
+
+use std::future::Future;
+use std::time::Duration;
+
+use crate::channel::{ControlEvent, PlatformPermission};
+use crate::screen_driver::{ScreenCommand, picture_when_ready};
+use crate::{Desktops, Picture, ScreenDriver};
+
+/// The result of one desktop action, before channel encoding.
+pub enum ScreenOutput {
+    /// A screenshot in the Model's image format.
+    Picture(Picture),
+    /// The action's ordinary textual result.
+    Text(String),
+}
+
+/// The desktop operations that differ between an isolated and a shared screen.
+/// Implementations own input targeting. A shared backend must refuse input
+/// whose target cannot be distinguished from Neha's own process tree.
+pub trait ScreenBackend {
+    /// The view-only byte stream returned to the channel bridge.
+    type Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static;
+
+    /// Whether this backend has a screen it can use.
+    fn supports_screen(&self) -> bool;
+    /// Reads the current platform permission observations.
+    fn permissions(&self) -> Vec<PlatformPermission>;
+    /// Takes a screenshot or performs one Bot action.
+    fn perform(
+        &self,
+        bot: &str,
+        command: &ScreenCommand,
+    ) -> impl Future<Output = Result<ScreenOutput, String>> + Send;
+    /// Injects viewer events in order, without starting a desktop.
+    fn inject(&self, bot: &str, events: &[ControlEvent]) -> Result<(), String>;
+    /// Opens the authenticated, view-only picture stream for a Bot.
+    fn watch(&self, bot: &str) -> impl Future<Output = Result<Self::Stream, String>> + Send;
+}
+
+impl ScreenBackend for Desktops {
+    type Stream = tokio::net::TcpStream;
+
+    fn supports_screen(&self) -> bool {
+        true
+    }
+
+    fn permissions(&self) -> Vec<PlatformPermission> {
+        vec![]
+    }
+
+    async fn perform(&self, bot: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
+        let display = format!(":{}", self.display(bot).await.map_err(|e| e.to_string())?);
+        let driver = || ScreenDriver::open(&display).map_err(|_| "the screen did not open");
+        let text = match command {
+            ScreenCommand::Screenshot => {
+                return picture_when_ready(&display, Duration::from_secs(20))
+                    .await
+                    .map(ScreenOutput::Picture)
+                    .map_err(|e| format!("the screen did not show a browser window: {e}"));
+            }
+            ScreenCommand::Type { text } => driver()?.type_text(text).map(|n| format!("typed {n}")),
+            ScreenCommand::Key { keys } => driver()?.key_chord(keys).map(|()| "done".into()),
+            ScreenCommand::Pointer { pointer } => {
+                driver()?.pointer(*pointer).map(|()| "done".into())
+            }
+            ScreenCommand::CursorPosition => driver()?
+                .pointer_position()
+                .map(|(x, y)| format!("{x},{y}")),
+            ScreenCommand::Wait { ms } => {
+                let _driver = driver()?;
+                tokio::time::sleep(Duration::from_millis((*ms).min(60_000))).await;
+                Ok("done".into())
+            }
+        };
+        text.map(ScreenOutput::Text).map_err(|e| e.to_string())
+    }
+
+    fn inject(&self, bot: &str, events: &[ControlEvent]) -> Result<(), String> {
+        let address = self.address(bot).ok_or("the desktop is not running")?;
+        let driver =
+            ScreenDriver::open(&format!(":{}", address.display)).map_err(|e| e.to_string())?;
+        // A failed release must not prevent the remaining held keys going up.
+        let mut result = Ok(());
+        for event in events {
+            if let Err(error) = driver.inject(*event) {
+                result = Err(error.to_string());
+            }
+        }
+        result
+    }
+
+    async fn watch(&self, bot: &str) -> Result<Self::Stream, String> {
+        self.attach(bot)
+            .await
+            .map(|(_, stream)| stream)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The screen selected by the Local Computer's desktop session.
+pub struct LocalScreen {
+    display: Option<String>,
+}
+
+impl LocalScreen {
+    /// Selects the daemon's X11 display, when one is configured.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        Self::new(std::env::var("DISPLAY").ok())
+    }
+
+    /// Selects a display explicitly, without changing the process environment.
+    #[must_use]
+    pub fn new(display: Option<String>) -> Self {
+        Self {
+            display: display.filter(|d| cfg!(target_os = "linux") && !d.is_empty()),
+        }
+    }
+
+    fn driver(&self) -> Result<ScreenDriver, String> {
+        ScreenDriver::open(
+            self.display
+                .as_deref()
+                .ok_or("this Computer has no screen")?,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+impl ScreenBackend for LocalScreen {
+    type Stream = tokio::io::DuplexStream;
+
+    fn supports_screen(&self) -> bool {
+        self.driver().is_ok()
+    }
+
+    fn permissions(&self) -> Vec<PlatformPermission> {
+        let kinds: &[&str] = if cfg!(target_os = "linux") {
+            &["atspi", "portal_screencast"]
+        } else if cfg!(target_os = "macos") {
+            &["accessibility", "screen_recording"]
+        } else {
+            &[]
+        };
+        kinds
+            .iter()
+            .map(|kind| PlatformPermission {
+                kind: (*kind).into(),
+                state: "unknown".into(),
+            })
+            .collect()
+    }
+
+    async fn perform(&self, _: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
+        if matches!(command, ScreenCommand::Screenshot) {
+            self.driver()?
+                .picture()
+                .map(ScreenOutput::Picture)
+                .map_err(|e| e.to_string())
+        } else {
+            Err("Local desktop actions require a verified application target".into())
+        }
+    }
+
+    fn inject(&self, _: &str, _: &[ControlEvent]) -> Result<(), String> {
+        Err("Local input requires a verified application target".into())
+    }
+
+    async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
+        Err("remote viewing of this Local screen is unavailable".into())
+    }
+}

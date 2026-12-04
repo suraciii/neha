@@ -1052,6 +1052,38 @@ async fn a_ping_is_answered_with_a_pong() {
 }
 
 #[tokio::test]
+async fn a_local_daemon_reports_only_its_platform_permissions() {
+    let config = config_at(PathBuf::from("unused"));
+    let DeviceFrame::Permissions { permissions } = execute_frame(
+        &config,
+        &[],
+        &[],
+        &empty_runtimes(),
+        &Mutex::new(None),
+        HostFrame::QueryPermissions,
+    )
+    .await
+    else {
+        panic!("a permission query must receive a report")
+    };
+    let kinds: &[&str] = if cfg!(target_os = "linux") {
+        &["atspi", "portal_screencast"]
+    } else if cfg!(target_os = "macos") {
+        &["accessibility", "screen_recording"]
+    } else {
+        &[]
+    };
+    assert_eq!(
+        permissions
+            .iter()
+            .map(|p| p.kind.as_str())
+            .collect::<Vec<_>>(),
+        kinds
+    );
+    assert!(permissions.iter().all(|p| p.state == "unknown"));
+}
+
+#[tokio::test]
 async fn an_action_for_a_bot_that_is_not_an_identifier_is_refused() {
     let config = config_at(PathBuf::from("/home/ada/.neha/workspace"));
     let runtimes = empty_runtimes();
@@ -1378,6 +1410,8 @@ async fn a_lost_channel_cancels_the_running_action() {
         sandbox: !cfg!(windows),
         // A Windows managed runtime has no OS fence, so it serves neither
         // granted folders nor a run directory nor full access.
+        supports_screen: None,
+        permissions: vec![],
         supports_grants: Some(!cfg!(windows)),
         supports_full_access: Some(!cfg!(windows)),
         supports_cwd: Some(!cfg!(windows)),
@@ -1517,6 +1551,8 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
         workspace: workspace.to_string_lossy().into_owned(),
         sandbox: true,
+        supports_screen: None,
+        permissions: vec![],
         supports_grants: Some(true),
         supports_full_access: Some(true),
         supports_cwd: Some(true),

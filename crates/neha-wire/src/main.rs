@@ -229,6 +229,7 @@ fn main() {
         neha_space::state::ChatStatus,
         neha_space::state::ChatView,
         neha_space::state::ComputerView,
+        neha_space::state::PlatformPermission,
         neha_space::state::ConversationView,
         neha_space::state::GroupMemberView,
         neha_space::state::GroupRunSummary,

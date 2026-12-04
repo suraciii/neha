@@ -1,20 +1,24 @@
 // The Chat's Computer panel: the third column a wide viewport shows beside the
 // roster and the conversation. It states what the record knows about the
-// visible Chat's Computer and work, and its screen frame says plainly that the
-// live screen and its controls are not here yet.
+// visible Chat's Computer and work, and its screen frame says what screen
+// capability is available without pretending a remote screen is open.
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { space } from "@/test/fakeSpace";
+import { emitComputerChanged, space } from "@/test/fakeSpace";
 import {
   desktop,
   drain,
   element,
+  mobile,
   openBotPanel,
   openChat,
+  openSettingsSection,
   record,
+  renderApp,
+  rosterRow,
   setViewWidth,
   useView,
   type View,
@@ -94,7 +98,7 @@ describe("the Chat's Computer panel", () => {
 
     // The screen frame is a placeholder and says what is not here.
     const screen = element(view, ".computer__screen");
-    expect(screen.textContent).toContain("The live screen is not available yet.");
+    expect(screen.textContent).toContain("The local screen is unavailable.");
     expect(view.container.querySelector(".computer__note")).toBeNull();
     // No control stands in the panel, and nothing pretends to show a screen. A
     // fake control or preview would have to carry a role or a tab stop to be
@@ -127,6 +131,109 @@ describe("the Chat's Computer panel", () => {
     const local = await openChat();
     expect(fact(local, "Kind")).toBe("Local Computer");
     expect(fact(local, "Workspace")).toBeNull();
+  });
+
+  it("refreshes mounted Chat and Settings views after an ephemeral Computer change", async () => {
+    desktop();
+    const view = await openChat();
+    expect(element(view, ".computer__screen-text").textContent).toContain(
+      "The local screen is unavailable",
+    );
+    expect(view.container.querySelector(".computer__permissions")).toBeNull();
+
+    await openSettingsSection(view, "Personal Computers", "computers");
+    const personalRow = () =>
+      [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")].find((row) =>
+        row.textContent?.includes("Workstation"),
+      );
+    expect(personalRow()).toBeTruthy();
+    expect(personalRow()?.textContent).not.toContain("Permissions");
+
+    space.computer.screen = true;
+    space.computer.permissions = [{ kind: "accessibility", state: "granted" }];
+    emitComputerChanged(space.computer.id);
+
+    await waitFor(() =>
+      expect(element(view, ".computer__screen-text").textContent).toContain(
+        "This Computer reports a local screen",
+      ),
+    );
+    await waitFor(() =>
+      expect(element(view, ".computer__permissions").textContent).toContain("Accessibility"),
+    );
+    await waitFor(() =>
+      expect(personalRow()?.textContent).toContain("Permissions · Accessibility Granted"),
+    );
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+
+    space.computer.online = false;
+    space.computer.screen = false;
+    space.computer.permissions = [];
+    emitComputerChanged(space.computer.id);
+    await waitFor(() => expect(fact(view, "Status")).toBe("Offline"));
+    expect(view.container.querySelector(".computer__permissions")).toBeNull();
+    expect(personalRow()?.textContent).not.toContain("Permissions");
+  });
+
+  it("drops a stale BotShow when a Computer changes during Chat open", async () => {
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    space.holdBotShow(true);
+    try {
+      flush(() => fireEvent.click(rosterRow(view, "Scout")));
+      await waitFor(() =>
+        expect(space.asked.filter((name) => name === "bot_show")).toHaveLength(1),
+      );
+
+      space.computer.screen = true;
+      space.computer.permissions = [{ kind: "accessibility", state: "granted" }];
+      emitComputerChanged(space.computer.id);
+      space.releaseBotShow();
+
+      await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+      flush(() => setViewWidth(1440));
+      await waitFor(() =>
+        expect(element(view, ".computer__screen-text").textContent).toContain(
+          "This Computer reports a local screen",
+        ),
+      );
+      expect(element(view, ".computer__permissions").textContent).toContain("Accessibility");
+    } finally {
+      space.releaseBotShow();
+    }
+  });
+
+  it("clears stale screen and permissions after a resumed snapshot", async () => {
+    desktop();
+    space.computer.screen = true;
+    space.computer.permissions = [{ kind: "accessibility", state: "granted" }];
+    const view = await openChat();
+    expect(element(view, ".computer__screen-text").textContent).toContain(
+      "This Computer reports a local screen",
+    );
+    expect(element(view, ".computer__permissions").textContent).toContain("Accessibility");
+
+    await openSettingsSection(view, "Personal Computers", "computers");
+    const personalRow = () =>
+      [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")].find((row) =>
+        row.textContent?.includes("Workstation"),
+      );
+    expect(personalRow()?.textContent).toContain("Permissions · Accessibility Granted");
+
+    // The browser was offline while the daemon disconnected and its permission
+    // observation changed. No ephemeral notice reached this page.
+    space.computer.screen = false;
+    space.computer.permissions = [];
+    space.resume([]);
+
+    await waitFor(() =>
+      expect(element(view, ".computer__screen-text").textContent).toContain(
+        "The local screen is unavailable",
+      ),
+    );
+    expect(view.container.querySelector(".computer__permissions")).toBeNull();
+    await waitFor(() => expect(personalRow()?.textContent).not.toContain("Permissions"));
   });
 
   it("says a Hosted Computer without a screen runs commands and files only", async () => {
@@ -227,7 +334,7 @@ describe("the Chat's Computer panel", () => {
       arguments: { command: "printf hi" },
     });
     await waitFor(() => expect(nowText(view)).toContain("shell"));
-    expect(element(view, ".computer__tool").textContent).toBe("shell");
+    await waitFor(() => expect(element(view, ".computer__tool").textContent).toBe("shell"));
 
     // An action that ended is no longer the current work.
     record("neha.action.finished", {
@@ -309,7 +416,7 @@ describe("the Chat's Computer panel", () => {
     flush(() => setLocale("zh-CN"));
     const view = await openChat();
     expect(element(view, "#computer-panel-title").textContent).toBe("计算机");
-    expect(element(view, ".computer__screen").textContent).toContain("屏幕预览还不可用。");
+    expect(element(view, ".computer__screen").textContent).toContain("本机屏幕不可用。");
     expect(view.container.querySelector(".computer__note")).toBeNull();
     expect(fact(view, "名称")).toBe("Workstation");
     expect(fact(view, "类型")).toBe("本地计算机");
