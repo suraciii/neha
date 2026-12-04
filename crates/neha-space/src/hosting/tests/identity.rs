@@ -1,0 +1,932 @@
+use super::*;
+
+#[tokio::test]
+async fn self_test_mode_skips_email_codes_and_reports_reset_unavailable() {
+    let fixture = Fixture::start().await;
+    let config = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<Value>()
+        .await
+        .expect("config");
+    assert_eq!(config["email_verification"], json!(false));
+
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 2).await;
+    let verified = fixture
+        .post(
+            "/api/host/invitations/verify",
+            DOMAIN,
+            None,
+            json!({
+                "token": invitation_token(&created),
+                "email": "member@example.com",
+            }),
+        )
+        .await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert_eq!(
+        verified.json::<Value>().await.expect("verification"),
+        json!({"verification_required": false})
+    );
+
+    let requested = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com"}),
+        )
+        .await;
+    assert_eq!(requested.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        requested.json::<Value>().await.expect("the reset request"),
+        json!({
+            "code": "unavailable",
+            "message": "email delivery is not configured",
+        })
+    );
+    let reset = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            None,
+            json!({
+                "email": "owner@example.com",
+                "code": "123456",
+                "password": "a replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(reset.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let redeemed = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": invitation_token(&created),
+                "email": "member@example.com",
+                "display_name": "Member",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn mail_gateway_errors_are_hidden_and_redirects_are_not_followed() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use axum::response::IntoResponse as _;
+
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let response_mode = Arc::new(AtomicU8::new(0));
+    let mail_calls = Arc::clone(&calls);
+    let mail_response_mode = Arc::clone(&response_mode);
+    let redirected_calls = Arc::clone(&calls);
+    let router = Router::new()
+        .route(
+            "/mail",
+            post(move |Json(body): Json<Value>| {
+                let calls = Arc::clone(&mail_calls);
+                let response_mode = Arc::clone(&mail_response_mode);
+                async move {
+                    calls.lock().unwrap().push(body);
+                    match response_mode.load(Ordering::Relaxed) {
+                        0 => StatusCode::NO_CONTENT.into_response(),
+                        1 => (
+                            StatusCode::FOUND,
+                            [(axum::http::header::LOCATION, "/redirected")],
+                        )
+                            .into_response(),
+                        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/redirected",
+            post(move || {
+                let calls = Arc::clone(&redirected_calls);
+                async move {
+                    calls.lock().unwrap().push(json!({"redirected": true}));
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a mail gateway listener");
+    let address = listener.local_addr().expect("a mail gateway address");
+    let task = tokio::spawn(axum::serve(listener, router).into_future());
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: format!("http://{address}/mail"),
+        token: None,
+        from: "no-reply@neha.test".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 2).await;
+
+    let verification_request = fixture
+        .post(
+            "/api/host/email/verify/request",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(verification_request.status(), StatusCode::OK);
+    let verification_messages = wait_for_recorded(1, || calls.lock().unwrap().clone()).await;
+    let verification_code = email_code_text(
+        verification_messages[0]["text"]
+            .as_str()
+            .expect("the message"),
+    );
+    let verified = fixture
+        .post(
+            "/api/host/email/verify",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"code": verification_code}),
+        )
+        .await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert_eq!(
+        verified
+            .json::<Value>()
+            .await
+            .expect("the verified Account")["email_verified"],
+        json!(true)
+    );
+
+    for expected_calls in 2_usize..=3 {
+        response_mode.store((expected_calls - 1) as u8, Ordering::Relaxed);
+        let verified = fixture
+            .post(
+                "/api/host/invitations/verify",
+                DOMAIN,
+                None,
+                json!({
+                    "token": invitation_token(&created),
+                    "email": "member@example.com",
+                }),
+            )
+            .await;
+        assert_eq!(verified.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            verified.json::<Value>().await.expect("the mail failure"),
+            json!({
+                "code": "invalid_argument",
+                "message": "the email could not be sent",
+            })
+        );
+        assert_eq!(
+            wait_for_recorded(expected_calls, || calls.lock().unwrap().clone())
+                .await
+                .len(),
+            expected_calls,
+            "a redirect must never deliver the message to its target"
+        );
+    }
+    response_mode.store(0, Ordering::Relaxed);
+    for email in ["owner@example.com", "unknown@example.com"] {
+        let requested = fixture
+            .post(
+                "/api/host/password/request",
+                DOMAIN,
+                None,
+                json!({"email": email}),
+            )
+            .await;
+        assert_eq!(requested.status(), StatusCode::OK);
+        assert_eq!(
+            requested.json::<Value>().await.expect("the reset request"),
+            json!({"sent": true})
+        );
+    }
+    assert_eq!(
+        wait_for_recorded(4, || calls.lock().unwrap().clone())
+            .await
+            .len(),
+        4
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
+    let mail = MailServer::start().await;
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: mail.url().to_owned(),
+        token: None,
+        from: "no-reply@neha.test".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Owner Work").await;
+
+    let existing = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com"}),
+        )
+        .await;
+    let unknown = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "unknown@example.com"}),
+        )
+        .await;
+    assert_eq!(existing.status(), StatusCode::OK);
+    assert_eq!(unknown.status(), existing.status());
+    assert_eq!(
+        existing
+            .json::<Value>()
+            .await
+            .expect("the existing Account"),
+        json!({"sent": true})
+    );
+    assert_eq!(
+        unknown.json::<Value>().await.expect("the unknown Account"),
+        json!({"sent": true})
+    );
+    assert!(
+        mail.messages().is_empty(),
+        "an unverified Account receives no reset mail"
+    );
+    let unverified_reset = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            None,
+            json!({
+                "email": "owner@example.com",
+                "code": "123456",
+                "password": "a replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(unverified_reset.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        unverified_reset
+            .json::<Value>()
+            .await
+            .expect("the unverified reset"),
+        json!({
+            "code": "invalid_email_code",
+            "message": "the email code is not valid or has expired",
+        })
+    );
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&root_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let anonymous = fixture
+        .post("/api/host/email/verify/request", DOMAIN, None, json!({}))
+        .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let cross_site = fixture
+        .client
+        .post(format!("{}/api/host/email/verify/request", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, "https://evil.test")
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+    let verification_request = fixture
+        .post(
+            "/api/host/email/verify/request",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(verification_request.status(), StatusCode::OK);
+    assert_eq!(
+        verification_request
+            .json::<Value>()
+            .await
+            .expect("the verification request"),
+        json!({"sent": true})
+    );
+    let messages = wait_for_messages(&mail, 1).await;
+    let verification_code = email_code(&messages[0]);
+    let verified = fixture
+        .post(
+            "/api/host/email/verify",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"code": verification_code}),
+        )
+        .await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert_eq!(
+        verified
+            .json::<Value>()
+            .await
+            .expect("the verified Account")["email_verified"],
+        json!(true)
+    );
+
+    let existing = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com"}),
+        )
+        .await;
+    let unknown = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "unknown@example.com"}),
+        )
+        .await;
+    assert_eq!(existing.status(), StatusCode::OK);
+    assert_eq!(unknown.status(), existing.status());
+    let messages = wait_for_messages(&mail, 2).await;
+    assert_eq!(
+        messages.len(),
+        2,
+        "only a verified Account receives reset mail"
+    );
+    assert_eq!(messages[0].body["to"], json!("owner@example.com"));
+    assert!(messages[0].authorization.is_none());
+    assert_eq!(messages[1].body["to"], json!("owner@example.com"));
+    let code = email_code(&messages[1]);
+
+    let refused = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            None,
+            json!({
+                "email": "owner@example.com",
+                "code": "wrong",
+                "password": "a replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    let reset = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "email": "OWNER@example.com",
+                "code": code,
+                "password": "a replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(reset.status(), StatusCode::NO_CONTENT);
+    assert!(
+        reset
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .any(|value| value.to_str().unwrap_or("").contains("Max-Age=0"))
+    );
+    assert_eq!(
+        fixture
+            .get("/api/host/me", DOMAIN, Some(&root_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture
+            .get("/api/me", &space_host, Some(&space_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let old_login = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(old_login.status(), StatusCode::UNAUTHORIZED);
+    let new_login = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com", "password": "a replacement password"}),
+        )
+        .await;
+    assert_eq!(new_login.status(), StatusCode::OK);
+
+    let replay = fixture
+        .post(
+            "/api/host/password/reset",
+            DOMAIN,
+            None,
+            json!({
+                "email": "owner@example.com",
+                "code": code,
+                "password": "another replacement password",
+            }),
+        )
+        .await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn email_code_requests_share_the_per_address_budget() {
+    let mail = MailServer::start().await;
+    let fixture = Fixture::start_with_mailer(Mailer {
+        url: mail.url().to_owned(),
+        token: None,
+        from: "no-reply@neha.test".to_owned(),
+    })
+    .await;
+    let root_cookie = fixture.set_up().await;
+    let created = fixture.create_invitation(&root_cookie, 2).await;
+    let token = invitation_token(&created);
+
+    let invitation = fixture
+        .post(
+            "/api/host/invitations/verify",
+            DOMAIN,
+            None,
+            json!({"token": token, "email": "owner@example.com"}),
+        )
+        .await;
+    assert_eq!(invitation.status(), StatusCode::OK);
+    let reset = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com"}),
+        )
+        .await;
+    assert_eq!(reset.status(), StatusCode::OK);
+    let verification = fixture
+        .post(
+            "/api/host/email/verify/request",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(verification.status(), StatusCode::OK);
+
+    let different = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "different@example.com"}),
+        )
+        .await;
+    assert_eq!(different.status(), StatusCode::OK);
+    let fourth = fixture
+        .post(
+            "/api/host/password/request",
+            DOMAIN,
+            None,
+            json!({"email": "owner@example.com"}),
+        )
+        .await;
+    assert_eq!(fourth.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        fourth.json::<Value>().await.expect("the rate limit"),
+        json!({
+            "code": "rate_limited",
+            "message": "too many requests",
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
+    let fixture = Fixture::start().await;
+
+    let config = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<serde_json::Value>()
+        .await
+        .expect("config");
+    assert_eq!(config["initialized"], json!(false));
+
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": fixture.token(),
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), StatusCode::OK);
+    let root_cookie = session_cookie(&setup, "__Host-neha_host");
+
+    let cross_site = fixture
+        .client
+        .post(format!("{}/api/host/spaces", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, "https://evil.test")
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .json(&json!({"name": "Cross"}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Work"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = created.json::<serde_json::Value>().await.expect("a Space");
+    let address = created["space"]["address"].as_str().expect("an address");
+    let space_id = created["space"]["id"].as_str().expect("a Space id");
+    assert_eq!(created["space"]["name"], json!("Work"));
+
+    let entered = fixture
+        .post(
+            &format!(
+                "/api/host/spaces/{}/enter",
+                created["space"]["id"].as_str().unwrap()
+            ),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    let entered = entered
+        .json::<serde_json::Value>()
+        .await
+        .expect("a handoff");
+    let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+    let code = handoff
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .expect("a code");
+    let space_host = format!("{address}.{DOMAIN}");
+    let login_url = format!("{ORIGIN}/login?space={space_id}");
+
+    for path in ["/", "/chats/one"] {
+        let page = fixture.get(path, &space_host, None).await;
+        assert_eq!(page.status(), StatusCode::FOUND);
+        assert_eq!(
+            page.headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some(login_url.as_str())
+        );
+    }
+
+    let asset = fixture.get("/assets/app.js", &space_host, None).await;
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        asset.text().await.expect("the client asset"),
+        "console.log('neha')"
+    );
+
+    let direct = fixture
+        .client
+        .get(format!("{}/__auth?code={code}", fixture.base))
+        .header(reqwest::header::HOST, &space_host)
+        .send()
+        .await
+        .expect("a response");
+    assert!(direct.status().is_redirection());
+    assert_eq!(
+        direct
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=failed")
+    );
+    assert!(
+        direct
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .all(|value| !value.to_str().unwrap_or("").contains("neha_space_")),
+        "a handoff without the deployment page must set no Space cookie"
+    );
+
+    let dropped = fixture.get("/?auth=ok", &space_host, None).await;
+    assert_eq!(dropped.status(), StatusCode::FOUND);
+    assert_eq!(
+        dropped
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("{ORIGIN}/login?space={space_id}&failed=1").as_str())
+    );
+
+    let failed = fixture.get("/?auth=failed", &space_host, None).await;
+    assert_eq!(failed.status(), StatusCode::FOUND);
+    assert_eq!(
+        failed
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("{ORIGIN}/login?space={space_id}&failed=1").as_str())
+    );
+
+    let auth = fixture
+        .get(&format!("/__auth?code={code}"), &space_host, None)
+        .await;
+    assert!(auth.status().is_redirection(), "{}", auth.status());
+    assert_eq!(
+        auth.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=ok")
+    );
+    let cookie_name = auth
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|cookie| {
+            let (name, _) = cookie.split_once('=')?;
+            name.starts_with("__Host-neha_space_")
+                .then_some(name.to_owned())
+        })
+        .expect("a Space cookie");
+    let space_cookie = session_cookie(&auth, &cookie_name);
+
+    let page = fixture
+        .get("/chats/one", &space_host, Some(&space_cookie))
+        .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(
+        page.text()
+            .await
+            .expect("the Space page")
+            .contains("<title>Neha")
+    );
+
+    let me = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = me.json::<serde_json::Value>().await.expect("an account");
+    assert_eq!(me["display_name"], json!("Owner"));
+
+    let replay = fixture
+        .get(&format!("/__auth?code={code}"), &space_host, None)
+        .await;
+    assert!(replay.status().is_redirection());
+    assert_eq!(
+        replay
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=failed")
+    );
+    assert!(
+        replay
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .all(|value| !value.to_str().unwrap_or("").contains("neha_space_")),
+        "a consumed handoff must set no Space cookie"
+    );
+
+    // The Space does not offer a local sign-in.
+    let local_login = fixture
+        .post(
+            "/api/login",
+            &space_host,
+            None,
+            json!({"display_name": "Owner", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(local_login.status(), StatusCode::NOT_FOUND);
+
+    // A second Space never accepts the first Space's credential.
+    let second = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Home", "address": "home"}),
+        )
+        .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let second_me = fixture
+        .get("/api/me", &format!("home.{DOMAIN}"), Some(&space_cookie))
+        .await;
+    assert_eq!(second_me.status(), StatusCode::UNAUTHORIZED);
+    let token = space_cookie
+        .split_once('=')
+        .map(|(_, value)| value)
+        .expect("a token");
+    let bearer = fixture
+        .client
+        .get(format!("{}/api/me", fixture.base))
+        .header(reqwest::header::HOST, format!("home.{DOMAIN}"))
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(bearer.status(), StatusCode::UNAUTHORIZED);
+
+    // Ending the root session ends the derivative Space session too.
+    let logout = fixture
+        .post("/api/host/logout", DOMAIN, Some(&root_cookie), json!({}))
+        .await;
+    assert_eq!(logout.status(), StatusCode::OK);
+    let after = fixture
+        .get("/api/me", &space_host, Some(&space_cookie))
+        .await;
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn signing_out_of_one_space_ends_the_others_too() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (first, first_cookie) = fixture.open_space(&root_cookie, "Work").await;
+    let (second, second_cookie) = fixture.open_space(&root_cookie, "Home").await;
+
+    let logout = fixture
+        .client
+        .post(format!("{}/api/logout", fixture.base))
+        .header(reqwest::header::HOST, &first)
+        .header(reqwest::header::ORIGIN, format!("https://{first}"))
+        .header(reqwest::header::COOKIE, &first_cookie)
+        .json(&json!({"all": true}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(logout.status(), StatusCode::OK);
+    assert!(
+        logout
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .any(|value| value.to_str().unwrap_or("").contains("Max-Age=0")),
+        "signing out clears the Space cookie"
+    );
+
+    let other = fixture.get("/api/me", &second, Some(&second_cookie)).await;
+    assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+    let root = fixture
+        .get("/api/host/config", DOMAIN, Some(&root_cookie))
+        .await;
+    let root = root.json::<serde_json::Value>().await.expect("config");
+    assert_eq!(root["account"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_space_session_and_clears_its_cookie() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (host, cookie) = fixture.open_space(&root_cookie, "Work").await;
+
+    let logout = fixture
+        .client
+        .post(format!("{}/api/logout", fixture.base))
+        .header(reqwest::header::HOST, &host)
+        .header(reqwest::header::ORIGIN, format!("https://{host}"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&json!({"all": false}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(logout.status(), StatusCode::OK);
+    let me = fixture.get("/api/me", &host, Some(&cookie)).await;
+    assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
+    let root = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await;
+    assert_eq!(root.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn signing_out_one_space_keeps_the_root_and_other_spaces_signed_in() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (first, first_cookie) = fixture.open_space(&root_cookie, "Work").await;
+    let (second, second_cookie) = fixture.open_space(&root_cookie, "Home").await;
+    let spaces = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the Spaces");
+    let first_id = spaces["spaces"]
+        .as_array()
+        .expect("Spaces")
+        .iter()
+        .find(|space| space["name"] == "Work")
+        .and_then(|space| space["id"].as_str())
+        .expect("the first Space id")
+        .to_owned();
+    let pending = fixture
+        .post(
+            &format!("/api/host/spaces/{first_id}/enter"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .expect("a pending handoff");
+    let pending = reqwest::Url::parse(pending["url"].as_str().expect("a URL")).expect("a URL");
+
+    let logout = fixture
+        .client
+        .post(format!("{}/api/logout/space", fixture.base))
+        .header(reqwest::header::HOST, &first)
+        .header(reqwest::header::ORIGIN, format!("https://{first}"))
+        .header(reqwest::header::COOKIE, &first_cookie)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(logout.status(), StatusCode::OK);
+    assert!(
+        logout
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .any(|value| value.to_str().unwrap_or("").contains("Max-Age=0")),
+        "signing out clears the Space cookie"
+    );
+    assert_eq!(
+        logout.json::<Value>().await.expect("the sign-out"),
+        json!({"signed_out": true})
+    );
+
+    let refused = fixture
+        .client
+        .post(format!("{}/api/logout/space", fixture.base))
+        .header(reqwest::header::HOST, &second)
+        .header(reqwest::header::ORIGIN, format!("https://{second}"))
+        .header(reqwest::header::COOKIE, &second_cookie)
+        .json(&json!({"all": true}))
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    let first_me = fixture.get("/api/me", &first, Some(&first_cookie)).await;
+    assert_eq!(first_me.status(), StatusCode::UNAUTHORIZED);
+    let code = pending
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .expect("a handoff code");
+    let replay = fixture
+        .get(&format!("/__auth?code={code}"), &first, None)
+        .await;
+    assert!(replay.status().is_redirection());
+    assert_eq!(
+        replay
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=failed")
+    );
+    let root = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await;
+    assert_eq!(root.status(), StatusCode::OK);
+    let other = fixture.get("/api/me", &second, Some(&second_cookie)).await;
+    assert_eq!(other.status(), StatusCode::OK);
+}
