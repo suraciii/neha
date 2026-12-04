@@ -161,6 +161,11 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
   The Owner cannot be removed.
 
-- A multi-Space deployment does not yet restore a deleted Space during its retention or restore one from a backup.
+- A deployment backup is a verified directory snapshot of the Hosting root: host database, every Space Home, configuration, and a manifest of file sizes and SHA-256 digests.
+
+  External File-store bytes are covered by the store's own snapshot; Worker containers are rebuilt, not copied.
+- A restore verifies the manifest and every digest before replacing the target. It requires an empty target or `--force`, which moves the old tree aside.
+
+  Restore ends every Host session, Space session, Space invitation, handoff, Operator token, email code, and Worker token; old credentials cannot return. It does not restore a deleted Space during its retention.
 - The leave and removal confirmations do not yet preview resource counts, and the creators of Standing Work on a shared Bot are not yet notified when the Bot owner leaves or is removed.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or Board cards.

@@ -237,6 +237,23 @@ Shared Pages move to the Space Owner as read-only, private Pages are deleted,
 and Groups choose an in-Group successor. The Owner cannot leave. Returning
 requires a new invitation.
 
+## Backing up and restoring a deployment
+
+An Operator stops the deployment, then runs
+`neha deployment backup --data <root> --to <snapshot>`. The snapshot is a
+verified directory copy of the Hosting root: the host database, every Space
+Home, configuration, and its manifest of file sizes and SHA-256 digests.
+External File stores (S3) are snapshotted by the provider's own tooling; the
+deployment snapshot records the configuration but does not copy object bytes.
+Worker containers are not copied; rebuild them after a restore.
+
+Restore with `neha deployment restore --from <snapshot> --data <root>`. The
+target must be empty, or `--force` moves the old tree aside first. Restore
+verifies every digest before replacing anything. It then ends every Host and
+Space Session, Space invitation, handoff, Operator token, email code, and
+Worker token so old credentials cannot return. Recreate hosted Workers after
+the deployment starts; accounts, Spaces, Records, and Workspaces remain.
+
 ## Removing a Member
 
 The Space Owner sees every active Member in **Members** and may remove one,
