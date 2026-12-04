@@ -95,9 +95,24 @@ are 200 files, 256 KiB per file, 1024 entries in all (files and directories),
 and 4 MiB for the package; a package above any of them is refused with a
 report.
 
-Installing a package with an existing name replaces the old package record with
-the new digest. Its servers and Skills are rebuilt, and the old credentials,
-Bot bindings, and Approval rules are not preserved.
+Installing a package with an existing name updates it in place. The update
+aligns components only when the package source is unchanged: the same built-in
+directory, external index base, repository source, or directory source.
+
+| Component | Identity required to keep its id |
+| --- | --- |
+| HTTP server | Same name and URL |
+| stdio server | Same name, command, args, `cwd`, `data_cwd`, and `env` |
+| Skill | Same name |
+
+Matching components keep their Vault credentials, Bot bindings, and Approval
+rules. A source change removes every old component and adds every new component.
+A server whose connection identity changes is also removed and added again.
+
+The old credentials, Bot bindings, and Approval rules do not migrate to
+replacement components. Reconnect the server, enable it for Bots again, and
+approve its tools again. Components removed by the new version lose their
+Bot bindings, Approval rules, and any stored credentials.
 
 ## What a package brings
 
@@ -132,7 +147,7 @@ is skipped with a report. A server whose `env` names a variable the Space
 reserves (`PLUGIN_ROOT`, `PLUGIN_DATA`, `NEHA_MCP_TOKEN`, `NEHA_HOME`, or
 `NEHA_ALLOW_UNSANDBOXED_MCP`) is skipped with a report. The install creates
 the package's data directory, `<home>/plugin-data/<plugin-name>/`, which
-outlives a same-name reinstall. The Space creates a missing working directory
+outlives an update. The Space creates a missing working directory
 the package roots under the data directory when it starts the server; a
 package-rooted one must already exist. The Space starts the program when it
 discovers its tools or calls one, and stops it after: it is not a daemon between

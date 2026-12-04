@@ -908,6 +908,7 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
             | EventKind::MemoryAnswered
             | EventKind::RuleAdded
             | EventKind::SkillAdded
+            | EventKind::SkillUpdated
     ) && let Some(bot) = event
         .data
         .get("bot")
@@ -1050,13 +1051,14 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
     if event.kind == EventKind::InvitationChanged {
         return administers;
     }
-    // So do a package's installation, enablement, and report: their payloads
+    // So do a package's installation, update, enablement, and report: their payloads
     // name the package's source, digest, contents, and skipped parts, which
     // only an Admin reads. Every Admin sees them, and a demoted Admin stops
     // seeing the ones it wrote.
     if matches!(
         event.kind,
         EventKind::PluginInstalled
+            | EventKind::PluginUpdated
             | EventKind::PluginEnabled
             | EventKind::PluginDisabled
             | EventKind::PluginReported
@@ -1178,7 +1180,9 @@ pub(crate) fn visible_to(account: Id, event: &neha::record::Event, view: &Visibi
             event.data.get("scope").and_then(Value::as_str) == Some("space")
         }
         // A Space skill is every member's; a Bot's is its owner's.
-        EventKind::SkillAdded => event.data.get("library").and_then(Value::as_str) == Some("space"),
+        EventKind::SkillAdded | EventKind::SkillUpdated => {
+            event.data.get("library").and_then(Value::as_str) == Some("space")
+        }
         EventKind::SkillRemoved => {
             event.data.get("library").and_then(Value::as_str) == Some("space")
         }

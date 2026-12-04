@@ -197,6 +197,7 @@ impl EventKind {
             | Self::RuleAdded
             | Self::RuleRemoved
             | Self::SkillAdded
+            | Self::SkillUpdated
             | Self::SkillRemoved
             | Self::BotSkillEnabled
             | Self::BotSkillDisabled
@@ -206,6 +207,7 @@ impl EventKind {
             | Self::BotMcpEnabled
             | Self::BotMcpDisabled
             | Self::PluginInstalled
+            | Self::PluginUpdated
             | Self::PluginRemoved
             | Self::PluginEnabled
             | Self::PluginDisabled => EventClass::Authority,
@@ -285,6 +287,13 @@ impl EventDraft {
             acting: None,
             data,
         }
+    }
+
+    /// Uses a specific supported version of the kind's payload.
+    #[must_use]
+    pub fn at_version(mut self, version: u16) -> Self {
+        self.version = version;
+        self
     }
 
     /// Records the User a Bot acts for.
@@ -449,6 +458,7 @@ pub enum EventData {
     /// A lasting rule was removed.
     RuleRemoved(RuleRemoved),
     SkillAdded(SkillAdded),
+    SkillUpdated(SkillUpdated),
     SkillRemoved(SkillRemoved),
     BotSkillEnabled(BotSkillEnabled),
     BotSkillDisabled(BotSkillDisabled),
@@ -464,6 +474,8 @@ pub enum EventData {
     BotMcpDisabled(BotMcpDisabled),
     /// A package was installed, with what it brought.
     PluginInstalled(PluginInstalled),
+    /// A package was updated in place, with what it brings now.
+    PluginUpdated(PluginUpdated),
     /// A package was removed.
     PluginRemoved(PluginRemoved),
     /// The Space offers a package.
@@ -543,10 +555,43 @@ pub const KIND_VERSION: u16 = 1;
 pub const FULL_ACCESS_CONSENT_VERSION: u16 = 1;
 
 impl EventKind {
-    /// Returns the version of this kind this build writes.
+    /// Returns the maximum version of this kind this build reads and writes.
     #[must_use]
     pub const fn supported_version(self) -> u16 {
-        KIND_VERSION
+        match self {
+            Self::SkillAdded => 2,
+            _ => KIND_VERSION,
+        }
+    }
+
+    /// Checks that a version may carry this payload.
+    ///
+    /// Writers and readers share this check so a record cannot be accepted at
+    /// append time and then fail an older or newer reader's schema.
+    pub fn check_version(
+        self,
+        version: u16,
+        data: &serde_json::Value,
+    ) -> Result<(), EventDataError> {
+        if version == 0 {
+            return Err(EventDataError::Data(
+                "an event version starts at 1".to_owned(),
+            ));
+        }
+        if version > self.supported_version() {
+            return Err(EventDataError::Version(version));
+        }
+        if self == Self::SkillAdded
+            && version == 1
+            && data.as_object().is_some_and(|added| {
+                added.contains_key("references") || added.contains_key("assets")
+            })
+        {
+            return Err(EventDataError::Data(
+                "a skill with references or assets requires version 2".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Decodes and validates a kind's data.
@@ -686,11 +731,20 @@ impl EventKind {
                 data.validate()?;
                 EventData::SkillAdded(data)
             }
+            Self::SkillUpdated => {
+                let data: SkillUpdated = decode(data)?;
+                data.validate()?;
+                EventData::SkillUpdated(data)
+            }
             Self::SkillRemoved => EventData::SkillRemoved(decode(data)?),
             Self::BotSkillEnabled => EventData::BotSkillEnabled(decode(data)?),
             Self::BotSkillDisabled => EventData::BotSkillDisabled(decode(data)?),
             Self::McpServerAdded => EventData::McpServerAdded(mcp::decode_added(data)?),
-            Self::McpServerUpdated => EventData::McpServerUpdated(decode(data)?),
+            Self::McpServerUpdated => {
+                let data: McpServerUpdated = decode(data)?;
+                data.validate()?;
+                EventData::McpServerUpdated(data)
+            }
             Self::McpServerRemoved => EventData::McpServerRemoved(decode(data)?),
             Self::BotMcpEnabled => EventData::BotMcpEnabled(decode(data)?),
             Self::BotMcpDisabled => EventData::BotMcpDisabled(decode(data)?),
@@ -698,6 +752,11 @@ impl EventKind {
                 let data: PluginInstalled = decode(data)?;
                 data.validate()?;
                 EventData::PluginInstalled(data)
+            }
+            Self::PluginUpdated => {
+                let data: PluginUpdated = decode(data)?;
+                data.validate()?;
+                EventData::PluginUpdated(data)
             }
             Self::PluginReported => {
                 let data: PluginReported = decode(data)?;
@@ -849,6 +908,7 @@ impl EventKind {
             | Self::BoardUpdated
             | Self::BoardDeleted
             | Self::SkillAdded
+            | Self::SkillUpdated
             | Self::SkillRemoved
             | Self::BotSkillEnabled
             | Self::BotSkillDisabled
@@ -858,6 +918,7 @@ impl EventKind {
             | Self::BotMcpEnabled
             | Self::BotMcpDisabled
             | Self::PluginInstalled
+            | Self::PluginUpdated
             | Self::PluginRemoved
             | Self::PluginEnabled
             | Self::PluginDisabled
@@ -1033,9 +1094,7 @@ fn decode<T: serde::de::DeserializeOwned>(data: &serde_json::Value) -> Result<T,
 impl EventDraft {
     /// Checks the kind, version, author, and data before the record holds it.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        if self.version != self.kind.supported_version() {
-            return Err(EventDataError::Version(self.version));
-        }
+        self.kind.check_version(self.version, &self.data)?;
         self.kind.validate_author(self.author, self.acting)?;
         self.kind.decode(&self.data)?;
         match self.kind {
@@ -2206,6 +2265,17 @@ pub struct SkillScript {
     pub sha256: String,
 }
 
+/// A reference or asset a skill carries, stored in the File store by digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SkillFile {
+    /// The skill-relative path of the file.
+    pub name: String,
+    /// The digest of its bytes in the File store.
+    pub sha256: String,
+}
+
 /// The data of `neha.skill.added`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -2227,6 +2297,12 @@ pub struct SkillAdded {
     /// The scripts it carries.
     #[serde(default)]
     pub scripts: Vec<SkillScript>,
+    /// The reference documents it carries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<SkillFile>,
+    /// The assets it carries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<SkillFile>,
     /// The package that brought it, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<Id>,
@@ -2296,8 +2372,96 @@ impl SkillAdded {
                 ));
             }
         }
+        validate_skill_files(&self.references, "reference")?;
+        validate_skill_files(&self.assets, "asset")?;
         Ok(())
     }
+}
+
+/// The data of `neha.skill.updated`.
+///
+/// The library, Bot, package, and author stay the ones the addition recorded;
+/// this event replaces only the skill's document and files.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SkillUpdated {
+    /// The skill.
+    pub skill: Id,
+    /// The library that holds it.
+    pub library: SkillLibrary,
+    /// The Bot whose library holds it, when it is a Bot's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<Id>,
+    /// Its name, as the Agent Skills frontmatter spells it.
+    pub name: String,
+    /// What it does and when to use it.
+    pub description: String,
+    /// The body of its `SKILL.md`, without the frontmatter.
+    pub body: String,
+    /// The scripts it carries.
+    #[serde(default)]
+    pub scripts: Vec<SkillScript>,
+    /// The reference documents it carries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<SkillFile>,
+    /// The assets it carries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<SkillFile>,
+    /// The package that brought it, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<Id>,
+}
+
+impl SkillUpdated {
+    /// Checks the data against what a skill may hold.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        SkillAdded {
+            skill: self.skill,
+            library: self.library,
+            bot: self.bot,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            body: self.body.clone(),
+            scripts: self.scripts.clone(),
+            references: self.references.clone(),
+            assets: self.assets.clone(),
+            plugin: self.plugin,
+        }
+        .validate()
+    }
+}
+
+/// Checks the files under one of a skill's supplementary directories.
+fn validate_skill_files(files: &[SkillFile], kind: &str) -> Result<(), EventDataError> {
+    let mut seen = std::collections::HashSet::new();
+    for file in files {
+        if !valid_skill_file_path(&file.name) {
+            return Err(EventDataError::Data(format!(
+                "a skill {kind} name is a relative path inside its directory"
+            )));
+        }
+        if !is_sha256(&file.sha256) {
+            return Err(EventDataError::Data(format!(
+                "a skill {kind} is named by the digest of its bytes"
+            )));
+        }
+        if !seen.insert(&file.name) {
+            return Err(EventDataError::Data(format!(
+                "a skill carries one {kind} under each name"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a supplementary skill file names one normalized relative path.
+#[must_use]
+pub fn valid_skill_file_path(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 1024
+        && normalize_relative(name).as_deref() == Some(name)
+        && !name.starts_with('/')
 }
 
 /// Whether a script's file name is one a Computer writes safely.
@@ -2400,43 +2564,104 @@ pub struct PluginInstalled {
 impl PluginInstalled {
     /// Checks the fields a record reader relies on.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        let valid = |text: &str, limit: usize| {
-            !text.is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
-        };
+        validate_plugin_metadata(
+            &self.name,
+            self.version.as_deref(),
+            &self.digest,
+            self.commit.as_deref(),
+            &self.source,
+            self.source_identity.as_deref(),
+        )
+    }
+}
 
-        if !valid(&self.name, 64) {
-            return Err(EventDataError::Data("a package names a name".to_owned()));
-        }
-        if self.digest.len() != 64 || !self.digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(EventDataError::Data(
-                "a package digest is a sha256 hex string".to_owned(),
-            ));
-        }
-        if self.version.as_ref().is_some_and(|text| !valid(text, 128)) {
-            return Err(EventDataError::Data(
-                "a package version is short text".to_owned(),
-            ));
-        }
-        if self.commit.as_ref().is_some_and(|text| !valid(text, 128)) {
-            return Err(EventDataError::Data(
-                "a package commit is short text".to_owned(),
-            ));
-        }
-        if !valid(&self.source, MAX_PLUGIN_SOURCE_BYTES) {
-            return Err(EventDataError::Data(
-                "a package names its source".to_owned(),
-            ));
-        }
-        if self
-            .source_identity
-            .as_ref()
-            .is_some_and(|text| !valid(text, MAX_PLUGIN_SOURCE_IDENTITY_BYTES))
-        {
-            return Err(EventDataError::Data(
-                "a package source identity is short text".to_owned(),
-            ));
-        }
-        Ok(())
+/// Checks the package metadata an installation and an update share.
+fn validate_plugin_metadata(
+    name: &str,
+    version: Option<&str>,
+    digest: &str,
+    commit: Option<&str>,
+    source: &str,
+    source_identity: Option<&str>,
+) -> Result<(), EventDataError> {
+    let valid = |text: &str, limit: usize| {
+        !text.is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
+    };
+
+    if !valid(name, 64) {
+        return Err(EventDataError::Data("a package names a name".to_owned()));
+    }
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(EventDataError::Data(
+            "a package digest is a sha256 hex string".to_owned(),
+        ));
+    }
+    if version.is_some_and(|text| !valid(text, 128)) {
+        return Err(EventDataError::Data(
+            "a package version is short text".to_owned(),
+        ));
+    }
+    if commit.is_some_and(|text| !valid(text, 128)) {
+        return Err(EventDataError::Data(
+            "a package commit is short text".to_owned(),
+        ));
+    }
+    if !valid(source, MAX_PLUGIN_SOURCE_BYTES) {
+        return Err(EventDataError::Data(
+            "a package names its source".to_owned(),
+        ));
+    }
+    if source_identity.is_some_and(|text| !valid(text, MAX_PLUGIN_SOURCE_IDENTITY_BYTES)) {
+        return Err(EventDataError::Data(
+            "a package source identity is short text".to_owned(),
+        ));
+    }
+
+    Ok(())
+}
+
+/// The data of `neha.plugin.updated`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PluginUpdated {
+    /// The package, whose identity the update keeps.
+    pub plugin: Id,
+    /// Its name from `plugin.json`.
+    pub name: String,
+    /// Its version from `plugin.json`, when it names one.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// The digest of the package's bytes.
+    pub digest: String,
+    /// The commit the package was fetched at, when it came from a repository.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// The source it came from.
+    pub source: String,
+    /// The stable origin identity used to decide whether the update may reuse
+    /// component ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_identity: Option<String>,
+    /// The MCP servers it brings now.
+    #[serde(default)]
+    pub servers: Vec<Id>,
+    /// The skills it brings now.
+    #[serde(default)]
+    pub skills: Vec<Id>,
+}
+
+impl PluginUpdated {
+    /// Checks the fields a record reader relies on.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_plugin_metadata(
+            &self.name,
+            self.version.as_deref(),
+            &self.digest,
+            self.commit.as_deref(),
+            &self.source,
+            self.source_identity.as_deref(),
+        )
     }
 }
 

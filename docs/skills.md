@@ -79,6 +79,12 @@ An enabled skill's name and description enter the Bot's context before each run.
 
 Loading a skill touches no Computer and asks no approval.
 
+## Package reference files
+
+A Skill brought by a Package may carry read-only `references/` and `assets/`
+beside `SKILL.md` and `scripts/`. Neha records these files during installation
+and replaces them when the Package updates.
+
 ## Scripts
 
 A Bot runs a script a skill carries with the `run_skill_script` action on its Computer. The Space passes the script's exact bytes to the Computer, which runs them under the same fence as a shell command and returns their output. A fenced Computer mounts the bytes read-only inside its sandbox: no file in the Workspace holds the script, so the file a run executes is the one the Space recorded.

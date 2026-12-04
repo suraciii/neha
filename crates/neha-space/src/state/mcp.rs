@@ -77,18 +77,40 @@ pub(super) fn apply_updated(
         .ok_or("an updated server must exist")?;
     // The event's `scope` describes the credential change for the event
     // stream's visibility only: it is never the server's own scope. The
-    // server's scope and user are decided by the `neha.mcp.server.added`
-    // event that put this view here, so this update must not (and cannot)
-    // change either of them: a member's personal credential attaching to a
-    // Space server leaves both untouched.
+    // server's scope, user, connector, and package stay the ones the addition
+    // recorded.
+    let changes_configuration =
+        data.url.is_some() || data.command.is_some() || data.headers.is_some();
+    if changes_configuration
+        && state.mcps[position].plugin.is_none()
+        && state.mcps[position].by != by
+    {
+        return Err(
+            "only the account that connected a server changes its configuration".to_owned(),
+        );
+    }
+    let server = &mut state.mcps[position];
     if let Some(url) = data.url {
-        // Only the account that connected a server changes where it points.
-        // Any User may attach their own credential to the Space's server,
-        // which records this update without a URL.
-        if state.mcps[position].by != by {
-            return Err("only the account that connected a server changes its address".to_owned());
+        if server.transport() != McpTransport::StreamableHttp {
+            return Err("an MCP server update keeps its transport".to_owned());
         }
-        state.mcps[position].url = Some(url);
+        server.url = Some(url);
+    }
+    if let Some(headers) = data.headers {
+        if server.transport() != McpTransport::StreamableHttp {
+            return Err("an HTTP header update names an HTTP MCP server".to_owned());
+        }
+        server.headers = headers;
+    }
+    if let Some(command) = data.command {
+        if server.transport() != McpTransport::Stdio {
+            return Err("an MCP server update keeps its transport".to_owned());
+        }
+        server.command = Some(command);
+        server.args = data.args;
+        server.env = data.env;
+        server.cwd = data.cwd;
+        server.data_cwd = data.data_cwd;
     }
     Ok(())
 }

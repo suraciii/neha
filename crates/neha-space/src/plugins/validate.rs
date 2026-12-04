@@ -8,10 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use neha::record::{MAX_SKILL_BODY_BYTES, valid_script_name};
+use neha::record::{MAX_SKILL_BODY_BYTES, valid_script_name, valid_skill_file_path};
 use semver::{Version, VersionReq};
 
-use super::PluginError;
+use super::{MAX_PACKAGE_FILE_BYTES, PluginError};
 
 mod mcp;
 pub use mcp::{MCP_SCHEMA, PackageServer, PackageTransport};
@@ -58,6 +58,10 @@ pub struct PackageSkill {
     pub body: String,
     /// The scripts it carries under `scripts/`.
     pub scripts: Vec<PackageScript>,
+    /// The reference documents it carries under `references/`.
+    pub references: Vec<PackageFile>,
+    /// The assets it carries under `assets/`.
+    pub assets: Vec<PackageFile>,
 }
 
 /// One script of a skill.
@@ -67,6 +71,15 @@ pub struct PackageScript {
     pub name: String,
     /// The bytes of the script.
     pub content: String,
+}
+
+/// One reference or asset of a skill, as bytes read from the package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageFile {
+    /// The skill-relative path of the file.
+    pub name: String,
+    /// The bytes of the file.
+    pub content: Vec<u8>,
 }
 
 /// One package, read and validated.
@@ -155,6 +168,8 @@ pub fn neha_version() -> Version {
 
 /// The most scripts one skill carries.
 const MAX_SKILL_SCRIPTS: usize = 64;
+/// The most references or assets one skill carries in each directory.
+const MAX_SKILL_FILES: usize = 64;
 /// The fields `plugin.json` may carry: the closed schema of §5.2.
 const MANIFEST_FIELDS: [&str; 10] = [
     "$schema",
@@ -598,13 +613,23 @@ fn read_skills(files: &BTreeMap<String, Vec<u8>>, skipped: &mut Vec<String>) -> 
             ));
             continue;
         }
-        match read_scripts(files, directory) {
-            Ok(scripts) => skills.push(PackageSkill {
+        match read_scripts(files, directory)
+            .and_then(|scripts| {
+                read_skill_files(files, directory, "references", true)
+                    .map(|references| (scripts, references))
+            })
+            .and_then(|(scripts, references)| {
+                read_skill_files(files, directory, "assets", false)
+                    .map(|assets| (scripts, references, assets))
+            }) {
+            Ok((scripts, references, assets)) => skills.push(PackageSkill {
                 directory: directory.to_owned(),
                 name: document.name,
                 description: document.description,
                 body: document.body,
                 scripts,
+                references,
+                assets,
             }),
             Err(reason) => skipped.push(format!("skills/{directory}: {reason}")),
         }
@@ -653,6 +678,47 @@ fn read_scripts(
     }
 
     Ok(scripts)
+}
+
+/// Reads one of a skill's supplementary directories.
+fn read_skill_files(
+    files: &BTreeMap<String, Vec<u8>>,
+    directory: &str,
+    kind: &str,
+    text: bool,
+) -> Result<Vec<PackageFile>, String> {
+    let prefix = format!("skills/{directory}/{kind}/");
+    let mut found = Vec::new();
+    for (key, bytes) in files.range(prefix.clone()..) {
+        if !key.starts_with(&prefix) {
+            break;
+        }
+        let name = &key[prefix.len()..];
+        if !valid_skill_file_path(name) {
+            return Err(format!(
+                "the {kind} file `{name}` is not a relative path inside its directory"
+            ));
+        }
+        if found.len() >= MAX_SKILL_FILES {
+            return Err(format!(
+                "a skill carries at most {MAX_SKILL_FILES} {kind} files"
+            ));
+        }
+        if bytes.len() as u64 > MAX_PACKAGE_FILE_BYTES {
+            return Err(format!(
+                "the {kind} file `{name}` is at most {MAX_PACKAGE_FILE_BYTES} bytes"
+            ));
+        }
+        if text && std::str::from_utf8(bytes).is_err() {
+            return Err(format!("the {kind} file `{name}` is not text"));
+        }
+        found.push(PackageFile {
+            name: name.to_owned(),
+            content: bytes.clone(),
+        });
+    }
+
+    Ok(found)
 }
 
 /// Whether the name is one the plugin name rules of §5.5 allow.
@@ -1202,7 +1268,49 @@ mod tests {
                 content: "#!/bin/sh\n".to_owned(),
             }]
         );
+        assert_eq!(skill.references[0].name, "runbook.md");
+        assert_eq!(skill.references[0].content, b"Nothing to see.");
+        assert_eq!(skill.assets[0].name, "logo.svg");
+        assert_eq!(skill.assets[0].content, b"<svg/>");
         assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    }
+
+    #[test]
+    fn skill_companions_use_the_package_file_limit() {
+        let limit = super::super::MAX_PACKAGE_FILE_BYTES as usize;
+        for path in ["references/runbook.md", "assets/logo.svg"] {
+            let exact = "x".repeat(limit);
+            let key = format!("skills/summarize/{path}");
+            let files = package(&[
+                ("plugin.json", &plugin_json("weekly.tools")),
+                (
+                    "skills/summarize/SKILL.md",
+                    &skill_md("summarize", "Report."),
+                ),
+                (&key, &exact),
+            ]);
+            let loaded = validate(&files).expect("a companion at the package file limit reads");
+            assert_eq!(loaded.skills.len(), 1, "{path}");
+
+            let too_big = "x".repeat(limit + 1);
+            let files = package(&[
+                ("plugin.json", &plugin_json("weekly.tools")),
+                (
+                    "skills/summarize/SKILL.md",
+                    &skill_md("summarize", "Report."),
+                ),
+                (&key, &too_big),
+            ]);
+            let loaded = validate(&files).expect("an oversized companion is reported");
+            assert!(loaded.skills.is_empty(), "{path}");
+            assert!(
+                loaded.skipped.iter().any(|line| {
+                    line.contains(&super::super::MAX_PACKAGE_FILE_BYTES.to_string())
+                }),
+                "{:?}",
+                loaded.skipped
+            );
+        }
     }
 
     #[test]

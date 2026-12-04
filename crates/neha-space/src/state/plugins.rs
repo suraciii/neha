@@ -7,6 +7,7 @@
 
 use neha::record::{
     Event, PluginDisabled, PluginEnabled, PluginInstalled, PluginRemoved, PluginReported,
+    PluginUpdated,
 };
 
 use neha::id::Id;
@@ -36,6 +37,37 @@ pub(super) fn apply_installed(
         skipped: Vec::new(),
         seq: event.seq,
     });
+    Ok(())
+}
+
+/// Replaces an installed Package's metadata and component membership in place.
+pub(super) fn apply_updated(
+    state: &mut State,
+    event: &Event,
+    data: PluginUpdated,
+) -> Result<(), String> {
+    let position = state
+        .plugins
+        .iter()
+        .position(|view| view.plugin == data.plugin)
+        .ok_or("an updated package must exist")?;
+    if state
+        .plugins
+        .iter()
+        .any(|other| other.plugin != data.plugin && other.name == data.name)
+    {
+        return Err("a Space holds one package under each name".to_owned());
+    }
+    let view = &mut state.plugins[position];
+    view.name = data.name;
+    view.version = data.version;
+    view.digest = data.digest;
+    view.commit = data.commit;
+    view.source = data.source;
+    view.source_identity = data.source_identity;
+    view.servers = data.servers;
+    view.skills = data.skills;
+    view.seq = event.seq;
     Ok(())
 }
 

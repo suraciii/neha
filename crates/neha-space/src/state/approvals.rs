@@ -301,11 +301,12 @@ pub(super) fn apply_rule_removed(
     {
         return Err("a rule is removed by the User who removed it".to_owned());
     }
-    let position = state
-        .rules
-        .iter()
-        .position(|rule| rule.rule == data.rule)
-        .ok_or("a removed rule must exist")?;
+    let Some(position) = state.rules.iter().position(|rule| rule.rule == data.rule) else {
+        // A package cleanup and a User's rule removal can name the same rule
+        // while both are deciding. The record is append-only, so replay must
+        // treat the later removal as the idempotent no-op it is on the wire.
+        return Ok(());
+    };
     // `user` names the remover, not the maker: a Bot's owner may remove a
     // rule another User made.
     if state.rules[position].bot != data.bot {

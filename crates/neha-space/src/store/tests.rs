@@ -619,6 +619,20 @@ fn draft(kind: EventKind) -> EventDraft {
                 "scripts": [],
             }),
         ),
+        EventKind::SkillUpdated => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "skill": Id::new(),
+                "library": "space",
+                "name": "weekly-report",
+                "description": "Write the weekly report.",
+                "body": "1. Collect.",
+                "scripts": [],
+                "references": [],
+                "assets": [],
+            }),
+        ),
         EventKind::SkillRemoved => EventDraft::new(
             kind,
             Author::User(user),
@@ -668,6 +682,18 @@ fn draft(kind: EventKind) -> EventDraft {
                 "name": "reports",
                 "digest": "a".repeat(64),
                 "source": "https://example.com/acme/reports@abc1234",
+                "servers": [],
+                "skills": [],
+            }),
+        ),
+        EventKind::PluginUpdated => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "plugin": Id::new(),
+                "name": "reports",
+                "digest": "b".repeat(64),
+                "source": "https://example.com/acme/reports@def5678",
                 "servers": [],
                 "skills": [],
             }),
@@ -1255,18 +1281,22 @@ async fn an_event_that_does_not_fit_its_schema_is_rejected() {
     extra.data["surprise"] = serde_json::json!(true);
     let mut wrong_type = draft(EventKind::ProviderAdded);
     wrong_type.data["models"][0]["context_limit"] = serde_json::json!("many");
-    let mut future = draft(EventKind::MessageAdded);
-    future.version = 2;
     let mut bad_author = draft(EventKind::RunStarted);
     bad_author.author = Author::User(Id::new());
 
-    for invalid in [missing, extra, wrong_type, future, bad_author] {
+    for invalid in [missing, extra, wrong_type, bad_author] {
         let error = store.append(request(vec![invalid])).await;
         assert!(
             matches!(error, Err(StoreError::InvalidEvent(_))),
             "the record accepted invalid data"
         );
     }
+    assert!(matches!(
+        store
+            .append(request(vec![draft(EventKind::MessageAdded).at_version(2)]))
+            .await,
+        Err(StoreError::UpgradeRequired { .. })
+    ));
     assert_eq!(store.last_seq().await.unwrap(), before);
 }
 
@@ -1278,6 +1308,81 @@ async fn an_unknown_authority_event_stops_the_reader() {
     let error = store.events_from(Seq::ZERO, 10).await;
 
     assert!(matches!(error, Err(StoreError::UpgradeRequired { .. })));
+}
+
+#[tokio::test]
+async fn an_old_skill_addition_without_companions_replays() {
+    let (_dir, _home, store) = open().await;
+    let mut old = draft(EventKind::SkillAdded);
+    old.data.as_object_mut().unwrap().remove("references");
+    old.data.as_object_mut().unwrap().remove("assets");
+    store.append(request(vec![old])).await.unwrap();
+
+    let mut collector = Collector(Vec::new());
+    store.replay(&mut collector).await.unwrap();
+    assert_eq!(collector.0.len(), 1);
+    assert_eq!(collector.0[0].kind, EventKind::SkillAdded);
+    assert!(collector.0[0].data.get("references").is_none());
+    assert!(collector.0[0].data.get("assets").is_none());
+}
+
+#[tokio::test]
+async fn skill_added_v2_replays_and_a_future_version_requires_an_upgrade() {
+    let (_dir, home, store) = open().await;
+    let before = store.last_seq().await.unwrap();
+    for field in ["references", "assets"] {
+        let mut invalid_v1 = draft(EventKind::SkillAdded);
+        invalid_v1.data[field] = serde_json::json!([]);
+        assert!(matches!(
+            store.append(request(vec![invalid_v1])).await,
+            Err(StoreError::InvalidEvent(_))
+        ));
+        assert_eq!(store.last_seq().await.unwrap(), before);
+    }
+    assert!(matches!(
+        store
+            .append(request(vec![draft(EventKind::SkillAdded).at_version(0)]))
+            .await,
+        Err(StoreError::InvalidEvent(_))
+    ));
+    assert_eq!(store.last_seq().await.unwrap(), before);
+
+    let mut current = draft(EventKind::SkillAdded);
+    current.data["references"] = serde_json::json!([
+        {"name": "runbook.md", "sha256": "a".repeat(64)}
+    ]);
+    store
+        .append(request(vec![current.at_version(2)]))
+        .await
+        .unwrap();
+    let mut collector = Collector(Vec::new());
+    store.replay(&mut collector).await.unwrap();
+    assert_eq!(collector.0.len(), 1);
+    assert_eq!(collector.0[0].version, 2);
+
+    let future = draft(EventKind::SkillAdded).at_version(3);
+    assert!(matches!(
+        store.append(request(vec![future.clone()])).await,
+        Err(StoreError::UpgradeRequired { .. })
+    ));
+    assert_eq!(store.last_seq().await.unwrap(), before.next().unwrap());
+    let mut connection = connect_raw(&home).await;
+    sqlx::query("UPDATE events SET version = 1 WHERE seq = 1")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.events_from(Seq::ZERO, 10).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    sqlx::query("UPDATE events SET version = 3 WHERE seq = 1")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.events_from(Seq::ZERO, 10).await,
+        Err(StoreError::UpgradeRequired { .. })
+    ));
 }
 
 #[tokio::test]

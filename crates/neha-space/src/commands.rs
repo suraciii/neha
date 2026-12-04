@@ -369,11 +369,12 @@ pub struct CommandContext<'a> {
     /// Serializes changes to the Space's libraries: skills, MCP servers, and
     /// packages. One mutex covers every one of them, so a decision that reads
     /// what the Space offers and appends the change cannot interleave with
-    /// another such decision.
+    /// another such decision. Acquire `roles` first and `approvals` last.
     pub library: &'a tokio::sync::Mutex<()>,
     /// Serializes role changes and the transfer. The authorization check, the
     /// event, and the account rows must not interleave: two valid commands
     /// could otherwise append events the record's own projection refuses.
+    /// This lock precedes `library` in the global command lock order.
     pub roles: &'a tokio::sync::Mutex<()>,
     /// The run queue. A command that changes a Bot's authority takes the Bot's
     /// admit lock, so its read and its event cannot interleave with a run
