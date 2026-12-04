@@ -177,7 +177,7 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     use neha_computer::channel::AccessFrame;
     use neha_computer::resident::{Runtimes, bot_runtime, open_delivery};
     let parent = tempfile::tempdir().unwrap();
-    let shared = private_dir(parent.path(), "shared");
+    let shared = private_dir(parent.path(), "shared long directory");
     let bots = parent.path().join("bots");
     let runtimes = Runtimes::default();
     let a = neha::id::Id::new().to_string();
@@ -221,6 +221,20 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     open_delivery(&bots, &[], &[], &runtimes, &a, false, false).unwrap();
     open(&a, &AccessFrame::default());
     assert_eq!(icacls(&shared, &[]), both);
+    if let Some(alias) = super::windows_machine::short_path(&shared) {
+        open(
+            &a,
+            &AccessFrame {
+                current_grants: Some(vec![alias.to_str().unwrap().into()]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            icacls(&shared, &[]),
+            both,
+            "a retained alias keeps the capability"
+        );
+    }
     open(
         &a,
         &AccessFrame {

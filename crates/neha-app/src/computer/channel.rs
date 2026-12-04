@@ -1056,17 +1056,16 @@ mod tests {
         let owner = format!("{}:(OI)(CI)F", String::from_utf8_lossy(&user.stdout).trim());
         acl(&["/grant:r", &owner]);
         acl(&["/inheritance:r"]);
-        // The directory keeps its integrity label and delete fence after
-        // revocation. Compare the principals that still have an allow ACE.
-        let allowed = || {
-            let output = Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:GRANT_TEST_ROOT -ErrorAction Stop).Access | Where-Object AccessControlType -eq Allow | ForEach-Object { $_.IdentityReference.Value } | Sort-Object"])
-                .env("GRANT_TEST_ROOT", &root)
-                .output().unwrap();
-            assert!(output.status.success(), "{output:?}");
-            output.stdout
+        // icacls prints the Bot capability SID even when its surrounding
+        // account name is localized. The integrity label and deny ACE stay.
+        let bot_sids = || {
+            String::from_utf8_lossy(&acl(&[]))
+                .split(|c: char| !(c.is_ascii_digit() || c == '-' || c == 'S'))
+                .filter(|sid| sid.starts_with("S-1-4-"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
         };
-        let initial = allowed();
+        assert!(bot_sids().is_empty());
 
         let bot = neha::id::Id::new().to_string();
         let workspace = temp.path().join("workspace");
@@ -1109,8 +1108,8 @@ mod tests {
             ),
             "{answer:?}"
         );
-        let granted = allowed();
-        assert_ne!(granted, initial);
+        let granted = bot_sids();
+        assert_eq!(granted.len(), 1, "the shell installs its Bot capability");
 
         let empty = AccessFrame {
             current_grants: Some(vec![]),
@@ -1134,7 +1133,7 @@ mod tests {
         })
         .await;
         assert_eq!(
-            allowed(),
+            bot_sids(),
             granted,
             "File transfers retain the standing grant"
         );
@@ -1147,9 +1146,8 @@ mod tests {
             empty,
         ))
         .await;
-        assert_eq!(
-            allowed(),
-            initial,
+        assert!(
+            bot_sids().is_empty(),
             "the Screen Action revokes the standing grant"
         );
     }

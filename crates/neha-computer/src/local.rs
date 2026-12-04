@@ -872,6 +872,13 @@ impl LocalRuntime {
         }
 
         let mut roots = Vec::new();
+        #[cfg(windows)]
+        let canonical_grants = std::cell::LazyCell::new(|| {
+            _current_grants
+                .iter()
+                .filter_map(|name| open_write_root(name).ok().map(|(path, _)| path))
+                .collect::<Vec<_>>()
+        });
         for grant in grants {
             #[cfg(windows)]
             if neha::folder::PathStyle::Windows.is_drive_root(grant) {
@@ -910,6 +917,7 @@ impl LocalRuntime {
             if _current_grants
                 .iter()
                 .any(|current| current.eq_ignore_ascii_case(grant))
+                || canonical_grants.contains(&root)
             {
                 self.standing_roots.push(root.clone());
             }

@@ -293,8 +293,13 @@ impl CommandAccess {
     }
 }
 
-fn revoke_write_root(bot: &Path, recorded: &str) -> Result<(), Win32Error> {
+fn revoke_write_root(bot: &Path, recorded: &str, retained: &[PathBuf]) -> Result<(), Win32Error> {
     let (path, file) = windows_fs::open_write_root(recorded).map_err(io_error)?;
+    // A long name and its 8.3 alias share one capability ACE. Revoking one
+    // spelling must preserve the directory when another spelling remains.
+    if retained.contains(&path) {
+        return Ok(());
+    }
     let sid = parse_sid(&grant_sid(bot, &path, None))?;
     let opened = OpenedPath {
         path,
@@ -313,11 +318,17 @@ pub(in crate::local) fn reconcile_grants(bot: &Path, current: &[String]) {
     let _guard = ACL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut table = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(old) = table.get(bot) {
+        let retained = std::cell::LazyCell::new(|| {
+            current
+                .iter()
+                .filter_map(|name| windows_fs::open_write_root(name).ok().map(|(path, _)| path))
+                .collect::<Vec<_>>()
+        });
         for revoked in old
             .iter()
             .filter(|old| !current.iter().any(|new| new.eq_ignore_ascii_case(old)))
         {
-            if let Err(error) = revoke_write_root(bot, revoked) {
+            if let Err(error) = revoke_write_root(bot, revoked, &retained) {
                 tracing::warn!(target: "neha::computer", event = "computer.fence.revoke", %error);
             }
         }

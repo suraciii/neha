@@ -23,7 +23,7 @@ fn create_junction(link: &std::path::Path, target: &std::path::Path) {
     assert!(link.exists(), "the test junction does not exist");
 }
 
-fn short_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(super) fn short_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
