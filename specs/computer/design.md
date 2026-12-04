@@ -278,7 +278,9 @@ The Computer checks the owner of the pointer target or keyboard focus before inj
 
 The daemon attempts to release every key and button injected by the controlling session on release, disconnect or expiry. Cleanup applies the same target protection. A pending release blocks further Local input and application actions until it can settle.
 
-X11 checks `_NET_WM_PID` and the active input route immediately before XTest injection. Button release checks the original window and PID. X11 does not expose the owner of a grab acquired between the press and its release.
+X11 checks `_NET_WM_PID` and probes idle pointer and keyboard routes under a server grab before XTest injection.
+
+A pressed button can activate the receiver’s implicit or passive grab. Drag motion and release use the original receiver’s window and PID and also verify the window under the pointer. Core X11 cannot identify a different client that acquires the grab during a drag.
 
 The owner’s Computer view includes the current connection’s `screen_viewers` count. The desktop checks the current Computer ID against its desktop and CLI pairings for the requesting Space origin. A match shows its own screen status without connecting a viewer or loading noVNC.
 
