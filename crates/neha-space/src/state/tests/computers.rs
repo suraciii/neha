@@ -1,4 +1,4 @@
-//! Desktop action and computer update replay tests.
+//! Computer update replay tests.
 
 use super::*;
 
