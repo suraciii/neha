@@ -1142,6 +1142,9 @@ pub struct McpAdd {
     /// server without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
+    /// Probe the server without registering it or storing a credential.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub probe_only: bool,
 }
 
 /// The parameters of `mcp_sign_in_start`.
@@ -2261,7 +2264,7 @@ pub enum ServerFrame {
 mod tests {
     use super::{
         BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
-        COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpSignInStart,
+        COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpAdd, McpSignInStart,
         MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION,
         ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY,
         STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
@@ -3215,6 +3218,28 @@ mod tests {
         let text = serde_json::to_string(&remove).unwrap();
         assert!(text.contains("\"name\":\"rule_remove\""), "{text}");
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), remove);
+    }
+
+    #[test]
+    fn mcp_add_defaults_to_registration_and_can_request_a_probe() {
+        let legacy: McpAdd = serde_json::from_str(
+            r#"{"name":"docs","url":"https://mcp.example.com/mcp","scope":"space"}"#,
+        )
+        .unwrap();
+        assert!(
+            !legacy.probe_only,
+            "an older client still registers the server"
+        );
+        let text = serde_json::to_string(&CommandCall::McpAdd(legacy)).unwrap();
+        assert!(!text.contains("probe_only"), "{text}");
+
+        let probe: McpAdd = serde_json::from_str(
+            r#"{"name":"docs","url":"https://mcp.example.com/mcp","scope":"space","probe_only":true}"#,
+        )
+        .unwrap();
+        assert!(probe.probe_only);
+        let text = serde_json::to_string(&CommandCall::McpAdd(probe)).unwrap();
+        assert!(text.contains("\"probe_only\":true"), "{text}");
     }
 
     #[test]

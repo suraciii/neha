@@ -26,21 +26,32 @@ use super::{
     replay_owned, store_error, warned_replay, with_cleanup,
 };
 
-/// Whether the Space reaches one server with one credential.
+/// Whether the Space reaches one server with an optional credential.
+///
+/// The error keeps the three outcomes a listing needs to name: a refused
+/// credential, a server the Space cannot reach, and an answer that does not
+/// fit the protocol. Its display text is never used as a listing reason.
 async fn mcp_reachable(
     url: &str,
-    credential: &str,
+    credential: Option<&str>,
     headers: &std::collections::BTreeMap<String, String>,
-) -> bool {
-    let Ok(client) = crate::mcp::McpClient::new(url, Some(credential)) else {
-        return false;
-    };
+) -> Result<(), crate::mcp::McpError> {
+    let client = crate::mcp::McpClient::new(url, credential)?;
     let client = client.with_headers(headers);
     client
         .with_timeout(std::time::Duration::from_secs(3))
         .open()
         .await
-        .is_ok()
+}
+
+/// The fixed reason an HTTP row shows for one failed handshake.
+fn mcp_http_failure_reason(error: crate::mcp::McpError) -> String {
+    match error {
+        crate::mcp::McpError::NotConnected { .. } => "auth_required",
+        crate::mcp::McpError::Unreachable(_) => "unreachable",
+        crate::mcp::McpError::Protocol(_) => "failed",
+    }
+    .to_owned()
 }
 
 /// The budget one stdio call gets for starting its server, shaking hands, and
@@ -289,7 +300,9 @@ async fn mcp_view_reachable(
 ) -> bool {
     match server.transport() {
         McpTransport::StreamableHttp => match server.url.as_deref() {
-            Some(url) => mcp_reachable(url, credential, &server.headers).await,
+            Some(url) => mcp_reachable(url, Some(credential), &server.headers)
+                .await
+                .is_ok(),
             None => false,
         },
         McpTransport::Stdio => stdio_launchable(state, home, server).is_ok(),
@@ -575,14 +588,6 @@ pub(super) async fn mcp_add(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    // A registration changes what the Space holds, so it takes the same lock a
-    // library change takes: the checks below and the append are one decision.
-    // A retry of this same command may have finished while this one waited, so
-    // ask again under the lock.
-    let _library = context.library.lock().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
     let name = arguments.name.trim().to_owned();
     if !neha::record::McpServerAdded::valid_name(&name) {
         return Err(ApiError::invalid_argument(format!(
@@ -590,11 +595,24 @@ pub(super) async fn mcp_add(
             neha::record::MAX_MCP_NAME_BYTES
         )));
     }
+    if arguments.probe_only && arguments.url.trim().is_empty() {
+        return Err(ApiError::invalid_argument(
+            "an MCP probe needs an HTTP server address",
+        ));
+    }
     // An empty address names no HTTP endpoint: it names the existing stdio
     // server of that name, whose credential belongs to the Space. `mcp add`
     // still registers HTTP servers, and every other empty address is refused
     // before anything is read or written.
     if arguments.url.trim().is_empty() {
+        // A stdio attach changes the Vault and the record, so it takes the
+        // library lock and rechecks a retry that finished while it waited.
+        let _library = context.library.lock().await;
+        if let Some(outcome) =
+            replay_owned(context.store, command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
+        }
         return mcp_attach_space_credential(
             context,
             account,
@@ -621,7 +639,8 @@ pub(super) async fn mcp_add(
             "an MCP server's address carries no user information, query string, or fragment",
         ));
     }
-    // An empty token connects nothing: a call must send a bearer or no request.
+    // An empty token is no credential: an HTTP probe may still connect
+    // anonymously, and a call sends either a bearer or no authorization header.
     let credential = arguments
         .credential
         .filter(|credential| !credential.trim().is_empty());
@@ -637,6 +656,37 @@ pub(super) async fn mcp_add(
         return Err(ApiError::invalid_argument(
             "an MCP credential holds only the characters a bearer token takes",
         ));
+    }
+    if arguments.probe_only {
+        if arguments.scope == neha::record::McpScope::Space && !account.is_admin {
+            return Err(ApiError::forbidden(
+                "only the Admin connects an MCP server for the Space",
+            ));
+        }
+        let connection = mcp_reachable(
+            &url,
+            arguments.credential.as_deref(),
+            &std::collections::BTreeMap::new(),
+        )
+        .await;
+        let mut result = json!({"connected": connection.is_ok()});
+        if let Err(error) = connection {
+            result["reason"] = json!(mcp_http_failure_reason(error));
+        }
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    // A registration changes what the Space holds, so the write path takes the
+    // same lock a library change takes. A retry may have finished while this
+    // command waited, so ask again under the lock. The read-only probe above
+    // never takes it and cannot block a library write while it waits on HTTP.
+    let _library = context.library.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     let existing = {
         let state = context
@@ -791,12 +841,14 @@ pub(super) async fn mcp_add(
         neha::record::McpScope::Space => None,
         neha::record::McpScope::User => Some(account.id),
     };
-    let connected = match &arguments.credential {
-        Some(credential) => {
-            mcp_reachable(&url, credential, &std::collections::BTreeMap::new()).await
-        }
-        None => false,
-    };
+    let connection = mcp_reachable(
+        &url,
+        arguments.credential.as_deref(),
+        &std::collections::BTreeMap::new(),
+    )
+    .await;
+    let connected = connection.is_ok();
+    let reason = connection.err().map(mcp_http_failure_reason);
     if let Some(credential) = &arguments.credential {
         context
             .secrets
@@ -815,7 +867,7 @@ pub(super) async fn mcp_add(
             "by": account.id,
         }),
     );
-    let result = json!({
+    let mut result = json!({
         "server": server,
         "name": name,
         "url": url,
@@ -831,6 +883,9 @@ pub(super) async fn mcp_add(
         "by": account.id,
         "connected": connected,
     });
+    if let Some(reason) = reason {
+        result["reason"] = json!(reason);
+    }
     let appended = match append(
         context.store,
         context.state,
@@ -1039,7 +1094,7 @@ fn mcp_reader_credential(
 
 /// The credential a call by `reader` would find for one server, which slots
 /// hold one, whether the server is reachable with it, and the fixed reason a
-/// stdio row shows when it cannot launch.
+/// row shows when it cannot connect.
 ///
 /// A server a User connected is its owner's: any other reader would find no
 /// credential at all. A credential that is present but refused, and a server
@@ -1055,26 +1110,20 @@ async fn mcp_reader_connection(
         _ => found,
     };
     let connection = match server.transport() {
-        // An HTTP server answers a request, so a call with no credential is not
-        // connected and a credential the server refuses is not reached.
-        McpTransport::StreamableHttp => match &found {
-            Some(credential)
-                if mcp_view_reachable(context.state, context.home, server, credential).await =>
-            {
-                Ok(())
-            }
-            Some(_) | None => Err("the MCP server did not answer".to_owned()),
+        // An HTTP server may accept an anonymous handshake. Probe with the
+        // credential a call would find, or with none, and reduce every failure
+        // to a fixed phrase that cannot echo an address, header, or credential.
+        McpTransport::StreamableHttp => match server.url.as_deref() {
+            Some(url) => mcp_reachable(url, found.as_deref(), &server.headers)
+                .await
+                .map_err(mcp_http_failure_reason),
+            None => Err("failed".to_owned()),
         },
         // A stdio server needs no credential to run: the process decides
         // whether it wants one, and the Vault's is passed when it holds one.
         McpTransport::Stdio => stdio_launchable(context.state, context.home, server),
     };
-    // Only a stdio row shows the fixed reason: an HTTP row keeps the shape it
-    // had, and its failure has no single answer to name.
-    let reason = match server.transport() {
-        McpTransport::Stdio => connection.as_ref().err().cloned(),
-        McpTransport::StreamableHttp => None,
-    };
+    let reason = connection.as_ref().err().cloned();
 
     Ok((found, kind, connection.is_ok(), reason))
 }
@@ -1136,9 +1185,9 @@ pub(super) async fn mcp_view(
         "credential": kind,
         "connected": connected,
     });
-    // A stdio row answers why it cannot launch, so a client can show the reason
-    // instead of only an unconnected server. The field is additive: an HTTP row
-    // keeps the shape it had, and a connected row carries nothing new.
+    // An unconnected row answers why, so a client can show the reason instead
+    // of only an unconnected server. The field is additive: a connected row
+    // carries nothing new.
     if let Some(reason) = reason {
         row["reason"] = json!(reason);
     }

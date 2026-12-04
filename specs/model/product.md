@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by model. [Space](../space/product.md) holds the Providers; [Bot](../bot/product.md) chooses a Model; a model adapter is a [Plugin](../plugin/product.md).
+Owned by model. [Space](../space/product.md) holds the Providers; [Bot](../bot/product.md) chooses a Model; a model adapter is a built-in part of Neha.
 
 ## Laws
 

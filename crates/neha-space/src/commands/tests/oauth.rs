@@ -269,6 +269,11 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
             .as_deref(),
         Some("user-token")
     );
+    assert_eq!(
+        space.secrets.mcp_credential(server, None).unwrap(),
+        None,
+        "a Member's sign-in never writes the Space's credential slot"
+    );
     // The projection keeps the Space's server: the event's scope describes
     // the credential change and cannot change the server's own scope.
     {
@@ -427,12 +432,13 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
             .expect("the server is connected")
     };
 
-    // No credential: nothing a call by either account would find.
+    // No credential: an anonymous handshake still connects the server.
     let row = super::super::mcp_view(&context, view(), user.id)
         .await
         .unwrap();
     assert_eq!(row["credential"], json!("none"));
-    assert_eq!(row["connected"], json!(false));
+    assert_eq!(row["connected"], json!(true));
+    assert!(row.get("reason").is_none());
     assert_eq!(row["by_name"], json!("Ada"));
     assert_eq!(row["plugin"], json!(null));
     assert_eq!(row["by"], json!(admin.id));

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "notion",
+  "version": "1.0.0",
+  "description": "Search and work with Notion pages and databases from Neha.",
+  "author": { "name": "Neha" },
+  "homepage": "https://developers.notion.com/docs/mcp",
+  "keywords": ["notion", "pages", "databases", "search"],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=0.1, <1" }
+    }
+  }
+}

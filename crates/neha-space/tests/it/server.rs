@@ -4606,6 +4606,7 @@ async fn add_mcp_server(
             url: url.to_owned(),
             scope: neha::record::McpScope::Space,
             credential: credential.map(ToOwned::to_owned),
+            probe_only: false,
         }),
     )
     .await;

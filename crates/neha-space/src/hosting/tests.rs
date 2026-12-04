@@ -7681,6 +7681,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 url: "https://example.com/space".to_owned(),
                 scope: neha::record::McpScope::Space,
                 credential: None,
+                probe_only: false,
             }),
         )
         .await
@@ -7706,6 +7707,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 url: "https://example.com/personal".to_owned(),
                 scope: neha::record::McpScope::User,
                 credential: None,
+                probe_only: false,
             }),
         )
         .await

@@ -28,11 +28,12 @@ pub(super) enum McpCommand {
     /// existing package's stdio server of that name; only the Admin may do
     /// that, and the token is asked for when the environment carries none.
     ///
-    /// Without the token, the command opens the browser to sign in. The
-    /// sign-in is bound to a loopback receiver this command runs, so the
-    /// browser brings the answer back to the terminal. Naming an existing
-    /// server of the same name and address attaches your own credential to it;
-    /// a new server enters the Space when the sign-in finishes.
+    /// Without the token, an HTTP server is tried anonymously. If it requires
+    /// a credential, the command opens the browser to sign in. The sign-in is
+    /// bound to a loopback receiver this command runs, so the browser brings
+    /// the answer back to the terminal. Naming an existing server of the same
+    /// name and address attaches your own credential to it; a new server enters
+    /// the Space when the sign-in finishes.
     Add {
         /// The server's name, unique in the Space: letters, digits, or hyphens.
         name: String,
@@ -85,58 +86,42 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 McpAddPlan::Add(arguments) => {
                     let result =
                         client::command(&credential, CommandCall::McpAdd(arguments)).await?;
-                    if result["url"].as_str().is_none_or(str::is_empty) {
-                        println!(
-                            "Attached the Space credential to MCP server {} ({}).",
-                            id_of(&result, "server")?,
-                            result["name"].as_str().unwrap_or_default()
-                        );
-                    } else {
-                        println!(
-                            "Added MCP server {} ({}) at {}.",
-                            id_of(&result, "server")?,
-                            result["name"].as_str().unwrap_or_default(),
-                            result["url"].as_str().unwrap_or_default()
-                        );
+                    for line in mcp_add_lines(&result)? {
+                        println!("{line}");
                     }
-                    println!(
-                        "  scope: {}; {}",
-                        mcp_scope_label(&result),
-                        mcp_connection_label(&result)
-                    );
+                }
+                McpAddPlan::Probe(arguments) => {
+                    // A Member may attach a personal credential to an existing
+                    // Space server, but an anonymous Space-scoped probe would
+                    // be refused before the server is found. Look first so the
+                    // existing-server paths never depend on that probe.
+                    let list = client::command(&credential, CommandCall::McpList).await?;
+                    match existing_mcp_add(&list, &name, &url)? {
+                        ExistingMcpAdd::Connected(row) | ExistingMcpAdd::Keep(row) => {
+                            for line in mcp_existing_lines(row)? {
+                                println!("{line}");
+                            }
+                        }
+                        ExistingMcpAdd::SignIn(server) => {
+                            mcp_sign_in(&credential, &name, &url, scope, Some(server)).await?;
+                        }
+                        ExistingMcpAdd::Probe => {
+                            let probe =
+                                client::command(&credential, CommandCall::McpAdd(arguments))
+                                    .await?;
+                            match anonymous_mcp_add(&probe)? {
+                                AnonymousMcpAdd::Connected | AnonymousMcpAdd::Keep => {
+                                    mcp_register_anonymous(&credential, &name, &url, scope).await?;
+                                }
+                                AnonymousMcpAdd::SignIn => {
+                                    mcp_sign_in(&credential, &name, &url, scope, None).await?;
+                                }
+                            }
+                        }
+                    }
                 }
                 McpAddPlan::SignIn => {
-                    // A tokenless add binds its own loopback receiver before it
-                    // starts the sign-in: the authorization server then brings
-                    // the browser back to this command, not to the Space.
-                    //
-                    // One deadline covers everything the tokenless add does:
-                    // listing the server it may attach to, starting the
-                    // sign-in, waiting for the browser, and finishing the
-                    // exchange. Each step gets only the time that is left, so
-                    // no step can hold the command past the sign-in budget.
-                    let deadline = tokio::time::Instant::now() + SIGN_IN_TIMEOUT;
-                    let existing = mcp_existing_server(&credential, &name, &url, deadline).await?;
-                    let receiver = SignInReceiver::bind().await?;
-                    let start =
-                        mcp_sign_in_start(&name, &url, scope, receiver.redirect_uri(), existing);
-                    // An existing server takes the caller's own credential; a
-                    // new server keeps the scope the command asked for.
-                    let reported_scope = if existing.is_some() {
-                        McpScope::User
-                    } else {
-                        scope
-                    };
-                    sign_in::run(
-                        &credential,
-                        deadline,
-                        start,
-                        &name,
-                        &url,
-                        reported_scope,
-                        receiver,
-                    )
-                    .await?;
+                    mcp_sign_in(&credential, &name, &url, scope, None).await?;
                 }
             }
         }
@@ -175,12 +160,14 @@ fn mcp_remove_lines(result: &Value) -> Vec<String> {
     lines
 }
 
-/// What one `neha mcp add` sends: the server itself when the environment
-/// carries a credential, and a browser sign-in when it does not.
+/// What one `neha mcp add` sends first: a registration, a read-only anonymous
+/// probe, or a browser sign-in when no HTTP probe is available.
 #[derive(Debug, PartialEq)]
 enum McpAddPlan {
     /// Registers the server with the credential the environment carries.
     Add(McpAdd),
+    /// Checks whether an HTTP server accepts an anonymous handshake.
+    Probe(McpAdd),
     /// Starts a browser sign-in bound to the command's loopback receiver.
     SignIn,
 }
@@ -189,9 +176,10 @@ enum McpAddPlan {
 ///
 /// A credential argument would outlive the command in a shell history and a
 /// process listing, so `NEHA_MCP_TOKEN` (or, for an attach without an address,
-/// the terminal prompt) is its only source; without one the browser sign-in
-/// supplies the credential instead. An empty `url` is passed through: the Space
-/// reads it as the existing package stdio server of that name.
+/// the terminal prompt) is its only source. An HTTP address is first probed
+/// without one, so a public server needs no browser. An empty `url` is passed
+/// through: the Space reads it as the existing package stdio server of that
+/// name.
 fn mcp_add_plan(name: &str, url: &str, scope: McpScope, credential: Option<String>) -> McpAddPlan {
     match credential {
         Some(credential) => McpAddPlan::Add(McpAdd {
@@ -199,9 +187,200 @@ fn mcp_add_plan(name: &str, url: &str, scope: McpScope, credential: Option<Strin
             url: url.to_owned(),
             scope,
             credential: Some(credential),
+            probe_only: false,
         }),
-        None => McpAddPlan::SignIn,
+        None if url.trim().is_empty() => McpAddPlan::SignIn,
+        None => McpAddPlan::Probe(McpAdd {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            scope,
+            credential: None,
+            probe_only: true,
+        }),
     }
+}
+
+/// What an anonymous `mcp add` answer asks the CLI to do next.
+#[derive(Debug, PartialEq)]
+enum AnonymousMcpAdd {
+    /// The public server answered the handshake.
+    Connected,
+    /// The server needs a credential, so the command starts a sign-in.
+    SignIn,
+    /// The server could not be reached; register it for a later retry.
+    Keep,
+}
+
+/// Classifies one anonymous `mcp add` answer without trusting its display text.
+fn anonymous_mcp_add(result: &Value) -> Result<AnonymousMcpAdd> {
+    if result.get("connected").and_then(Value::as_bool) == Some(true) {
+        return Ok(AnonymousMcpAdd::Connected);
+    }
+    if result.get("reason").and_then(Value::as_str) == Some("auth_required") {
+        return Ok(AnonymousMcpAdd::SignIn);
+    }
+
+    Ok(AnonymousMcpAdd::Keep)
+}
+
+/// What a tokenless HTTP add does when the Space already lists the server.
+#[derive(Debug, PartialEq)]
+enum ExistingMcpAdd<'a> {
+    /// The registered server is connected; print it without a probe or sign-in.
+    Connected(&'a Value),
+    /// The registered server cannot connect but did not refuse a credential;
+    /// keep it and print its state without starting OAuth.
+    Keep(&'a Value),
+    /// The registered server needs the caller's own credential; carry the id
+    /// from this listing so sign-in cannot switch to a replacement server.
+    SignIn(Id),
+    /// No server has this name and address, so probe the endpoint first.
+    Probe,
+}
+
+/// Classifies the pre-probe `mcp_list` answer for a tokenless HTTP add.
+fn existing_mcp_add<'a>(list: &'a Value, name: &str, url: &str) -> Result<ExistingMcpAdd<'a>> {
+    let Some(row) = existing_server_row(list, name, url)? else {
+        return Ok(ExistingMcpAdd::Probe);
+    };
+    if row.get("connected").and_then(Value::as_bool) == Some(true) {
+        return Ok(ExistingMcpAdd::Connected(row));
+    }
+    if row.get("reason").and_then(Value::as_str) == Some("auth_required") {
+        return Ok(ExistingMcpAdd::SignIn(id_of(row, "server")?));
+    }
+
+    Ok(ExistingMcpAdd::Keep(row))
+}
+
+/// The two lines `neha mcp add` prints for a registered server.
+fn mcp_add_lines(result: &Value) -> Result<Vec<String>> {
+    let server = id_of(result, "server")?;
+    let name = result
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut lines = if result
+        .get("url")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        vec![format!(
+            "Attached the Space credential to MCP server {server} ({name})."
+        )]
+    } else {
+        vec![format!(
+            "Added MCP server {server} ({name}) at {}.",
+            result
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        )]
+    };
+    lines.push(format!(
+        "  scope: {}; {}",
+        mcp_scope_label(result),
+        mcp_connection_label(result)
+    ));
+
+    Ok(lines)
+}
+
+/// The two lines a duplicate public registration prints for the server already
+/// in the Space.
+fn mcp_existing_lines(result: &Value) -> Result<Vec<String>> {
+    let server = id_of(result, "server")?;
+    let name = result
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let url = result
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Ok(vec![
+        format!("MCP server {server} ({name}) is already registered at {url}."),
+        format!(
+            "  scope: {}; {}",
+            mcp_scope_label(result),
+            mcp_connection_label(result)
+        ),
+    ])
+}
+
+/// Registers a server after an anonymous probe, or reports the same server if
+/// another client registered it first.
+async fn mcp_register_anonymous(
+    credential: &Credential,
+    name: &str,
+    url: &str,
+    scope: McpScope,
+) -> Result<()> {
+    let arguments = McpAdd {
+        name: name.to_owned(),
+        url: url.to_owned(),
+        scope,
+        credential: None,
+        probe_only: false,
+    };
+    match client::command(credential, CommandCall::McpAdd(arguments)).await {
+        Ok(result) => {
+            for line in mcp_add_lines(&result)? {
+                println!("{line}");
+            }
+        }
+        Err(error) => {
+            let list = client::command(credential, CommandCall::McpList).await?;
+            let Some(row) = existing_server_row(&list, name, url)? else {
+                return Err(error);
+            };
+            for line in mcp_existing_lines(row)? {
+                println!("{line}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Runs the existing browser sign-in for one tokenless HTTP add.
+async fn mcp_sign_in(
+    credential: &Credential,
+    name: &str,
+    url: &str,
+    scope: McpScope,
+    existing: Option<Id>,
+) -> Result<()> {
+    // A tokenless add binds its own loopback receiver before it starts the
+    // sign-in: the authorization server then brings the browser back to this
+    // command, not to the Space.
+    //
+    // One deadline covers the optional lookup of a legacy caller, starting the
+    // sign-in, waiting for the browser, and finishing the exchange.
+    let deadline = tokio::time::Instant::now() + SIGN_IN_TIMEOUT;
+    let existing = match existing {
+        Some(server) => Some(server),
+        None => mcp_existing_server(credential, name, url, deadline).await?,
+    };
+    let receiver = SignInReceiver::bind().await?;
+    let start = mcp_sign_in_start(name, url, scope, receiver.redirect_uri(), existing);
+    // An existing server takes the caller's own credential; a new server keeps
+    // the scope the command asked for.
+    let reported_scope = if existing.is_some() {
+        McpScope::User
+    } else {
+        scope
+    };
+    sign_in::run(
+        credential,
+        deadline,
+        start,
+        name,
+        url,
+        reported_scope,
+        receiver,
+    )
+    .await
 }
 
 /// The server a tokenless `neha mcp add` names, when the Space already holds it.
@@ -222,7 +401,7 @@ async fn mcp_existing_server(
 }
 
 /// Reads the server a `mcp_list` answer holds under `name`.
-fn existing_server(list: &Value, name: &str, url: &str) -> Result<Option<Id>> {
+fn existing_server_row<'a>(list: &'a Value, name: &str, url: &str) -> Result<Option<&'a Value>> {
     let rows = list.as_array().context("no MCP servers in the answer")?;
     let Some(row) = rows
         .iter()
@@ -233,7 +412,14 @@ fn existing_server(list: &Value, name: &str, url: &str) -> Result<Option<Id>> {
     if row.get("url").and_then(Value::as_str) != Some(url.trim()) {
         bail!("the Space already holds an MCP server named {name:?} at another address");
     }
-    Ok(Some(id_of(row, "server")?))
+    Ok(Some(row))
+}
+
+/// Reads the identifier of the server a `mcp_list` answer holds under `name`.
+fn existing_server(list: &Value, name: &str, url: &str) -> Result<Option<Id>> {
+    existing_server_row(list, name, url)?
+        .map(|row| id_of(row, "server"))
+        .transpose()
 }
 
 /// One row per MCP server: server, name, scope, who connected it, how the
@@ -374,7 +560,9 @@ mod tests {
 
     use super::sign_in::mcp_sign_in_start;
     use super::{
-        McpAddPlan, McpCommand, existing_server, mcp_add_plan, mcp_remove_lines, mcp_row, mcp_rows,
+        AnonymousMcpAdd, ExistingMcpAdd, McpAddPlan, McpCommand, anonymous_mcp_add,
+        existing_mcp_add, existing_server, existing_server_row, mcp_add_lines, mcp_add_plan,
+        mcp_existing_lines, mcp_remove_lines, mcp_row, mcp_rows,
     };
 
     /// Parses a CLI command line.
@@ -604,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn an_mcp_add_sends_the_environment_token_or_starts_a_sign_in() {
+    fn an_mcp_add_sends_the_environment_token_or_probes_anonymously() {
         // The environment's token connects at once, as it did before the
         // browser sign-in existed.
         assert_eq!(
@@ -619,6 +807,7 @@ mod tests {
                 url: "https://mcp.example.com/mcp".to_owned(),
                 scope: McpScope::Space,
                 credential: Some("secret".to_owned()),
+                probe_only: false,
             })
         );
 
@@ -632,13 +821,27 @@ mod tests {
                 url: String::new(),
                 scope: McpScope::Space,
                 credential: Some("secret".to_owned()),
+                probe_only: false,
             })
         );
 
-        // Without one the command binds its loopback receiver and opens the
-        // browser.
+        // Without one an HTTP address is probed anonymously. Only an
+        // auth_required answer starts the browser sign-in.
         assert_eq!(
             mcp_add_plan("weather", "http://127.0.0.1:9000/mcp", McpScope::User, None),
+            McpAddPlan::Probe(McpAdd {
+                name: "weather".to_owned(),
+                url: "http://127.0.0.1:9000/mcp".to_owned(),
+                scope: McpScope::User,
+                credential: None,
+                probe_only: true,
+            })
+        );
+
+        // An addressless attach still takes the existing sign-in plan when no
+        // credential was supplied; the command itself prompts before this point.
+        assert_eq!(
+            mcp_add_plan("local", "", McpScope::Space, None),
             McpAddPlan::SignIn
         );
 
@@ -682,6 +885,209 @@ mod tests {
                 scope: None,
                 redirect_uri: Some(redirect.to_owned()),
             }
+        );
+    }
+
+    #[test]
+    fn an_anonymous_mcp_add_that_connects_prints_the_added_lines() {
+        let server = Id::new();
+        let user = Id::new();
+        let result = json!({
+            "server": server,
+            "name": "context7",
+            "url": "https://mcp.example.com/mcp",
+            "scope": "user",
+            "user": user,
+            "connected": true,
+        });
+
+        assert_eq!(
+            anonymous_mcp_add(&json!({"connected": true})).unwrap(),
+            AnonymousMcpAdd::Connected
+        );
+        assert_eq!(
+            mcp_add_lines(&result).unwrap(),
+            vec![
+                format!("Added MCP server {server} (context7) at https://mcp.example.com/mcp."),
+                format!("  scope: user {user}; connected"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_anonymous_mcp_add_that_requires_auth_starts_a_sign_in() {
+        let result = json!({
+            "name": "private",
+            "url": "https://mcp.example.com/mcp",
+            "scope": "space",
+            "connected": false,
+            "reason": "auth_required",
+        });
+
+        assert_eq!(anonymous_mcp_add(&result).unwrap(), AnonymousMcpAdd::SignIn);
+    }
+
+    #[test]
+    fn an_anonymous_mcp_add_that_cannot_connect_still_registers() {
+        let server = Id::new();
+        for reason in ["unreachable", "failed"] {
+            assert_eq!(
+                anonymous_mcp_add(&json!({"connected": false, "reason": reason})).unwrap(),
+                AnonymousMcpAdd::Keep,
+                "{reason} still registers the server for a later retry"
+            );
+            let result = json!({
+                "server": server,
+                "name": "broken",
+                "url": "https://mcp.example.com/mcp",
+                "scope": "space",
+                "connected": false,
+                "reason": reason,
+            });
+            assert_eq!(
+                mcp_add_lines(&result).unwrap(),
+                vec![
+                    format!("Added MCP server {server} (broken) at https://mcp.example.com/mcp."),
+                    "  scope: space; not connected".to_owned(),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_existing_public_server_is_reported_without_a_sign_in() {
+        let server = Id::new();
+        let list = json!([{
+            "server": server,
+            "name": "context7",
+            "url": "https://mcp.example.com/mcp",
+            "scope": "space",
+            "connected": true,
+        }]);
+        let row = existing_server_row(&list, "context7", "https://mcp.example.com/mcp")
+            .unwrap()
+            .expect("the public server is already registered");
+
+        assert_eq!(
+            existing_mcp_add(&list, "context7", "https://mcp.example.com/mcp").unwrap(),
+            ExistingMcpAdd::Connected(row)
+        );
+        assert_eq!(
+            mcp_existing_lines(row).unwrap(),
+            vec![
+                format!(
+                    "MCP server {server} (context7) is already registered at https://mcp.example.com/mcp."
+                ),
+                "  scope: space; connected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_existing_auth_required_server_keeps_its_identity_through_sign_in() {
+        let server = Id::new();
+        let list = json!([{
+            "server": server,
+            "name": "private",
+            "url": "https://mcp.example.com/mcp",
+            "scope": "space",
+            "connected": false,
+            "reason": "auth_required",
+        }]);
+
+        assert_eq!(
+            existing_mcp_add(&list, "private", "https://mcp.example.com/mcp").unwrap(),
+            ExistingMcpAdd::SignIn(server)
+        );
+
+        // If the server disappears after the list, sign-in still names that
+        // exact id. The Space refuses the missing server; the CLI has no
+        // name/url/scope fallback that could register a replacement.
+        let redirect = "http://127.0.0.1:4711/callback";
+        assert_eq!(
+            mcp_sign_in_start(
+                "private",
+                "https://mcp.example.com/mcp",
+                McpScope::Space,
+                redirect,
+                Some(server),
+            ),
+            McpSignInStart {
+                server: Some(server),
+                name: None,
+                url: None,
+                scope: None,
+                redirect_uri: Some(redirect.to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn an_existing_unreachable_server_is_reported_without_a_sign_in() {
+        let server = Id::new();
+        for reason in ["unreachable", "failed"] {
+            let list = json!([{
+                "server": server,
+                "name": "broken",
+                "url": "https://mcp.example.com/mcp",
+                "scope": "space",
+                "connected": false,
+                "reason": reason,
+            }]);
+            let row = existing_server_row(&list, "broken", "https://mcp.example.com/mcp")
+                .unwrap()
+                .expect("the unconnected server is already registered");
+
+            assert_eq!(
+                existing_mcp_add(&list, "broken", "https://mcp.example.com/mcp").unwrap(),
+                ExistingMcpAdd::Keep(row),
+                "{reason} must not start OAuth"
+            );
+            assert_eq!(
+                mcp_existing_lines(row).unwrap(),
+                vec![
+                    format!(
+                        "MCP server {server} (broken) is already registered at https://mcp.example.com/mcp."
+                    ),
+                    "  scope: space; not connected".to_owned(),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_server_is_probed_only_after_the_list_misses() {
+        let list = json!([{
+            "server": Id::new(),
+            "name": "other",
+            "url": "https://other.example.com/mcp",
+            "scope": "space",
+            "connected": true,
+        }]);
+
+        assert_eq!(
+            existing_mcp_add(&list, "context7", "https://mcp.example.com/mcp").unwrap(),
+            ExistingMcpAdd::Probe
+        );
+    }
+
+    #[test]
+    fn an_mcp_add_keeps_the_stdio_attach_lines() {
+        let server = Id::new();
+        let result = json!({
+            "server": server,
+            "name": "local",
+            "url": null,
+            "scope": "space",
+            "connected": true,
+        });
+
+        assert_eq!(
+            mcp_add_lines(&result).unwrap(),
+            vec![
+                format!("Attached the Space credential to MCP server {server} (local)."),
+                "  scope: space; connected".to_owned(),
+            ]
         );
     }
 

@@ -1,0 +1,279 @@
+//! The official package directory compiled into the Space.
+//!
+//! These packages are data, not fetched indexes: the manifest, MCP endpoint,
+//! and icon of every package are embedded in the binary. Installing one still
+//! follows the ordinary package read, validation, pinning, and record path.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
+/// The URL that names the built-in official directory.
+pub const OFFICIAL: &str = "builtin://official";
+
+/// One package in the built-in official directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltinPackage {
+    /// The directory and manifest name.
+    pub name: &'static str,
+    /// The package version.
+    pub version: &'static str,
+    /// One sentence shown in Browse.
+    pub description: &'static str,
+    /// The shelf Browse files it under.
+    pub category: &'static str,
+    /// The words Browse searches.
+    pub keywords: &'static [&'static str],
+    /// The icon as a data URL.
+    pub icon: String,
+    /// Every package file, by package-relative path.
+    pub files: &'static [(&'static str, &'static [u8])],
+}
+
+fn package(
+    name: &'static str,
+    version: &'static str,
+    description: &'static str,
+    category: &'static str,
+    keywords: &'static [&'static str],
+    icon: &'static [u8],
+    files: &'static [(&'static str, &'static [u8])],
+) -> BuiltinPackage {
+    BuiltinPackage {
+        name,
+        version,
+        description,
+        category,
+        keywords,
+        icon: icon_data_url(icon),
+        files,
+    }
+}
+
+static PACKAGES: LazyLock<[BuiltinPackage; 4]> = LazyLock::new(|| {
+    [
+        package(
+            "linear",
+            "1.0.0",
+            "Plan and track Linear issues and projects from Neha.",
+            "project-management",
+            &["linear", "issues", "projects", "planning"],
+            include_bytes!("../data/plugins/linear/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/linear/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/linear/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/linear/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "notion",
+            "1.0.0",
+            "Search and work with Notion pages and databases from Neha.",
+            "knowledge",
+            &["notion", "pages", "databases", "search"],
+            include_bytes!("../data/plugins/notion/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/notion/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/notion/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/notion/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "sentry",
+            "1.0.0",
+            "Inspect Sentry issues and events from Neha.",
+            "monitoring",
+            &["sentry", "errors", "issues", "monitoring"],
+            include_bytes!("../data/plugins/sentry/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/sentry/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/sentry/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/sentry/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "context7",
+            "1.0.0",
+            "Look up current library documentation and code examples.",
+            "documentation",
+            &["context7", "documentation", "libraries", "examples"],
+            include_bytes!("../data/plugins/context7/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/context7/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/context7/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/context7/assets/icon.svg"),
+                ),
+            ],
+        ),
+    ]
+});
+
+/// Returns every built-in package in display order.
+#[must_use]
+pub fn entries() -> &'static [BuiltinPackage] {
+    &*PACKAGES
+}
+
+/// Finds one built-in package by its manifest name.
+#[must_use]
+pub fn find(name: &str) -> Option<&'static BuiltinPackage> {
+    entries().iter().find(|package| package.name == name)
+}
+
+/// Returns one built-in package's files in the loader's normalized form.
+#[must_use]
+pub fn files(package: &BuiltinPackage) -> BTreeMap<String, Vec<u8>> {
+    package
+        .files
+        .iter()
+        .map(|(path, bytes)| ((*path).to_owned(), (*bytes).to_vec()))
+        .collect()
+}
+
+/// Encodes an embedded icon with the same data URL form package pages use.
+fn icon_data_url(bytes: &[u8]) -> String {
+    format!("data:image/svg+xml;base64,{}", STANDARD.encode(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde_json::{Value, json};
+
+    use super::{OFFICIAL, entries, files, find};
+    use crate::plugins::{PackageTransport, digest, neha_version, validate};
+
+    #[test]
+    fn every_official_package_is_valid_embeddable_package_data() {
+        let mut names = BTreeSet::new();
+        assert_eq!(find("no-such-package"), None);
+        for package in entries() {
+            assert!(names.insert(package.name), "duplicate {}", package.name);
+            assert_eq!(find(package.name), Some(package));
+            let package_files = files(package);
+            assert_eq!(
+                package_files
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from(["plugin.json", "mcp.json", "assets/icon.svg"])
+            );
+
+            let loaded = validate(&package_files).expect("an official package validates");
+            assert!(
+                loaded.skipped.is_empty(),
+                "{}: {:?}",
+                package.name,
+                loaded.skipped
+            );
+            assert_eq!(loaded.manifest.name, package.name);
+            assert_eq!(loaded.manifest.version.as_deref(), Some(package.version));
+            assert_eq!(
+                loaded.manifest.description.as_deref(),
+                Some(package.description)
+            );
+            assert_eq!(loaded.manifest.author.as_deref(), Some("Neha"));
+            assert!(
+                loaded.engines.is_some(),
+                "{} names its Neha range",
+                package.name
+            );
+            assert!(
+                loaded.supports(&neha_version()),
+                "{} supports this Neha",
+                package.name
+            );
+            assert_eq!(
+                loaded.icon.as_ref().map(|icon| icon.path.as_str()),
+                Some("assets/icon.svg")
+            );
+
+            let icon = package
+                .icon
+                .strip_prefix("data:image/svg+xml;base64,")
+                .unwrap();
+            assert_eq!(
+                STANDARD.decode(icon).unwrap(),
+                package_files["assets/icon.svg"]
+            );
+            assert_eq!(
+                digest(&package_files),
+                digest(&files(package)),
+                "the embedded files have one stable digest"
+            );
+
+            assert_eq!(
+                loaded.servers.len(),
+                1,
+                "{} brings one server",
+                package.name
+            );
+            let server = &loaded.servers[0];
+            assert_eq!(server.key, "mcp");
+            assert_eq!(server.name, format!("{}-mcp", package.name));
+            let PackageTransport::Http { url, headers } = &server.transport else {
+                panic!("{} is not an HTTP MCP package", package.name);
+            };
+            assert!(headers.is_empty());
+            let address = reqwest::Url::parse(url).unwrap();
+            assert_eq!(address.scheme(), "https");
+            assert!(address.has_host());
+            assert!(address.query().is_none());
+            assert!(address.fragment().is_none());
+
+            let manifest: Value = serde_json::from_slice(&package_files["plugin.json"]).unwrap();
+            assert_eq!(manifest["keywords"], json!(package.keywords));
+            assert_eq!(
+                manifest["extensions"]["ai.neha"]["engines"]["neha"],
+                json!(">=0.1, <1")
+            );
+        }
+        assert_eq!(
+            names,
+            BTreeSet::from(["context7", "linear", "notion", "sentry"])
+        );
+        assert_eq!(find("github"), None);
+        assert_eq!(find("figma"), None);
+        assert_eq!(OFFICIAL, "builtin://official");
+    }
+}

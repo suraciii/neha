@@ -7,6 +7,7 @@
 mod approvals;
 pub mod authenticator;
 pub mod blobs;
+pub mod builtin_plugins;
 pub mod commands;
 mod commit;
 pub mod computer_link;

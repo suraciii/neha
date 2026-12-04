@@ -623,6 +623,315 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
     );
 }
 
+/// Runs a local MCP endpoint that answers every request with one status.
+async fn mcp_status_server(
+    status: axum::http::StatusCode,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::routing::post;
+
+    let app = Router::new().route("/", post(move || async move { status }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (format!("http://{address}"), task)
+}
+
+/// Runs a local MCP server that holds its `initialize` answer until released.
+async fn held_mcp_server() -> (
+    String,
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let seen = arrived.clone();
+    let gate = release.clone();
+    let app = Router::new().route(
+        "/",
+        post(move |body: Bytes| {
+            let arrived = seen.clone();
+            let release = gate.clone();
+            async move {
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                if message["method"] != "initialize" {
+                    return Response::builder().status(202).body(Body::empty()).unwrap();
+                }
+                arrived.notify_one();
+                release.notified().await;
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {
+                                "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                                "capabilities": {"tools": {}},
+                                "serverInfo": {"name": "held", "version": "1"},
+                            },
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (format!("http://{address}"), arrived, release, task)
+}
+
+#[tokio::test]
+async fn an_http_server_without_a_credential_connects_after_its_handshake() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let context = space.context();
+
+    let added = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "anonymous".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(added.result["connected"], json!(true));
+    assert!(
+        added.result.get("reason").is_none(),
+        "a connected add carries no reason: {}",
+        added.result
+    );
+
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["credential"], json!("none"));
+    assert_eq!(row["connected"], json!(true));
+    assert!(
+        row.get("reason").is_none(),
+        "a connected row carries no reason: {row}"
+    );
+    let seen = log.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|received| received.message["method"] == "initialize"),
+        "the anonymous registration performed the handshake"
+    );
+    assert!(
+        seen.iter()
+            .all(|received| header(&received.headers, "authorization").is_none()),
+        "no credential means no authorization header"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_probe_does_not_hold_the_library_lock_during_its_handshake() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, arrived, release, server_task) = held_mcp_server().await;
+    let context = space.context();
+    let probe = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "held-probe".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: true,
+        },
+    );
+    let library = async {
+        arrived.notified().await;
+        let acquired = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            context.library.lock(),
+        )
+        .await;
+        let unlocked = acquired.is_ok();
+        drop(acquired);
+        release.notify_one();
+        unlocked
+    };
+    let (probe, unlocked) = tokio::join!(probe, library);
+
+    assert!(
+        unlocked,
+        "a waiting probe must not hold the library write lock"
+    );
+    assert_eq!(probe.unwrap().result["connected"], json!(true));
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_probe_only_mcp_add_does_not_write_the_record_or_vault() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let context = space.context();
+    let cursor = space.store.last_seq().await.unwrap();
+    let vault_entries = || {
+        let mut entries = std::fs::read_dir(space.home.root().join("secrets"))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        entries.sort();
+        entries
+    };
+    let vault_before = vault_entries();
+
+    let probe = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "probe".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: Some("probe-token".to_owned()),
+            probe_only: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(probe.result, json!({"connected": true}));
+    assert!(probe.committed.is_none());
+    assert!(probe.events.is_empty());
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert!(space.state.lock().unwrap().mcps.is_empty());
+    assert_eq!(
+        vault_entries(),
+        vault_before,
+        "a probe stores no credential"
+    );
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|received| received.message["method"] == "initialize"),
+        "the probe performed the handshake"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_http_row_reports_auth_required_for_401_and_403() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+
+    for status in [
+        axum::http::StatusCode::UNAUTHORIZED,
+        axum::http::StatusCode::FORBIDDEN,
+    ] {
+        let (url, server_task) = mcp_status_server(status).await;
+        let added = super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            format!("anonymous-{}", status.as_u16()),
+            neha::surface::McpAdd {
+                name: format!("docs-{}", status.as_u16()),
+                url,
+                scope: neha::record::McpScope::Space,
+                credential: None,
+                probe_only: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(added.result["connected"], json!(false));
+        assert_eq!(added.result["reason"], json!("auth_required"));
+        let server: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
+        let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+        let row = super::super::mcp_view(&context, view.clone(), admin.id)
+            .await
+            .unwrap();
+        assert_eq!(row["connected"], json!(false));
+        assert_eq!(row["reason"], json!("auth_required"));
+
+        // A credential the server refuses has the same fixed reason, and the
+        // row never repeats the credential or the server's answer.
+        space
+            .secrets
+            .store_mcp_credential(server, None, "secret-token")
+            .unwrap();
+        let row = super::super::mcp_view(&context, view, admin.id)
+            .await
+            .unwrap();
+        assert_eq!(row["connected"], json!(false));
+        assert_eq!(row["reason"], json!("auth_required"));
+        assert!(!row.to_string().contains("secret-token"), "{row}");
+        server_task.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let unreachable = space
+        .connect_server(admin.id, "unreachable", &format!("http://{address}"))
+        .await;
+    let view = space
+        .state
+        .lock()
+        .unwrap()
+        .mcp(unreachable)
+        .cloned()
+        .unwrap();
+    let row = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(row["connected"], json!(false));
+    assert_eq!(row["reason"], json!("unreachable"));
+
+    let (url, server_task) = mcp_status_server(axum::http::StatusCode::INTERNAL_SERVER_ERROR).await;
+    let failed = space.connect_server(admin.id, "failed", &url).await;
+    let view = space.state.lock().unwrap().mcp(failed).cloned().unwrap();
+    let row = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(row["connected"], json!(false));
+    assert_eq!(row["reason"], json!("failed"));
+    server_task.abort();
+}
+
 /// Whether this machine's sandbox can start a sandboxed process.
 #[cfg(target_os = "linux")]
 fn sandboxed() -> bool {
@@ -913,6 +1222,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
             url: url.clone(),
             scope: neha::record::McpScope::User,
             credential: Some("user-token".to_owned()),
+            probe_only: false,
         },
     )
     .await
@@ -955,6 +1265,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
                 url: url.clone(),
                 scope: neha::record::McpScope::Space,
                 credential: Some("another-token".to_owned()),
+                probe_only: false,
             },
         )
         .await,
@@ -968,6 +1279,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
         url: url.clone(),
         scope: neha::record::McpScope::Space,
         credential: Some("space-token".to_owned()),
+        probe_only: false,
     };
     let attached = super::super::mcp_add(
         &context,
@@ -1092,6 +1404,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         url: String::new(),
         scope,
         credential: credential.map(str::to_owned),
+        probe_only: false,
     };
 
     // Only the Admin gives the Space a credential, and only as the Space's
@@ -1132,6 +1445,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         url: String::new(),
         scope: neha::record::McpScope::Space,
         credential: Some("space-token".to_owned()),
+        probe_only: false,
     };
     let error = refused(
         super::super::mcp_add(
@@ -1326,6 +1640,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
                 url: url.clone(),
                 scope: neha::record::McpScope::Space,
                 credential: Some("new-token".to_owned()),
+                probe_only: false,
             },
         )
         .await
@@ -1383,6 +1698,7 @@ async fn a_direct_add_refuses_a_query_string() {
                 url: "https://example.com/mcp?access_token=secret".to_owned(),
                 scope: neha::record::McpScope::Space,
                 credential: None,
+                probe_only: false,
             },
         )
         .await,
@@ -1776,7 +2092,7 @@ async fn only_an_account_that_could_remove_a_server_finishes_its_cleanup() {
 }
 
 #[tokio::test]
-async fn discovery_sends_the_configured_headers_without_a_credential() {
+async fn discovery_and_calls_send_the_configured_headers_without_a_credential() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let (url, log, server_task) = fake_mcp_server().await;
@@ -1893,8 +2209,9 @@ async fn discovery_sends_the_configured_headers_without_a_credential() {
     }
     let sent = log.lock().unwrap().len();
 
-    // A call without a credential answers from the contract and sends no
-    // request at all.
+    // A call without a credential still performs its own handshake and tool
+    // call. This fake server answers only discovery, so the call fails as a
+    // protocol error after the request reaches it.
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     let runtime = super::super::RedactingRuntime {
@@ -1929,15 +2246,29 @@ async fn discovery_sends_the_configured_headers_without_a_credential() {
         answer
             .error
             .as_deref()
-            .is_some_and(|error| error.contains("is not connected")),
+            .is_some_and(|error| error.contains("did not answer")),
         "{:?}",
         answer.error
     );
-    assert_eq!(
-        log.lock().unwrap().len(),
-        sent,
-        "a call without a credential sends no request"
+    let seen = log.lock().unwrap();
+    assert!(
+        seen.iter()
+            .skip(sent)
+            .any(|received| received.message["method"] == "initialize"),
+        "the anonymous call performed its own handshake"
     );
+    assert_eq!(
+        seen.iter()
+            .skip(sent)
+            .filter(|received| received.message["method"] == "tools/call")
+            .count(),
+        1,
+        "the anonymous call reached the server"
+    );
+    for received in seen.iter().skip(sent) {
+        assert_eq!(header(&received.headers, "authorization"), None);
+        assert_eq!(header(&received.headers, "x-tenant"), Some("package-data"));
+    }
     server_task.abort();
 }
 
@@ -2224,6 +2555,7 @@ async fn two_clients_cannot_register_one_server_name() {
         url: url.clone(),
         scope: neha::record::McpScope::Space,
         credential: Some("token-1".to_owned()),
+        probe_only: false,
     };
 
     // Both registrations start at once. The first is inside the registry
@@ -2272,6 +2604,7 @@ async fn a_replayed_space_registration_answers_and_appends_nothing() {
         url: url.clone(),
         scope: neha::record::McpScope::Space,
         credential: Some("space-token".to_owned()),
+        probe_only: false,
     };
     let command = Id::new();
     let added = super::super::mcp_add(&context, &admin, command, "add".to_owned(), call())

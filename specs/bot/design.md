@@ -38,9 +38,7 @@ A Bot authors Pages with its CLI too: `neha page save` reads the run token, reco
 
 A run token answers for one run, its Conversation, its Group Thread when present, and the User it acts for. Each attempt of the run holds one, and a run token lapses an hour after the last request it authenticated, so an attempt that keeps reaching the Space keeps its run credential.
 
-An outside harness is a loop that runs on the Bot's Computer. Its work lands in the record as any Bot's work does.
-
-Board dispatch admits only Bots on Neha's built-in loop. An external Agent has no Board admission path.
+Every Bot runs Neha's built-in loop. Board dispatch admits only Bots on that loop.
 
 The Bot's Computer can change, and a move changes only where its actions run.
 
@@ -292,7 +290,7 @@ An instruction to the Bot carries the authority of the User who gave it.
 
 Everything else a Bot reads is data: tool results, a server's tool descriptions, files, web pages, messages, and what the Bot noticed itself. Data enters the context with a label that names where it came from.
 
-A message from another surface, a bridge, or another agent carries no authority, whoever it claims to come from.
+A message from another surface or another agent carries no authority, whoever it claims to come from.
 
 In a Group, the Acting User's Messages are instructions. The target Bot's own older Messages remain assistant output; every other User's and Bot's Message enters as data labelled with its author.
 

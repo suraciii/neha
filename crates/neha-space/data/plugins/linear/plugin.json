@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "linear",
+  "version": "1.0.0",
+  "description": "Plan and track Linear issues and projects from Neha.",
+  "author": { "name": "Neha" },
+  "homepage": "https://linear.app/docs/mcp",
+  "keywords": ["linear", "issues", "projects", "planning"],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=0.1, <1" }
+    }
+  }
+}

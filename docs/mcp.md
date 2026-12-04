@@ -9,6 +9,7 @@ result, and keeps the credential in its own Vault.
 ## Connect a server
 
 ```bash
+target/debug/neha mcp add docs https://docs.example.com/mcp
 NEHA_MCP_TOKEN=… target/debug/neha mcp add docs https://docs.example.com/mcp
 NEHA_MCP_TOKEN=… target/debug/neha mcp add docs https://docs.example.com/mcp --scope user
 NEHA_MCP_TOKEN=… target/debug/neha mcp add notes
@@ -17,6 +18,8 @@ target/debug/neha mcp list
 
 The name is unique in the Space, and holds letters, digits, and `-` only. An
 HTTP address is `https`, or `http` on the Space's own loopback.
+
+A server that needs no credential can be connected without one.
 
 Only an Admin connects a server for the Space. `--scope user` connects it for
 the signed-in User alone: a Bot owner may add one for themselves, or connect an
@@ -36,9 +39,10 @@ puts it in the record or a Computer.
 A User-scope server is offered to a Bot only while the Bot acts for that User.
 `neha mcp list` prints each server, its scope, who connected it, how the Space
 reaches it, and whether it can: an HTTP server's address, or a stdio server's
-`stdio` and command line. An HTTP server with a credential that is refused, or
-that cannot be reached, is not connected; a stdio server is connected when the
-Space could launch it, whether or not its process is running.
+`stdio` and command line. An HTTP server is connected after a successful
+handshake, with or without a credential. Otherwise the list shows it as not
+connected. A stdio server is connected when the Space could launch it, whether
+or not its process is running.
 `neha mcp remove <server>` disconnects one.
 
 ## Package servers
@@ -65,7 +69,7 @@ namespaces a sandbox needs. On Windows one runs unsandboxed only after the
 administrator sets `NEHA_ALLOW_UNSANDBOXED_MCP=1`, and every other platform has
 no sandbox for one; on such a machine the install skips the server with a
 report instead of registering one that can never run, and a server row that
-outlives its sandbox says why it is not connected. [Plugins](plugins.md) covers
+outlives its sandbox is listed as not connected. [Plugins](plugins.md) covers
 how a package brings one.
 
 ## Give the tools to a Bot
@@ -83,18 +87,19 @@ offers is not offered to the run.
 ## In the browser client
 
 The Integrations view lists the MCP servers the Space and you hold, the packages
-an Admin installed, and the Bots that use each server. A server row says
-whether it is connected, who connected it, and where it comes from: an HTTP
-server's address, or a stdio server's command line and working directory; a
-package row says what it brought and whether the Space offers it.
+an Admin installed, and the Bots that use each server.
+
+A server row says whether it is connected, who connected it, and where it comes
+from: an HTTP server's address, or a stdio server's command line and working
+directory. A package row says what it brought and whether the Space offers it.
 
 An Admin adds an HTTP server for the Space, and a User adds one for themselves
 or connects a Space server with their own credential, by naming it, its
 address, and an access token. The token goes to the Space in that one command:
 the page clears the field, never shows the token again, and says whether the
-Space can reach the server. An HTTP server without a credential is connected
-through a browser sign-in instead: the page opens the authorization URL and
-waits for the Space to report the sign-in finished or failed. A stdio server
+Space can reach the server. An HTTP server that needs no credential connects
+after a successful handshake. A server that needs authentication shows as not
+connected until the User signs in or supplies an access token. A stdio server
 has no address to sign in to; a token attached to it reaches the process as
 `NEHA_MCP_TOKEN`.
 
@@ -123,9 +128,8 @@ An action records the server's id and the tool's original name, never the name
 the Model sees, so a rule, a card, and an action name one tool the same way.
 Text enters the answer as text, an image as a File in the Chat, and anything
 else as JSON text. A server that fails to answer leaves its tools out of the
-run and the other servers and skills usable; a call to an HTTP server with no
-credential answers that it is not connected and sends no request, while a
-stdio server launches with or without one.
+run and the other servers and Skills usable. A public HTTP server can be called
+without a credential, while a stdio server launches with or without one.
 
 A tool may declare an MCP App: a `ui://` resource that the Space reads when
 the tool runs, stores as a File in the Chat, and records as an `app` card on

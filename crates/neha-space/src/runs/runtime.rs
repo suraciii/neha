@@ -1132,9 +1132,9 @@ pub(crate) struct OfferedTools {
 /// package configures; a stdio server is started with the Vault's credential,
 /// when there is one, and the package's launch configuration. The headers are
 /// validated, non-secret package data, so they are sent whatever the credential
-/// is; the tools are still offered without one, so a call can answer that the
-/// server is not connected as the contract says, and a personal credential that
-/// cannot be read stops discovery instead of falling back to the Space's.
+/// is; the tools are still offered without one, so an anonymous server can be
+/// called, and a personal credential that cannot be read stops discovery
+/// instead of falling back to the Space's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_tools(
     state: &Mutex<State>,
@@ -1159,8 +1159,8 @@ pub(crate) async fn discover_tools(
             McpTransport::StreamableHttp => {
                 // The acting User's credential wins; the Space's answers
                 // otherwise. A server with neither is still discovered, with the
-                // package's headers, and its tools are still offered, so a call
-                // can answer that it is not connected.
+                // package's headers, and its tools are still offered, so an
+                // anonymous call can reach it.
                 let credential = match mcp.selected_mcp_credential(secrets, server.server, acting) {
                     Ok(credential) => credential,
                     // A credential that cannot be read is not an absent one:

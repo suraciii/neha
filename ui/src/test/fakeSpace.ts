@@ -486,6 +486,9 @@ export function indexEntry(overrides: Partial<IndexEntryView> = {}): IndexEntryV
     category: null,
     keywords: [],
     installed: false,
+    icon: null,
+    installed_version: null,
+    update_available: false,
     ...overrides,
   };
 }

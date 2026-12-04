@@ -55,7 +55,7 @@ As a user with a multi-stage job, I want to assign one Bot to each stage in a Gr
 - Starter:
   - "@Researcher gather the sources; @Writer draft it; @Reviewer check it against the sources."
 
-## Machines I own, and other agents
+## Machines I own
 
 ### S4 · A Bot on every machine I own
 
@@ -77,16 +77,6 @@ This is what sets Neha apart. A Bot's actions run on a Hosted Computer or on a L
   - "Start the GTA6 pre-download on my home PC."
   - "Send me the Q4 deck from my home PC."
   - "Pull the last hour of logs from the API service and find what broke."
-
-### S5 · Hand a repo to another harness
-
-As a user with a favorite coding harness, I want a Bot that runs on it, so that its work lands in my Chat like any other Bot's.
-
-- Exercises:
-  - Plugin
-  - Bot loop
-- Starter:
-  - "Have codex refactor the auth module and open a pull request."
 
 ### S6 · A Bot that starts working on this PC
 

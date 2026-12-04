@@ -4,13 +4,13 @@ use super::{
     EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError, Handoff,
     MAX_CARD_CSP_BYTES, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_PLAN_ENTRIES,
     MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
-    MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered,
-    MemoryRemoved, MessageAdded, PlanEntry, PlanState, PluginReported, QuestionDecided,
-    QuestionDecision, QuestionInput, QuestionRequested, RunAccess, RunPlanned, RunQueued,
-    RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl,
-    ScreenControlAction, SkillAdded, SkillLibrary, SkillScript, SkippedCall, TakeoverAnswer,
-    VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated,
-    VaultUsed,
+    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PlanEntry, PlanState,
+    PluginInstalled, PluginReported, QuestionDecided, QuestionDecision, QuestionInput,
+    QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
+    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillLibrary,
+    SkillScript, SkippedCall, TakeoverAnswer, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -35,6 +35,37 @@ fn a_package_report_is_bounded() {
     assert!(data.validate().is_err());
     data.skipped = vec!["a\ncontrol character".to_owned()];
     assert!(data.validate().is_err());
+}
+
+#[test]
+fn a_package_source_identity_is_optional_and_bounded() {
+    let mut value = serde_json::json!({
+        "plugin": Id::new(),
+        "name": "reports",
+        "digest": "a".repeat(64),
+        "source": "https://packages.example.com/catalog/archive.tar.gz",
+    });
+    let old: PluginInstalled = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(old.source_identity, None);
+    assert!(old.validate().is_ok());
+
+    value["source_identity"] = serde_json::json!("x".repeat(MAX_PLUGIN_SOURCE_IDENTITY_BYTES));
+    let current: PluginInstalled = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        current.source_identity.as_ref().map(String::len),
+        Some(MAX_PLUGIN_SOURCE_IDENTITY_BYTES)
+    );
+    assert!(current.validate().is_ok());
+
+    for invalid in [
+        String::new(),
+        "x".repeat(MAX_PLUGIN_SOURCE_IDENTITY_BYTES + 1),
+        "identity\nwith a control character".to_owned(),
+    ] {
+        value["source_identity"] = serde_json::json!(invalid);
+        let data: PluginInstalled = serde_json::from_value(value.clone()).unwrap();
+        assert!(data.validate().is_err());
+    }
 }
 
 #[test]

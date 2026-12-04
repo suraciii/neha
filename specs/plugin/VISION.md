@@ -2,41 +2,42 @@
 
 ## Why
 
-A user wants their writer to reach the company wiki. Another wants a Bot that runs on codex instead of Neha's own loop. A third wants a Group mirrored into Slack.
+A User wants a Bot that can use Context7, Linear, or Notion without leaving Neha. Separate setup tasks hide what a Space added and make shared use harder.
 
-None of these change what Neha is. Each is a Plugin: something added that replaces or extends one part, with the rest untouched.
+One Package gives those tools and any Skills they bring a single place in the product.
 
 ## What
 
-A Plugin is the unit of replaceability: every part of Neha — model, tools, a Bot's loop, a Group — is a Plugin, a Plugin replaces any part or adds to it, and the Kernel they attach to is fixed.
+A Plugin is a package that adds MCP tools and Skills to Bots. Neha embeds a read-only official index that works without configuration.
 
-Plugins are installed and enabled on a Space; a Bot uses the tools and loop its Plugins provide.
-
-An integration with another service is a Plugin, whether it connects a tool, mirrors a Group elsewhere, or brings an outside agent in.
-
-A Plugin never holds the record: the record is the Space's, and a Plugin reads and writes it like any other member.
+Admins manage Packages. Users connect their own credentials and enable components for Bots they own.
 
 ## Why this way
 
-One unit of replaceability keeps the product honest about ownership: nothing is a black box the user cannot swap.
+One Package keeps the tools and instructions that belong together. A built-in index gives a new Space useful capabilities without setup.
 
-Integrations as Plugins keeps Neha the entry point; a bridge to another surface is something added, never a second place where the record lives.
-
-Keeping the record out of Plugins means a Plugin can come and go without taking history with it.
+User-owned credentials and Bot bindings keep shared Packages personal where needed.
 
 ## Principles
 
-- **Everything is a Plugin.** Model, tools, a Bot's loop, and a Group are Plugins; a Plugin replaces any part or adds to it. The Kernel is fixed.
-- **Installed on the Space.** Plugins are installed and enabled on a Space, and a Bot uses what they provide.
-- **Integrations are Plugins.** A bridge to another service is added to Neha; the record stays in Neha.
-- **Plugins hold no record.** A Plugin reads and writes the record like a member and takes nothing with it when removed.
+- **Packages extend Bots.** A Package adds MCP tools and Skills.
+- **Official by default.** The built-in index is embedded, read-only, and enabled without configuration.
+- **Admins manage the Space.** Only Admins install, update, remove, enable, or disable Packages.
+- **Everyone can see what was added.** Every signed-in User reads the index and installed Package details.
+- **Users stay in control.** Users connect their own credentials and enable components for Bots they own.
+- **Credentials stay private.** MCP credentials enter the Vault and never enter a Bot's context.
+- **Updates preserve use.** An update keeps matching component identities, credentials, Bot bindings, and Approval rules.
+- **Neha stays itself.** Packages extend a Bot's tools and Skills while Neha's built-in parts stay fixed.
 
 ## What this enables
 
-- A Bot that reaches the tools its owner already uses.
-- A Bot on an outside harness, with its work landing in the Chat like any other Bot's.
-- A Group mirrored elsewhere without a second record.
+- A new Space reaches official MCP services without configuring an index.
+- A Bot uses tools and Skills from one Package in one flow.
+- A User connects their own account and chooses which owned Bots use a Package.
+- An Admin updates a Package without losing credentials, Bot bindings, or Approval rules.
 
 ## User stories
 
-- [S5 · Hand a repo to another harness](../USER-STORIES.md#s5--hand-a-repo-to-another-harness)
+- [S1 · Tell the Bot, and it gets done](../USER-STORIES.md#s1--tell-the-bot-and-it-gets-done) — MCP tools and Skills help a Bot get work done.
+- [S2 · Runs on its own schedule](../USER-STORIES.md#s2--runs-on-its-own-schedule) — Enabled tools and Skills also serve scheduled work.
+- [S3 · A team in the open](../USER-STORIES.md#s3--a-team-in-the-open) — Bots in a Group use the Package capabilities their owners enabled.

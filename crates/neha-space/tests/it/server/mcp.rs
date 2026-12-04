@@ -453,10 +453,12 @@ async fn an_unreadable_vault_entry_fails_the_next_mcp_call_value_free() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_mcp_tool_without_a_credential_is_not_connected() {
+async fn an_mcp_tool_without_a_credential_reaches_the_server() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (url, log, server_task) = fake_mcp_server(|_call| json!({"content": []})).await;
+    let (url, log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "anonymous answer"}]}))
+            .await;
     let server = add_mcp_server(&mut socket, "docs", &url, None).await;
     let (base, provider_task) = scripted_provider(vec![
         tool("mcp__docs__search", json!({"query": "hi"})),
@@ -483,15 +485,21 @@ async fn an_mcp_tool_without_a_credential_is_not_connected() {
     assert_eq!(
         wait_run(&mut socket, run).await["status"],
         "succeeded",
-        "the run answers that the server is not connected"
+        "the anonymous call completed"
     );
-    assert!(
+    assert_eq!(
         log.lock()
             .unwrap()
             .iter()
-            .all(|message| message["method"] != "tools/call"),
-        "an unconnected server is sent no call"
+            .filter(|message| message["method"] == "tools/call")
+            .count(),
+        1,
+        "the server received the anonymous tool call"
     );
+    let events = live_record(&running).await;
+    let action = finished_action(&events, run);
+    assert_eq!(action["status"], json!("succeeded"));
+    assert_eq!(action["output"], json!("anonymous answer"));
     socket.close(None).await.unwrap();
     provider_task.abort();
     server_task.abort();
@@ -762,21 +770,23 @@ async fn mcp_list_reports_whether_the_space_reaches_each_server() {
             .unwrap()
     };
     assert_eq!(by_server(reachable)["connected"], json!(true));
+    assert!(by_server(reachable).get("reason").is_none());
     assert_eq!(
         by_server(unreachable)["connected"],
         json!(false),
         "a server the Space cannot reach is not connected"
     );
+    assert_eq!(by_server(unreachable)["reason"], json!("unreachable"));
     socket.close(None).await.unwrap();
     server_task.abort();
     running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_empty_token_leaves_the_server_unconnected() {
+async fn an_empty_token_connects_when_the_server_accepts_an_anonymous_handshake() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (url, _log, server_task) = fake_mcp_server(|_call| json!({"content": []})).await;
+    let (url, log, server_task) = fake_mcp_server(|_call| json!({"content": []})).await;
     let result = command(
         &mut socket,
         Id::new(),
@@ -785,12 +795,21 @@ async fn an_empty_token_leaves_the_server_unconnected() {
             url,
             scope: neha::record::McpScope::Space,
             credential: Some(String::new()),
+            probe_only: false,
         }),
     )
     .await;
-    assert_eq!(result["connected"], json!(false));
+    assert_eq!(result["connected"], json!(true));
     let list = command(&mut socket, Id::new(), CommandCall::McpList).await;
-    assert_eq!(list[0]["connected"], json!(false));
+    assert_eq!(list[0]["connected"], json!(true));
+    assert!(list[0].get("reason").is_none());
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|message| message["method"] == "initialize"),
+        "the empty token still performed the handshake"
+    );
     socket.close(None).await.unwrap();
     server_task.abort();
     running.shutdown().await;

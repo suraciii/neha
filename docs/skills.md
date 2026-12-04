@@ -60,8 +60,8 @@ The Skills view lists the skills kept for the Space and for each Bot you own. A
 row shows the skill's name, its description, the scripts it carries, and the
 package that brought it when one did. An Admin adds a skill for the Space; a
 Bot's owner adds one for that Bot and turns its skills on or off. The browser
-takes a name, a description, the instructions, and optional
-scripts, and the Space records them as one `SKILL.md`.
+takes a name, a description, the instructions, and optional scripts, and the
+Space records them as one `SKILL.md`.
 
 Adding a skill loads nothing and runs nothing. A script a skill carries still
 runs only as one of the Bot's actions, under the approvals [Scripts](#scripts)

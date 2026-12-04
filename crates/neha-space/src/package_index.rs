@@ -647,7 +647,7 @@ fn cached_document(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageIndexView {
-    /// The configured base URL.
+    /// The configured base URL, or the built-in official directory's URI.
     pub url: String,
     /// `"ready"` when the index was read, `"unavailable"` otherwise.
     pub state: String,
@@ -675,15 +675,39 @@ pub struct IndexEntryView {
     pub keywords: Vec<String>,
     /// Whether the Space holds a package under the same name.
     pub installed: bool,
+    /// The icon as a data URL for a built-in package; remote entries have none.
+    pub icon: Option<String>,
+    /// The installed package's version under the same name, when it names one.
+    pub installed_version: Option<String>,
+    /// Whether the same source identity offers a parseable newer SemVer version.
+    pub update_available: bool,
 }
 
-/// The configured indexes and the packages they offer, ordered as configured.
+/// What the Space holds under one package name, for Browse's derived fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledPackage {
+    /// The installed package's name.
+    pub name: String,
+    /// The version its record holds, when it names one.
+    pub version: Option<String>,
+    /// The digest of its installed content.
+    pub digest: String,
+    /// The source its installation record names.
+    pub source: String,
+    /// The exact index, repository, or directory identity its record names.
+    pub source_identity: Option<String>,
+}
+
+/// The built-in directory and configured indexes, with the packages they offer.
+///
+/// When enabled, the built-in directory comes first, followed by the configured
+/// indexes in their configured order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageBrowseView {
-    /// One entry per configured index, in configured order.
+    /// One entry per available directory or configured index, built-in first.
     pub indexes: Vec<PackageIndexView>,
-    /// The packages of the indexes that answered, in configured order.
+    /// The packages of the directories that answered, in the same order.
     pub packages: Vec<IndexEntryView>,
     /// Whether some package the indexes offer is not in `packages`.
     pub truncated: bool,
@@ -695,12 +719,17 @@ pub struct PackageBrowseView {
 /// not stop the others. The views keep the configured order, and the packages
 /// of the ready indexes follow in that same order, at most
 /// [`MAX_BROWSE_PACKAGES`] of them in all; a page that leaves packages out says
-/// so. A package is marked installed when the Space holds one under the same
-/// name.
+/// so. The optional built-in directory is embedded, needs no fetch, and comes
+/// first. A package is marked installed when the Space holds one under the same
+/// name. An entry has an update only when the installed source identity is
+/// exactly this directory's identity and both versions parse as SemVer with the
+/// offered version newer. Old records without an identity never claim an
+/// update, and a same-version content change is not an update.
 pub async fn browse(
     indexes: &[String],
     cache: &PackageIndexCache,
-    installed_names: &[String],
+    installed: &[InstalledPackage],
+    builtin: bool,
     refresh: bool,
 ) -> PackageBrowseView {
     let answers = join_all(indexes.iter().map(|base| async move {
@@ -709,12 +738,50 @@ pub async fn browse(
         (base.clone(), answer)
     }))
     .await;
-    let mut views = Vec::with_capacity(answers.len());
+    let mut views = Vec::with_capacity(answers.len() + usize::from(builtin));
     let mut packages = Vec::new();
     let mut truncated = false;
-    for (position, (base, answer)) in answers.into_iter().enumerate() {
+    let mut position = 0;
+    if builtin {
+        views.push(PackageIndexView {
+            url: crate::builtin_plugins::OFFICIAL.to_owned(),
+            state: "ready".to_owned(),
+            error: None,
+            fetched_at: None,
+        });
+        for package in crate::builtin_plugins::entries() {
+            if packages.len() >= MAX_BROWSE_PACKAGES {
+                truncated = true;
+                break;
+            }
+            let held = installed.iter().find(|held| held.name == package.name);
+            let update_available = held.is_some_and(|held| {
+                held.source_identity.as_deref() == Some(crate::builtin_plugins::OFFICIAL)
+                    && newer_version(Some(package.version), held.version.as_deref())
+            });
+            packages.push(IndexEntryView {
+                index: position,
+                name: package.name.to_owned(),
+                version: Some(package.version.to_owned()),
+                description: Some(package.description.to_owned()),
+                category: Some(package.category.to_owned()),
+                keywords: package
+                    .keywords
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect(),
+                installed: held.is_some(),
+                icon: Some(package.icon.to_owned()),
+                installed_version: held.and_then(|held| held.version.clone()),
+                update_available,
+            });
+        }
+        position += 1;
+    }
+    for (base, answer) in answers {
         match answer {
             Ok((document, fetched_at)) => {
+                let source_identity = crate::plugins::index_source_identity(&base);
                 views.push(PackageIndexView {
                     url: base,
                     state: "ready".to_owned(),
@@ -726,11 +793,14 @@ pub async fn browse(
                         truncated = true;
                         break;
                     }
+                    let held = installed.iter().find(|held| held.name == package.name);
+                    let update_available = held.is_some_and(|held| {
+                        held.source_identity.as_deref() == Some(source_identity.as_str())
+                            && newer_version(package.version.as_deref(), held.version.as_deref())
+                    });
                     packages.push(IndexEntryView {
                         index: position,
-                        installed: installed_names
-                            .iter()
-                            .any(|installed| installed == &package.name),
+                        installed: held.is_some(),
                         name: package.name,
                         version: package.version,
                         description: package
@@ -738,6 +808,9 @@ pub async fn browse(
                             .map(|text| clip_chars(&text, MAX_VIEW_DESCRIPTION_CHARS)),
                         category: package.category,
                         keywords: package.keywords,
+                        icon: None,
+                        installed_version: held.and_then(|held| held.version.clone()),
+                        update_available,
                     });
                 }
             }
@@ -748,12 +821,24 @@ pub async fn browse(
                 fetched_at: None,
             }),
         }
+        position += 1;
     }
 
     PackageBrowseView {
         indexes: views,
         packages,
         truncated,
+    }
+}
+
+/// Whether both versions parse as SemVer and the offered one is newer.
+fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
+    match (
+        offered.and_then(|version| semver::Version::parse(version).ok()),
+        current.and_then(|version| semver::Version::parse(version).ok()),
+    ) {
+        (Some(offered), Some(current)) => offered.cmp_precedence(&current).is_gt(),
+        _ => false,
     }
 }
 
@@ -775,10 +860,12 @@ mod tests {
     use neha::time::Timestamp;
     use serde_json::json;
 
+    use crate::plugins::{index_source_identity, repository_source_identity};
+
     use super::{
-        CachedIndex, INDEX_CACHE_TTL, IndexDocument, MAX_BROWSE_PACKAGES, MAX_INDEX_PACKAGES,
-        PackageIndexCache, base_key, base_parts, browse, parse_base, parse_document,
-        resolve_archive,
+        CachedIndex, INDEX_CACHE_TTL, IndexDocument, InstalledPackage, MAX_BROWSE_PACKAGES,
+        MAX_INDEX_PACKAGES, PackageIndexCache, base_key, base_parts, browse, parse_base,
+        parse_document, resolve_archive,
     };
 
     /// A digest an index may name.
@@ -1157,7 +1244,14 @@ mod tests {
         let cache = cache_with(&[("a base no URL names", ready, Instant::now())]);
         let indexes = ["not a base".to_owned(), "a base no URL names".to_owned()];
 
-        let page = browse(&indexes, &cache, &["beta".to_owned()], false).await;
+        let installed = [InstalledPackage {
+            name: "beta".to_owned(),
+            version: Some("1.0.0".to_owned()),
+            digest: "a".repeat(64),
+            source: "https://example.com/beta.tar.gz".to_owned(),
+            source_identity: None,
+        }];
+        let page = browse(&indexes, &cache, &installed, false, false).await;
 
         assert_eq!(page.indexes.len(), 2);
         assert_eq!(page.indexes[0].url, "not a base");
@@ -1195,12 +1289,344 @@ mod tests {
         ]);
         let indexes = ["first".to_owned(), "second".to_owned()];
 
-        let page = browse(&indexes, &cache, &[], false).await;
+        let page = browse(&indexes, &cache, &[], true, false).await;
 
         assert_eq!(page.packages.len(), MAX_BROWSE_PACKAGES);
         assert!(page.truncated, "a capped page says it left packages out");
+        let builtin = crate::builtin_plugins::entries().len();
         assert_eq!(page.packages[0].index, 0);
-        assert_eq!(page.packages[MAX_INDEX_PACKAGES].index, 1);
+        assert_eq!(page.packages[builtin].index, 1);
+        assert_eq!(page.packages[MAX_BROWSE_PACKAGES - 1].index, 2);
+    }
+
+    #[tokio::test]
+    async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
+        const BASE: &str = "https://packages.example.com/team";
+        // The installed archive has an older name: identity is the index base,
+        // not the current entry's complete archive URL.
+        let remote_source = "https://packages.example.com/team/packages/reports-1.0.0.tar.gz";
+        let mut reports = package("reports");
+        reports["version"] = json!("1.3.0");
+        let mut same = package("same");
+        same["version"] = json!("1.2.0");
+        let mut unknown = package("unknown");
+        unknown.as_object_mut().unwrap().remove("version");
+        let mut older = package("older");
+        older["version"] = json!("1.0.0");
+        let mut elsewhere = package("elsewhere");
+        elsewhere["version"] = json!("2.0.0");
+        let mut other_base = package("other-base");
+        other_base["version"] = json!("2.0.0");
+        let mut unknown_current = package("unknown-current");
+        unknown_current["version"] = json!("2.0.0");
+        let mut invalid = package("invalid");
+        invalid["version"] = json!("not-semver");
+        let mut build = package("build");
+        build["version"] = json!("1.3.0+build.2");
+        let mut legacy = package("legacy");
+        legacy["version"] = json!("2.0.0");
+        let ready = parse(
+            1,
+            vec![
+                reports,
+                same,
+                unknown,
+                older,
+                elsewhere,
+                other_base,
+                unknown_current,
+                invalid,
+                build,
+                legacy,
+            ],
+        )
+        .unwrap();
+        let cache = cache_with(&[(BASE, ready, Instant::now())]);
+        let held = |name: &str, version: Option<&str>, source: &str, identity: Option<String>| {
+            InstalledPackage {
+                name: name.to_owned(),
+                version: version.map(str::to_owned),
+                digest: "a".repeat(64),
+                source: source.to_owned(),
+                source_identity: identity,
+            }
+        };
+        let official = crate::builtin_plugins::OFFICIAL;
+        let installed = [
+            held(
+                "context7",
+                Some("1.0.0"),
+                official,
+                Some(official.to_owned()),
+            ),
+            held("linear", Some("1.0.0"), official, Some(official.to_owned())),
+            held("sentry", Some("0.9.0"), official, Some(official.to_owned())),
+            held(
+                "reports",
+                Some("1.2.0"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "same",
+                Some("1.2.0"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "unknown",
+                None,
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "older",
+                Some("2.0.0"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "elsewhere",
+                Some("1.0.0"),
+                "https://other.example.com/packages/reports-1.2.0.tar.gz",
+                Some(index_source_identity("https://other.example.com/catalog")),
+            ),
+            held(
+                "other-base",
+                Some("1.0.0"),
+                "https://packages.example.com/other/packages/reports-1.2.0.tar.gz",
+                Some(index_source_identity("https://packages.example.com/other")),
+            ),
+            held(
+                "unknown-current",
+                None,
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "invalid",
+                Some("1.0.0"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held(
+                "build",
+                Some("1.3.0+build.1"),
+                remote_source,
+                Some(index_source_identity(BASE)),
+            ),
+            held("legacy", Some("1.0.0"), remote_source, None),
+        ];
+
+        let page = browse(&[BASE.to_owned()], &cache, &installed, true, false).await;
+
+        assert_eq!(page.indexes.len(), 2);
+        assert_eq!(page.indexes[0].url, crate::builtin_plugins::OFFICIAL);
+        assert_eq!(page.indexes[0].state, "ready");
+        assert_eq!(page.indexes[0].error, None);
+        assert_eq!(page.indexes[0].fetched_at, None);
+        assert_eq!(page.indexes[1].url, BASE);
+        assert!(page.indexes[1].fetched_at.is_some());
+        assert!(!page.truncated);
+
+        let entry = |name: &str| {
+            page.packages
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+        };
+        assert_eq!(page.packages[0].index, 0);
+        assert_eq!(page.packages[0].name, "linear");
+        assert!(
+            page.packages[0]
+                .icon
+                .as_ref()
+                .unwrap()
+                .starts_with("data:image/svg+xml;base64,")
+        );
+        assert!(entry("notion").icon.is_some());
+        assert!(!entry("notion").installed);
+        assert_eq!(entry("notion").installed_version, None);
+        assert!(!entry("notion").update_available);
+
+        assert!(entry("context7").installed);
+        assert_eq!(
+            entry("context7").installed_version.as_deref(),
+            Some("1.0.0")
+        );
+        assert!(
+            !entry("context7").update_available,
+            "the same version at another digest is not an update"
+        );
+        assert!(entry("linear").installed);
+        assert!(
+            !entry("linear").update_available,
+            "the same version and digest is current"
+        );
+        assert!(
+            entry("sentry").update_available,
+            "a newer version from the same source is an update"
+        );
+
+        for name in [
+            "reports",
+            "same",
+            "unknown",
+            "older",
+            "elsewhere",
+            "other-base",
+            "unknown-current",
+            "invalid",
+            "build",
+            "legacy",
+        ] {
+            assert_eq!(entry(name).index, 1);
+            assert_eq!(entry(name).icon, None, "a remote entry carries no icon");
+            assert!(entry(name).installed);
+        }
+        assert_eq!(entry("reports").installed_version.as_deref(), Some("1.2.0"));
+        assert!(
+            entry("reports").update_available,
+            "a newer version from the same source is an update"
+        );
+        assert!(!entry("same").update_available);
+        assert_eq!(entry("unknown").installed_version, None);
+        assert!(
+            !entry("unknown").update_available,
+            "unknown versions cannot be compared"
+        );
+        assert!(
+            !entry("older").update_available,
+            "an older version is not an update"
+        );
+        assert!(
+            !entry("elsewhere").update_available,
+            "another source is not an update"
+        );
+        assert!(
+            !entry("other-base").update_available,
+            "another base path on the same host is not an update"
+        );
+        assert_eq!(entry("unknown-current").installed_version, None);
+        assert!(
+            !entry("unknown-current").update_available,
+            "an unknown installed version cannot be compared"
+        );
+        assert!(
+            !entry("invalid").update_available,
+            "versions that are not SemVer cannot be compared"
+        );
+        assert!(
+            !entry("build").update_available,
+            "build metadata does not change SemVer precedence"
+        );
+        assert!(
+            !entry("legacy").update_available,
+            "an old record without a source identity never claims an update"
+        );
+    }
+
+    #[tokio::test]
+    async fn nested_indexes_do_not_share_an_update_identity() {
+        const PARENT: &str = "https://packages.example.com/catalog";
+        const CHILD: &str = "https://packages.example.com/catalog/team";
+        let document = valid_package("reports");
+        let cache = cache_with(&[
+            (PARENT, document.clone(), Instant::now()),
+            (CHILD, document, Instant::now()),
+        ]);
+        let installed = [InstalledPackage {
+            name: "reports".to_owned(),
+            version: Some("1.0.0".to_owned()),
+            digest: "a".repeat(64),
+            source: format!("{CHILD}/packages/reports-1.0.0.tar.gz"),
+            source_identity: Some(index_source_identity(CHILD)),
+        }];
+
+        let page = browse(
+            &[PARENT.to_owned(), CHILD.to_owned()],
+            &cache,
+            &installed,
+            false,
+            false,
+        )
+        .await;
+
+        assert_eq!(page.packages.len(), 2);
+        assert_eq!(page.packages[0].index, 0);
+        assert_eq!(page.packages[0].name, "reports");
+        assert!(
+            !page.packages[0].update_available,
+            "the parent index did not install this package"
+        );
+        assert_eq!(page.packages[1].index, 1);
+        assert_eq!(page.packages[1].name, "reports");
+        assert!(
+            page.packages[1].update_available,
+            "the child index offers a newer version of what it installed"
+        );
+    }
+
+    #[tokio::test]
+    async fn repository_and_index_identities_do_not_cross_match() {
+        const BASE: &str = "https://packages.example.com/catalog";
+        let cache = cache_with(&[(BASE, valid_package("reports"), Instant::now())]);
+        let installed = |source: String, identity: String| InstalledPackage {
+            name: "reports".to_owned(),
+            version: Some("1.0.0".to_owned()),
+            digest: "a".repeat(64),
+            source,
+            source_identity: Some(identity),
+        };
+
+        let repository = installed(
+            format!("{BASE}/repo@{}", "a".repeat(40)),
+            repository_source_identity(BASE),
+        );
+        let page = browse(
+            &[BASE.to_owned()],
+            &cache,
+            std::slice::from_ref(&repository),
+            false,
+            false,
+        )
+        .await;
+        assert!(
+            !page.packages[0].update_available,
+            "a repository at the index URL is not an index installation"
+        );
+
+        let index = installed(
+            format!("{BASE}/packages/reports-1.0.0.tar.gz"),
+            index_source_identity(BASE),
+        );
+        let page = browse(
+            &[BASE.to_owned()],
+            &cache,
+            std::slice::from_ref(&index),
+            false,
+            false,
+        )
+        .await;
+        assert!(
+            page.packages[0].update_available,
+            "the same URL as an index identity is an index installation"
+        );
+    }
+
+    #[tokio::test]
+    async fn disabling_the_builtin_directory_leaves_remote_indexes_in_place() {
+        let cache = cache_with(&[("remote", valid_package("reports"), Instant::now())]);
+
+        let page = browse(&["remote".to_owned()], &cache, &[], false, false).await;
+
+        assert_eq!(page.indexes.len(), 1);
+        assert_eq!(page.indexes[0].url, "remote");
+        assert_eq!(page.indexes[0].state, "ready");
+        assert_eq!(page.packages.len(), 1);
+        assert_eq!(page.packages[0].index, 0);
+        assert_eq!(page.packages[0].name, "reports");
+        assert_eq!(page.packages[0].icon, None);
     }
 
     #[test]
