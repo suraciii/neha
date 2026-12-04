@@ -316,13 +316,19 @@ A Local Computer MAY offer the `App*` action family through the native `agent-de
 
 The installer MUST keep each helper beside the executable. The Apache-2.0 distribution uses neither FFI archives nor the crates.io `agent-desktop` 0.1.3 package. [Distribution](../../eng/agent-desktop/README.md) owns the source URLs and hashes.
 
-The desktop shell supplies `<Electron userData>/computer` as this configuration directory. The CLI daemon's default directory is different.
+The desktop shell supplies `<Electron userData>/computer` as this configuration directory. Enabling its Local Computer starts a background check alongside pairing and connection. A verified installation requires no download.
+
+After replacing a missing or damaged installation, the shell reconnects a running daemon to refresh its greeting. The native Settings menu shows the installation state and offers a retry on failure.
+
+Every desktop-managed daemon checks the saved pairing it loaded against the Local Space address supplied by the shell. A pairing that changed to a different Space before startup or restart MUST prevent the daemon from connecting.
 
 The Local application tool family is `app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_set_value`, and `app_scroll`. The Space MUST offer that family only when the acting User owns the Local Computer and the live connection declares `supports_app_control: true`. A pixel screen is not required.
 
 The permission list MUST contain exactly one `accessibility` or `atspi` entry whose state is `granted`. An empty relevant permission list MUST NOT enable these tools.
 
-A Hosted Computer MUST NOT offer or dispatch these tools. The first version has no `app_key` tool or `AppKey` command.
+A Hosted Computer MUST NOT offer or dispatch these tools. The Local Computer MUST NOT offer `app_key` or dispatch `AppKey` through this driver.
+
+Version 1.4.0 accepts `press <COMBO> --window-id <ID>` and resolves the current owner during the invocation. It cannot take a qualified snapshot ref or the expected process instance. An ID reused between Neha's ownership check and delivery could target another process, including Neha itself.
 
 The first App* action for a Bot, acting User, and Local Computer MUST ask with approval reason `first_app_control`. An Allow answer MUST cover the rest of that run.
 

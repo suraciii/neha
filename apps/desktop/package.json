@@ -30,6 +30,10 @@
     ],
     "extraResources": [
       {
+        "from": "../../eng/agent-desktop/checksums-v1.4.0.txt",
+        "to": "checksums-v1.4.0.txt"
+      },
+      {
         "from": "resources/neha.exe",
         "to": "neha.exe"
       },

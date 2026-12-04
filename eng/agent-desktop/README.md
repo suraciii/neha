@@ -22,7 +22,12 @@ malformed manifest entry is also a failure.
 
 ## Usage
 
-The caller supplies the exact installation directory. For Neha this is the
+The desktop shell installs on demand. For a Windows CLI daemon, run
+`.\eng\agent-desktop\install.ps1` in PowerShell. The script accepts an optional
+`-ComputerHome` and otherwise uses `NEHA_COMPUTER_HOME` or `%LOCALAPPDATA%\Neha\computer`.
+Both Windows installers use the system `System32\tar.exe`.
+
+For the shell script, supply the exact installation directory. For Neha this is the
 Local Computer's `config_directory()/agent-desktop/1.4.0/`:
 
 ```sh
