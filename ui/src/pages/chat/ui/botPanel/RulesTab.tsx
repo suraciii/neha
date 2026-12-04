@@ -1,0 +1,312 @@
+import { type Accessor, For, Show } from "solid-js";
+import type { Bot, MemoryEntry, MemoryKind, MemoryList, MemoryScope, Rule } from "@/shared/api";
+import { formatBytes } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
+import type { Draft } from "../../model/botPanel";
+
+interface RulesTabProps {
+  // BotPanel's Show callback: the Bot whose owner and memory authors are named.
+  bot: Accessor<Bot>;
+  // BotPanel.isOwner: only the owner reads, adds, and removes rules.
+  isOwner: Accessor<boolean>;
+  // BotPanel.rules: the Ask and Allow rules the Space holds for this Bot.
+  rules: Accessor<Rule[]>;
+  // BotPanel.memories: the entries and capacity the Space answers with.
+  memories: Accessor<MemoryList>;
+  // BotPanel.hosted: a Hosted Computer takes no Local action rules.
+  hosted: Accessor<boolean>;
+  // BotPanel.busy: a write is on its way to the Space.
+  busy: Accessor<boolean>;
+  // BotPanel draft().effect: the effect of the rule being added.
+  effect: Accessor<Rule["effect"]>;
+  // BotPanel draft().tool: the tool of the rule being added.
+  tool: Accessor<string>;
+  // BotPanel draft().command: the command prefix of the rule being added.
+  command: Accessor<string>;
+  // BotPanel draft().path: the path prefix of the rule being added.
+  path: Accessor<string>;
+  // BotPanel.patch: updates the one draft owned by the panel.
+  patch: (write: Partial<Draft>) => void;
+  // BotPanel.addRule: validates and sends the drafted rule.
+  addRule: () => void | Promise<void>;
+  // BotPanelProps.onRuleRemove: removes one rule by id.
+  onRuleRemove: (rule: string) => void | Promise<void>;
+  // BotPanelProps.onMemoryRemove: removes one memory entry by id.
+  onMemoryRemove: (memory: string) => void | Promise<void>;
+}
+
+// The tools every Bot has. A rule names one of these, so the panel offers the
+// set the execution side runs rather than a name it would refuse.
+const TOOLS = ["shell", "read_file", "write_file", "list_files"];
+
+// The kinds of memory entry, in the order the panel groups them: the lasting
+// rules first, then the notes the Bot keeps for itself.
+const KINDS: MemoryKind[] = ["rule", "note"];
+
+// The scopes a memory entry applies in, in the order the panel groups them: the
+// owner's Chats, one User's Chat, and the Group where it was learned.
+const SCOPES: MemoryScope[] = ["owner", "user", "group"];
+
+export default function RulesTab(props: RulesTabProps) {
+  // The name behind the identifier a rule stores: the Space's read adds it,
+  // and a rule whose skill or server left its library falls back to the
+  // identifier rather than showing a name the panel made up.
+  function skillName(rule: Rule): string {
+    return rule.skill_name ?? rule.skill ?? "";
+  }
+
+  // What one rule covers, in the record's words. A rule that names a call the
+  // Space answers says which skill or server it covers, so two rules for the
+  // same tool are told apart.
+  function scope(rule: Rule): string {
+    const parts: string[] = [];
+    if (rule.skill) parts.push(t("bot.rules.scope.skill", { skill: skillName(rule) }));
+    if (rule.script) parts.push(t("bot.rules.scope.script", { script: rule.script }));
+    if (rule.server) {
+      parts.push(
+        t("bot.rules.scope.server", {
+          server: rule.server_name ?? rule.server,
+          tool: rule.tool,
+        }),
+      );
+    }
+    if (rule.command_prefix) parts.push(t("approval.scope.shell", { prefix: rule.command_prefix }));
+    if (rule.path_prefix) parts.push(t("approval.scope.files", { path: rule.path_prefix }));
+    return parts.length === 0 ? t("bot.rules.scope.all", { tool: rule.tool }) : parts.join(" · ");
+  }
+
+  // What a rule's Remove control names. A rule that covers one skill's script
+  // or one server's tool says which one, so its control is not one of two
+  // alike.
+  function removeLabel(rule: Rule): string {
+    if (rule.skill) {
+      return rule.script === undefined || rule.script === null
+        ? t("bot.rules.remove", { tool: skillName(rule) })
+        : t("bot.rules.remove.skill", { skill: skillName(rule), script: rule.script });
+    }
+    if (rule.server) {
+      return t("bot.rules.remove.server", {
+        server: rule.server_name ?? rule.server,
+        tool: rule.tool,
+      });
+    }
+    // A command or path rule is named by what it covers, not only by its tool:
+    // two shell rules for different commands are two different rules.
+    if (rule.command_prefix || rule.path_prefix)
+      return t("bot.rules.remove", { tool: scope(rule) });
+    return t("bot.rules.remove", { tool: rule.tool });
+  }
+
+  // The entries of one kind and scope, and the bytes that kind holds against
+  // its limit: the limit belongs to the kind, not to a scope inside it.
+  const scopedOf = (kind: MemoryKind, scope: MemoryScope) =>
+    props.memories().entries.filter((entry) => entry.kind === kind && entry.scope === scope);
+  const usedOf = (kind: MemoryKind) => props.memories().used[kind] ?? 0;
+  const limitOf = (kind: MemoryKind) => props.memories().limits[kind] ?? 0;
+
+  // Who wrote one entry: the Bot for a note, and the owner or another User
+  // whose words gave a rule.
+  function authorOf(entry: MemoryEntry): string {
+    if (entry.author_bot) return t("bot.memory.author.bot");
+    if (entry.author === props.bot().owner) return t("bot.memory.author.owner");
+    return t("bot.memory.author.user");
+  }
+
+  // What wrote one entry: the Message, run, or command the record names.
+  function sourceOf(entry: MemoryEntry): string {
+    return t(`bot.memory.source.${entry.source_kind}`, { source: entry.source });
+  }
+
+  return (
+    <>
+      {/* The rules are the owner's: a User the Bot is shared with
+          sees no rules and adds none. Their memory entries stay
+          theirs, and the section below lists only those. */}
+      <Show when={props.isOwner()}>
+        <section class="bot-section" aria-label={t("bot.section.rules")}>
+          <h2 class="bot-section__title">{t("bot.section.rules")}</h2>
+          <Show
+            when={props.rules().length > 0}
+            fallback={<p class="rows__empty">{t("bot.rules.empty")}</p>}
+          >
+            <div class="rows">
+              <For each={props.rules()}>
+                {(rule) => (
+                  <div class="row">
+                    <span class={`chip chip--${rule.effect}`}>
+                      {t(`bot.rules.effect.${rule.effect}`)}
+                    </span>
+                    <span class="row__text">
+                      <span class="row__name mono">{rule.tool}</span>
+                      <span class="row__meta">{scope(rule)}</span>
+                    </span>
+                    <button
+                      class="row__remove"
+                      type="button"
+                      aria-label={removeLabel(rule)}
+                      title={removeLabel(rule)}
+                      disabled={props.busy()}
+                      onClick={() => void props.onRuleRemove(rule.rule)}
+                    >
+                      <Icon name="x" size="sm" />
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          {/* The form adds rules for actions the Bot's Computer runs, and
+              a Hosted Computer takes none of those: it says why instead.
+              A rule for a call the Space answers still applies on a
+              Hosted Bot, and the rows above list and remove it. */}
+          <Show
+            when={props.hosted()}
+            fallback={
+              <form
+                class="bot-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void props.addRule();
+                }}
+              >
+                <div class="field-row">
+                  <label class="field">
+                    <span class="field__label">{t("bot.rules.effect")}</span>
+                    <select
+                      class="input"
+                      name="rule_effect"
+                      value={props.effect()}
+                      onChange={(event) =>
+                        props.patch({ effect: event.currentTarget.value as Rule["effect"] })
+                      }
+                    >
+                      <option value="ask">{t("bot.rules.effect.ask")}</option>
+                      <option value="allow">{t("bot.rules.effect.allow")}</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="field__label">{t("bot.rules.tool")}</span>
+                    <select
+                      class="input mono"
+                      name="rule_tool"
+                      value={props.tool()}
+                      onChange={(event) => props.patch({ tool: event.currentTarget.value })}
+                    >
+                      <option value="">{t("bot.rules.tool.choose")}</option>
+                      <For each={TOOLS}>{(tool) => <option value={tool}>{tool}</option>}</For>
+                    </select>
+                  </label>
+                </div>
+                <div class="field-row">
+                  <label class="field">
+                    <span class="field__label">{t("bot.rules.commandPrefix")}</span>
+                    <input
+                      class="input mono"
+                      name="rule_command"
+                      placeholder="git"
+                      value={props.command()}
+                      onInput={(event) => props.patch({ command: event.currentTarget.value })}
+                    />
+                  </label>
+                  <label class="field">
+                    <span class="field__label">{t("bot.rules.pathPrefix")}</span>
+                    <input
+                      class="input mono"
+                      name="rule_path"
+                      placeholder="/data"
+                      value={props.path()}
+                      onInput={(event) => props.patch({ path: event.currentTarget.value })}
+                    />
+                  </label>
+                </div>
+                <div class="bot-section__foot">
+                  <button
+                    class="btn btn--primary"
+                    type="submit"
+                    disabled={props.busy() || props.tool() === ""}
+                  >
+                    {props.busy() ? t("bot.rules.adding") : t("bot.rules.add")}
+                  </button>
+                </div>
+                <span class="field__hint">{t("bot.rules.hint")}</span>
+              </form>
+            }
+          >
+            <p class="bot-section__note">{t("bot.rules.hosted")}</p>
+          </Show>
+        </section>
+      </Show>
+
+      <section class="bot-section" aria-label={t("bot.section.memory")}>
+        <h2 class="bot-section__title">{t("bot.section.memory")}</h2>
+        {/* An empty memory still shows how much each kind may hold, so
+            the panel names the room before the Bot keeps anything. */}
+        <Show when={props.memories().entries.length === 0}>
+          <p class="rows__empty">{t("bot.memory.empty")}</p>
+        </Show>
+        <div class="memory">
+          <For each={KINDS}>
+            {(kind) => (
+              <div class="memory__group">
+                <div class="memory__head">
+                  <h3 class="memory__kind">{t(`bot.memory.${kind}s`)}</h3>
+                  <span class="memory__capacity">
+                    {t("bot.memory.capacity", {
+                      used: formatBytes(usedOf(kind)),
+                      limit: formatBytes(limitOf(kind)),
+                    })}
+                  </span>
+                </div>
+                {/* One group per scope the kind holds entries in;
+                    a scope with none stays off the panel. */}
+                <For each={SCOPES}>
+                  {(scope) => (
+                    <Show when={scopedOf(kind, scope).length > 0}>
+                      <div class="memory__scope">
+                        <h4 class="memory__scope-title">
+                          {`${t(`bot.memory.${kind}s`)} · ${t(`bot.memory.scope.${scope}`)}`}
+                        </h4>
+                        <div class="rows">
+                          <For each={scopedOf(kind, scope)}>
+                            {(entry) => (
+                              <div class="row">
+                                <span class="chip">{t(`bot.memory.scope.${entry.scope}`)}</span>
+                                <span class="row__text">
+                                  {/* A User who does not read an entry
+                                      sees its metadata only, the way
+                                      the Space answers it. */}
+                                  <Show when={entry.readable}>
+                                    <span class="row__name memory__text">{entry.text}</span>
+                                  </Show>
+                                  <span class="row__meta">
+                                    {`${authorOf(entry)} · ${sourceOf(entry)} · ${formatBytes(entry.size)}`}
+                                  </span>
+                                </span>
+                                <button
+                                  class="row__remove"
+                                  type="button"
+                                  aria-label={t("bot.memory.remove")}
+                                  title={t("bot.memory.remove")}
+                                  disabled={props.busy()}
+                                  onClick={() => void props.onMemoryRemove(entry.memory)}
+                                >
+                                  <Icon name="x" size="sm" />
+                                </button>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                    </Show>
+                  )}
+                </For>
+              </div>
+            )}
+          </For>
+        </div>
+      </section>
+    </>
+  );
+}
