@@ -266,13 +266,15 @@ stopped, then restore ownership to UID 10001 before starting:
 
 ```bash
 sudo chown -R 10001:10001 data
-docker ps -aq --filter label=neha.worker=1 | xargs -r docker rm -f
 docker compose start supervisor space
 ```
 
 A `--force` restore renames the old tree, so it needs a real host filesystem,
-not a bind mount inside a container. Rebuild hosted Workers after the
-deployment starts, following
+not a bind mount inside a container. Before starting, remove the old Worker
+containers that belong to the restored Spaces, filtered by their
+`neha.space_id` labels; never remove every `neha.worker=1` container on a host
+that runs more than one deployment. Let the Supervisor recreate them after
+the deployment starts, following
 [container.md](container.md#clean-up-orphan-workers).
 
 ## Removing a Member
