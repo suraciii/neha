@@ -316,6 +316,19 @@ pub(crate) async fn remove(
         })
         .map_err(super::json_error)?,
     );
+    // The UserRemoved projection may delete a Group whose last User left,
+    // even when another Member's cleanup is writing a departure notice at the
+    // same time. Take every Group lock so both orders replay: either the
+    // notice precedes the deletion or it is skipped after it.
+    let groups = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .groups
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
+    let _groups = context.groups.lock_many(&groups).await;
     let appended = append(
         context.store,
         context.state,
