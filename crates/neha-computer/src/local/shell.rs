@@ -1811,7 +1811,12 @@ mod windows_command {
     }
 
     fn powershell_single_quoted(word: &str) -> String {
-        format!("'{}'", word.replace('\'', "''"))
+        format!(
+            "'{}'",
+            word.replace('\'', "''")
+                .replace('\u{2018}', "\u{2018}\u{2018}")
+                .replace('\u{2019}', "\u{2019}\u{2019}")
+        )
     }
 
     #[cfg(test)]
@@ -2022,6 +2027,10 @@ mod windows_command {
             assert_eq!(
                 windows_script_command("C:\\Temp\\it's\\invocation.json"),
                 "$nehaScript = [IO.File]::ReadAllText('C:\\Temp\\it''s\\invocation.json') | ConvertFrom-Json; $nehaArguments = @($nehaScript.arguments); & $nehaScript.path @nehaArguments"
+            );
+            assert_eq!(
+                windows_script_command("C:\\Temp\\O’Brien\\invocation.json"),
+                "$nehaScript = [IO.File]::ReadAllText('C:\\Temp\\O’’Brien\\invocation.json') | ConvertFrom-Json; $nehaArguments = @($nehaScript.arguments); & $nehaScript.path @nehaArguments"
             );
         }
 
