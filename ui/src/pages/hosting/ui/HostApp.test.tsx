@@ -128,6 +128,7 @@ function mockHostApi(options: {
   emailVerification?: boolean;
   emailVerificationFailures?: number;
   passwordRequestStatus?: number;
+  passwordResetGate?: Promise<void>;
   accounts?: TestAdminAccount[];
   spaces?: TestAdminSpace[];
   spaceDeleteStatus?: number;
@@ -236,7 +237,10 @@ function mockHostApi(options: {
       }
       return answer({ sent: true });
     }
-    if (path === "/api/host/password/reset") return new Response(null, { status: 204 });
+    if (path === "/api/host/password/reset") {
+      await options.passwordResetGate;
+      return new Response(null, { status: 204 });
+    }
     if (path === "/api/host/invitations/lookup") {
       return answer({ quota: options.quota });
     }
@@ -2870,6 +2874,68 @@ describe("HostApp password reset", () => {
     expect(inputBySelector(view.container, 'input[autocomplete="email"]').value).toBe(
       "member@example.test",
     );
+  });
+
+  it("focuses the back link when a reset completes after leaving and returning", async () => {
+    window.history.replaceState(null, "", "/reset");
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mockHostApi({ account: null, quota: 1, emailVerification: true, passwordResetGate: gate });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
+    const requestForm = formWithInput(view.container, 'input[autocomplete="email"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(requestForm, 'input[autocomplete="email"]'), {
+        target: { value: "member@example.test" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
+      ),
+    );
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    const resetForm = formWithInput(view.container, 'input[autocomplete="one-time-code"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(resetForm, 'input[autocomplete="one-time-code"]'), {
+        target: { value: "654321" },
+      }),
+    );
+    const passwords = resetForm.querySelectorAll<HTMLInputElement>('input[type="password"]');
+    flush(() =>
+      fireEvent.input(required(passwords[0], "the new password field is missing"), {
+        target: { value: "a replacement password" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(required(passwords[1], "the password confirmation is missing"), {
+        target: { value: "a replacement password" },
+      }),
+    );
+    flush(() => fireEvent.submit(resetForm));
+
+    window.history.pushState(null, "", "/");
+    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull(),
+    );
+    window.history.pushState(null, "", "/reset");
+    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    release?.();
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Your password has been reset."),
+    );
+    const back = view.getByRole("link", { name: "Back to sign in" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
   });
 
   it("reports unconfigured email delivery without claiming a code was sent", async () => {

@@ -495,6 +495,11 @@ export default function HostApp() {
   const [resetCodeSent, setResetCodeSent] = createSignal(false);
   const [resetDone, setResetDone] = createSignal(false);
   const [resetSending, setResetSending] = createSignal(false);
+  const resetRefs: {
+    code?: HTMLInputElement;
+    confirm?: HTMLInputElement;
+    back?: HTMLAnchorElement;
+  } = {};
   const [inviteLogin, setInviteLogin] = createSignal(false);
   const [inviteQuota, setInviteQuota] = createSignal<number | null>(null);
   const [inviteQuotaFailed, setInviteQuotaFailed] = createSignal(false);
@@ -2354,6 +2359,7 @@ export default function HostApp() {
               setCodeSent={setResetCodeSent}
               done={resetDone()}
               setDone={setResetDone}
+              refs={resetRefs}
               sending={resetSending()}
               setSending={setResetSending}
               busy={busy}

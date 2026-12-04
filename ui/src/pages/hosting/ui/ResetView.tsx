@@ -19,6 +19,11 @@ export interface ResetViewProps {
   setDone: (value: boolean) => void;
   sending: boolean;
   setSending: (value: boolean) => void;
+  refs: {
+    code?: HTMLInputElement;
+    confirm?: HTMLInputElement;
+    back?: HTMLAnchorElement;
+  };
   busy: () => boolean;
   withBusy: <T>(action: () => Promise<T>) => Promise<T | undefined>;
   setError: (message: string | null) => void;
@@ -26,10 +31,6 @@ export interface ResetViewProps {
 }
 
 export default function ResetView(props: ResetViewProps) {
-  let resetCodeInput: HTMLInputElement | undefined;
-  let resetConfirmInput: HTMLInputElement | undefined;
-  let resetBackLink: HTMLAnchorElement | undefined;
-
   function updateEmail(value: string) {
     props.setEmail(value);
     props.setCode("");
@@ -54,7 +55,7 @@ export default function ResetView(props: ResetViewProps) {
         props.setCodeSent(true);
         props.setDone(false);
         props.setNotice(t("host.reset.sent"));
-        queueMicrotask(() => resetCodeInput?.focus());
+        queueMicrotask(() => props.refs.code?.focus());
       } finally {
         props.setSending(false);
       }
@@ -66,7 +67,7 @@ export default function ResetView(props: ResetViewProps) {
     if (props.newPassword !== props.confirmPassword) {
       props.setNotice(null);
       props.setError(t("host.reset.password_mismatch"));
-      resetConfirmInput?.focus();
+      props.refs.confirm?.focus();
       return;
     }
     void props.withBusy(async () => {
@@ -81,7 +82,7 @@ export default function ResetView(props: ResetViewProps) {
       props.setConfirmPassword("");
       props.setCodeSent(false);
       props.setDone(true);
-      queueMicrotask(() => resetBackLink?.focus());
+      queueMicrotask(() => props.refs.back?.focus());
     });
   }
 
@@ -127,7 +128,7 @@ export default function ResetView(props: ResetViewProps) {
                 <input
                   id="host-reset-code"
                   ref={(element) => {
-                    resetCodeInput = element;
+                    props.refs.code = element;
                   }}
                   class="input host__code"
                   type="text"
@@ -162,7 +163,7 @@ export default function ResetView(props: ResetViewProps) {
                 <span class="field__label">{t("host.reset.confirm_password")}</span>
                 <input
                   ref={(element) => {
-                    resetConfirmInput = element;
+                    props.refs.confirm = element;
                   }}
                   class="input"
                   type="password"
@@ -189,7 +190,7 @@ export default function ResetView(props: ResetViewProps) {
         </p>
         <a
           ref={(element) => {
-            resetBackLink = element;
+            props.refs.back = element;
           }}
           class="btn btn--primary"
           href="/"
