@@ -19,18 +19,18 @@ pub(super) fn parse_full_access(value: &str) -> Result<bool> {
     }
 }
 
-/// Checks one grant path and returns its normalized spelling.
+/// Checks one grant path and returns the spelling the Space should normalize.
 ///
 /// A grant names one absolute folder: an empty, relative, or `..` path is
 /// refused here, where the message can name the path. The Space reads the
 /// path with the same rule and folds repeated separators and `.` components
 /// away, so two spellings of one folder are one grant.
-pub(super) fn normalized_grant(path: &std::path::Path) -> Result<String> {
+pub(super) fn checked_grant_spelling(path: &std::path::Path) -> Result<String> {
     let spelled = path.to_string_lossy();
-    normalized_grant_with_style(path, neha::folder::path_style_for_input(&spelled))
+    checked_grant_spelling_with_style(path, neha::folder::path_style_for_input(&spelled))
 }
 
-fn normalized_grant_with_style(
+fn checked_grant_spelling_with_style(
     path: &std::path::Path,
     style: neha::folder::PathStyle,
 ) -> Result<String> {
@@ -58,7 +58,7 @@ fn normalized_grant_with_style(
     if style.is_drive_root(&normalized) {
         return Err(refusal("a grant cannot be a drive root"));
     }
-    Ok(normalized)
+    Ok(trimmed.to_owned())
 }
 
 /// Checks one grant path and returns it in the form the Space records.
@@ -68,7 +68,7 @@ fn normalized_grant_with_style(
 /// Computer resolves the folder when it opens the write root, and a grant for
 /// a folder that is not there fails the action that uses it.
 pub(in crate::cli) fn checked_grant(path: &std::path::Path) -> Result<String> {
-    normalized_grant(path)
+    checked_grant_spelling(path)
 }
 
 /// Returns the folder a revoke names, preferring the path the record shows.
@@ -95,7 +95,7 @@ pub(in crate::cli) fn revocable_grant(path: &std::path::Path, shown: &[String]) 
     {
         return Ok(recorded);
     }
-    let normalized = normalized_grant_with_style(path, style)?;
+    let normalized = checked_grant_spelling_with_style(path, style)?;
     if let Some(recorded) = recorded_grant(shown, &normalized, style) {
         return Ok(recorded);
     }
@@ -164,7 +164,7 @@ mod tests {
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;
-    use super::{normalized_grant, revocable_grant, write_access};
+    use super::{checked_grant_spelling, revocable_grant, write_access};
 
     fn parse(args: &[&str]) -> Top {
         Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
@@ -233,16 +233,19 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_path_is_folded_before_it_is_stored() {
+    fn a_grant_path_is_checked_without_being_normalized_in_the_cli() {
         assert_eq!(
-            normalized_grant(std::path::Path::new("/data//shared/./notes/")).unwrap(),
-            "/data/shared/notes"
+            checked_grant_spelling(std::path::Path::new("/data//shared/./notes/")).unwrap(),
+            "/data//shared/./notes/"
         );
         assert_eq!(
-            normalized_grant(std::path::Path::new("  /data/shared  ")).unwrap(),
+            checked_grant_spelling(std::path::Path::new("  /data/shared  ")).unwrap(),
             "/data/shared"
         );
-        assert_eq!(normalized_grant(std::path::Path::new("/")).unwrap(), "/");
+        assert_eq!(
+            checked_grant_spelling(std::path::Path::new("/")).unwrap(),
+            "/"
+        );
 
         for bad in [
             "",
@@ -252,7 +255,7 @@ mod tests {
             "/data/../etc",
             "/data\u{0}notes",
         ] {
-            let error = normalized_grant(std::path::Path::new(bad))
+            let error = checked_grant_spelling(std::path::Path::new(bad))
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -266,10 +269,10 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_grant_is_normalized_for_the_remote_machine() {
+    fn a_windows_grant_keeps_the_spelling_the_space_normalizes() {
         assert_eq!(
-            normalized_grant(std::path::Path::new("c:/Work//Repo/")).unwrap(),
-            r"C:\Work\Repo"
+            checked_grant_spelling(std::path::Path::new("c:/Work//Repo/")).unwrap(),
+            "c:/Work//Repo/"
         );
         assert_eq!(
             revocable_grant(
@@ -287,7 +290,7 @@ mod tests {
             r"C:\",
         ] {
             assert!(
-                normalized_grant(std::path::Path::new(bad)).is_err(),
+                checked_grant_spelling(std::path::Path::new(bad)).is_err(),
                 "{bad:?}"
             );
         }

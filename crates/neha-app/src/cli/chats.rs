@@ -346,46 +346,9 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 Some(path) => Some(client::upload_file(&credential, conversation, path).await?),
                 None => None,
             };
-            let cwd = cwd
-                .map(|path| {
-                    let spelled = path.to_string_lossy();
-                    let style = neha::folder::path_style_for_input(&spelled);
-                    if style == neha::folder::PathStyle::Posix && spelled.trim().is_empty() {
-                        return Ok(None);
-                    }
-                    let trimmed = if style == neha::folder::PathStyle::Posix {
-                        spelled.trim()
-                    } else {
-                        spelled.as_ref()
-                    };
-                    neha::folder::normalize_folder_for(trimmed, style)
-                        .map(Some)
-                        .map_err(|error| match error {
-                            neha::folder::FolderError::Empty => {
-                                anyhow!("a working directory cannot be empty")
-                            }
-                            neha::folder::FolderError::Relative => {
-                                anyhow!("a working directory must be an absolute path: {trimmed}")
-                            }
-                            neha::folder::FolderError::ParentDir => {
-                                anyhow!("a working directory cannot contain `..`: {trimmed}")
-                            }
-                            neha::folder::FolderError::Nul => {
-                                anyhow!("a working directory cannot contain NUL: {trimmed}")
-                            }
-                            neha::folder::FolderError::Unsupported => anyhow!(
-                                "a working directory must use a drive-letter absolute path, not a UNC or device path: {trimmed}"
-                            ),
-                            neha::folder::FolderError::InvalidComponent => anyhow!(
-                                "a working directory component cannot end in a space or dot: {trimmed}"
-                            ),
-                            neha::folder::FolderError::DriveRoot => {
-                                anyhow!("a working directory cannot be a drive root: {trimmed}")
-                            }
-                        })
-                })
-                .transpose()?
-                .flatten();
+            // Validate locally, but send the User's raw spelling. The Space
+            // owns the target style and must normalize the path exactly once.
+            let cwd = cwd.map(|path| checked_cwd(&path)).transpose()?.flatten();
             let command = CommandCall::MessageSend(MessageSend {
                 chat: conversation,
                 cwd_writable: cwd.is_some().then_some(true),
@@ -521,6 +484,42 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Checks a CLI working directory without replacing the User's spelling.
+fn checked_cwd(path: &std::path::Path) -> Result<Option<String>> {
+    let raw = path.to_string_lossy().into_owned();
+    let style = neha::folder::path_style_for_input(&raw);
+    if style == neha::folder::PathStyle::Posix && raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let trimmed = if style == neha::folder::PathStyle::Posix {
+        raw.trim()
+    } else {
+        raw.as_str()
+    };
+    neha::folder::normalize_folder_for(trimmed, style).map_err(|error| match error {
+            neha::folder::FolderError::Empty => anyhow!("a working directory cannot be empty"),
+            neha::folder::FolderError::Relative => {
+                anyhow!("a working directory must be an absolute path: {trimmed}")
+            }
+            neha::folder::FolderError::ParentDir => {
+                anyhow!("a working directory cannot contain `..`: {trimmed}")
+            }
+            neha::folder::FolderError::Nul => {
+                anyhow!("a working directory cannot contain NUL: {trimmed}")
+            }
+            neha::folder::FolderError::Unsupported => anyhow!(
+                "a working directory must use a drive-letter absolute path, not a UNC or device path: {trimmed}"
+            ),
+            neha::folder::FolderError::InvalidComponent => anyhow!(
+                "a working directory component cannot end in a space or dot: {trimmed}"
+            ),
+            neha::folder::FolderError::DriveRoot => {
+                anyhow!("a working directory cannot be a drive root: {trimmed}")
+            }
+        })?;
+    Ok(Some(raw))
 }
 
 /// What the Space answered a send with.
