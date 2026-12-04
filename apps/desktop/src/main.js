@@ -1115,7 +1115,11 @@ async function removeSpace(key) {
   // Cookies are scoped by hostname, not port or scheme. When another saved
   // view on the same hostname exists, a cookie seen for this origin may belong
   // to it; forget this row without touching any credential.
-  const ambiguous = selection.hasOtherViewOnHost([...spaces.values()], key, origin);
+  const ambiguous = selection.hasOtherViewOnHost(
+    [...spaces.values(), ...selection.savedViews(model, localOrigin)],
+    key,
+    origin,
+  );
   let cookieName = null;
   try {
     const cookies = ambiguous

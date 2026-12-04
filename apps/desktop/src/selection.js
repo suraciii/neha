@@ -205,6 +205,19 @@ function hasOtherViewOnHost(views, key, origin) {
   });
 }
 
+/** Every saved remote and the Local Space as cookie-ownership views. */
+function savedViews(model, localOrigin) {
+  const views = [];
+  for (const entry of model.remotes) {
+    const origin = originKey(entry.url);
+    if (origin !== null) views.push({ key: origin, origin });
+  }
+  if (typeof localOrigin === "string" && localOrigin) {
+    views.push({ key: LOCAL_KEY, origin: localOrigin });
+  }
+  return views;
+}
+
 /** The saved entry that `url` belongs to, or -1. */
 function remoteIndexOf(model, url) {
   const key = originKey(url);
@@ -581,6 +594,7 @@ module.exports = {
   remoteIndexOf,
   rename,
   hasOtherViewOnHost,
+  savedViews,
   rootOriginFor,
   serialize,
   settledRemoteUrl,

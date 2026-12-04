@@ -842,6 +842,8 @@ export default function HostApp() {
       setArmedRevoke(null);
       setAdminAccounts([]);
       setAdminSpaces([]);
+      setViewingMembers(null);
+      setViewingInvitations(null);
       setArmedAccount(null);
       setArmedSpace(null);
       setViewingMembers(null);
