@@ -69,13 +69,10 @@ impl Fixture {
         let bot = self.local.bot;
         let chat = self.local.chat;
         let directory = self._directory;
-        // Stop the Space while its Computer is still connected: the stop
-        // interrupts an in-flight check, rather than the socket close
-        // recording a Computer result recovery would settle as a failure.
-        self.running.shutdown().await;
         let _ = self.local.device.close(None).await;
         let _ = self.local.socket.close(None).await;
         let _ = self.events.close(None).await;
+        self.running.shutdown().await;
         clock.advance(asleep);
 
         let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
@@ -983,6 +980,10 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
     )
     .await
     .expect("the check action starts");
+    // Stop the old pump and wait for it before restarting: the recorded
+    // Watcher action must still be unfinished, not a Computer result the
+    // shutdown wrote as it closed the channel.
+    fixture.running.test_fields().runs.shutdown().await;
     let fixture = fixture.restart_after(Duration::ZERO).await;
     fixture
         .wait_for("the interrupted check to converge", || {
