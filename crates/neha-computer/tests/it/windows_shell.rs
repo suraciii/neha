@@ -678,7 +678,10 @@ async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
         if let Ok(pid) = std::fs::read_to_string(path) {
-            return pid.trim().parse().expect("the grandchild pid is a number");
+            let pid = pid.trim();
+            if !pid.is_empty() {
+                return pid.parse().expect("the grandchild pid is a number");
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
