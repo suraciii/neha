@@ -312,6 +312,22 @@ async fn next_event(socket: &mut Socket, kind: EventKind, run: Option<Id>) -> Ev
     .unwrap_or_else(|_| panic!("timed out waiting for {kind:?}"))
 }
 
+/// Waits for the subscription snapshot, so the live stream is active before a
+/// command whose event the test must observe is sent.
+async fn wait_for_subscription(socket: &mut Socket) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match next_frame(socket).await {
+                ServerFrame::Snapshot { .. } => return,
+                ServerFrame::Heartbeat { .. } | ServerFrame::Event { .. } => {}
+                other => panic!("unexpected frame before the subscription snapshot: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the subscription snapshot");
+}
+
 /// Waits for one exact record event on a private subscriber, so sequencing
 /// never consumes or drops frames from the shared visibility subscriber.
 async fn next_record_event(fixture: &Fixture, kind: EventKind, run: Id) -> Event {
@@ -1496,6 +1512,7 @@ async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
     .await;
     let (mut spectator, _) = group_member(&mut fixture, group, "Bob").await;
     subscribe(&mut spectator).await;
+    wait_for_subscription(&mut spectator).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
     command(
         &mut spectator,
