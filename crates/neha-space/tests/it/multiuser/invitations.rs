@@ -184,11 +184,14 @@ async fn an_authenticator_asks_for_a_code_after_the_password() {
     let list = command(&mut owner, CommandCall::UserList).await;
     assert_eq!(list[0]["authenticator"], false, "{list}");
     let confirm_id = Id::new();
+    // Reuse the exact code: recomputing it across a step boundary would make
+    // the retry a different command, not a replay of this one.
+    let confirm_code = codes::code_after(&secret, now);
     let confirmed = try_command_with_id(
         &mut owner,
         confirm_id,
         CommandCall::AuthenticatorConfirm {
-            code: codes::code_after(&secret, now),
+            code: confirm_code.clone(),
         },
     )
     .await
@@ -197,9 +200,7 @@ async fn an_authenticator_asks_for_a_code_after_the_password() {
     let replayed = try_command_with_id(
         &mut owner,
         confirm_id,
-        CommandCall::AuthenticatorConfirm {
-            code: codes::code_after(&secret, now),
-        },
+        CommandCall::AuthenticatorConfirm { code: confirm_code },
     )
     .await
     .unwrap();
@@ -420,11 +421,12 @@ async fn an_authenticator_asks_for_a_code_after_the_password() {
         ErrorCode::Unauthorized
     );
     let remove_id = Id::new();
+    let remove_code = codes::code_after(&eve_again, next);
     let removed = try_command_with_id(
         &mut eve,
         remove_id,
         CommandCall::AuthenticatorRemove {
-            code: codes::code_after(&eve_again, next),
+            code: remove_code.clone(),
         },
     )
     .await
@@ -433,9 +435,7 @@ async fn an_authenticator_asks_for_a_code_after_the_password() {
     let replayed = try_command_with_id(
         &mut eve,
         remove_id,
-        CommandCall::AuthenticatorRemove {
-            code: codes::code_after(&eve_again, next),
-        },
+        CommandCall::AuthenticatorRemove { code: remove_code },
     )
     .await
     .unwrap();

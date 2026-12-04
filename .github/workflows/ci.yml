@@ -1,13 +1,14 @@
 name: CI
 
-# The Linux gate runs Checks and Tests separately. Pull requests also check the
-# macOS workspace and Local Computer. A merge additionally checks
-# Windows and the minimum supported Rust and runs the real-desktop tests.
+# Pull requests run only the Linux build and tests. A merge also checks the
+# macOS workspace, Windows, and the minimum supported Rust and runs the
+# real-desktop tests. Merge-queue groups run the Linux jobs only.
 # Packaging runs in nightly.yml.
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -23,7 +24,14 @@ concurrency:
 jobs:
   checks:
     name: Checks
-    runs-on: ubuntu-24.04
+    # A merged main push can use a trusted self-hosted Linux runner. Pull
+    # requests and merge-queue groups stay on hosted runners because a merge
+    # group contains unmerged pull-request code. Runner labels are not an
+    # access boundary, so only register an isolated runner with this public
+    # repository. Set CI_MAIN_SELF_HOSTED=true after registering a runner
+    # labelled neha-main with the toolchain, Docker, bubblewrap, and desktop
+    # test packages.
+    runs-on: ${{ github.event_name == 'push' && vars.CI_MAIN_SELF_HOSTED == 'true' && fromJSON('["self-hosted","linux","x64","neha-main"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
       # No debug symbols in CI.
@@ -35,6 +43,11 @@ jobs:
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main writes the cache. Pull-request and merge-group runs
+          # restore it, avoiding new pull-request-specific entries as
+          # concurrency rises.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -61,8 +74,10 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
+          # The pnpm store is a cache write; only main may write it.
+          cache: ${{ github.ref == 'refs/heads/main' && 'pnpm' || '' }}
           cache-dependency-path: ui/pnpm-lock.yaml
+          package-manager-cache: false
 
       - name: Run checks with evidence
         run: just verify "$RUNNER_TEMP/verification" checks
@@ -80,7 +95,8 @@ jobs:
   # the real desktop so the Xvnc screen tests run after merge.
   tests:
     name: Tests
-    runs-on: ubuntu-24.04
+    # Same runner policy as Checks.
+    runs-on: ${{ github.event_name == 'push' && vars.CI_MAIN_SELF_HOSTED == 'true' && fromJSON('["self-hosted","linux","x64","neha-main"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -107,6 +123,7 @@ jobs:
           # so a profile change starts a new cache instead of restoring
           # unoptimized artifacts on every run.
           key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -127,7 +144,7 @@ jobs:
       # them skips only the real-desktop tests, while the bubblewrap fence tests
       # still run on PRs.
       - name: Prepare the test desktop
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |
           sudo apt-get install -y --no-install-recommends \
             tigervnc-standalone-server openbox xterm x11-utils
@@ -153,6 +170,9 @@ jobs:
 
   macos:
     name: macOS check
+    # Checked after merge so pull requests stay on Linux and do not consume the
+    # five macOS runner slots.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 20
     env:
@@ -161,7 +181,10 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Record macOS version and Seatbelt availability
         run: |
           sw_vers
@@ -175,7 +198,7 @@ jobs:
   # Windows-only code is checked after merge.
   windows:
     name: Windows check
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 15
     env:
@@ -192,6 +215,7 @@ jobs:
           # id as the family so this cache stays apart from the nightly
           # installer's.
           key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the Rust workspace
         run: cargo check --locked --workspace
@@ -204,7 +228,7 @@ jobs:
   # check, it runs after the merge rather than on every pull request.
   msrv:
     name: Minimum supported Rust
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -220,6 +244,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: msrv
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the Rust workspace
         run: cargo check --locked --workspace
