@@ -87,3 +87,21 @@ test("a transient Windows scanner lock during publication is retried", async t =
   assert.equal(locked, false);
   assert.deepEqual(await fs.readdir(f.parent), ["1.4.0"]);
 });
+
+test("a locked backup after publication still reports the new driver for reconnection", async t => {
+  const f = await fixture(t);
+  await fs.mkdir(f.target, { recursive: true });
+  await fs.writeFile(path.join(f.target, "old"), "previous contents");
+  const warnings = [];
+  const cleanup = t.mock.method(fs, "rm", () => {
+    throw Object.assign(new Error("backup busy"), { code: "EPERM" });
+  });
+  try {
+    assert.equal(await f.install({ log: (...args) => warnings.push(args) }), true);
+  } finally {
+    cleanup.mock.restore();
+  }
+  assert.equal(warnings.length, 1);
+  assert.equal(await f.install(), false);
+  assert.deepEqual(f.urls, [`/${f.archive}`]);
+});

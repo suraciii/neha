@@ -1044,7 +1044,9 @@ function stopLocalComputer() {
 
 function installDriver() {
   const signal = loginWatcher?.signal;
+  const spaceUrl = localListening;
   if (!signal || signal.aborted || driverState === "installing") return;
+  const retry = driverState === "unavailable";
   driverState = "installing";
   installMenu();
   // A stopped session can still be cleaning its staging directory. Serialize
@@ -1054,15 +1056,15 @@ function installDriver() {
     const manifest = app.isPackaged ? path.join(process.resourcesPath, MANIFEST)
       : path.join(REPO_ROOT, "eng", "agent-desktop", MANIFEST);
     try {
-      const changed = await ensureAgentDesktop(computerHome(), manifest, { signal });
+      const changed = await ensureAgentDesktop(computerHome(), manifest, { signal, log });
       if (signal.aborted) return;
       driverState = "installed";
       // A daemon that was already running advertised its old capabilities.
       // Wait for that exact child to exit before starting its replacement.
       const child = localComputer;
-      if (changed && child && child.exitCode === null && child.signalCode === null) {
+      if ((changed || retry) && child && child.exitCode === null && child.signalCode === null) {
         child.once("exit", () => {
-          if (!signal.aborted) runLocalComputer();
+          if (!signal.aborted) runLocalComputer(spaceUrl);
         });
         killTree(child);
       }
@@ -1222,11 +1224,7 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
   let paired = fs.existsSync(computerConfigFile());
   if (paired) {
     try {
-      const config = JSON.parse(fs.readFileSync(computerConfigFile(), "utf8"));
-      if (config.space_url !== spaceUrl) {
-        log("the saved Local Computer pairing belongs to another Space; not starting it here");
-        return;
-      }
+      JSON.parse(fs.readFileSync(computerConfigFile(), "utf8"));
     } catch (error) {
       log("the saved Local Computer pairing is unreadable; pairing again:", error.message);
       paired = false;
@@ -1242,17 +1240,17 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
     }
   }
   if (signal.aborted) return;
-  await waitForComputerConnected(runLocalComputer());
+  await waitForComputerConnected(runLocalComputer(spaceUrl));
 }
 
-function runLocalComputer() {
+function runLocalComputer(spaceUrl) {
   const child = spawn(binaryPath(), [
     "computer",
     "run",
     "--workspace",
     computerWorkspace(),
   ], {
-    env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid) },
+    env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid), NEHA_DESKTOP_SPACE_URL: spaceUrl },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });

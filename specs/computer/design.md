@@ -320,6 +320,8 @@ The desktop shell supplies `<Electron userData>/computer` as this configuration 
 
 After replacing a missing or damaged installation, the shell reconnects a running daemon to refresh its greeting. The native Settings menu shows the installation state and offers a retry on failure.
 
+Every desktop-managed daemon checks the saved pairing it loaded against the Local Space address supplied by the shell. A pairing that changed to a different Space before startup or restart MUST prevent the daemon from connecting.
+
 The Local application tool family is `app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_set_value`, and `app_scroll`. The Space MUST offer that family only when the acting User owns the Local Computer and the live connection declares `supports_app_control: true`. A pixel screen is not required.
 
 The permission list MUST contain exactly one `accessibility` or `atspi` entry whose state is `granted`. An empty relevant permission list MUST NOT enable these tools.

@@ -62,14 +62,14 @@ async function renameSoon(rename, from, to) {
     try {
       return await rename(from, to);
     } catch (error) {
-      if (error.code !== "EPERM" || attempt === 5) throw error;
+      if (!["EPERM", "EBUSY"].includes(error.code) || attempt === 5) throw error;
       await delay(40 * 2 ** attempt);
     }
   }
 }
 
 /** Returns true only when a new installation needs a capability probe. */
-async function ensureAgentDesktop(computerHome, manifestPath, { release = RELEASE, rename = fs.rename, signal } = {}) {
+async function ensureAgentDesktop(computerHome, manifestPath, { release = RELEASE, rename = fs.rename, signal, log = console.warn } = {}) {
   const { archive, files } = distribution();
   const parent = path.join(computerHome, "agent-desktop");
   const target = path.join(parent, VERSION);
@@ -108,7 +108,7 @@ async function ensureAgentDesktop(computerHome, manifestPath, { release = RELEAS
       const source = path.join(unpack, name);
       if (!(await fs.lstat(source)).isFile()) throw new Error(`Invalid archive member: ${name}`);
       const file = path.join(stage, name);
-      await fs.rename(source, file);
+      await renameSoon(rename, source, file);
       await fs.chmod(file, 0o700);
     }
     await fs.writeFile(path.join(stage, "SHA256SUMS"), await receipt(stage, files), { mode: 0o600 });
@@ -125,7 +125,13 @@ async function ensureAgentDesktop(computerHome, manifestPath, { release = RELEAS
   } finally {
     // If even rollback fails, preserve the previous installation for recovery.
     if (needsRestore) await renameSoon(rename, backup, target);
-    await fs.rm(temp, { recursive: true, force: true, maxRetries: 5 });
+    // Cleanup cannot change the outcome of publication. In particular, a
+    // scanner holding the backup open must not suppress the daemon's refresh.
+    try {
+      await fs.rm(temp, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      log(`Could not clean driver staging directory ${temp}:`, error.message);
+    }
   }
 }
 

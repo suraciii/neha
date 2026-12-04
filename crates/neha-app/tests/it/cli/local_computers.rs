@@ -542,6 +542,34 @@ fn a_saved_workspace_inside_the_configuration_directory_is_refused_at_start() {
     );
 }
 
+#[test]
+fn a_desktop_restart_refuses_a_replacement_pairing_for_another_space() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    std::fs::create_dir_all(&machine.computer_home).unwrap();
+    std::fs::write(
+        machine.config_path(),
+        serde_json::json!({
+            "space_url": "http://127.0.0.1:8002",
+            "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+            "token": "replacement-machine-token",
+            "workspace": machine.computer_home.join("workspace"),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut command = Command::new(BIN);
+    machine.apply(&mut command);
+    let output = command
+        .args(["computer", "run"])
+        .env("NEHA_DESKTOP_SPACE_URL", "http://127.0.0.1:8001")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("pairing belongs to another Space"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("is running for"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_on_a_local_computer_writes_only_its_own_folder() {
     if !local_computer_ready() {
