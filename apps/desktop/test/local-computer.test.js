@@ -118,19 +118,32 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
 });
 
 test("a stalled daemon is terminated on timeout or on a second Stop", { timeout: 5000 }, async t => {
+  const unrelated = childProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], {
+    detached: process.platform !== "win32", stdio: "ignore", windowsHide: true,
+  });
+  t.after(() => unrelated.kill("SIGKILL"));
   for (const repeat of [false, true]) {
     const daemon = childProcess.spawn(process.execPath, ["-e", `
       process.on('SIGTERM', () => {});
       process.stdin.resume();
-      process.stdin.on('end', () => console.log('still running'));
-      setInterval(() => {}, 60000);
-    `], { detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+      const helper = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], {
+        detached: process.platform !== 'win32', stdio: ['ignore', process.stdout, 'ignore'], windowsHide: true,
+      });
+      process.send(helper.pid);
+      process.stdin.on('end', () => process.send('still running'));
+    `], { detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore", "ipc"], windowsHide: true });
     t.after(() => { if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill("SIGKILL"); });
-    const ignored = once(daemon.stdout, "data");
+    const [helper] = await once(daemon, "message");
+    // The separate-group helper holds stdout open even if its daemon exits.
+    // EOF proves that both have stopped, without relying on when init reaps zombies.
+    const helperGone = once(daemon.stdout, "end");
+    daemon.stdout.resume();
+    t.after(() => { if (!daemon.stdout.readableEnded) process.kill(helper, "SIGKILL"); });
+    const ignored = once(daemon, "message");
     const closed = once(daemon, "close");
-    const stopped = stopComputerDaemon(daemon, { graceMs: repeat ? 60_000 : 500 });
-    await ignored;
+    const stopped = stopComputerDaemon(daemon, { graceMs: repeat ? 60_000 : 100 });
     if (repeat) {
+      assert.equal((await ignored)[0], "still running");
       if (process.platform !== "win32") {
         daemon.kill("SIGTERM");
         assert.equal(daemon.killed, true, "an ignored signal still sets killed");
@@ -138,7 +151,9 @@ test("a stalled daemon is terminated on timeout or on a second Stop", { timeout:
       await stopComputerDaemon(daemon, { force: true });
     }
     await stopped;
+    await helperGone;
     const [code, signal] = await closed;
     assert.ok(signal === "SIGKILL" || (process.platform === "win32" && code !== 0));
+    process.kill(unrelated.pid, 0);
   }
 });

@@ -23,6 +23,63 @@ function localComputerId(configFile, spaceUrl) {
 
 const STATUS_TARGET = "neha::computer::status";
 
+/** The ancestry of live Unix processes. A driver or shell can start a new
+ * session, so a signal to the daemon's group alone does not reach them all. */
+function processTable() {
+  if (process.platform === "linux") {
+    const rows = [];
+    for (const entry of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const stat = fs.readFileSync(`/proc/${entry}/stat`, "utf8");
+        // comm is parenthesized and may itself contain spaces and parentheses.
+        const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        rows.push({ pid: Number(entry), parent: Number(fields[1]), group: Number(fields[2]), start: fields[19] });
+      } catch { /* A process may exit during the scan. */ }
+    }
+    return rows;
+  }
+  const result = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="], { encoding: "utf8", timeout: 1500 });
+  if (result.status !== 0) throw new Error("could not inspect the process table");
+  return result.stdout.trim().split("\n").map(line => {
+    const [pid, parent, group, ...start] = line.trim().split(/\s+/);
+    return { pid: Number(pid), parent: Number(parent), group: Number(group), start: start.join(" ") };
+  });
+}
+
+function killDaemonGroups(pid, log) {
+  const kill = id => {
+    try { process.kill(id, "SIGKILL"); } catch (error) {
+      if (error.code !== "ESRCH") log("could not stop a Local Computer process:", error.message);
+    }
+  };
+  try {
+    const rows = processTable();
+    const descendants = [];
+    const owned = new Set([pid]);
+    for (const parent of owned) {
+      for (const row of rows) {
+        if (row.parent !== parent || owned.has(row.pid)) continue;
+        owned.add(row.pid);
+        descendants.push(row);
+      }
+    }
+    // Signal descendants before their parents can leave them orphaned. Only
+    // target a group through its own observed leader, never a shared parent group.
+    if (descendants.length) {
+      const current = new Map(processTable().map(row => [row.pid, row]));
+      for (const row of descendants.reverse()) {
+        const now = current.get(row.pid);
+        if (now?.start !== row.start || now?.parent !== row.parent) continue;
+        if (now.group === row.pid) kill(-row.pid);
+        kill(row.pid);
+      }
+    }
+  } catch (error) { log("could not inspect Local Computer descendants:", error.message); }
+  kill(-pid);
+  kill(pid);
+}
+
 /** Reads only status records from the desktop-managed daemon's JSON stderr. */
 function localComputerStatus(line) {
   let record;
@@ -54,9 +111,7 @@ function stopComputerDaemon(child, { force = false, graceMs = 8000, log = consol
       const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
       if (result.status !== 0) log("could not stop the Local Computer tree");
     } else {
-      try { process.kill(-pid, "SIGKILL"); } catch (error) {
-        if (error.code !== "ESRCH") log("could not stop the Local Computer group:", error.message);
-      }
+      killDaemonGroups(pid, log);
     }
   };
   return new Promise(resolve => {
