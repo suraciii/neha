@@ -108,7 +108,7 @@ async fn external_shell_roots_write_and_delete_only_inside_clean_grants_and_cwd(
 async fn unsafe_acl_rolls_back_earlier_roots_without_starting_the_shell() {
     let parent = tempfile::tempdir().unwrap();
     let first = private_dir(parent.path(), "a");
-    let last = private_dir(parent.path(), "z");
+    let last = private_dir(parent.path(), "z-ambient-write");
     icacls(&last, &["/grant", "*S-1-1-0:(OI)(CI)M"]);
     let hidden = parent.path().join("hidden");
     std::fs::create_dir(&hidden).unwrap();
@@ -150,9 +150,25 @@ async fn unsafe_acl_rolls_back_earlier_roots_without_starting_the_shell() {
     assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
     assert!(!runtime.workspace().join("started").exists());
     assert!(
-        result.output.text.contains(last.to_str().unwrap()),
+        result.output.text.contains(r"\z-ambient-write"),
         "the failing directory must be the second root: {result:?}"
     );
+    assert_eq!(icacls(&first, &[]), before);
+
+    let nested = first.join("open-child.txt");
+    std::fs::write(&nested, "owner").unwrap();
+    icacls(&nested, &["/grant", "*S-1-5-11:M"]);
+    let run = runtime
+        .with_machine_access(false, &[first.to_str().unwrap().into()], None)
+        .unwrap();
+    let result = run
+        .execute(Action::Shell {
+            command: "[IO.File]::WriteAllText('started','x')".into(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(result.output.text.contains("open-child.txt"), "{result:?}");
+    assert!(!runtime.workspace().join("started").exists());
     assert_eq!(icacls(&first, &[]), before);
 }
 
@@ -173,6 +189,7 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
         current_grants: Some(roots),
     };
     let open = |bot: &str, access: &AccessFrame| {
+        neha_computer::resident::reconcile_action_grants(&bots, bot, access).unwrap();
         bot_runtime(&bots, &[], &[], &runtimes, bot, access, None, false).unwrap()
     };
     let bot_b = open(&b, &granted);

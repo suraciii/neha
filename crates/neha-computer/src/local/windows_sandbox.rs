@@ -199,7 +199,15 @@ impl WindowsSandbox {
         let temporary_sid = parse_sid(&temp_write_sid(&temporary.path))?;
         let low = well_known_sid(WinLowLabelSid)?;
         let world = well_known_sid(WinWorldSid)?;
-        let extras = grants::select_roots(extra, &root.path, &temporary.path)?;
+        let ambient = if extra.is_empty() {
+            None
+        } else {
+            Some(grants::Ambient::new()?)
+        };
+        let extras = match &ambient {
+            Some(ambient) => grants::select_roots(extra, &root.path, &temporary.path, ambient)?,
+            None => vec![],
+        };
         let mut rollback = Vec::new();
         let mut warnings = Vec::new();
         let mut read_hiding_complete = true;
@@ -216,7 +224,8 @@ impl WindowsSandbox {
         }
         let mut command_edits = Vec::new();
         for extra in &extras {
-            let applied = grants::apply(extra, &low, &world);
+            let applied =
+                apply_write_root_checked(&extra.opened, &extra.sid, &low, &world, ambient.as_ref());
             match applied {
                 Ok(Some(snapshot)) => {
                     if extra.once {
@@ -1081,6 +1090,10 @@ fn restore_all(snapshots: &mut Vec<SecuritySnapshot>) {
 }
 
 fn read_security(opened: &OpenedPath) -> Result<SecuritySnapshot, Win32Error> {
+    read_security_at(&opened.file, &opened.path)
+}
+
+fn read_security_at(file: &std::fs::File, path: &Path) -> Result<SecuritySnapshot, Win32Error> {
     let mut owner = std::ptr::null_mut();
     let mut group = std::ptr::null_mut();
     let mut dacl = std::ptr::null_mut();
@@ -1090,7 +1103,7 @@ fn read_security(opened: &OpenedPath) -> Result<SecuritySnapshot, Win32Error> {
     // descriptor owns the DACL/SACL pointers until the snapshot is dropped.
     let result = unsafe {
         GetSecurityInfo(
-            opened.handle(),
+            file.as_raw_handle(),
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
             &mut owner,
@@ -1104,17 +1117,17 @@ fn read_security(opened: &OpenedPath) -> Result<SecuritySnapshot, Win32Error> {
         return Err(Win32Error::new(
             "GetSecurityInfo",
             result,
-            opened.path.display().to_string(),
+            path.display().to_string(),
         ));
     }
     if descriptor.is_null() {
         return Err(Win32Error::new(
             "GetSecurityInfo",
             0,
-            format!("{} returned no security descriptor", opened.path.display()),
+            format!("{} returned no security descriptor", path.display()),
         ));
     }
-    let file = match opened.file.try_clone() {
+    let file = match file.try_clone() {
         Ok(file) => file,
         Err(error) => {
             // SAFETY: `GetSecurityInfo` allocated the descriptor and no
@@ -1124,7 +1137,7 @@ fn read_security(opened: &OpenedPath) -> Result<SecuritySnapshot, Win32Error> {
         }
     };
     Ok(SecuritySnapshot {
-        path: opened.path.clone(),
+        path: path.to_owned(),
         file,
         dacl,
         sacl,
@@ -1138,8 +1151,21 @@ fn apply_write_root(
     low: &SidBuffer,
     world: &SidBuffer,
 ) -> Result<Option<SecuritySnapshot>, Win32Error> {
+    apply_write_root_checked(opened, sid, low, world, None)
+}
+
+fn apply_write_root_checked(
+    opened: &OpenedPath,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+    ambient: Option<&grants::Ambient>,
+) -> Result<Option<SecuritySnapshot>, Win32Error> {
     let path = &opened.path;
     let snapshot = read_security(opened)?;
+    if let Some(ambient) = ambient {
+        ambient.check(&snapshot)?;
+    }
     let has_allow = has_exact_entry(
         snapshot.dacl,
         ACCESS_ALLOWED_ACE_TYPE,

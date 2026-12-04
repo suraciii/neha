@@ -312,8 +312,25 @@ pub(super) fn open_or_create_machine_folder(
 
 /// Scans a Bot folder for links and special files before it becomes writable.
 pub(super) fn scan_bot_folder(folder: &File, folder_path: &Path) -> Result<(), RuntimeError> {
+    scan_tree(folder, folder_path, None)
+}
+
+type CheckAcl<'a> = Option<&'a dyn Fn(&File, &Path) -> Result<(), RuntimeError>>;
+
+pub(super) fn scan_tree(
+    folder: &File,
+    folder_path: &Path,
+    check_acl: CheckAcl<'_>,
+) -> Result<(), RuntimeError> {
     let mut budget = MAX_SCAN_ENTRIES;
-    scan_directory(folder, folder_path, Path::new(""), 0, &mut budget)
+    scan_directory(
+        folder,
+        folder_path,
+        Path::new(""),
+        0,
+        &mut budget,
+        check_acl,
+    )
 }
 
 fn scan_directory(
@@ -322,6 +339,7 @@ fn scan_directory(
     relative: &Path,
     depth: usize,
     budget: &mut usize,
+    check_acl: CheckAcl<'_>,
 ) -> Result<(), RuntimeError> {
     if depth > MAX_SCAN_DEPTH {
         return Err(super::fs::unsafe_folder(
@@ -364,10 +382,17 @@ fn scan_directory(
                     "a workspace directory changed while it was scanned",
                 )));
             }
-            scan_directory(&opened, folder_path, &child, depth + 1, budget)?;
+            if let Some(check) = check_acl {
+                check(&opened, &folder_path.join(&child))?;
+            }
+            scan_directory(&opened, folder_path, &child, depth + 1, budget, check_acl)?;
         } else {
-            let opened =
-                open_relative_file_metadata(directory, &entry.name).map_err(RuntimeError::Io)?;
+            let opened = open_file_metadata(
+                directory,
+                &entry.name,
+                if check_acl.is_some() { READ_CONTROL } else { 0 },
+            )
+            .map_err(RuntimeError::Io)?;
             if file_id(&opened).map_err(RuntimeError::Io)? != entry.file_id {
                 return Err(RuntimeError::Io(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
@@ -394,6 +419,9 @@ fn scan_directory(
                     folder_path,
                     format!("it contains a hard link: {}", child.display()),
                 ));
+            }
+            if let Some(check) = check_acl {
+                check(&opened, &folder_path.join(&child))?;
             }
         }
     }
@@ -805,10 +833,14 @@ fn create_relative_directory(parent: &File, name: &OsStr) -> std::io::Result<(Fi
 }
 
 fn open_relative_file_metadata(parent: &File, name: &OsStr) -> std::io::Result<File> {
+    open_file_metadata(parent, name, 0)
+}
+
+fn open_file_metadata(parent: &File, name: &OsStr, extra: u32) -> std::io::Result<File> {
     open_relative(
         parent,
         name,
-        FILE_READ_ATTRIBUTES,
+        FILE_READ_ATTRIBUTES | extra,
         FILE_OPEN,
         FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
         FILE_ATTRIBUTE_NORMAL,

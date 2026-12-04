@@ -115,7 +115,7 @@ Windows machine file tools open the volume root with `FILE_FLAG_BACKUP_SEMANTICS
 
 Hidden or denied paths are compared by the opened handle's final path, and reparse points and hard links are refused.
 
-Windows comparisons ignore ASCII case and require a component boundary. Before labeling an external root Low, the daemon refuses a DACL granting write access to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order.
+Windows comparisons ignore ASCII case and require a component boundary. Before labeling an external tree Low, the daemon checks the root and its descendants for ambient write grants to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order.
 
 The Space attaches the current owner grant set to Windows Local actions separately from the run's pinned access. On receipt the daemon compares successive snapshots and attempts to remove a revoked Bot's allow ACE. An absent snapshot carries no revocation.
 

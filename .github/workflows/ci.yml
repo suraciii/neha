@@ -224,6 +224,9 @@ jobs:
       - name: Test the Windows runtime
         run: cargo test --locked -p neha-computer --test it --all-features
 
+      - name: Test Windows Local grant updates on the daemon channel
+        run: cargo test --locked -p neha-app --lib --all-features windows_screen_action_reconciles_grants_after_file_transfers
+
   # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
   # promise with the oldest toolchain the manifest names. Like the Windows
   # check, it runs after the merge rather than on every pull request.

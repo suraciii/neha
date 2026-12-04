@@ -34,6 +34,20 @@ pub struct RuntimeKey {
 /// The runtime bases kept for one channel, by Bot and access model.
 pub type Runtimes = Arc<Mutex<HashMap<RuntimeKey, Arc<LocalRuntime>>>>;
 
+/// Applies a Windows Local Action's owner snapshot before dispatching the action.
+/// This also covers screen actions, which run without opening a Bot runtime.
+#[cfg(windows)]
+pub fn reconcile_action_grants(
+    workspace: &Path,
+    bot: &str,
+    access: &AccessFrame,
+) -> Result<(), String> {
+    if let Some(current) = &access.current_grants {
+        crate::local::reconcile_grants(&folder_for(workspace, bot)?, current);
+    }
+    Ok(())
+}
+
 /// Opens the managed runtime a Hosted worker uses for one Bot.
 pub fn worker_base(workspace: &Path, bot: &str) -> Result<LocalRuntime, String> {
     let folder = folder_for(workspace, bot)?;
@@ -95,10 +109,6 @@ fn machine(
     access: &AccessFrame,
     working_dir: Option<&str>,
 ) -> Result<Arc<LocalRuntime>, String> {
-    #[cfg(windows)]
-    if let Some(current) = &access.current_grants {
-        crate::local::reconcile_grants(&folder_for(workspace, bot)?, current);
-    }
     let base = machine_base(workspace, hidden, denied, runtimes, bot, access.full_access)?;
     let runtime = base
         .with_request_access(

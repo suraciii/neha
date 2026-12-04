@@ -18,7 +18,7 @@ pub(in crate::local) struct ExtraRoot {
 }
 
 pub(super) struct SelectedRoot {
-    opened: OpenedPath,
+    pub(super) opened: OpenedPath,
     pub(super) sid_text: String,
     pub(super) sid: OwnedSid,
     pub(super) once: bool,
@@ -56,6 +56,7 @@ pub(super) fn select_roots(
     mut roots: Vec<ExtraRoot>,
     bot_folder: &Path,
     temporary: &Path,
+    ambient: &Ambient,
 ) -> Result<Vec<SelectedRoot>, Win32Error> {
     // Standing roots come first: a one-off outer cwd must not suppress a
     // standing inner grant. Within each group try ancestors before children.
@@ -82,7 +83,15 @@ pub(super) fn select_roots(
                 "the opened directory moved",
             ));
         }
-        if let Err(error) = windows_fs::scan_bot_folder(&root.file, &root.path) {
+        let preflight = |file: &File, path: &Path| {
+            read_security_at(file, path)
+                .and_then(|snapshot| ambient.check(&snapshot))
+                .map_err(|e| crate::local::RuntimeError::Access(e.to_string()))
+        };
+        if let Err(error) = windows_fs::scan_tree(&root.file, &root.path, Some(&preflight)) {
+            if let crate::local::RuntimeError::Access(message) = error {
+                return Err(Win32Error::new("grant DACL", 0, message));
+            }
             tracing::warn!(target: "neha::computer", event = "computer.fence.skip_root", %error);
             continue;
         }
@@ -113,60 +122,64 @@ fn ace_at(acl: *const ACL, index: u32) -> Result<*const ACE_HEADER, Win32Error> 
     Ok(ace.cast())
 }
 
-pub(super) fn apply(
-    root: &SelectedRoot,
-    low: &SidBuffer,
-    world: &SidBuffer,
-) -> Result<Option<SecuritySnapshot>, Win32Error> {
-    let snapshot = read_security(&root.opened)?;
-    let refuse = || {
-        Win32Error::new(
-            "grant DACL",
-            0,
-            format!(
-                "{} allows ambient writes or has an unsupported allow ACE",
-                root.opened.path.display()
-            ),
-        )
-    };
-    if snapshot.dacl.is_null() {
-        return Err(refuse());
-    }
-    let mut current = std::ptr::null_mut();
-    // SAFETY: the out-pointer receives an owned handle on success.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut current) } == 0 {
-        return Err(Win32Error::last("OpenProcessToken", "grant DACL"));
-    }
-    // SAFETY: OpenProcessToken just returned an owned handle.
-    let token = unsafe { OwnedHandle::from_raw_handle(current) };
-    let logon = find_logon_sid(token.as_raw_handle())?;
-    let authenticated = well_known_sid(WinAuthenticatedUserSid)?;
-    let broad = [world.as_ptr(), logon.as_ptr(), authenticated.as_ptr()];
-    // SAFETY: snapshot owns the non-null descriptor returned by Windows.
-    for index in 0..u32::from(unsafe { (*snapshot.dacl).AceCount }) {
-        let ace = ace_at(snapshot.dacl, index)?;
-        // SAFETY: GetAce points into the live, OS-validated DACL.
-        match u32::from(unsafe { (*ace).AceType }) {
-            ACCESS_ALLOWED_ACE_TYPE => {
-                // SAFETY: an ACCESS_ALLOWED_ACE contains a mask and inline SID.
-                let entry = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
-                let sid = std::ptr::addr_of!(entry.SidStart).cast_mut().cast();
-                // Exclude SYNCHRONIZE, which is present on ordinary read ACEs.
-                const MUTATE: u32 = 0x000d_0156 | 0x4000_0000 | 0x1000_0000;
-                if entry.Mask & MUTATE != 0
-                    && broad.iter().any(|&broad| {
-                        // SAFETY: both SIDs remain live during the comparison.
-                        unsafe { EqualSid(sid, broad) != 0 }
-                    })
-                {
-                    return Err(refuse());
-                }
-            }
-            ACCESS_DENIED_ACE_TYPE => {}
-            _ => return Err(refuse()),
+pub(super) struct Ambient([SidBuffer; 3]);
+
+impl Ambient {
+    pub(super) fn new() -> Result<Self, Win32Error> {
+        let mut current = std::ptr::null_mut();
+        // SAFETY: the out-pointer receives an owned handle on success.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut current) } == 0 {
+            return Err(Win32Error::last("OpenProcessToken", "grant DACL"));
         }
+        // SAFETY: OpenProcessToken just returned an owned handle.
+        let token = unsafe { OwnedHandle::from_raw_handle(current) };
+        Ok(Self([
+            well_known_sid(WinWorldSid)?,
+            find_logon_sid(token.as_raw_handle())?,
+            well_known_sid(WinAuthenticatedUserSid)?,
+        ]))
     }
-    apply_write_root(&root.opened, &root.sid, low, world)
+
+    pub(super) fn check(&self, snapshot: &SecuritySnapshot) -> Result<(), Win32Error> {
+        let refuse = || {
+            Win32Error::new(
+                "grant DACL",
+                0,
+                format!(
+                    "{} allows ambient writes or has an unsupported allow ACE",
+                    snapshot.path.display()
+                ),
+            )
+        };
+        if snapshot.dacl.is_null() {
+            return Err(refuse());
+        }
+        // SAFETY: snapshot owns the non-null descriptor returned by Windows.
+        for index in 0..u32::from(unsafe { (*snapshot.dacl).AceCount }) {
+            let ace = ace_at(snapshot.dacl, index)?;
+            // SAFETY: GetAce points into the live, OS-validated DACL.
+            match u32::from(unsafe { (*ace).AceType }) {
+                ACCESS_ALLOWED_ACE_TYPE => {
+                    // SAFETY: an ACCESS_ALLOWED_ACE contains a mask and inline SID.
+                    let entry = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+                    let sid = std::ptr::addr_of!(entry.SidStart).cast_mut().cast();
+                    // Exclude SYNCHRONIZE, which is present on ordinary read ACEs.
+                    const MUTATE: u32 = 0x000d_0156 | 0x4000_0000 | 0x1000_0000;
+                    if entry.Mask & MUTATE != 0
+                        && self.0.iter().any(|broad| {
+                            // SAFETY: both SIDs remain live during the comparison.
+                            unsafe { EqualSid(sid, broad.as_ptr()) != 0 }
+                        })
+                    {
+                        return Err(refuse());
+                    }
+                }
+                ACCESS_DENIED_ACE_TYPE => {}
+                _ => return Err(refuse()),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Edits the current DACL, preserving unrelated ACEs added during the command.
