@@ -1,0 +1,201 @@
+# Kubernetes baseline
+
+This directory contains a Kustomize baseline for a single-active Neha Cluster
+deployment. It runs one Space process and one Kubernetes Supervisor. It does not
+provide the PostgreSQL lease, Gateway, or multi-replica Space HA planned for a
+later delivery.
+
+The Space runs in multi-Space mode behind one wildcard Ingress. Its SQLite home
+and all Space directories live on one ReadWriteOnce PVC. Worker Pods run in a
+separate namespace and receive one PVC per Computer from the Supervisor.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `base/` | Namespaces, RBAC, Deployments, Services, Space PVC, and NetworkPolicies |
+| `overlays/kind/` | Local images, the Kind StorageClass, and a disposable token |
+| `overlays/production/` | Registry images, Kata, an EBS StorageClass, NGINX Ingress, and cert-manager DNS-01 |
+| `supervisor.Dockerfile` | Non-root Kubernetes Supervisor image |
+| `validate.sh` | Render, client dry-run, strict schema, and structural checks |
+| `configure-production.sh` | Generate a production overlay with one consistent domain and cluster endpoints |
+| `smoke.sh` | Kind cluster, image build, Supervisor contract, NetworkPolicy probes, and product-path smoke |
+| `smoke-model/` | Deterministic OpenAI-compatible Model used only by the product-path smoke |
+| `smoke/build-product-space-image.sh` | Build a preview Space image with the auditable smoke-only egress allowance |
+| `smoke/cleanup.sh` | Shared parent/child resource manifest and idempotent cleanup helpers |
+| `smoke/control-plane.sh` | Validate the single-IPv4 control plane and generate its narrowly scoped policy |
+
+## Deployment prerequisites
+
+The production overlay assumes Kubernetes 1.33 or later, NGINX Ingress,
+cert-manager, the Kata RuntimeClass, and the EBS CSI driver. Replace the example
+registry, domain, email, and DNS solver for another platform.
+
+The Space and Supervisor Deployments each use one replica and `Recreate`. The
+Supervisor's 45-second termination grace period covers its 25-second operation
+drain with margin. Do not raise either replica count or use a rolling strategy
+while the Supervisor serializes lifecycle operations in one process.
+
+The Supervisor's write-intent safety depends on two deployment properties:
+
+| Property | Required bound |
+| --- | --- |
+| Apiserver accepted-write visibility | At most 50 seconds from acceptance to a visible committed object |
+| Node clock skew | At most 5 seconds, normally supplied by NTP |
+
+The 50-second bound is a deployment prerequisite, not an upstream Kubernetes
+guarantee. The apiserver `--request-timeout` default of one minute bounds a
+request handler; it does not prove that an accepted write became visible within
+50 seconds. Measure the target control plane and keep the bound under alerting.
+
+The default intent window is 60 seconds: 5 seconds of preparation, a 50-second
+apiserver submission bound, and a 5-second clock margin. The Supervisor refuses
+a smaller window. A deployment that cannot meet the bound must stop writes and
+repair the control plane; increasing the window only delays conflict detection.
+
+Worker PVCs use `volumeBindingMode: WaitForFirstConsumer`. EBS volumes are
+zonal and can attach only in their original AZ. `WaitForFirstConsumer` avoids
+binding before scheduling but does not make EBS cross-AZ. Use zone-aware
+per-AZ node groups, or replicate and restore the volume in the target AZ. The baseline's public
+egress policies implement the `auto` and `open` modes. A `restricted` deployment
+must remove `allow-public-ipv4` and `allow-public-ipv6` from `neha-workers`; the
+current Supervisor protocol has no per-Worker egress-mode selector.
+
+The cluster CNI must enforce `NetworkPolicy`. A successful apply validates the
+API objects, not packet filtering.
+The Space accepts Worker channels only from `neha.worker=1` Pods in
+`neha-workers`; the Worker egress policy alone cannot admit that ingress.
+The Supervisor's apiserver egress is limited to the configured API Service CIDR
+and control-plane endpoint. Replace the production documentation CIDRs before
+apply.
+
+## Production configuration
+
+1. Generate a configured overlay outside the repository:
+
+   ```bash
+   deploy/k8s/configure-production.sh neha.example.net registry.example.net/neha \
+     10.42.0.0/16 ops@example.net /tmp/neha-k8s-production \
+     10.96.0.1/32 192.0.2.11/32
+   ```
+
+   The script asserts that the Ingress, Certificate, Space environment, probe
+   Host, and Supervisor domain all match. The Cluster configuration accepts
+   Ingress Controller IPs and CIDRs, not hostnames.
+2. Install cert-manager and create `neha-route53-credentials` with
+   `access-key-id` and `secret-access-key`, or configure the solver for IRSA.
+4. Create the shared Supervisor token after the namespaces exist:
+
+   ```bash
+   kubectl apply -f base/namespaces.yaml
+   kubectl -n neha-system create secret generic neha-supervisor-token \
+     --from-literal=token="$(openssl rand -hex 32)"
+   ```
+
+5. Build and publish the Space, Worker, and Supervisor images from one checkout.
+   Reset Jobs reuse the Worker image, which provides `/bin/sh` and GNU `find`.
+   Every node must be able to pull the Worker image.
+6. Apply the generated overlay and wait:
+
+   ```bash
+    kubectl apply -k /tmp/neha-k8s-production/overlays/production
+   kubectl -n neha-system rollout status deployment/neha-supervisor
+   kubectl -n neha-system rollout status deployment/neha-space
+   ```
+
+On first start, complete Operator setup at `https://<domain>/setup`. The
+one-time token is in `/data/host/operator-token` inside the Space Pod and is
+printed in its startup logs.
+
+The Space image must implement the Supervisor contract in
+[`specs/computer/design.md`](../../specs/computer/design.md), including
+`X-Neha-Epoch`, reset polling, and `keep_data`.
+
+## Kind
+
+The Kind overlay uses local `neha-space:dev`, `neha-worker:dev`, and
+`neha-supervisor-k8s:dev` images. Its token is public and disposable.
+Reset Jobs reuse the Worker image, which provides `/bin/sh` and GNU `find`.
+
+```bash
+deploy/k8s/smoke.sh
+```
+
+The script creates or reuses a cluster named `neha-t3-2`. Every `kubectl` call
+uses the run's explicit kubeconfig and Kind context. The EXIT trap deletes only
+resources recorded as created by that run. Set `KIND_CLUSTER_NAME` or
+`EVIDENCE_DIR` to override the evidence root. Set `SKIP_BUILD=1` to reuse images
+already built locally.
+
+The Kind overlay grants the Kubernetes API Service. The smoke discovers the
+control-plane address and port from the locked context's EndpointSlice and
+validates the single-IPv4 topology before the first apply. It then patches the
+Supervisor policy with `/32` rules for this run. Created resources
+are appended to a run-local manifest shared by parent and child shells. The
+product stage explicitly deletes its session-bearing CLI Pod and Service on
+both success and failure.
+The smoke baseline supports exactly one ready IPv4 control-plane endpoint.
+IPv6 or multiple ready endpoints fail before the policy is generated or applied.
+
+Each run writes a unique evidence directory with the Git SHA, image digests,
+resource IDs, and exit code. Session headers and handoff codes stay in a 0700
+temporary directory and are filtered before evidence. Generic logs are filtered
+at exit. Directories are set to 0700 and files to 0600.
+
+### How the product smoke works
+
+The product stage uses the real CLI to create a Bot, send a Message, allow the
+shell action when asked, and read the shell result from the Run. The Space wakes
+and stops the Worker, resets it, soft-deletes and restores the Space, and wakes
+the Worker again. The restored Workspace must still contain the proof file. Purge is an
+explicit `keep_data=false` Supervisor call after the second soft delete; it is
+not the seven-day timer.
+
+The fake Model Provider runs inside the cluster. Product multi-Space egress
+rejects private provider addresses, so the smoke builds a dedicated Space image
+with one narrow hostname allowance for
+`neha-smoke-model-*.neha-system.svc.cluster.local`. The complete harness diff is
+written to the evidence directory. This patch never enters product code. The
+same method applies to the final main rebuild after T1-3 lands.
+
+```bash
+deploy/k8s/smoke/build-product-space-image.sh <commit> neha-space:product-smoke \
+  /tmp/neha-product-harness.diff
+SPACE_IMAGE=neha-space:product-smoke deploy/k8s/smoke.sh
+```
+
+## Validation
+
+```bash
+deploy/k8s/validate.sh
+```
+
+The script needs `kubectl` and Python 3 with PyYAML. When `kubeconform` is on
+`PATH`, it also validates every rendered resource against strict Kubernetes
+1.33 schemas and the cert-manager CRD schemas. `KUBECTL`, `KUBECONFORM`, and
+`PYTHON` override tool paths.
+
+When a cluster is reachable, the script also runs
+`kubectl apply --dry-run=client --validate=false` for both overlays. The
+production dry-run needs the cert-manager CRDs installed in that cluster.
+Without a cluster, the script reports that step as skipped and still runs the
+strict schema and structural checks.
+
+## Operations
+
+Monitor these signals:
+
+- PVCs with `neha.start-intent` or `neha.reset-intent` annotations older than the
+  intent window.
+- ConfigMaps with `neha.purged=true`; each purged Space retains one tombstone.
+- Reset Jobs and PVC reset annotations in `running` or `failed` state.
+- Pending Worker Pods and PVCs that cannot bind in the scheduled zone.
+- Apiserver accepted-write visibility and node clock skew against the bounds
+  above.
+
+For an upgrade, stop new writes and wait for active Runs and Supervisor intents
+to finish. Scale the Space to zero and wait for its Pod to disappear. Scale the
+Supervisor to zero and wait for its Pod to disappear. Apply the new manifests,
+then restore one Space replica and one Supervisor replica. A cluster that ran an
+unreleased build must complete this drain before it upgrades; do not rely on a
+rolling overlap.

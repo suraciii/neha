@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+kubectl_bin=${KUBECTL:-kubectl}
+kubeconform_bin=${KUBECONFORM:-kubeconform}
+python_bin=${PYTHON:-python3}
+
+command -v "$kubectl_bin" >/dev/null || {
+  echo "kubectl is required (set KUBECTL to its path)" >&2
+  exit 1
+}
+command -v "$python_bin" >/dev/null || {
+  echo "python3 with PyYAML is required (set PYTHON to its path)" >&2
+  exit 1
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+for overlay in kind production; do
+  echo "==> render $overlay"
+  "$kubectl_bin" kustomize "$root/overlays/$overlay" > "$tmp/$overlay.yaml"
+
+  if "$kubectl_bin" get --raw=/readyz --request-timeout=5s >/dev/null 2>&1; then
+    echo "==> kubectl apply --dry-run=client $overlay"
+    "$kubectl_bin" apply --dry-run=client --validate=false -f "$tmp/$overlay.yaml"
+  else
+    echo "==> no reachable cluster; kubectl client dry-run skipped for $overlay"
+  fi
+
+  if command -v "$kubeconform_bin" >/dev/null; then
+    echo "==> kubeconform -strict $overlay"
+    "$kubeconform_bin" -strict -summary -kubernetes-version 1.33.0 \
+      -schema-location default \
+      -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/cert-manager.io/{{.ResourceKind}}_v1.json' \
+      "$tmp/$overlay.yaml"
+  else
+    echo "==> kubeconform not found; strict schema validation skipped"
+  fi
+done
+
+"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" <<'PY'
+import sys
+
+import yaml
+
+
+def load(path):
+    with open(path, encoding="utf-8") as stream:
+        return [document for document in yaml.safe_load_all(stream) if document]
+
+
+def one(documents, kind, name, namespace=None):
+    matches = [
+        document
+        for document in documents
+        if document["kind"] == kind
+        and document["metadata"]["name"] == name
+        and (namespace is None or document["metadata"].get("namespace") == namespace)
+    ]
+    assert len(matches) == 1, f"expected one {kind}/{name}, found {len(matches)}"
+    return matches[0]
+
+
+def env(container):
+    return {entry["name"]: entry.get("value") for entry in container.get("env", [])}
+
+
+kind = load(sys.argv[1])
+production = load(sys.argv[2])
+
+for documents in (kind, production):
+    one(documents, "Namespace", "neha-system")
+    one(documents, "Namespace", "neha-workers")
+    assert not any(
+        document["kind"] in {"ClusterRole", "ClusterRoleBinding"}
+        for document in documents
+    ), "the baseline must not grant cluster-scoped RBAC"
+    assert not any(document["kind"] in {"Pod", "Job"} for document in documents), (
+        "Worker Pods and reset Jobs must be created by the Supervisor"
+    )
+    assert sum(document["kind"] == "ServiceAccount" for document in documents) == 1
+
+    role = one(documents, "Role", "neha-supervisor", "neha-workers")
+    verbs = {}
+    for rule in role["rules"]:
+        for resource in rule["resources"]:
+            assert resource not in verbs, f"duplicate RBAC resource {resource}"
+            verbs[resource] = set(rule["verbs"])
+            assert rule["apiGroups"] == (["batch"] if resource == "jobs" else [""])
+    assert verbs == {
+        "configmaps": {"create", "get", "list", "patch"},
+        "persistentvolumeclaims": {"create", "delete", "get", "list", "patch"},
+        "secrets": {"create", "delete", "get", "list", "patch"},
+        "pods": {"create", "delete", "get", "list"},
+        "jobs": {"create", "delete", "get", "list"},
+    }, verbs
+
+    account = one(documents, "ServiceAccount", "neha-supervisor", "neha-system")
+    assert account["automountServiceAccountToken"] is True
+    if any(document["kind"] == "Secret" for document in documents):
+        one(documents, "Secret", "neha-supervisor-token", "neha-system")
+    binding = one(documents, "RoleBinding", "neha-supervisor", "neha-workers")
+    assert binding["roleRef"]["kind"] == "Role"
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": "neha-supervisor",
+            "namespace": "neha-system",
+        }
+    ]
+
+    supervisor = one(documents, "Deployment", "neha-supervisor", "neha-system")
+    assert supervisor["spec"]["replicas"] == 1
+    assert supervisor["spec"]["strategy"]["type"] == "Recreate"
+    pod = supervisor["spec"]["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is True
+    assert pod["serviceAccountName"] == "neha-supervisor"
+    assert pod["terminationGracePeriodSeconds"] >= 40
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+    container = pod["containers"][0]
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+    settings = env(container)
+    assert {
+        "NEHA_SUPERVISOR_TOKEN",
+        "NEHA_K8S_WORKER_NAMESPACE",
+        "NEHA_WORKER_IMAGE",
+        "NEHA_WORKER_STORAGE_CLASS",
+        "NEHA_WORKER_RUNTIME_CLASS",
+        "NEHA_SPACE_URL",
+        "NEHA_PUBLIC_HOST",
+        "NEHA_CLEANUP_IMAGE",
+        "NEHA_SUPERVISOR_MAX_INFLIGHT",
+        "NEHA_SUPERVISOR_INTENT_WINDOW_SECONDS",
+    } <= settings.keys()
+    assert settings["NEHA_K8S_WORKER_NAMESPACE"] == "neha-workers"
+    assert settings["NEHA_SPACE_URL"] == "http://neha-space.neha-system.svc.cluster.local:7337"
+    assert settings["NEHA_SUPERVISOR_MAX_INFLIGHT"] == "64"
+    assert settings["NEHA_SUPERVISOR_INTENT_WINDOW_SECONDS"] == "60"
+    assert any(
+        entry["name"] == "NEHA_SUPERVISOR_TOKEN"
+        and entry["valueFrom"]["secretKeyRef"]["name"] == "neha-supervisor-token"
+        for entry in container["env"]
+    )
+    assert any(
+        probe.get("httpGet", {}).get("path") == "/healthz"
+        for probe in (
+            container["startupProbe"],
+            container["readinessProbe"],
+            container["livenessProbe"],
+        )
+    )
+
+    space = one(documents, "Deployment", "neha-space", "neha-system")
+    assert space["spec"]["replicas"] == 1
+    assert space["spec"]["strategy"]["type"] == "Recreate"
+    space_pod = space["spec"]["template"]["spec"]
+    assert space_pod["automountServiceAccountToken"] is False
+    assert any(
+        volume.get("persistentVolumeClaim", {}).get("claimName") == "neha-space-home"
+        for volume in space_pod["volumes"]
+    )
+    space_settings = env(space_pod["containers"][0])
+    for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
+        headers = space_pod["containers"][0][probe_name]["httpGet"]["httpHeaders"]
+        assert {"name": "Host", "value": space_settings["NEHA_DOMAIN"]} in headers
+    assert space_settings["NEHA_WORKER_SUPERVISOR_URL"] == (
+        "http://neha-supervisor.neha-system.svc.cluster.local:8787"
+    )
+    assert space_settings["NEHA_TRUSTED_PROXIES"]
+
+    for namespace in ("neha-system", "neha-workers"):
+        deny = one(documents, "NetworkPolicy", "default-deny", namespace)
+        assert deny["spec"]["podSelector"] == {}
+        assert set(deny["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+
+    for name in ("allow-public-ipv4", "allow-public-ipv6"):
+        policy = one(documents, "NetworkPolicy", name, "neha-workers")
+        block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
+        if name.endswith("ipv4"):
+            assert block["cidr"] == "0.0.0.0/0"
+            assert set(block["except"]) == {
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "100.64.0.0/10",
+                "169.254.0.0/16",
+            }
+        else:
+            assert block["cidr"] == "::/0"
+            assert set(block["except"]) == {
+                "fc00::/7",
+                "fe80::/10",
+                "fd00:ec2::254/128",
+            }
+
+    dns = one(documents, "NetworkPolicy", "allow-dns", "neha-workers")
+    assert {port["port"] for port in dns["spec"]["egress"][0]["ports"]} == {53}
+    space_egress = one(documents, "NetworkPolicy", "allow-space", "neha-workers")
+    destination = space_egress["spec"]["egress"][0]["to"][0]
+    assert destination["namespaceSelector"]["matchLabels"] == {
+        "kubernetes.io/metadata.name": "neha-system"
+    }
+    assert destination["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "neha-space"
+    }
+    assert space_egress["spec"]["egress"][0]["ports"] == [
+        {"protocol": "TCP", "port": 7337}
+    ]
+    worker_ingress = one(documents, "NetworkPolicy", "allow-workers", "neha-system")
+    source = worker_ingress["spec"]["ingress"][0]["from"][0]
+    assert source["namespaceSelector"]["matchLabels"] == {
+        "kubernetes.io/metadata.name": "neha-workers"
+    }
+    assert source["podSelector"]["matchLabels"] == {"neha.worker": "1"}
+    assert worker_ingress["spec"]["ingress"][0]["ports"] == [
+        {"protocol": "TCP", "port": 7337}
+    ]
+    apiserver = one(documents, "NetworkPolicy", "allow-supervisor-apiserver", "neha-system")
+    expected_api = (
+        (("10.96.0.1/32", 443),)
+        if documents is kind
+        else (("192.0.2.10/32", 443), ("192.0.2.11/32", 6443))
+    )
+    assert len(apiserver["spec"]["egress"]) == len(expected_api)
+    for rule, (cidr, port) in zip(apiserver["spec"]["egress"], expected_api):
+        assert rule["to"] == [{"ipBlock": {"cidr": cidr}}]
+        assert rule["ports"] == [{"protocol": "TCP", "port": port}]
+
+storage = one(production, "StorageClass", "neha-rwo")
+assert storage["volumeBindingMode"] == "WaitForFirstConsumer"
+assert storage["reclaimPolicy"] == "Delete"
+supervisor = one(production, "Deployment", "neha-supervisor", "neha-system")
+assert env(supervisor["spec"]["template"]["spec"]["containers"][0])[
+    "NEHA_WORKER_STORAGE_CLASS"
+] == storage["metadata"]["name"]
+
+ingress = one(production, "Ingress", "neha-space", "neha-system")
+annotations = ingress["metadata"]["annotations"]
+assert int(annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"]) >= 300
+assert int(annotations["nginx.ingress.kubernetes.io/proxy-send-timeout"]) >= 300
+assert ingress["spec"]["tls"][0]["hosts"] == [
+    "neha.example.com",
+    "*.neha.example.com",
+]
+one(production, "Certificate", "neha-space", "neha-system")
+one(production, "ClusterIssuer", "neha-letsencrypt-dns01")
+
+print("Structural checks passed: single-active Deployments, scoped RBAC, deny-by-default policies, storage, and ingress.")
+PY
+
+"$root/configure-production.sh" \
+  neha.test.example registry.test.example/neha 10.42.0.0/16 ops@test.example \
+  "$tmp/configured-production" 10.96.0.1/32 192.0.2.11/32
+bash "$root/tests/smoke-safety.sh"
+
+echo "All Kubernetes manifests passed validation."

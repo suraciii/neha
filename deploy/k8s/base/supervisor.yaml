@@ -1,0 +1,119 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-supervisor
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-supervisor-k8s
+    app.kubernetes.io/part-of: neha
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  minReadySeconds: 5
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neha-supervisor-k8s
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neha-supervisor-k8s
+        app.kubernetes.io/part-of: neha
+    spec:
+      serviceAccountName: neha-supervisor
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: supervisor
+          image: neha-supervisor-k8s:0.1.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            privileged: false
+            readOnlyRootFilesystem: true
+          env:
+            - name: NEHA_SUPERVISOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: neha-supervisor-token
+                  key: token
+            - name: NEHA_K8S_WORKER_NAMESPACE
+              value: neha-workers
+            - name: NEHA_WORKER_IMAGE
+              value: neha-worker:0.1.0
+            - name: NEHA_WORKER_STORAGE_CLASS
+              value: neha-rwo
+            - name: NEHA_WORKER_RUNTIME_CLASS
+              value: kata
+            - name: NEHA_SPACE_URL
+              value: http://neha-space.neha-system.svc.cluster.local:7337
+            - name: NEHA_PUBLIC_HOST
+              value: neha.example.com
+            - name: NEHA_CLEANUP_IMAGE
+              value: neha-worker:0.1.0
+            - name: NEHA_SUPERVISOR_MAX_INFLIGHT
+              value: "64"
+            - name: NEHA_SUPERVISOR_INTENT_WINDOW_SECONDS
+              value: "60"
+          ports:
+            - name: http
+              containerPort: 8787
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            failureThreshold: 30
+            periodSeconds: 2
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neha-supervisor
+  namespace: neha-system
+  labels:
+    app.kubernetes.io/name: neha-supervisor-k8s
+    app.kubernetes.io/part-of: neha
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: neha-supervisor-k8s
+  ports:
+    - name: http
+      port: 8787
+      targetPort: http
+      protocol: TCP
