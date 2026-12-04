@@ -31,6 +31,8 @@ mod fs;
 mod process;
 mod shell;
 
+#[cfg(windows)]
+use process::ActiveShell;
 pub use process::DEFAULT_TIMEOUT;
 #[cfg(unix)]
 pub(super) use shell::MOUNT_FD;
@@ -102,7 +104,10 @@ pub struct LocalRuntime {
     /// The pid keeps cancellation tied to the shell whose slot was taken: an
     /// earlier task finishing late must not close a newer shell's job.
     #[cfg(windows)]
-    in_flight_job: std::sync::Mutex<Option<(u32, crate::win32::JobObject)>>,
+    in_flight_job: std::sync::Mutex<Option<ActiveShell>>,
+    /// Serializes the whole shell lifetime, from spawn through output drain.
+    /// Overlapping actions therefore cannot replace or close each other's Job.
+    shell_lock: tokio::sync::Mutex<()>,
     /// Whether the owner gave this Bot the daemon's own rights. A full-access
     /// runtime runs the shell with no sandbox and lets the file tools use the
     /// machine user's own rights, so the write fence and the hidden roots do
@@ -248,6 +253,7 @@ impl LocalRuntime {
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
             in_flight_job: std::sync::Mutex::new(None),
+            shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
             cwd: None,
@@ -348,6 +354,7 @@ impl LocalRuntime {
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
             in_flight_job: std::sync::Mutex::new(None),
+            shell_lock: tokio::sync::Mutex::new(()),
             full_access: true,
             write_roots: Vec::new(),
             cwd: None,
@@ -491,6 +498,7 @@ impl LocalRuntime {
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
             in_flight_job: std::sync::Mutex::new(None),
+            shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
             cwd: None,
@@ -601,6 +609,7 @@ impl LocalRuntime {
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
             in_flight_job: std::sync::Mutex::new(None),
+            shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
             cwd: None,
@@ -919,6 +928,7 @@ pub mod test_support {
             in_flight: std::sync::atomic::AtomicU32::new(0),
             #[cfg(windows)]
             in_flight_job: std::sync::Mutex::new(None),
+            shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
             cwd: None,

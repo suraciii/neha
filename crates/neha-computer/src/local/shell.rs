@@ -25,7 +25,9 @@ use super::FILE_MODE;
 use super::fs::hidden_is_file;
 #[cfg(unix)]
 use super::fs::scan_bot_folder;
-use super::process::kill_tree;
+#[cfg(windows)]
+use super::process::ActiveShell;
+use super::process::{InFlight, kill_tree};
 use super::{LocalRuntime, MAX_WRITE_BYTES, Mode, RuntimeError};
 
 /// The largest shell command a tool accepts.
@@ -75,26 +77,43 @@ impl LocalRuntime {
     ///
     /// [`execute`]: crate::action::ComputerRuntime::execute
     pub fn cancel_in_flight(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.cancel_windows_shell()
+        }
+        #[cfg(not(windows))]
+        {
+            let pid = self.in_flight.swap(0, Ordering::SeqCst);
+            if pid == 0 {
+                return false;
+            }
+            kill_tree(Some(pid));
+            true
+        }
+    }
+
+    /// Cancels the registered Windows shell without racing its publication.
+    #[cfg(windows)]
+    fn cancel_windows_shell(&self) -> bool {
+        let active = {
+            let mut jobs = self
+                .in_flight_job
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let pid = self.in_flight.load(Ordering::SeqCst);
+            let active = jobs.as_ref().filter(|active| active.pid == pid).cloned();
+            if let Some(active) = &active {
+                active.canceled.store(true, Ordering::SeqCst);
+            }
+            if active.is_some() { jobs.take() } else { None }
+        };
         let pid = self.in_flight.swap(0, Ordering::SeqCst);
         if pid == 0 {
             return false;
         }
-        #[cfg(windows)]
-        {
-            let job = {
-                let mut jobs = self
-                    .in_flight_job
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if jobs.as_ref().is_some_and(|(running, _)| *running == pid) {
-                    jobs.take()
-                } else {
-                    None
-                }
-            };
-            if let Some((_, job)) = job {
-                job.close();
-            }
+        if let Some(active) = active {
+            let _ = active.job.terminate();
+            active.job.close();
         }
         kill_tree(Some(pid));
         true
@@ -154,7 +173,18 @@ impl LocalRuntime {
         // leaves the Workspace as it was.
         #[cfg(windows)]
         {
-            use windows_command::windows_script_command;
+            use windows_command::{
+                ShellEnvironment, ShellProgram, resolve_shell, script_invocation_json,
+                windows_script_command,
+            };
+
+            let environment = ShellEnvironment::from_process();
+            let Some(shell) = resolve_shell(&environment, &|path| Path::new(path).is_file()) else {
+                return ActionResult::failed("cannot find an absolute Windows shell executable");
+            };
+            if matches!(shell.program, ShellProgram::Cmd) {
+                return ActionResult::failed("a skill script needs PowerShell");
+            }
 
             let script = match TemporaryScript::create(name, content.as_bytes()) {
                 Ok(script) => script,
@@ -163,13 +193,27 @@ impl LocalRuntime {
             let Some(path) = script.path().to_str() else {
                 return ActionResult::failed("the private script path is not valid UTF-8");
             };
-            let command = windows_script_command(path, arguments);
+            let json = match script_invocation_json(path, arguments) {
+                Ok(json) => json,
+                Err(error) => {
+                    return ActionResult::failed(format!("cannot stage script arguments: {error}"));
+                }
+            };
+            let invocation = match TemporaryScript::create("neha-script-invocation.json", &json) {
+                Ok(invocation) => invocation,
+                Err(message) => return ActionResult::failed(message),
+            };
+            let Some(invocation_path) = invocation.path().to_str() else {
+                return ActionResult::failed("the private script argument path is not valid UTF-8");
+            };
+            let command = windows_script_command(invocation_path);
             if let Err(result) = check_shell_command(&command) {
                 return result;
             }
             // The guard unlinks the file when this future ends, including when
             // a channel drop cancels it.
             let result = self.shell(&command).await;
+            drop(invocation);
             drop(script);
             result
         }
@@ -332,6 +376,8 @@ impl LocalRuntime {
                 "this Windows runtime cannot start a fenced or full-access shell",
             ));
         }
+        #[cfg(windows)]
+        let mut temporary_script = None;
         let mut process = if let Some(bwrap) = &self.hosted {
             let mut arguments = hosted_sandbox_args(
                 bwrap,
@@ -368,7 +414,9 @@ impl LocalRuntime {
                 Mode::Managed => {
                     #[cfg(windows)]
                     {
-                        return windows_shell(command, self.base());
+                        let (process, script) = windows_shell(command, self.base())?;
+                        temporary_script = script;
+                        process
                     }
                     #[cfg(not(windows))]
                     {
@@ -631,7 +679,7 @@ impl LocalRuntime {
         Ok(PreparedShell {
             command: process,
             #[cfg(windows)]
-            _temporary_script: None,
+            _temporary_script: temporary_script,
         })
     }
 
@@ -652,7 +700,10 @@ impl LocalRuntime {
     /// script's descriptor must stay open until bubblewrap has inherited it,
     /// and the parent's copy should not outlive that start.
     async fn run_shell(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
+        let _shell_guard = self.shell_lock.lock().await;
         let mut process = shell.command;
+        #[cfg(windows)]
+        let _temporary_script = shell._temporary_script;
         #[cfg(unix)]
         process.process_group(0);
         #[cfg(windows)]
@@ -675,29 +726,49 @@ impl LocalRuntime {
         #[cfg(windows)]
         {
             let mut child = child;
-            let pid = child.id();
-            let assigned = pid
-                .and_then(|pid| child.raw_handle().map(|handle| (pid, handle)))
-                .is_some_and(|(_, handle)| job.assign(handle));
-            if !assigned || !pid.is_some_and(JobObject::resume_suspended_child) {
+            let Some(pid) = child.id() else {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return ActionResult::failed(
+                    "cannot start a shell: Windows did not return a process id",
+                );
+            };
+            let assigned = child.raw_handle().is_some_and(|handle| job.assign(handle));
+            if !assigned {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
                 return ActionResult::failed(
                     "cannot start a shell: Windows could not put it under its process job",
                 );
             }
-            super::process::run(
-                child,
-                &self.in_flight,
-                self.timeout,
-                job,
-                &self.in_flight_job,
-            )
-            .await
+
+            // Spawn and assign are separate Win32 calls. The child is
+            // suspended, so it cannot start descendants before assignment, but
+            // a daemon that dies in this tiny spawn→assign window can still
+            // leave the suspended child behind; the existing API cannot make
+            // the two steps atomic. After assignment, closing the job is the
+            // lifetime guarantee.
+            let active = ActiveShell::new(pid, job);
+            // Publish the pid, job, and cancellation flag before resume so a
+            // cancellation that arrives before the first instruction still
+            // owns this exact child.
+            let mut in_flight = InFlight::start(&self.in_flight, active, &self.in_flight_job);
+            if !JobObject::resume_suspended_child(pid) {
+                let canceled = in_flight.finish();
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return ActionResult::failed(if canceled {
+                    "the command was cancelled"
+                } else {
+                    "cannot start a shell: Windows could not resume its process job child"
+                });
+            }
+            super::process::run(child, in_flight, self.timeout).await
         }
         #[cfg(not(windows))]
         {
-            super::process::run(child, &self.in_flight, self.timeout).await
+            let in_flight = InFlight::start(&self.in_flight, child.id());
+            super::process::run(child, in_flight, self.timeout).await
         }
     }
 }
@@ -1324,7 +1395,7 @@ struct TemporaryScript {
     #[cfg(unix)]
     path: PathBuf,
     #[cfg(windows)]
-    file: tempfile::NamedTempFile,
+    path: tempfile::TempPath,
 }
 
 #[cfg(unix)]
@@ -1370,11 +1441,15 @@ impl TemporaryScript {
             .write_all(bytes)
             .map_err(|error| format!("cannot write a private script file: {error}"))?;
 
-        Ok(Self { file })
+        // Close the writable handle before PowerShell or cmd opens the file.
+        // TempPath keeps the unique name and removes it when the guard drops.
+        Ok(Self {
+            path: file.into_temp_path(),
+        })
     }
 
     fn path(&self) -> &Path {
-        self.file.path()
+        self.path.as_ref()
     }
 }
 
@@ -1417,7 +1492,10 @@ fn single_quoted(word: &str) -> String {
 }
 
 #[cfg(windows)]
-fn windows_shell(command: &str, root: &Path) -> Result<PreparedShell, ActionResult> {
+fn windows_shell(
+    command: &str,
+    root: &Path,
+) -> Result<(Command, Option<TemporaryScript>), ActionResult> {
     use windows_command::{
         MAX_ENCODED_COMMAND_LINE_UTF16, ShellEnvironment, ShellProgram, cmd_command,
         command_line_utf16_len, encode_powershell_command, powershell_encoded_argv,
@@ -1459,10 +1537,7 @@ fn windows_shell(command: &str, root: &Path) -> Result<PreparedShell, ActionResu
             process.args(["/D", "/S", "/C"]).arg(cmd_command(command));
         }
     }
-    Ok(PreparedShell {
-        command: process,
-        _temporary_script: temporary_script,
-    })
+    Ok((process, temporary_script))
 }
 
 /// The `CreateProcess` flag that starts the child suspended.
@@ -1487,8 +1562,6 @@ mod windows_command {
     pub(super) const MAX_ENCODED_COMMAND_LINE_UTF16: usize = 30_000;
     /// The UTF-8 setup every PowerShell command starts with.
     pub(super) const POWERSHELL_UTF8_PREFIX: &str = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Text.UTF8Encoding]::new($false); ";
-    /// Maps the block's result and native exit code to the process exit code.
-    pub(super) const POWERSHELL_EXIT_SUFFIX: &str = "$nehaCommandSucceeded = $?\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\nif ($nehaCommandSucceeded) { exit 0 } else { exit 1 }";
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum ShellProgram {
@@ -1530,13 +1603,12 @@ mod windows_command {
         environment: &ShellEnvironment,
         is_file: &dyn Fn(&str) -> bool,
     ) -> Option<ResolvedShell> {
-        let program_files = environment
+        if let Some(path) = environment
             .program_files
-            .as_deref()
-            .or(environment.program_w6432.as_deref());
-        if let Some(path) = program_files
-            .and_then(|root| join_windows(root, &["PowerShell", "7", "pwsh.exe"]))
-            .filter(|path| is_file(path))
+            .iter()
+            .chain(environment.program_w6432.iter())
+            .filter_map(|root| join_windows(root, &["PowerShell", "7", "pwsh.exe"]))
+            .find(|path| is_file(path))
         {
             return Some(ResolvedShell {
                 program: ShellProgram::Pwsh,
@@ -1622,7 +1694,9 @@ mod windows_command {
 
     /// Wraps one command in the UTF-8/exit-code protocol used by PowerShell.
     pub(super) fn powershell_script(command: &str) -> String {
-        format!("{POWERSHELL_UTF8_PREFIX}& {{\n{command}\n}}\n{POWERSHELL_EXIT_SUFFIX}")
+        format!(
+            "{POWERSHELL_UTF8_PREFIX}$global:LASTEXITCODE = 0\n$nehaCommandSucceeded = $false\ntry {{\n    & {{\n{command}\n    }}\n    $nehaCommandSucceeded = $?\n}} catch {{ exit 1 }}\nif ($global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\nif (-not $nehaCommandSucceeded) {{ exit 1 }}\nexit 0"
+        )
     }
 
     /// Encodes a PowerShell script as the UTF-16LE Base64 `-EncodedCommand` wants.
@@ -1672,16 +1746,18 @@ mod windows_command {
     /// The length of the final Windows command line, including its terminator.
     pub(super) fn command_line_utf16_len(program: &str, arguments: &[String]) -> usize {
         let mut line = String::new();
-        append_windows_argument(&mut line, program);
+        // Windows always quotes argv[0], even when the path has no spaces.
+        append_windows_argument(&mut line, program, true);
         for argument in arguments {
             line.push(' ');
-            append_windows_argument(&mut line, argument);
+            append_windows_argument(&mut line, argument, false);
         }
         line.encode_utf16().count() + 1
     }
 
-    fn append_windows_argument(line: &mut String, argument: &str) {
-        let quoted = argument.is_empty()
+    fn append_windows_argument(line: &mut String, argument: &str, force_quote: bool) {
+        let quoted = force_quote
+            || argument.is_empty()
             || argument
                 .chars()
                 .any(|character| matches!(character, ' ' | '\t' | '\r' | '\n' | '"'));
@@ -1712,14 +1788,26 @@ mod windows_command {
         }
     }
 
-    /// Builds the PowerShell command that invokes a staged skill script.
-    pub(super) fn windows_script_command(path: &str, arguments: &[String]) -> String {
-        let mut command = format!("& {}", powershell_single_quoted(path));
-        for argument in arguments {
-            command.push(' ');
-            command.push_str(&powershell_single_quoted(argument));
+    /// Builds the PowerShell command that reads a staged script invocation.
+    pub(super) fn windows_script_command(invocation_path: &str) -> String {
+        format!(
+            "$nehaScript = [IO.File]::ReadAllText({}) | ConvertFrom-Json; $nehaArguments = @($nehaScript.arguments); & $nehaScript.path @nehaArguments",
+            powershell_single_quoted(invocation_path)
+        )
+    }
+
+    /// Serializes the script path and arguments without putting either in
+    /// PowerShell source. `ReadAllText` decodes this JSON as UTF-8 on 5.1.
+    pub(super) fn script_invocation_json(
+        path: &str,
+        arguments: &[String],
+    ) -> Result<Vec<u8>, serde_json::Error> {
+        #[derive(serde::Serialize)]
+        struct Invocation<'a> {
+            path: &'a str,
+            arguments: &'a [String],
         }
-        command
+        serde_json::to_vec(&Invocation { path, arguments })
     }
 
     fn powershell_single_quoted(word: &str) -> String {
@@ -1802,13 +1890,32 @@ mod windows_command {
         }
 
         #[test]
-        fn powershell_wraps_the_command_without_moving_directives() {
+        fn resolution_tries_program_w6432_when_program_files_has_no_pwsh() {
+            let mut environment = environment();
+            environment.program_w6432 = Some("D:\\Native Program Files".to_owned());
+            let expected = "D:\\Native Program Files\\PowerShell\\7\\pwsh.exe";
+            let resolved = resolve_shell(&environment, &|path| path == expected).unwrap();
+            assert_eq!(resolved.program, ShellProgram::Pwsh);
+            assert_eq!(resolved.path, expected);
+        }
+
+        #[test]
+        fn powershell_wraps_the_command_and_resets_exit_state() {
             let script = powershell_script("#requires -Version 5.1\nparam([string]$name)");
             assert!(script.starts_with(POWERSHELL_UTF8_PREFIX));
-            assert!(script.contains("& {\n#requires -Version 5.1\nparam([string]$name)\n}"));
-            assert!(script.ends_with(POWERSHELL_EXIT_SUFFIX));
+            assert!(script.contains("$global:LASTEXITCODE = 0"));
+            assert!(
+                script.contains(
+                    "try {\n    & {\n#requires -Version 5.1\nparam([string]$name)\n    }"
+                )
+            );
             assert!(script.contains("$nehaCommandSucceeded = $?"));
-            assert!(script.contains("if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"));
+            assert!(script.contains("} catch { exit 1 }"));
+            assert!(
+                script.contains("if ($global:LASTEXITCODE -ne 0) { exit $global:LASTEXITCODE }")
+            );
+            assert!(script.contains("if (-not $nehaCommandSucceeded) { exit 1 }"));
+            assert!(script.ends_with("exit 0"));
         }
 
         #[test]
@@ -1826,10 +1933,10 @@ mod windows_command {
 
             let program = "C:\\pwsh.exe";
             let arguments = powershell_encoded_argv(&"a".repeat(10));
-            assert_eq!(command_line_utf16_len(program, &arguments), 98);
+            assert_eq!(command_line_utf16_len(program, &arguments), 100);
             assert_eq!(
                 command_line_utf16_len("C:\\💡.exe", &["x".to_owned()]),
-                "C:\\💡.exe".encode_utf16().count() + 3
+                "C:\\💡.exe".encode_utf16().count() + 5
             );
         }
 
@@ -1900,13 +2007,21 @@ mod windows_command {
         }
 
         #[test]
-        fn skill_script_paths_and_arguments_double_single_quotes() {
+        fn skill_script_arguments_stay_in_json_and_the_wrapper_quotes_its_path() {
+            let arguments = vec![
+                "O’Brien".to_owned(),
+                "a\"b".to_owned(),
+                "c'd".to_owned(),
+                "two words".to_owned(),
+                "中文参数".to_owned(),
+            ];
+            let json = script_invocation_json("C:\\Temp\\script.ps1", &arguments).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            assert_eq!(value["path"], "C:\\Temp\\script.ps1");
+            assert_eq!(value["arguments"], serde_json::json!(arguments));
             assert_eq!(
-                windows_script_command(
-                    "C:\\Temp\\it's\\script.ps1",
-                    &["a'b".to_owned(), "plain".to_owned()],
-                ),
-                "& 'C:\\Temp\\it''s\\script.ps1' 'a''b' 'plain'"
+                windows_script_command("C:\\Temp\\it's\\invocation.json"),
+                "$nehaScript = [IO.File]::ReadAllText('C:\\Temp\\it''s\\invocation.json') | ConvertFrom-Json; $nehaArguments = @($nehaScript.arguments); & $nehaScript.path @nehaArguments"
             );
         }
 

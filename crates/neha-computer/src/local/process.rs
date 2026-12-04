@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 #[cfg(windows)]
-use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::{Arc, Mutex};
 
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Child;
@@ -24,6 +26,30 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const MAX_SHELL_STDOUT_BYTES: usize = 1024 * 1024;
 
+/// One registered Windows shell and the cancellation flag its result consumes.
+#[cfg(windows)]
+#[derive(Clone)]
+pub(super) struct ActiveShell {
+    pub(super) pid: u32,
+    pub(super) job: JobObject,
+    pub(super) canceled: Arc<AtomicBool>,
+}
+
+#[cfg(windows)]
+impl ActiveShell {
+    pub(super) fn new(pid: u32, job: JobObject) -> Self {
+        Self {
+            pid,
+            job,
+            canceled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(super) fn canceled(&self) -> bool {
+        self.canceled.load(Ordering::SeqCst)
+    }
+}
+
 /// Runs one spawned shell child and collects its bounded result.
 ///
 /// The guard owns the shell until this task disarms it after its own cleanup.
@@ -32,20 +58,10 @@ const MAX_SHELL_STDOUT_BYTES: usize = 1024 * 1024;
 /// below it is released.
 pub(super) async fn run(
     mut child: Child,
-    slot: &AtomicU32,
+    mut in_flight: InFlight<'_>,
     timeout: Duration,
-    #[cfg(windows)] job: JobObject,
-    #[cfg(windows)] jobs: &Mutex<Option<(u32, JobObject)>>,
 ) -> ActionResult {
     let pid = child.id();
-    // The guard owns the shell until this task disarms it after its own
-    // cleanup. A future dropped mid-run (a closed channel, a shut-down
-    // worker) then finds the pid still registered and ends the whole
-    // process tree before the child below it is released.
-    #[cfg(windows)]
-    let mut in_flight = InFlight::start(slot, pid, job, jobs);
-    #[cfg(not(windows))]
-    let mut in_flight = InFlight::start(slot, pid);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let stdout_task = stdout.map(|stdout| tokio::spawn(read_bounded(stdout)));
@@ -74,7 +90,7 @@ pub(super) async fn run(
     // ended the descendants that left its process group. The tree is
     // cleaned here, so the guard no longer owns it.
     kill_group(pid);
-    in_flight.finish();
+    let canceled = in_flight.finish();
     let grace = if timed_out {
         DRAIN_GRACE
     } else {
@@ -103,6 +119,13 @@ pub(super) async fn run(
             error: Some("timed out".to_owned()),
         };
     }
+    if canceled {
+        return ActionResult {
+            status: ActionStatus::Failed,
+            output,
+            error: Some("the command was cancelled".to_owned()),
+        };
+    }
     if status
         .as_ref()
         .is_some_and(std::process::ExitStatus::success)
@@ -118,36 +141,37 @@ pub(super) async fn run(
 }
 
 /// Marks the shell whose process group is running until it is gone.
-struct InFlight<'a> {
+pub(super) struct InFlight<'a> {
     slot: &'a AtomicU32,
     pid: u32,
     #[cfg(windows)]
-    job: JobObject,
+    active: ActiveShell,
     #[cfg(windows)]
-    jobs: &'a Mutex<Option<(u32, JobObject)>>,
+    jobs: &'a Mutex<Option<ActiveShell>>,
 }
 
 impl<'a> InFlight<'a> {
     #[cfg(windows)]
-    fn start(
+    pub(super) fn start(
         slot: &'a AtomicU32,
-        pid: Option<u32>,
-        job: JobObject,
-        jobs: &'a Mutex<Option<(u32, JobObject)>>,
+        active: ActiveShell,
+        jobs: &'a Mutex<Option<ActiveShell>>,
     ) -> Self {
-        let pid = pid.unwrap_or(0);
-        *jobs.lock().unwrap_or_else(|error| error.into_inner()) = Some((pid, job.clone()));
-        slot.store(pid, Ordering::SeqCst);
+        let mut registered = jobs.lock().unwrap_or_else(|error| error.into_inner());
+        // The slot and job become visible together to `cancel_in_flight`,
+        // which takes the same lock before reading either one.
+        slot.store(active.pid, Ordering::SeqCst);
+        *registered = Some(active.clone());
         Self {
             slot,
-            pid,
-            job,
+            pid: active.pid,
+            active,
             jobs,
         }
     }
 
     #[cfg(not(windows))]
-    fn start(slot: &'a AtomicU32, pid: Option<u32>) -> Self {
+    pub(super) fn start(slot: &'a AtomicU32, pid: Option<u32>) -> Self {
         let pid = pid.unwrap_or(0);
         slot.store(pid, Ordering::SeqCst);
         Self { slot, pid }
@@ -156,11 +180,11 @@ impl<'a> InFlight<'a> {
     /// Closes this shell's job without disarming its in-flight slot.
     #[cfg(windows)]
     fn close_job(&mut self) {
-        self.job.close();
+        self.active.job.close();
         let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
         let owns_slot = jobs
             .as_ref()
-            .is_some_and(|(pid, registered)| *pid == self.pid && self.job.same(registered));
+            .is_some_and(|active| active.pid == self.pid && self.active.job.same(&active.job));
         if owns_slot {
             *jobs = None;
         }
@@ -169,18 +193,32 @@ impl<'a> InFlight<'a> {
     #[cfg(not(windows))]
     fn close_job(&mut self) {}
 
+    #[cfg(windows)]
+    fn canceled(&self) -> bool {
+        self.active.canceled()
+    }
+
+    #[cfg(not(windows))]
+    fn canceled(&self) -> bool {
+        false
+    }
+
     /// Marks the shell finished and its process tree already cleaned by the
     /// caller, so dropping the guard kills nothing.
-    fn disarm(&mut self) {
-        let _ = self
-            .slot
-            .compare_exchange(self.pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+    fn disarm(&mut self) -> bool {
+        self.slot
+            .compare_exchange(self.pid, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
     }
 
     /// Marks the shell finished after closing its job and cleaning its tree.
-    fn finish(&mut self) {
+    ///
+    /// Returns true when cancellation won the in-flight slot, even if the
+    /// child exited zero before the canceled flag was published.
+    pub(super) fn finish(&mut self) -> bool {
+        let disarmed = self.disarm();
         self.close_job();
-        self.disarm();
+        !disarmed || self.canceled()
     }
 }
 

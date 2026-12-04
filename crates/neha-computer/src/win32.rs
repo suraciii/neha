@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
@@ -77,6 +77,22 @@ impl JobObject {
         // and `process` is the child's live process handle while it is not
         // reaped. The lock keeps the job handle open for this call.
         unsafe { AssignProcessToJobObject(job as HANDLE, process) != 0 }
+    }
+
+    /// Terminates every process in the job without closing its handle.
+    ///
+    /// Cancellation uses this before closing the job so a process that exits
+    /// zero while termination is racing cannot turn the cancellation into a
+    /// successful action.
+    pub fn terminate(&self) -> bool {
+        let handle = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let job = *handle;
+        if job == 0 {
+            return false;
+        }
+        // SAFETY: the lock keeps the owned job handle live for the call, and
+        // the exit code is the fixed cancellation status.
+        unsafe { TerminateJobObject(job as HANDLE, 1) != 0 }
     }
 
     /// Closes the shared handle and kills every process still in the job.
