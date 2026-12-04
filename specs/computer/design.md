@@ -242,7 +242,7 @@ A tool of an MCP server never runs on the Computer. A `streamable-http` server r
 
 A worker-backed Hosted Computer keeps one screen for each Bot that has one, with a browser on it. The browser's profile is in that Bot's directory inside the Workspace, so a sign-in survives a run and a restart. A Local Computer has one screen, the machine's.
 
-The v11 greeting reports `supports_screen`, optional `supports_app_control`, and a `permissions` list of `{kind, state}` observations.
+The v11 greeting reports `supports_screen`, optional `supports_local_viewing`, optional `supports_app_control`, and a `permissions` list of `{kind, state}` observations.
 
 When the screen capability is absent, only a worker-backed Hosted Computer defaults to a screen. Missing permissions default to an empty list.
 
@@ -250,11 +250,21 @@ When the screen capability is absent, only a worker-backed Hosted Computer defau
 
 The Space projects the current connection's observations as `ComputerView.screen`, `ComputerView.app_control`, and `permissions`. A `query_permissions` frame requests a complete `permissions` frame to replace the observations on that connection. Disconnecting clears them.
 
-A client that advertises `computer_changes` receives `computer_changed` with the Computer ID when its channel connects, disconnects, or reports different permissions. Only a client authorized to read that Computer directly or through a Bot receives the notice. Open panels reload their views through the same authorized queries.
+A client that advertises `computer_changes` receives `computer_changed` with the Computer ID when its channel connects, disconnects, reports different permissions, or gains or loses a Local viewer. Only a client authorized to read that Computer directly or through a Bot receives the notice. Open panels reload their views through the same authorized queries.
 
 An asleep Hosted worker offers a screen so that watching can wake it. The Local backend reports a pixel screen only when the Linux daemon opens the configured X11 display. A Local Computer on Windows or macOS reports no pixel screen.
 
-This pixel capability does not provide a Local picture stream. The Space refuses a Local watch before opening a viewer session.
+The Space admits a Local watch only when the active channel explicitly declares both `supports_screen` and `supports_local_viewing` and the watching account owns both the Computer and the Bot. An omitted `supports_local_viewing` defaults to false, including on v11 daemons that can take a screenshot.
+
+Each viewer uses the authenticated screen WebSocket relay. A Local viewer session runs its RFB 3.8 server in memory in the daemon. It negotiates None security inside the authenticated channel and opens no TCP listener.
+
+The viewer negotiates Raw or JPEG (encoding 21). The daemon requests bounded X11 pictures over private pipes while a viewer needs them. Ending the watch cancels its capture, including a stalled X11 request.
+
+A capture failure or an all-black frame ends the watch as unavailable. A physical lock or display power change depends on what the X server exposes.
+
+Every Local viewer is read-only. The server consumes and discards RFB key, pointer and clipboard messages. The Space rejects control and input text frames before any control transition or input forwarding.
+
+The owner’s Computer view includes the current connection’s `screen_viewers` count. The desktop checks the current Computer ID against its desktop and CLI pairings for the requesting Space origin. A match shows its own screen status without connecting a viewer or loading noVNC.
 
 The Local daemon bounds X11 discovery and native driver readiness independently before opening its channel. A failed X11 probe sets `supports_screen` false.
 

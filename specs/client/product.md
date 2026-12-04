@@ -491,7 +491,9 @@ The panel places the screen status beneath its header and the Computer's details
 
 ### The screen
 
-A Chat offers its Bot's worker-backed Hosted desktop beside the Messages. The header opens and hides it. The Local Computer panel shows the machine's screen and permission status.
+A Chat offers its Bot's worker-backed Hosted desktop beside the Messages. The header opens and hides it.
+
+A remote Linux X11 Local Computer offers its owner Watch and I'm done. On the paired desktop the Local Computer panel shows the machine's screen and viewer status. It opens no viewer connection and loads no noVNC client for that screen.
 
 What has a screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a display runs commands and files only, and which screen capability a Local Computer reports.
 
@@ -964,7 +966,7 @@ A failed command keeps the record the client already shows. The client retries n
 
 ## Gaps
 
-- Local screen viewing and control are unavailable. The Chat offers Screen for a worker-backed Hosted desktop.
+- Local screen viewing requires Linux X11. Remote keyboard and mouse control currently require a worker-backed Hosted desktop.
 - Per-permission Check again and Open system settings controls remain unimplemented.
 - Typing Chinese or another composed script into a controlled screen is not yet available. The panel sends the keys a keyboard sends and ignores a key while an input method composes it.
 - An installed client's launch screen uses the web app manifest's one light background, because the browser draws it before the client runs and reads the stored theme. A reader who chose Dark MAY see a light launch frame before the first paint.

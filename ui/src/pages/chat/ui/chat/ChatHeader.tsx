@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
+import { localComputerCanWatch } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
 import type { GroupAction } from "../GroupActionDialog";
@@ -18,6 +19,7 @@ type ChatHeaderProps = Pick<
   | "bot"
   | "group"
   | "computer"
+  | "localComputerId"
   | "busy"
   | "canStop"
   | "stopping"
@@ -40,6 +42,22 @@ type ChatHeaderProps = Pick<
 // the Run's working, stop, screen, and failed marks.
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
+  const hosted = () => computerOffersScreen(props.computer);
+  const localWatch = () =>
+    localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
+  const readOnly = () => !hosted();
+  const screenLabel = () => {
+    if (props.screenOpen) return readOnly() ? t("chat.screen.hideReadOnly") : t("chat.screen.hide");
+    return readOnly() ? t("chat.screen.watch") : t("chat.screen");
+  };
+  const screenAria = () => {
+    if (props.screenOpen) {
+      return readOnly()
+        ? t("chat.screen.hideReadOnlyAria", { name: status.title() })
+        : t("chat.screen.hide");
+    }
+    return readOnly() ? t("chat.screen.watchAria", { name: status.title() }) : t("chat.screen");
+  };
 
   return (
     <header class={`chat__head${props.group ? " chat__head--group" : ""}`}>
@@ -219,16 +237,16 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <span class="chat__attention-short">{status.attention().short}</span>
         </button>
       </Show>
-      <Show when={props.bot && computerOffersScreen(props.computer)}>
+      <Show when={props.bot && (hosted() || localWatch())}>
         <button
           class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
           type="button"
           onClick={props.onScreenToggle}
-          aria-label={props.screenOpen ? t("chat.screen.hide") : t("chat.screen")}
-          title={props.screenOpen ? t("chat.screen.hide") : t("chat.screen")}
+          aria-label={screenAria()}
+          title={screenAria()}
         >
           <Icon name="monitor" size="sm" />
-          <span class="chat__screen-long">{t("chat.screen")}</span>
+          <span class="chat__screen-long">{screenLabel()}</span>
         </button>
       </Show>
       <Show when={props.busy && !status.waitingForAnswer() && !status.failed()}>

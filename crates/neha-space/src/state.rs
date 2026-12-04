@@ -492,6 +492,12 @@ pub struct ComputerView {
     /// Whether this Computer has a screen backend.
     #[serde(default)]
     pub screen: bool,
+    /// Whether this connected Local daemon accepts a read-only watch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_local_viewing: bool,
+    /// Number of active remote Local screen watches, when the viewer owns the Computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_viewers: Option<u32>,
     /// Whether the Local Computer currently offers owner-only application control.
     #[serde(default)]
     pub app_control: bool,

@@ -70,6 +70,8 @@ export interface SpaceRect {
 export interface SpacePageBridge {
   openSpaces(rect: SpaceRect): void;
   getSpaceLabel(): Promise<string>;
+  // The paired Computer on this machine for this Space and candidate, if any.
+  localComputerId?(candidateId?: string): Promise<string | null>;
   // The clean deployment root the shell derives from this Space, or null when
   // this Space has no Your Spaces page.
   hostedRoot(): Promise<string | null>;
@@ -101,6 +103,23 @@ export function launcherBridge(): LauncherBridge | null {
 export function spacePageBridge(): SpacePageBridge | null {
   const bridge = window.nehaDesktop;
   return bridge && "openSpaces" in bridge ? bridge : null;
+}
+
+// The Local Computer this desktop shell paired, without letting a Space page
+// read the pairing itself. A browser has no shell and therefore no local id.
+export async function localComputerId(candidateId?: string): Promise<string | null | undefined> {
+  const bridge = spacePageBridge();
+  if (!bridge) return null;
+  // An older Electron shell still has a Space bridge but cannot answer this
+  // question. Treat that as unknown, not as proof that this is a browser.
+  if (!bridge.localComputerId) return undefined;
+  try {
+    return await bridge.localComputerId(candidateId);
+  } catch {
+    // An unknown shell answer must not turn into permission to mirror this
+    // machine's own screen back to itself.
+    return undefined;
+  }
 }
 
 // The Space list, when the shell trusted this page with it.

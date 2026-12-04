@@ -51,6 +51,13 @@ pub(super) async fn screen(
         let Some(bot) = state.bots.get(&bot) else {
             return Err(ApiError::not_found("no such Bot"));
         };
+        if state
+            .computers
+            .get(&bot.computer)
+            .is_some_and(|machine| machine.kind == "local" && machine.owner != account.id)
+        {
+            return Err(ApiError::not_found("no such screen"));
+        }
         (bot.computer, bot.owner)
     };
     if owner != account.id {
@@ -93,6 +100,14 @@ pub(super) async fn screen(
                 // The refusals are decided under the assignment lock, but the
                 // frames are written after it is dropped: a viewer that stopped
                 // reading must not hold a Bot's move or a new watch behind it.
+                let read_only = kind.as_deref() == Some("local");
+                let watchable = if read_only {
+                    server.links.supports_local_viewing(computer)
+                } else {
+                    server
+                        .links
+                        .offers_screen(computer, kind.as_deref().unwrap_or_default())
+                };
                 let refusal = if current != Some(computer) {
                     Some(
                         serde_json::json!({
@@ -101,10 +116,7 @@ pub(super) async fn screen(
                         })
                         .to_string(),
                     )
-                } else if !server
-                    .links
-                    .offers_screen(computer, kind.as_deref().unwrap_or_default())
-                {
+                } else if !watchable {
                     Some(
                         serde_json::json!({
                             "error": if kind.as_deref() == Some("local") {
@@ -125,7 +137,7 @@ pub(super) async fn screen(
                 }
                 let viewer = server.screens.open(computer, bot, account_id);
                 drop(_assignment);
-                serve_viewer(server, bot, viewer, socket, login).await;
+                serve_viewer(server, bot, viewer, socket, login, read_only).await;
                 // The stop waits for this handler to end before it returns.
                 drop(live_socket);
             }
@@ -144,6 +156,7 @@ async fn serve_viewer(
     viewer: crate::screens::Viewer,
     socket: WebSocket,
     login: Id,
+    read_only: bool,
 ) {
     let (mut sink, mut stream) = socket.split();
     let crate::screens::Viewer {
@@ -235,7 +248,7 @@ async fn serve_viewer(
         }
         // An asleep worker's screen was a deployment default. The channel
         // that actually woke must offer the screen before it gets this request.
-        if link.declared_screen() == Some(false) {
+        if link.declared_screen() == Some(false) || (read_only && !link.supports_local_viewing()) {
             end_session(&server, &session).await;
             refuse_viewer(&mut sink, "this Computer has no screen", Some("no_screen")).await;
             return;
@@ -254,6 +267,7 @@ async fn serve_viewer(
             return;
         }
     }
+    let local_viewer = read_only.then(|| server.links.local_viewer(&link));
     let mut link_closed = link.closed_signal();
     // A viewer that reconnected inside its account's grace keeps the screen:
     // its new session routes the input from the first event, and both ends
@@ -262,7 +276,7 @@ async fn serve_viewer(
     // reconnection is ordered before or after the whole step and the Computer
     // is never told about a hold that already ended. The grace deadline is
     // checked under the same guard: a grace that ended grants nothing.
-    if inherited_control {
+    if inherited_control && !read_only {
         #[cfg(any(test, feature = "test-support"))]
         let outcome = inherit_control_with_pause(&server, &session, pause_inherit).await;
         #[cfg(not(any(test, feature = "test-support")))]
@@ -341,6 +355,10 @@ async fn serve_viewer(
                         refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
                             .await;
                         break;
+                    }
+                    if read_only {
+                        refuse_viewer(&mut sink, "this Local screen is read-only", Some("read_only")).await;
+                        continue;
                     }
                     match frame {
                         crate::screens::ViewerFrame::Control {
@@ -621,7 +639,10 @@ async fn serve_viewer(
                     let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                     break;
                 }
-                Some(crate::screens::ScreenEvent::Stopped) | None => break,
+                Some(crate::screens::ScreenEvent::Stopped) | None => {
+                    if read_only { refuse_viewer(&mut sink, "the Local screen is unavailable", Some("no_screen")).await; }
+                    break;
+                },
                 Some(crate::screens::ScreenEvent::ControlReleased) => {
                     // Another client gave the screen back: a move the viewer
                     // made just before is not theirs to send any more, and
@@ -637,6 +658,7 @@ async fn serve_viewer(
             },
         }
     }
+    drop(local_viewer);
     // The session leaves with the connection: nothing a viewer's watch
     // registered may outlive it. Control its account holds starts its grace
     // instead of ending: a reload or a network drop keeps the screen.

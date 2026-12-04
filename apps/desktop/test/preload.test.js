@@ -39,8 +39,10 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.equal(exposed.nehaSpaces, undefined);
   await exposed.nehaDesktop.hostedRoot();
   assert.deepEqual(calls[0], ["desktop:hosted-root"]);
+  assert.deepEqual(await exposed.nehaDesktop.localComputerId("p1"), { ok: true });
+  assert.deepEqual(calls[1], ["desktop:local-computer-id", "p1"]);
   assert.equal((await exposed.nehaDesktop.openYourSpaces()).ok, true);
-  assert.deepEqual(calls[1], ["desktop:open-your-spaces"]);
+  assert.deepEqual(calls[2], ["desktop:open-your-spaces"]);
 });
 
 test("a trusted page keeps the list bridge", () => {

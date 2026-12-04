@@ -91,8 +91,7 @@ jobs:
           if-no-files-found: error
 
   # Only this half starts the sandbox and the S3 store, so it runs `just test`
-  # and nothing else. Pull requests install only bubblewrap; main also installs
-  # the real desktop so the Xvnc screen tests run after merge.
+  # and nothing else. All runs exercise Local X11 capture. Main also exercises Hosted desktops.
   tests:
     name: Tests
     # Same runner policy as Checks.
@@ -139,15 +138,17 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
 
-      # The real X server, window manager, and terminal are a large, variable
-      # apt download. Keep them off the pull-request path; a machine without
-      # them skips only the real-desktop tests, while the bubblewrap fence tests
-      # still run on PRs.
+      - name: Prepare the Local X11 capture test
+        run: |
+          sudo apt-get install -y --no-install-recommends tigervnc-standalone-server x11-xserver-utils
+          command -v Xvnc && command -v xsetroot
+
+      # Hosted desktop tests also need a window manager and terminal.
       - name: Prepare the test desktop
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |
           sudo apt-get install -y --no-install-recommends \
-            tigervnc-standalone-server openbox xterm x11-utils
+            openbox xterm x11-utils
           command -v Xvnc && command -v openbox && command -v xterm
 
       - name: Start the S3 test store

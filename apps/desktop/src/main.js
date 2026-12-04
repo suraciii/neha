@@ -28,6 +28,7 @@ const selection = require("./selection");
 const { probe, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
+const { localComputerId } = require("./local-computer");
 const logs = require("./logs");
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -139,6 +140,15 @@ function standardConfigDirectory() {
     return path.join(process.env.XDG_CONFIG_HOME, "neha");
   }
   return path.join(os.homedir(), ".config", "neha");
+}
+
+// Match the CLI's configuration-directory precedence; the desktop daemon uses
+// a separate pairing under Electron userData.
+function cliComputerConfigFile() {
+  const base = standardConfigDirectory();
+  const home = process.env.NEHA_COMPUTER_HOME ??
+    (base && process.platform === "win32" ? path.join(base, "computer") : base);
+  return home == null ? null : path.join(home, "computer.json");
 }
 
 function ticketFileFor(origin) {
@@ -1625,6 +1635,20 @@ function registerIpc() {
     const key = keyOf(event.sender);
     if (key === null) return "";
     return labelFor(key);
+  });
+
+  // Only a saved Space view may learn which paired Computer is this machine,
+  // and only when the pairing names that same Space. The id lets its page avoid
+  // mirroring the screen back to itself; the credential stays in the main process.
+  ipcMain.handle("desktop:local-computer-id", (event, candidateId) => {
+    const key = keyOf(event.sender);
+    if (key === null) return null;
+    const spaceUrl = key === selection.LOCAL_KEY ? localListening : spaces.get(key)?.origin;
+    for (const file of [computerConfigFile(), cliComputerConfigFile()]) {
+      const id = file && localComputerId(file, spaceUrl);
+      if (id && (candidateId === undefined || candidateId === id)) return id;
+    }
+    return null;
   });
 }
 

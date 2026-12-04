@@ -1950,6 +1950,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         sharing: neha::record::ComputerSharing::Shared,
         space: true,
         screen: false,
+        supports_local_viewing: false,
+        screen_viewers: None,
         app_control: false,
         permissions: vec![],
         asleep: false,
@@ -2011,6 +2013,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         None,
         ScreenDeclaration {
             available: Some(false),
+            local_viewing: false,
             apps: true,
             permissions: vec![neha_computer::channel::PlatformPermission {
                 kind: "atspi".into(),

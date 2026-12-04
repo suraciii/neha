@@ -16,6 +16,10 @@ File-tool behavior uses the test-support file runtime, whose bubblewrap path doe
 
 `just verify` retains a gate run's evidence outside the repository; [Building and verification](../docs/building.md#evidence) states what it writes.
 
+## Local display capture
+
+The Linux Tests job installs Xvnc and xsetroot and checks both executables before running the capture test. The test uses a private X server and verifies that the Local viewer can obtain a picture and detects a blank display.
+
 ## Browser client
 
 A browser-client change is checked through the built client at 1440, 1080, 900, 390, and 320 CSS pixels in English and Chinese. A layout-changing interaction is also checked with reduced motion. Screenshots and recordings stay in the pull request; the repository keeps no visual evidence.

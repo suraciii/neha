@@ -3,6 +3,7 @@ import { createEffect, createSignal, Show } from "solid-js";
 import { computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import { localComputerCanWatch } from "../../model/computer";
 import type { ScreenPanelProps } from "../ScreenPanel";
 import type { ChatViewProps } from "./props";
 
@@ -14,16 +15,30 @@ type ScreenPanelComponent = Component<ScreenPanelProps>;
 
 type ChatScreenProps = Pick<
   ChatViewProps,
-  "computer" | "screenOpen" | "bot" | "onScreenToggle" | "claim" | "onClaimed"
+  | "account"
+  | "computer"
+  | "localComputerId"
+  | "screenOpen"
+  | "bot"
+  | "onScreenToggle"
+  | "claim"
+  | "onClaimed"
 >;
 
 export default function ChatScreen(props: ChatScreenProps) {
   const [screenPanel, setScreenPanel] = createSignal<ScreenPanelComponent | null>(null);
   const [screenPanelFailed, setScreenPanelFailed] = createSignal(false);
+  const hosted = () => computerOffersScreen(props.computer);
+  const available = () =>
+    hosted() ||
+    localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
+  // Hosted Computers keep the existing watch-and-control surface. A remote
+  // Local Computer opens the same viewer with its connection locked read-only.
+  const readOnly = () => !hosted();
   createEffect(
     () => {
       const bot = props.bot;
-      if (!props.screenOpen || !computerOffersScreen(props.computer) || !bot) return null;
+      if (!props.screenOpen || !available() || !bot) return null;
       return { id: bot.id };
     },
     (request) => {
@@ -40,7 +55,7 @@ export default function ChatScreen(props: ChatScreenProps) {
   );
 
   return (
-    <Show when={props.screenOpen && computerOffersScreen(props.computer) && props.bot}>
+    <Show when={props.screenOpen && available() && props.bot}>
       {(bot) => (
         <Show
           when={screenPanelFailed()}
@@ -74,6 +89,7 @@ export default function ChatScreen(props: ChatScreenProps) {
                     onClose={props.onScreenToggle}
                     claim={props.claim}
                     onClaimed={props.onClaimed}
+                    readOnly={readOnly()}
                   />
                 );
               }}

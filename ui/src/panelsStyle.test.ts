@@ -115,9 +115,12 @@ describe("the Chat's Computer panel", () => {
     expect(computer).toContain('t("computer.work.title")');
   });
 
-  it("offers no control and no fake preview", () => {
-    // The frame is a placeholder; the panel holds no button, link, or media.
-    for (const forbidden of ["<button", "<a ", "<input", "<video", "<canvas", "<img"]) {
+  it("offers one quiet Local Watch action and no fake preview", () => {
+    // The card never embeds a viewer. Watch opens the Chat's existing screen
+    // surface, where the frame buffer client is loaded only on demand.
+    expect(computer.match(/<button/g)).toHaveLength(1);
+    expect(computer).toContain('class="btn btn--quiet computer__watch"');
+    for (const forbidden of ["<a ", "<input", "<video", "<canvas", "<img"]) {
       expect(computer, `the panel holds no ${forbidden}`).not.toContain(forbidden);
     }
     expect(declaration(rule(computerCss, ".computer"), "border-left")).toBe(

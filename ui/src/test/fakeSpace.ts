@@ -265,7 +265,7 @@ const sharedBot: Bot = {
   mcps: [],
   skills: [],
 };
-const computer = {
+const computer: Computer & { sandboxed: boolean | null } = {
   id: "p1",
   owner: "u1",
   kind: "local",
@@ -278,6 +278,7 @@ const computer = {
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
+  supports_local_viewing: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -291,7 +292,7 @@ const computer = {
   sandboxed: true as boolean | null,
 };
 // Another paired Local Computer, which is where a Bot may move.
-const otherComputer = {
+const otherComputer: Computer & { sandboxed: boolean | null } = {
   id: "p9",
   owner: "u1",
   kind: "local",
@@ -301,6 +302,7 @@ const otherComputer = {
   sharing: "shared" as Computer["sharing"],
   space: false,
   screen: false,
+  supports_local_viewing: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -313,7 +315,7 @@ const otherComputer = {
 };
 // The Computer the Space runs itself, which every User gets when they first
 // create a Bot. A Hosted Computer's sharing may change.
-const hostedComputer = {
+const hostedComputer: Computer & { sandboxed: boolean | null } = {
   id: "p5",
   owner: "u1",
   kind: "hosted",
@@ -324,6 +326,7 @@ const hostedComputer = {
   space: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
+  supports_local_viewing: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -1484,6 +1487,8 @@ export const space = {
     space.computer.workspace = "/w";
     space.computer.id = "p1";
     space.computer.screen = false;
+    space.computer.supports_local_viewing = false;
+    space.computer.screen_viewers = undefined;
     space.computer.app_control = false;
     space.computer.permissions = [];
     space.computer.asleep = false;
@@ -1496,6 +1501,8 @@ export const space = {
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
+    space.otherComputer.supports_local_viewing = false;
+    space.otherComputer.screen_viewers = undefined;
     space.otherComputer.app_control = false;
     space.otherComputer.permissions = [];
     space.otherComputer.asleep = false;
@@ -1512,6 +1519,8 @@ export const space = {
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
+    space.hostedComputer.supports_local_viewing = false;
+    space.hostedComputer.screen_viewers = undefined;
     space.hostedComputer.app_control = false;
     space.hostedComputer.permissions = [];
     space.hostedComputer.online = true;

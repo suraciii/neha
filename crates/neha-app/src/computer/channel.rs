@@ -213,6 +213,7 @@ pub(super) async fn connect_and_serve(
             supports_full_access: Some(!worker),
             supports_cwd: Some(!worker),
             supports_screen: Some(supports_screen),
+            supports_local_viewing: !worker && supports_screen,
             supports_app_control: apps,
             permissions,
             path_style: Some(if cfg!(windows) {
@@ -439,6 +440,8 @@ pub(super) async fn serve_channel(
                             // queue: a User's click must not wait behind a
                             // long command the Bot is running. A frame that is
                             // not control still runs in the worker.
+                            Ok(HostFrame::ControlMode { .. } | HostFrame::Control { .. })
+                                if !worker => {}
                             Ok(HostFrame::ControlMode {
                                 session,
                                 bot,

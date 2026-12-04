@@ -9,7 +9,12 @@ import {
 import { permissionKind, permissionState, t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { computerKind, computerSharing } from "../model/computer";
+import {
+  computerKind,
+  computerSharing,
+  localComputerCanWatch,
+  localComputerIsHere,
+} from "../model/computer";
 import { planProgress, runningTool } from "../model/runs";
 import "./ComputerPanel.css";
 
@@ -28,6 +33,13 @@ interface ComputerPanelProps {
   status: ChatStatus;
   // The Run the page follows, while it has any: its step, tools, and plan.
   activity: RunActivity | null;
+  // The signed-in User, so a remote Local screen is offered only to its owner.
+  accountId: string;
+  // The Computer paired to this desktop shell, null in a browser, and undefined
+  // only while the shell's one-shot read is pending.
+  localComputerId?: string | null;
+  // Opens the Chat's existing screen surface. The Local connection is read-only.
+  onWatch: () => void;
 }
 
 // The Chat's current state in the reader's language. A wait names the User it
@@ -40,9 +52,8 @@ function statusOf(status: ChatStatus): string {
 }
 
 // The Computer a Bot works on, as the Chat shows it beside the roster: its
-// name, kind, status, sharing, and the Workspace the Space names. A Local
-// Computer's screen capability is status-only; the frame says what the client
-// can offer without inventing a remote screen.
+// name, kind, status, sharing, and the Workspace the Space names. This machine's
+// Local screen is status-only; another browser may open a read-only viewer.
 export default function ComputerPanel(props: ComputerPanelProps) {
   const plan = () => planProgress(props.activity?.plan ?? []);
   const step = () => props.activity?.step ?? 0;
@@ -52,6 +63,11 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     return total === 0 ? 0 : Math.round((done / total) * 100);
   };
   const screenOffered = () => computerOffersScreen(props.computer);
+  const localHere = () => localComputerIsHere(props.computer, props.localComputerId);
+  const localViewing = () => props.computer?.supports_local_viewing === true;
+  const localWatchable = () =>
+    localComputerCanWatch(props.computer, props.bot, props.accountId, props.localComputerId);
+  const viewers = () => Math.max(0, props.computer?.screen_viewers ?? 0);
   // A Desktop states its worker's phase; a Computer without a screen keeps the
   // online or offline word the record and its channel agree on.
   const desktopState = (): "asleep" | "starting" | "awake" | null => {
@@ -107,7 +123,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 : t("computer.panel.screen")
             : props.computer?.kind === "local"
               ? props.computer.screen === true
-                ? t("computer.panel.localScreen")
+                ? localHere()
+                  ? t("computer.panel.localScreenHere")
+                  : t("computer.panel.localScreen")
                 : t("computer.panel.localNoScreen")
               : props.computer?.kind === "hosted"
                 ? t("computer.panel.noScreen")
@@ -125,9 +143,26 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           {screenOffered()
             ? t("computer.panel.screenNote")
             : props.computer?.kind === "local"
-              ? t("computer.panel.localScreenNote")
+              ? localViewing()
+                ? t("computer.panel.localScreenNote")
+                : t("computer.panel.localViewingUnavailable")
               : t("computer.panel.noScreenNote")}
         </p>
+      </Show>
+      <Show when={props.computer?.kind === "local" && props.computer.screen === true}>
+        <Show when={viewers() > 0}>
+          <p class="computer__viewers" role="status">
+            {viewers() === 1
+              ? t("computer.panel.viewers.one")
+              : t("computer.panel.viewers.many", { count: viewers() })}
+          </p>
+        </Show>
+        <Show when={localWatchable()}>
+          <button class="btn btn--quiet computer__watch" type="button" onClick={props.onWatch}>
+            <Icon name="monitor" size="sm" />
+            {t("computer.panel.watch")}
+          </button>
+        </Show>
       </Show>
 
       <Show when={props.computer?.kind === "local"}>

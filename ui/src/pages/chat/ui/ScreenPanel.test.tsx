@@ -5,7 +5,7 @@ import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ScreenCallbacks } from "../model/screen";
+import type { ScreenCallbacks, ScreenOptions } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";
 
 const opened = vi.hoisted(() => ({
@@ -16,13 +16,19 @@ const opened = vi.hoisted(() => ({
     close: ReturnType<typeof vi.fn>;
   }[],
   callbacks: [] as ScreenCallbacks[],
+  options: [] as ScreenOptions[],
 }));
 
 vi.mock("../model/screen", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../model/screen")>();
   return {
     ...actual,
-    openScreen: (_target: HTMLElement, _bot: string, callbacks: ScreenCallbacks) => {
+    openScreen: (
+      _target: HTMLElement,
+      _bot: string,
+      callbacks: ScreenCallbacks,
+      options: ScreenOptions,
+    ) => {
       const screen = {
         claim: vi.fn(),
         release: vi.fn(),
@@ -31,6 +37,7 @@ vi.mock("../model/screen", async (importOriginal) => {
       };
       opened.screens.push(screen);
       opened.callbacks.push(callbacks);
+      opened.options.push(options);
       return screen;
     },
   };
@@ -40,7 +47,7 @@ function current() {
   const screen = opened.screens.at(-1);
   const callbacks = opened.callbacks.at(-1);
   if (!screen || !callbacks) throw new Error("the panel did not open a screen");
-  return { screen, callbacks };
+  return { screen, callbacks, options: opened.options.at(-1) ?? {} };
 }
 
 function live() {
@@ -63,6 +70,7 @@ function control(view: ReturnType<typeof render>): HTMLButtonElement {
 beforeEach(() => {
   opened.screens.length = 0;
   opened.callbacks.length = 0;
+  opened.options.length = 0;
 });
 
 afterEach(() => {
@@ -99,6 +107,21 @@ describe("the screen panel's controls", () => {
     );
     flush(() => current().callbacks.onControl(false));
     expect(control(view).textContent).toBe("Take control");
+  });
+
+  it("closes a read-only Local viewer with I'm done and offers no control", () => {
+    const onClose = vi.fn();
+    const view = render(() => <ScreenPanel bot="b1" onClose={onClose} readOnly />);
+    live();
+    expect(current().options.readOnly).toBe(true);
+    expect(view.container.querySelector(".screen__control")?.textContent).toBe("Read-only");
+    expect(view.container.textContent).not.toContain("Take control");
+    expect(control(view).textContent).toBe("I'm done");
+    fireEvent.click(control(view));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(current().screen.claim).not.toHaveBeenCalled();
+    expect(current().screen.release).not.toHaveBeenCalled();
+    expect(current().screen.send).not.toHaveBeenCalled();
   });
 
   it("keeps the screen after a refused release and gives it back on a retry", () => {

@@ -224,6 +224,10 @@ In granted mode the daemon checks a Bot's folder before it serves it. A hard lin
 
 On Linux, a machine whose `bubblewrap` cannot start a sandbox does not serve as a Computer.
 
+## Local screen viewing
+
+A paired Linux Computer with an accessible X11 display lets its owner watch from a remote browser. The desktop app checks both its own pairing and the CLI pairing for the open Space and shows the matched Computer’s viewing status. A daemon must advertise read-only viewing before Watch appears. See [Watch a Local Computer](screen.md#watch-a-local-computer) for the Chat controls and the scope of the shared picture.
+
 ## Local application control
 
 A ready Local Computer lets its owner operate native application windows through the operating system's accessibility tree. The Bot uses refs from a snapshot instead of screen coordinates. Neha and its desktop, driver, and helper processes are not targets. Application control is independent of the Computer's pixel screen capability.

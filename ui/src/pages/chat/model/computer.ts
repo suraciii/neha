@@ -3,7 +3,7 @@
 // name the same Computer, so one rule names its kind, its sharing and its
 // label wherever it appears.
 
-import type { Computer, ComputerSharing } from "@/shared/api";
+import type { Bot, Computer, ComputerSharing } from "@/shared/api";
 import { t } from "@/shared/i18n";
 
 // Its kind: a Local Computer the User controls, or a Hosted Computer the Space
@@ -30,4 +30,36 @@ export function computerLabel(known: Computer): string {
   if (named !== "") parts.push(named);
   if (!known.online) parts.push(t("chat.offline"));
   return parts.join(" · ");
+}
+
+// The desktop shell names the Computer paired to this machine. Its own screen
+// is status-only here: a loopback mirror would add a viewer without giving the
+// reader another way to see the desktop.
+export function localComputerIsHere(
+  computer: Computer | null | undefined,
+  localComputerId: string | null | undefined,
+): boolean {
+  return (
+    computer?.kind === "local" && localComputerId !== undefined && localComputerId === computer.id
+  );
+}
+
+// A remote browser may watch its owner's Local Computer, read-only. The Space
+// enforces the same grant; this keeps the client from offering a refused action.
+export function localComputerCanWatch(
+  computer: Computer | null | undefined,
+  bot: Bot | null | undefined,
+  accountId: string,
+  localComputerId: string | null | undefined,
+): boolean {
+  return (
+    bot?.owner === accountId &&
+    computer?.kind === "local" &&
+    computer.screen === true &&
+    computer.supports_local_viewing === true &&
+    computer.online &&
+    computer.owner === accountId &&
+    localComputerId !== undefined &&
+    localComputerId !== computer.id
+  );
 }

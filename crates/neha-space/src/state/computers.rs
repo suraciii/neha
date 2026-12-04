@@ -50,6 +50,8 @@ pub(super) fn apply_created(state: &mut State, data: ComputerCreated) -> Result<
             // The record does not know how this Space runs Hosted Computers;
             // the view overlays the capability.
             screen: false,
+            supports_local_viewing: false,
+            screen_viewers: None,
             app_control: false,
             permissions: vec![],
             // The record does not know the worker's runtime phase either; the

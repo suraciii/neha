@@ -58,9 +58,8 @@
   white-space: nowrap;
 }
 
-/* The bounded frame the live screen takes: the reference's 8px corner on a
-   light grey ground. Until screen streaming arrives it says so, and the caption
-   below it names what arrives with it. */
+/* The bounded screen frame: the reference's 8px corner on a light grey ground.
+   A Local Computer keeps the compact status row instead of a loopback mirror. */
 .computer__screen {
   display: flex;
   flex-direction: column;
@@ -117,6 +116,18 @@
 .computer__screen--compact + .computer__note {
   margin-bottom: var(--sp-2);
   text-align: start;
+}
+
+.computer__viewers {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.computer__watch {
+  align-self: flex-start;
+  min-height: 40px;
 }
 
 /* The platform permissions a Local Computer reports. They use the same quiet

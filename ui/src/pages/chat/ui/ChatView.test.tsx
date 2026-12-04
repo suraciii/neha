@@ -117,10 +117,12 @@ interface Overrides {
   focus?: string | null | Accessor<string | null>;
   onFocused?: () => void;
   account?: Account;
+  bot?: Bot;
   group?: Group;
   bots?: Bot[];
   onGroupAction?: ChatViewProps["onGroupAction"];
   computer?: Computer | null;
+  localComputerId?: string | null;
   messages?: Message[];
   approvals?: Approval[] | Accessor<Approval[]>;
   status?: ChatStatus | Accessor<ChatStatus>;
@@ -156,9 +158,10 @@ function view(overrides: Overrides = {}) {
     users: [],
     commands,
     pageEvents: 0,
-    bot,
+    bot: overrides.bot ?? bot,
     bots: overrides.bots,
     computer: overrides.computer === undefined ? computer : overrides.computer,
+    localComputerId: overrides.localComputerId,
     messages: overrides.messages ?? [],
     files: {},
     approvals: overrides.approvals ?? [],
@@ -290,7 +293,7 @@ describe("ChatView", () => {
     await waitFor(() => expect(onGroupAction).toHaveBeenCalledWith("leave"));
   });
 
-  it("offers the Screen control only for a Hosted Computer that declares a screen", () => {
+  it("offers Hosted Screen and remote Local Watch only when their grants match", () => {
     // A Hosted Computer the Space runs in its own process has no display.
     const without = view({ computer: { ...computer, kind: "hosted", screen: false } });
     expect(without.container.querySelector(".chat__screen")).toBeNull();
@@ -298,7 +301,7 @@ describe("ChatView", () => {
     const withScreen = view({ computer: { ...computer, kind: "hosted", screen: true } });
     expect(element(withScreen.container, ".chat__screen")).toBeTruthy();
 
-    // A Local Computer's screen capability is status-only in this release. A
+    // A same-machine or unknown Local Computer offers no screen entry, and a
     // stale open request must not mount the remote screen either.
     const local = view({
       computer: { ...computer, kind: "local", screen: true },
@@ -306,6 +309,25 @@ describe("ChatView", () => {
     });
     expect(local.container.querySelector(".chat__screen")).toBeNull();
     expect(local.container.querySelector(".screen")).toBeNull();
+
+    const remote = view({
+      computer: { ...computer, kind: "local", screen: true, supports_local_viewing: true },
+      localComputerId: null,
+    });
+    expect(element(remote.container, ".chat__screen").textContent).toContain("Watch");
+
+    const sameMachine = view({
+      computer: { ...computer, kind: "local", screen: true, supports_local_viewing: true },
+      localComputerId: computer.id,
+    });
+    expect(sameMachine.container.querySelector(".chat__screen")).toBeNull();
+
+    const sharedBot = view({
+      bot: { ...bot, owner: "u2" },
+      computer: { ...computer, kind: "local", screen: true, supports_local_viewing: true },
+      localComputerId: null,
+    });
+    expect(sharedBot.container.querySelector(".chat__screen")).toBeNull();
   });
 
   it("sends on Enter and keeps Shift+Enter for a new line", async () => {
