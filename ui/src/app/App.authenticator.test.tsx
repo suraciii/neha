@@ -41,7 +41,11 @@ describe("Authenticator settings", () => {
     });
     const view = await openSettings();
     await waitFor(() => expect(button(view, "Add an Authenticator")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Add an Authenticator")));
+    const add = button(view, "Add an Authenticator");
+    expect(add.classList.contains("btn--quiet")).toBe(true);
+    expect(add.classList.contains("btn--primary")).toBe(false);
+    expect(add.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-plus");
+    flush(() => fireEvent.click(add));
     await waitFor(() =>
       expect(element(view, 'svg[aria-label="Authenticator QR code"]')).toBeTruthy(),
     );
@@ -61,7 +65,9 @@ describe("Authenticator settings", () => {
     );
     flush(() => fireEvent.click(button(view, "Confirm")));
     await waitFor(() => expect(panelText(view, "Account")).toContain("Authenticator is on"));
-    expect(panelText(view, "Account")).toContain("Authenticator — On");
+    const enabledRow = button(view, "Remove").closest(".detail-row");
+    expect(enabledRow?.querySelector(".detail-row__label")?.textContent).toBe("Authenticator");
+    expect(enabledRow?.textContent).not.toContain("Authenticator —");
     expect(panelText(view, "Account")).not.toContain("JBSWY3DPEHPK3PXP");
     expect(maybeButton(view, "Key copied")).toBeNull();
     expect(view.container.querySelector('input[name="authenticator_confirm_code"]')).toBeNull();
@@ -135,7 +141,9 @@ describe("Authenticator settings", () => {
     );
     flush(() => fireEvent.click(button(view, "Confirm")));
     await waitFor(() => expect(panelText(view, "Account")).toContain("Authenticator is off"));
-    expect(panelText(view, "Account")).toContain("Authenticator — Off");
+    const disabledRow = button(view, "Add an Authenticator").closest(".detail-row");
+    expect(disabledRow?.querySelector(".detail-row__label")?.textContent).toBe("Authenticator");
+    expect(disabledRow?.textContent).not.toContain("Authenticator —");
     expect(view.container.querySelector('input[name="authenticator_remove_code"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button(view, "Add an Authenticator")));
     expect(space.frames.filter((frame) => frame.name === "authenticator_remove")).toEqual([

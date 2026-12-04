@@ -14,6 +14,7 @@ export default function InlineConfirm(props: {
   hint: string;
   disabled?: boolean;
   working?: boolean;
+  actionClass?: string;
   onArm: () => void;
   onCancel: () => void;
   onConfirm: () => Promise<void>;
@@ -120,7 +121,7 @@ export default function InlineConfirm(props: {
       fallback={
         <button
           ref={trigger}
-          class="btn btn--quiet"
+          class={props.actionClass ?? "btn btn--quiet"}
           type="button"
           aria-label={props.ariaLabel}
           disabled={props.disabled}

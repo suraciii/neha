@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import CheckRow from "@/shared/ui/CheckRow";
 import type { SettingsReadStatus } from "../../model/store";
 import type { createMembersSectionState } from "./sectionState";
 
@@ -43,70 +44,49 @@ export default function GeneralSection(props: {
           </div>
         </Show>
 
-        <div class="field">
-          <label class="check">
-            <span>{t("settings.people.firstBot")}</span>
-            <Show
-              when={props.loaded}
-              fallback={
-                <Show when={props.status !== "error"}>
-                  <span class="chip chip--default">{t("common.loading")}</span>
-                </Show>
-              }
-            >
-              <Show
-                when={props.status === "ready" && props.canManage}
-                fallback={
-                  <span class="chip chip--default">
-                    {welcomeOn() ? t("settings.general.state.on") : t("settings.general.state.off")}
-                  </span>
-                }
-              >
-                <input
-                  type="checkbox"
-                  name="welcome_bot"
-                  checked={welcomeOn()}
-                  disabled={props.busy}
-                  onChange={(event) => void chooseWelcomeBot(event.currentTarget.checked)}
-                />
-              </Show>
-            </Show>
-          </label>
-          <p class="panel__note">{t("settings.people.firstBot.hint")}</p>
-        </div>
-
-        <div class="field">
-          <label class="check">
-            <span>{t("settings.people.standingWorkPaused")}</span>
-            <Show
-              when={props.loaded}
-              fallback={
-                <Show when={props.status !== "error"}>
-                  <span class="chip chip--default">{t("common.loading")}</span>
-                </Show>
-              }
-            >
-              <Show
-                when={props.status === "ready" && props.canManage}
-                fallback={
-                  <span class="chip chip--default">
-                    {props.standingWorkPaused
-                      ? t("settings.general.state.paused")
-                      : t("settings.general.state.running")}
-                  </span>
-                }
-              >
-                <input
-                  type="checkbox"
-                  name="standing_work_paused"
-                  checked={props.standingWorkPaused}
-                  disabled={props.busy}
-                  onChange={(event) => void props.onStandingWorkPaused(event.currentTarget.checked)}
-                />
-              </Show>
-            </Show>
-          </label>
-          <p class="panel__note">{t("settings.people.standingWorkPaused.hint")}</p>
+        <div class="rows">
+          <CheckRow
+            label={t("settings.people.firstBot")}
+            note={t("settings.people.firstBot.hint")}
+            name="welcome_bot"
+            checked={welcomeOn()}
+            status={
+              props.loaded
+                ? welcomeOn()
+                  ? t("settings.general.state.on")
+                  : t("settings.general.state.off")
+                : props.status === "error"
+                  ? ""
+                  : t("common.loading")
+            }
+            disabled={props.busy}
+            onChange={
+              props.loaded && props.status === "ready" && props.canManage
+                ? chooseWelcomeBot
+                : undefined
+            }
+          />
+          <CheckRow
+            label={t("settings.people.standingWorkPaused")}
+            note={t("settings.people.standingWorkPaused.hint")}
+            name="standing_work_paused"
+            checked={props.standingWorkPaused}
+            status={
+              props.loaded
+                ? props.standingWorkPaused
+                  ? t("settings.general.state.paused")
+                  : t("settings.general.state.running")
+                : props.status === "error"
+                  ? ""
+                  : t("common.loading")
+            }
+            disabled={props.busy}
+            onChange={
+              props.loaded && props.status === "ready" && props.canManage
+                ? (value) => void props.onStandingWorkPaused(value)
+                : undefined
+            }
+          />
         </div>
       </section>
     </Show>

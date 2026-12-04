@@ -218,6 +218,7 @@ export default function ModelSection(props: ModelSectionProps) {
         confirmLabel={t("settings.providers.remove.confirm")}
         hint={t("settings.providers.remove.hint")}
         disabled={props.busy}
+        actionClass="row-action row-action--danger"
         onArm={() => setArmedRemove(provider.id)}
         onCancel={() => setArmedRemove(null)}
         onConfirm={() => remove(provider.id)}
@@ -418,7 +419,6 @@ export default function ModelSection(props: ModelSectionProps) {
                         </span>
                       </Show>
                     </span>
-                    <Show when={props.admin}>{providerRemoval(provider)}</Show>
                     <Show when={!props.admin || armedRemove() !== provider.id}>
                       <button
                         class="row-action"
@@ -432,6 +432,7 @@ export default function ModelSection(props: ModelSectionProps) {
                         {props.admin ? t("settings.models.edit") : t("settings.models.view")}
                       </button>
                     </Show>
+                    <Show when={props.admin}>{providerRemoval(provider)}</Show>
                   </div>
                 }
               >

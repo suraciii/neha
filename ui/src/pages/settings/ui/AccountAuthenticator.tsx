@@ -177,15 +177,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
         <>
           <div class="detail-row">
             <div class="detail-row__head">
-              <span class="detail-row__label">
-                {known()
-                  ? `${t("settings.account.authenticator.title")} — ${
-                      enabled()
-                        ? t("settings.account.authenticator.on")
-                        : t("settings.account.authenticator.off")
-                    }`
-                  : t("common.loading")}
-              </span>
+              <span class="detail-row__label">{t("settings.account.authenticator.title")}</span>
             </div>
             <div class="detail-row__value">
               <Show
@@ -193,12 +185,12 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                 fallback={
                   <button
                     ref={addTrigger}
-                    class="btn btn--primary"
+                    class="btn btn--quiet"
                     type="button"
                     disabled={props.busy || !known()}
                     onClick={() => void start()}
                   >
-                    <Icon name="key" size="sm" />
+                    <Icon name="plus" size="sm" />
                     {t("settings.account.authenticator.add")}
                   </button>
                 }

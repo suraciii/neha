@@ -75,7 +75,10 @@ function tabText(view: View, heading: string): string {
 function usageGroups(view: View) {
   return Array.from(view.container.querySelectorAll<HTMLElement>(".bot-usage__group")).map(
     (group) => ({
-      title: group.querySelector("h3")?.textContent ?? "",
+      title:
+        group.querySelector(".bot-usage__summary span")?.textContent ??
+        group.querySelector("h3")?.textContent ??
+        "",
       values: Array.from(group.querySelectorAll(".usage-counts dd")).map(
         (value) => value.textContent ?? "",
       ),
@@ -235,13 +238,16 @@ describe("the Bot details panel", () => {
       },
       {
         title: "Last 7 days",
-        values: ["0 tokens", "0 tokens", "0 tokens", "0 tokens", "0 tokens"],
+        values: [],
       },
       {
         title: "Last 30 days",
         values: ["0 tokens", "0 tokens", "300,000 tokens", "0 tokens", "1 token"],
       },
     ]);
+    expect(element(view, "#bot-usage-last_7_days .bot-usage__summary").textContent).toContain(
+      "0 tokens",
+    );
 
     flush(() => setLocale("zh-CN"));
     expect(element(view, ".bot-usage h2").textContent).toBe("用量");
@@ -251,6 +257,9 @@ describe("the Bot details panel", () => {
       "近 7 天",
       "近 30 天",
     ]);
+    expect(element(view, "#bot-usage-last_7_days .bot-usage__summary").textContent).toContain(
+      "0 token",
+    );
   });
 
   it("shows an empty Usage state when the Bot has no retained Run", async () => {
@@ -262,14 +271,32 @@ describe("the Bot details panel", () => {
     expect(view.container.querySelector(".bot-usage .usage-counts")).toBeNull();
   });
 
-  it("shows an empty Usage state when retained Runs reported no tokens", async () => {
+  it("collapses zero Usage groups and expands their five counters on press", async () => {
     space.bot.usage = botUsageOf({ since: new Date(2026, 0, 1, 9, 30).toISOString() });
     const view = await openChat();
     await openBotPanel(view);
 
     expect(panelText(view, "Usage")).toContain("Coverage since Jan 1, 2026, 09:30");
-    expect(panelText(view, "Usage")).toContain("No usage has been recorded yet.");
-    expect(view.container.querySelector(".bot-usage__groups")).toBeNull();
+    const groups = view.container.querySelectorAll<HTMLElement>(".bot-usage__group");
+    expect(groups).toHaveLength(3);
+    expect(view.container.querySelector(".bot-usage .usage-counts")).toBeNull();
+    for (const group of groups) {
+      const summary = group.querySelector<HTMLButtonElement>(".bot-usage__summary");
+      expect(summary?.getAttribute("aria-expanded")).toBe("false");
+      expect(summary?.textContent).toContain("0 tokens");
+    }
+
+    const firstGroup = groups[0];
+    if (!firstGroup) throw new Error("no zero Usage group");
+    const summary = firstGroup.querySelector<HTMLButtonElement>(".bot-usage__summary");
+    if (!summary) throw new Error("no zero Usage summary");
+    flush(() => fireEvent.click(summary));
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
+    expect(firstGroup.querySelectorAll(".usage-counts__row")).toHaveLength(5);
+
+    flush(() => fireEvent.click(summary));
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
+    expect(firstGroup.querySelector(".usage-counts")).toBeNull();
   });
 
   it("names the owner, the Model, and what the Bot may use", async () => {

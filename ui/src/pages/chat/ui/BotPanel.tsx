@@ -20,13 +20,15 @@ import type {
   Skill,
   StandingWorkView,
   ThinkingLevel,
+  Usage,
   User,
 } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { dateTimeLabel } from "@/shared/lib/format";
+import { dateTimeLabel, tokenCount } from "@/shared/lib/format";
 import { hasUsage } from "@/shared/lib/usage";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import UsageCounts from "@/shared/ui/UsageCounts";
 import { accepted, type Draft, draftOf, inUse, nearestLevel, targetLabel } from "../model/botPanel";
@@ -59,20 +61,13 @@ const KINDS: MemoryKind[] = ["rule", "note"];
 // owner's Chats, one User's Chat, and the Group where it was learned.
 const SCOPES: MemoryScope[] = ["owner", "user", "group"];
 
-// The Bot's Usage groups, in the contract's order. Each keeps all five counters,
-// including zeroes, so an empty week is not mistaken for a missing row.
+// The Bot's Usage groups, in the contract's order. A group with no tokens keeps
+// its five counters behind one quiet summary rather than five empty rows.
 const USAGE_GROUPS: { key: "total" | "last_7_days" | "last_30_days"; label: MessageKey }[] = [
   { key: "total", label: "bot.activity.usage.total" },
   { key: "last_7_days", label: "bot.activity.usage.last7" },
   { key: "last_30_days", label: "bot.activity.usage.last30" },
 ];
-
-function hasBotUsage(usage: Bot["usage"]): boolean {
-  return (
-    usage.since !== null &&
-    (hasUsage(usage.total) || hasUsage(usage.last_7_days) || hasUsage(usage.last_30_days))
-  );
-}
 
 // How one plan entry stands, in the reader's language.
 function planStateOf(state: RunActivity["plan"][number]["state"]): string {
@@ -103,6 +98,36 @@ function Row(props: { label: string; note?: string; children: unknown }) {
       </div>
       <div class="detail-row__value">{props.children as never}</div>
     </div>
+  );
+}
+
+function UsageGroup(props: { group: (typeof USAGE_GROUPS)[number]; usage: Usage }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const empty = () => !hasUsage(props.usage);
+  const detailsId = `bot-usage-${props.group.key}-counts`;
+
+  return (
+    <section class="bot-usage__group" aria-labelledby={`bot-usage-${props.group.key}`}>
+      <h3 class="bot-section__sub" id={`bot-usage-${props.group.key}`}>
+        <Show when={empty()} fallback={t(props.group.label)}>
+          <button
+            class="bot-usage__summary"
+            type="button"
+            aria-expanded={expanded() ? "true" : "false"}
+            aria-controls={expanded() ? detailsId : undefined}
+            onClick={() => setExpanded(!expanded())}
+          >
+            <span>{t(props.group.label)}</span>
+            <span>{tokenCount(0)}</span>
+          </button>
+        </Show>
+      </h3>
+      <Show when={!empty() || expanded()}>
+        <div id={detailsId}>
+          <UsageCounts usage={props.usage} />
+        </div>
+      </Show>
+    </section>
   );
 }
 
@@ -805,22 +830,12 @@ export default function BotPanel(props: BotPanelProps) {
                     )}
                   </Show>
                   <Show
-                    when={hasBotUsage(bot().usage)}
+                    when={bot().usage.since}
                     fallback={<p class="rows__empty">{t("bot.activity.usage.empty")}</p>}
                   >
                     <div class="bot-usage__groups">
                       <For each={USAGE_GROUPS}>
-                        {(group) => (
-                          <section
-                            class="bot-usage__group"
-                            aria-labelledby={`bot-usage-${group.key}`}
-                          >
-                            <h3 class="bot-section__sub" id={`bot-usage-${group.key}`}>
-                              {t(group.label)}
-                            </h3>
-                            <UsageCounts usage={bot().usage[group.key]} />
-                          </section>
-                        )}
+                        {(group) => <UsageGroup group={group} usage={bot().usage[group.key]} />}
                       </For>
                     </div>
                   </Show>
@@ -949,31 +964,25 @@ export default function BotPanel(props: BotPanelProps) {
                     >
                       <div class="detail-list">
                         <Show when={fullOpen() || bot().full_access}>
-                          <Row label={t("bot.fullAccess.label")} note={t("bot.fullAccess.note")}>
-                            <label class="check">
-                              <input
-                                type="checkbox"
-                                name="full_access"
-                                checked={fullOn()}
-                                disabled={props.busy}
-                                onChange={(event) => {
-                                  // Turning it on asks first, and only where this
-                                  // Computer's daemon allows it. Turning it off never
-                                  // asks: what is on can always go off.
-                                  if (event.currentTarget.checked) {
-                                    if (fullOpen()) patch({ armedFull: true, fullWanted: true });
-                                  } else {
-                                    void fullAccess(false);
-                                  }
-                                }}
-                              />
-                              <span>
-                                {bot().full_access
-                                  ? t("bot.fullAccess.on")
-                                  : t("bot.fullAccess.off")}
-                              </span>
-                            </label>
-                          </Row>
+                          <CheckRow
+                            label={t("bot.fullAccess.label")}
+                            note={t("bot.fullAccess.note")}
+                            name="full_access"
+                            checked={fullOn()}
+                            status={fullOn() ? t("bot.fullAccess.on") : t("bot.fullAccess.off")}
+                            disabled={props.busy}
+                            rowClass="detail-row"
+                            onChange={(checked) => {
+                              // Turning it on asks first, and only where this
+                              // Computer's daemon allows it. Turning it off never
+                              // asks: what is on can always go off.
+                              if (checked) {
+                                if (fullOpen()) patch({ armedFull: true, fullWanted: true });
+                              } else {
+                                void fullAccess(false);
+                              }
+                            }}
+                          />
                         </Show>
                         <Show when={!fullOpen() && !bot().full_access}>
                           <Row label={t("bot.fullAccess.label")}>
@@ -1125,57 +1134,60 @@ export default function BotPanel(props: BotPanelProps) {
                       <span>{ownerName()}</span>
                     </Row>
                     <Show when={isOwner()}>
-                      <Row label={t("bot.primary.label")} note={t("bot.primary.note")}>
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            name="bot_primary"
-                            aria-label={t("bot.primary.label")}
-                            checked={pendingPrimary() ?? bot().primary === true}
-                            disabled={props.busy}
-                            onChange={(event) => void setPrimary(event.currentTarget.checked)}
-                          />
-                        </label>
+                      <CheckRow
+                        label={t("bot.primary.label")}
+                        note={t("bot.primary.note")}
+                        name="bot_primary"
+                        checked={pendingPrimary() ?? bot().primary === true}
+                        status={
+                          (pendingPrimary() ?? bot().primary === true)
+                            ? t("settings.general.state.on")
+                            : t("settings.general.state.off")
+                        }
+                        disabled={props.busy}
+                        rowClass="detail-row"
+                        onChange={(checked) => void setPrimary(checked)}
+                      >
                         <Show when={settingsError() === "primary"}>
                           <p class="field__error" role="alert">
                             {t("bot.primary.error")}
                           </p>
                         </Show>
-                      </Row>
-                      <Row label={t("bot.manage.label")} note={t("bot.manage.note")}>
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            name="bot_manage_bots"
-                            aria-label={t("bot.manage.label")}
-                            checked={pendingManage() ?? bot().manage_bots}
-                            disabled={props.busy}
-                            onChange={(event) => void setManageBots(event.currentTarget.checked)}
-                          />
-                        </label>
+                      </CheckRow>
+                      <CheckRow
+                        label={t("bot.manage.label")}
+                        note={t("bot.manage.note")}
+                        name="bot_manage_bots"
+                        checked={pendingManage() ?? bot().manage_bots}
+                        status={
+                          (pendingManage() ?? bot().manage_bots)
+                            ? t("settings.general.state.on")
+                            : t("settings.general.state.off")
+                        }
+                        disabled={props.busy}
+                        rowClass="detail-row"
+                        onChange={(checked) => void setManageBots(checked)}
+                      >
                         <Show when={settingsError() === "manage"}>
                           <p class="field__error" role="alert">
                             {t("bot.manage.error")}
                           </p>
                         </Show>
-                      </Row>
+                      </CheckRow>
                     </Show>
-                    <Row label={t("notify.bot.label")} note={t("notify.bot.note")}>
-                      <label class="check">
-                        <input
-                          type="checkbox"
-                          name="bot_notifications"
-                          aria-label={t("notify.bot.switch", { name: bot().name })}
-                          checked={botNotifications.muted()}
-                          disabled={botNotifications.busy()}
-                          onChange={() => void botNotifications.toggle()}
-                        />
-                        <span>
-                          {botNotifications.muted()
-                            ? t("notify.scope.muted")
-                            : t("notify.scope.on")}
-                        </span>
-                      </label>
+                    <CheckRow
+                      label={t("notify.bot.label")}
+                      note={t("notify.bot.note")}
+                      name="bot_notifications"
+                      ariaLabel={t("notify.bot.switch", { name: bot().name })}
+                      checked={!botNotifications.muted()}
+                      status={
+                        botNotifications.muted() ? t("notify.scope.muted") : t("notify.scope.on")
+                      }
+                      disabled={botNotifications.busy()}
+                      rowClass="detail-row"
+                      onChange={() => void botNotifications.toggle()}
+                    >
                       <Show when={botNotifications.errorText()}>
                         {(message) => (
                           <p class="field__error" role="alert">
@@ -1183,7 +1195,7 @@ export default function BotPanel(props: BotPanelProps) {
                           </p>
                         )}
                       </Show>
-                    </Row>
+                    </CheckRow>
                   </div>
                 </section>
 

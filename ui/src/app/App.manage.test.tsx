@@ -552,6 +552,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(anyPanelText(view, "What it may do")).toContain("Full access is on."),
     );
+    await waitFor(() => expect(fullAccess.disabled).toBe(false));
 
     // Turning it off needs no answer, and sends no consent.
     flush(() => fireEvent.click(fullAccess));
@@ -1453,6 +1454,12 @@ describe("App management", () => {
     space.models = [{ ...thinker, is_default: false }];
     const view = await openSettings();
     expect(element(view, ".provider-line__name").textContent).toBe("provider");
+    const row = element(view, ".rows .row");
+    expect(
+      Array.from(row.querySelectorAll(".row-action")).map((action) => action.textContent),
+    ).toEqual(["Edit", "Remove"]);
+    expect(row.querySelector(".row-action--danger")?.textContent).toBe("Remove");
+    expect(row.querySelector(".btn--quiet")).toBeNull();
 
     // Removing drops every Model the Provider offers, so the first press only
     // arms it.

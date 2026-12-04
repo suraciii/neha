@@ -217,6 +217,18 @@ describe("the Settings dialog", () => {
     expect(declaration(rule(styles, ".command-snippet__code"), "white-space")).toBe("pre-wrap");
   });
 
+  it("draws one custom checkbox box inside a 40px target", () => {
+    expect(declaration(rule(styles, ".check"), "min-height")).toBe("40px");
+    expect(declaration(rule(styles, ".check"), "min-width")).toBe("40px");
+    const box = rule(styles, ".check input");
+    expect(declaration(box, "appearance")).toBe("none");
+    expect(declaration(box, "width")).toBe("18px");
+    expect(declaration(box, "height")).toBe("18px");
+    expect(declaration(box, "border")).toBe("1.5px solid var(--control-line)");
+    expect(declaration(box, "border-radius")).toBe("4px");
+    expect(declaration(rule(styles, ".check input:checked"), "background")).toBe("var(--ink)");
+  });
+
   it("flattens enrollment and invitation answers into hairline groups", () => {
     const invite = rule(styles, ".invite");
     expect(declaration(invite, "border-top")).toBe("1px solid var(--line)");
@@ -231,7 +243,7 @@ describe("the Settings dialog", () => {
 
   it("removes obsolete variants and gives every changed action an explicit variant", () => {
     expect(styles).not.toContain(".row--model");
-    expect(styles).not.toContain(".row-action--danger");
+    expect(declaration(rule(styles, ".row-action--danger"), "color")).toBe("var(--danger)");
     expect(styles).not.toContain(".panel__title");
     for (const source of [computers, spaceComputers, authenticator, invitations, inlineConfirm]) {
       expect(source).not.toMatch(/class="btn"/);
@@ -305,7 +317,18 @@ describe("both themes", () => {
     const surfaces = [
       ["Computer panel", computerCss, [".computer", ".computer__screen", ".computer__note"]],
       ["Bot details panel", styles, [".detail-row", ".bot-panel__tab.is-active"]],
-      ["Settings", styles, [".settings__nav", ".settings__item.is-active", ".row__name"]],
+      [
+        "Settings",
+        styles,
+        [
+          ".settings__nav",
+          ".settings__item.is-active",
+          ".row__name",
+          ".check input",
+          ".check input:checked",
+          ".row-action--danger",
+        ],
+      ],
       ["Search", styles, [".search__row", ".search__row-meta"]],
       ["New Bot", styles, [".roster__form"]],
       ["Account menu", styles, [".roster__menu"]],
