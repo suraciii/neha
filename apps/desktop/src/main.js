@@ -29,9 +29,15 @@ const { probe, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
 const { localComputerId } = require("./local-computer");
+const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const logs = require("./logs");
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
+const DRIVER_LABEL = {
+  installing: "Installing app control driver…",
+  installed: "App control driver installed",
+  unavailable: "App control driver unavailable",
+};
 const START_TIMEOUT_MS = 20_000;
 const READY_GRACE_MS = 300;
 const UI_SCHEME = "neha";
@@ -62,6 +68,8 @@ let server;
 let localComputer;
 let pairing;
 let loginWatcher;
+let driverTask = Promise.resolve();
+let driverState;
 let mainWindow;
 let launcherView;
 let pickerView;
@@ -1021,6 +1029,7 @@ function stopLocalComputer() {
     loginWatcher.abort();
     loginWatcher = undefined;
   }
+  driverState = undefined;
   if (pairing) {
     const child = pairing;
     pairing = undefined;
@@ -1031,6 +1040,39 @@ function stopLocalComputer() {
     localComputer = undefined;
     killTree(child);
   }
+}
+
+function installDriver() {
+  const signal = loginWatcher?.signal;
+  if (!signal || signal.aborted || driverState === "installing") return;
+  driverState = "installing";
+  installMenu();
+  // A stopped session can still be cleaning its staging directory. Serialize
+  // installs across sessions, without ever delaying pairing or the daemon.
+  driverTask = driverTask.then(async () => {
+    if (signal.aborted) return;
+    const manifest = app.isPackaged ? path.join(process.resourcesPath, MANIFEST)
+      : path.join(REPO_ROOT, "eng", "agent-desktop", MANIFEST);
+    try {
+      const changed = await ensureAgentDesktop(computerHome(), manifest, { signal });
+      if (signal.aborted) return;
+      driverState = "installed";
+      // A daemon that was already running advertised its old capabilities.
+      // Wait for that exact child to exit before starting its replacement.
+      const child = localComputer;
+      if (changed && child && child.exitCode === null && child.signalCode === null) {
+        child.once("exit", () => {
+          if (!signal.aborted) runLocalComputer();
+        });
+        killTree(child);
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      driverState = "unavailable";
+      log("could not install the app control driver:", error.message);
+    }
+    installMenu();
+  });
 }
 
 function sessionCookieName(origin) {
@@ -1062,6 +1104,7 @@ function watchForLocalLogin(origin, spaceUrl) {
   const cookieName = sessionCookieName(origin);
   const controller = new AbortController();
   loginWatcher = controller;
+  installDriver();
   void (async () => {
     try {
       while (!controller.signal.aborted) {
@@ -1199,7 +1242,11 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
     }
   }
   if (signal.aborted) return;
-  localComputer = spawn(binaryPath(), [
+  await waitForComputerConnected(runLocalComputer());
+}
+
+function runLocalComputer() {
+  const child = spawn(binaryPath(), [
     "computer",
     "run",
     "--workspace",
@@ -1209,16 +1256,19 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
-  localComputer.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
-  localComputer.stderr.on("data", (chunk) => {
+  localComputer = child;
+  child.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
+  child.stderr.on("data", (chunk) => {
     process.stderr.write(`[computer:err] ${chunk}`);
     desktopLog.scope("computer").error(String(chunk).trimEnd());
   });
-  localComputer.once("exit", (code, signal) => {
+  child.once("error", (error) => log("the Local Computer failed:", error.message));
+  child.once("exit", (code, signal) => {
+    if (localComputer === child) localComputer = undefined;
     log(`the Local Computer exited (${code ?? signal})`);
   });
   log(`started the Local Computer at ${computerWorkspace()}`);
-  await waitForComputerConnected(localComputer);
+  return child;
 }
 
 /// Shows the same local-start failure in the window and the log tail, whether
@@ -1472,6 +1522,11 @@ function installMenu() {
       submenu: [
         { label: "Spaces…", accelerator: "CommandOrControl+Shift+K", click: () => void openPicker(null) },
         ...rootItems,
+        ...(driverState ? [{ label: "Settings", submenu: [
+          { label: DRIVER_LABEL[driverState], enabled: false },
+          ...(driverState === "unavailable"
+            ? [{ label: "Retry driver installation", click: installDriver }] : []),
+        ] }] : []),
         ...(spaceItems.length
           ? [{ type: "separator" }, ...spaceItems]
           : []),
@@ -1665,6 +1720,7 @@ async function cleanup() {
   if (cleanupDone) return;
   cleanupDone = true;
   stopLocalComputer();
+  await driverTask;
   await stopSpace();
 }
 
