@@ -5,10 +5,13 @@
 //! seen a value. This family keeps those views and the Run state a request or
 //! answer changes; the sealed bytes stay in the Space's secret store.
 
+use neha::id::Id;
 use neha::record::{
     Author, CredentialExpired, Event, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested,
     VaultSaved, VaultUpdated, VaultUsed,
 };
+
+use neha::time::Timestamp;
 
 use super::{RunStatus, State, VaultRequestView, VaultView};
 
@@ -372,4 +375,184 @@ pub(super) fn apply_updated(
     // it shows.
     entry.seq = event.seq;
     Ok(())
+}
+
+impl State {
+    /// Returns the Vault entries one User holds, in record order.
+    #[must_use]
+    pub fn vault_entries_of(&self, owner: Id) -> Vec<&VaultView> {
+        self.vault
+            .iter()
+            .filter(|entry| entry.owner == owner)
+            .collect()
+    }
+
+    /// Returns one User's Vault entry under a name.
+    #[must_use]
+    pub fn vault_entry_named(&self, owner: Id, name: &str) -> Option<&VaultView> {
+        self.vault
+            .iter()
+            .find(|entry| entry.owner == owner && entry.name == name)
+    }
+
+    /// Returns a Vault entry by identifier.
+    #[must_use]
+    pub fn vault_entry(&self, entry: Id) -> Option<&VaultView> {
+        self.vault.iter().find(|view| view.entry == entry)
+    }
+
+    /// Returns the credential requests the acting User still has to answer,
+    /// oldest first.
+    ///
+    /// A request ends when its run does: a stopped run's request stays in the
+    /// record but no longer waits, so no client can answer it.
+    #[must_use]
+    pub fn vault_requests_for(&self, acting: Id) -> Vec<&VaultRequestView> {
+        let mut requests: Vec<&VaultRequestView> = self
+            .vault_requests
+            .values()
+            .filter(|view| {
+                view.acting == acting
+                    && view.pending()
+                    && self
+                        .runs
+                        .get(&view.run)
+                        .is_some_and(|run| run.status == RunStatus::Waiting)
+            })
+            .collect();
+        requests.sort_by_key(|view| view.seq);
+
+        requests
+    }
+
+    /// Returns every credential request one Chat holds for one User, oldest
+    /// first.
+    ///
+    /// It includes the answered ones: a Chat keeps the Cards it showed, so a
+    /// client reads what became of each request after the answer.
+    #[must_use]
+    pub fn vault_requests_in(&self, acting: Id, chat: Id) -> Vec<&VaultRequestView> {
+        let mut requests: Vec<&VaultRequestView> = self
+            .vault_requests
+            .values()
+            .filter(|view| view.acting == acting && view.chat == chat)
+            // A request whose run ended shows only when it was answered: an
+            // unanswered one ends with its run and takes no answer.
+            .filter(|view| {
+                !view.pending()
+                    || self
+                        .runs
+                        .get(&view.run)
+                        .is_some_and(|run| run.status == RunStatus::Waiting)
+            })
+            .collect();
+        requests.sort_by_key(|view| view.seq);
+
+        requests
+    }
+
+    /// Returns the credential request one run waits to resume from.
+    ///
+    /// The request is saved and its tool call not yet answered: the run is
+    /// running again, and a restart or the pump continues it from the record.
+    #[must_use]
+    pub fn vault_request_for(&self, run: Id) -> Option<&VaultRequestView> {
+        self.vault_requests
+            .values()
+            .filter(|view| view.run == run && view.saved && !view.answered && !view.declined)
+            .min_by_key(|view| view.seq)
+    }
+
+    /// Returns the saved, unanswered credential request one run waits on.
+    ///
+    /// The same request [`State::vault_request_for`] names; the resume path
+    /// reads it by this name because it continues the run, not a card.
+    #[must_use]
+    pub fn saved_vault_request(&self, run: Id) -> Option<&VaultRequestView> {
+        self.vault_request_for(run)
+    }
+
+    /// Returns the saved or expired credential request one run resumes from.
+    #[must_use]
+    pub fn resumable_vault_request(&self, run: Id) -> Option<&VaultRequestView> {
+        self.vault_requests
+            .values()
+            .filter(|view| {
+                view.run == run && !view.declined && !view.answered && (view.saved || view.expired)
+            })
+            .min_by_key(|view| view.seq)
+    }
+
+    /// Returns the answer one Vault tool call recorded, when it has one.
+    ///
+    /// The answer is keyed by the run, the step, and the call's identifier, so
+    /// a replay finds the exact text the Model read and does not ask for the
+    /// credential again.
+    #[must_use]
+    pub fn vault_answer(&self, run: Id, step: u32, call: &str) -> Option<&str> {
+        self.vault_answers
+            .get(&(run, step, call.to_owned()))
+            .map(String::as_str)
+    }
+
+    /// Returns the Vault entries one Bot may use for one User.
+    ///
+    /// The entry is the User's own and its `bots` admits this Bot; the record
+    /// order is the order the record saved them.
+    #[must_use]
+    pub fn usable_vault_entries(&self, owner: Id, bot: Id) -> Vec<&VaultView> {
+        self.vault
+            .iter()
+            .filter(|entry| entry.owner == owner && entry.bots.allows(bot))
+            .collect()
+    }
+
+    /// Returns whether one Vault entry was delivered to one Computer before.
+    ///
+    /// The durable `neha.vault.used` events name every entry a Computer's
+    /// action carried. A value the Computer received then can appear in a later
+    /// action's output even after its entry becomes unreadable, so the runtime
+    /// asks this before deciding whether an output can be scrubbed.
+    #[must_use]
+    pub(crate) fn vault_use_seen(&self, entry: Id, computer: Id) -> bool {
+        self.vault_uses.contains(&(entry, computer))
+    }
+
+    /// Returns the latest recorded use of one Vault entry.
+    ///
+    /// The projection keeps the `neha.vault.used` event's timestamp and the Bot
+    /// whose action delivered the entry; the listing shows them. A replaced
+    /// value keeps the use, because the entry was used whichever value it held.
+    #[must_use]
+    pub(crate) fn vault_last_use(&self, entry: Id) -> Option<(Timestamp, Id)> {
+        self.vault_last_uses.get(&entry).copied()
+    }
+
+    /// Returns every Vault entry one Computer was delivered before, each once.
+    ///
+    /// A shared Computer keeps a value in its workspace after the Bot that
+    /// received it stops acting: another Bot that may not select the entry can
+    /// still read its bytes. The runtime asks for the whole Computer's uses
+    /// when it decides whether an output can be scrubbed.
+    #[must_use]
+    pub(crate) fn vault_uses_on(&self, computer: Id) -> Vec<Id> {
+        let mut entries: Vec<Id> = self
+            .vault_uses
+            .iter()
+            .filter(|(_, used_on)| *used_on == computer)
+            .map(|(entry, _)| *entry)
+            .collect();
+        entries.sort_unstable();
+
+        entries
+    }
+
+    /// Returns how many Vault entries one User holds.
+    #[must_use]
+    pub fn vault_count(&self, owner: Id) -> usize {
+        self.vault
+            .iter()
+            .filter(|entry| entry.owner == owner)
+            .count()
+    }
 }

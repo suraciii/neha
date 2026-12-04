@@ -791,3 +791,208 @@ pub(super) fn apply_planned(
     state.project_chat_view(chat);
     Ok(())
 }
+
+impl State {
+    /// Returns whether a Run has handed work to another Bot and may end silently.
+    #[must_use]
+    pub fn run_may_finish_silently(&self, run: Id) -> bool {
+        self.messages
+            .iter()
+            .any(|message| message.run == Some(run) && message.handoff.is_some())
+    }
+
+    /// Records one billed Model reply. Retries are distinct calls even when
+    /// they share a step number.
+    pub(crate) fn record_run_reply_usage(
+        &mut self,
+        run: Id,
+        step: u32,
+        usage: Option<Usage>,
+    ) -> bool {
+        let Some(usage) = usage else {
+            return false;
+        };
+        let recorded = self.run_usage.entry(run).or_default();
+        recorded.total += usage;
+        recorded.replies.insert(step);
+        true
+    }
+
+    /// Records a legacy RunStep that has no billed reply of its own.
+    pub(crate) fn record_run_step_usage(
+        &mut self,
+        run: Id,
+        step: u32,
+        usage: Option<Usage>,
+    ) -> bool {
+        let Some(usage) = usage else {
+            return false;
+        };
+        let recorded = self.run_usage.entry(run).or_default();
+        if recorded.replies.contains(&step) || !recorded.steps.insert(step) {
+            return false;
+        }
+        recorded.total += usage;
+        true
+    }
+
+    /// Adds usage a terminal event reports for calls with no reply or step event,
+    /// such as a Provider stream that failed before its reply was recorded.
+    pub(crate) fn record_run_finished_usage(&mut self, run: Id, usage: Option<Usage>) -> bool {
+        let total = self.finished_usage(run, usage);
+        let changed = total != self.run_usage(run);
+        self.run_usage.entry(run).or_default().total = total;
+        changed
+    }
+
+    /// Returns the authoritative total a terminal event should report.
+    pub(crate) fn finished_usage(&self, run: Id, terminal: Option<Usage>) -> Usage {
+        let Some(terminal) = terminal else {
+            return self.run_usage(run);
+        };
+        self.run_usage(run) + unrecorded_usage(terminal, self.run_usage(run))
+    }
+
+    /// Returns the deduplicated usage of one Run's recorded Model calls.
+    #[must_use]
+    pub fn run_usage(&self, run: Id) -> Usage {
+        self.run_usage
+            .get(&run)
+            .map_or_else(Usage::default, |usage| usage.total)
+    }
+
+    /// Refreshes the Run view's usage from the same deduplicated ledger.
+    pub(crate) fn refresh_run_usage(&mut self, run: Id, seq: Seq) {
+        let usage = self.run_usage(run);
+        if let Some(view) = self.runs.get_mut(&run) {
+            view.usage = Some(usage);
+            view.usage_seq = seq;
+        }
+    }
+
+    /// Aggregates every Bot's usage in one pass over retained Runs.
+    ///
+    /// A Run belongs to a window by its start time, and its O(1) usage total
+    /// contributes to that window. `since` is the earliest retained Run start.
+    #[must_use]
+    pub fn bot_usages(&self, now: Timestamp) -> HashMap<Id, BotUsage> {
+        const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+        let seven_days = now.as_microseconds().saturating_sub(7 * DAY_MICROS);
+        let thirty_days = now.as_microseconds().saturating_sub(30 * DAY_MICROS);
+        let mut usages: HashMap<Id, BotUsage> = HashMap::new();
+        for run in self.runs.values() {
+            let Some(started) = run.started_at else {
+                continue;
+            };
+            let usage = usages.entry(run.bot).or_default();
+            usage.since = Some(usage.since.map_or(started, |since| since.min(started)));
+            let run_usage = self.run_usage(run.id);
+            usage.total += run_usage;
+            let started = started.as_microseconds();
+            if started <= now.as_microseconds() && started >= thirty_days {
+                usage.last_30_days += run_usage;
+                if started >= seven_days {
+                    usage.last_7_days += run_usage;
+                }
+            }
+        }
+
+        usages
+    }
+
+    /// Aggregates one Bot's usage from the Runs the projection still retains.
+    #[must_use]
+    pub fn bot_usage(&self, bot: Id, now: Timestamp) -> BotUsage {
+        self.bot_usages(now).remove(&bot).unwrap_or_default()
+    }
+
+    /// Returns the plan one plan call recorded, when the record kept it.
+    ///
+    /// The list is keyed by the run, the step, and the call's identifier, so a
+    /// replay returns the tool result the Model read instead of running the
+    /// call again.
+    #[must_use]
+    pub fn plan_write(&self, run: Id, step: u32, call: &str) -> Option<&[PlanEntry]> {
+        self.plan_writes
+            .get(&(run, step, call.to_owned()))
+            .map(Vec::as_slice)
+    }
+
+    /// Returns the replies the record holds for one run.
+    #[must_use]
+    pub fn run_replies(&self, run: Id) -> &[RunReply] {
+        self.replies.get(&run).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns the Messages that steered a Run and that no recorded reply has
+    /// consumed yet, in the record's order.
+    ///
+    /// The finish guard and the next Model request both read this one list, so
+    /// a steer that raced a final answer is never lost and a restart rebuilds
+    /// the same input.
+    #[must_use]
+    pub fn unconsumed_steers(&self, run: Id) -> Vec<Id> {
+        let Some(steered) = self.run_steers.get(&run) else {
+            return Vec::new();
+        };
+        let consumed: std::collections::HashSet<Id> = self
+            .run_replies(run)
+            .iter()
+            .flat_map(|reply| reply.consumed_steers.iter().copied())
+            .collect();
+        steered
+            .iter()
+            .copied()
+            .filter(|message| !consumed.contains(message))
+            .collect()
+    }
+
+    /// Returns whether the Run may end now.
+    ///
+    /// Live completion and recovery both read this guard under the Bot's
+    /// gate: a Run with a steer the Model has not read continues instead of
+    /// writing its end.
+    #[must_use]
+    pub fn can_finish_run(&self, run: Id) -> bool {
+        self.unconsumed_steers(run).is_empty()
+    }
+
+    /// Returns the runs of a Chat that still hold it: queued, running, or
+    /// waiting, in the record's order.
+    ///
+    /// A finished or stopped run holds nothing.
+    #[must_use]
+    pub fn chat_active_runs(&self, chat: Id) -> Vec<&RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == chat
+                    && matches!(
+                        run.status,
+                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                    )
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+
+        runs
+    }
+
+    /// Returns the runs of a Bot that wait in its queue or work, in the
+    /// record's order. A run waiting for an approval is not active: it does
+    /// not hold the queue.
+    #[must_use]
+    pub fn active_runs(&self, bot: Id) -> Vec<&RunView> {
+        let mut runs: Vec<&RunView> = self
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot && matches!(run.status, RunStatus::Queued | RunStatus::Running)
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+
+        runs
+    }
+}
