@@ -4,7 +4,13 @@
 
 `just ci` is the single gate; the [Justfile](../Justfile) lists the recipes it runs.
 
-Pull requests and pushes to `main` run the same Linux Rust gate. CI runs its checks and its test suite as separate jobs, so the checks report while the tests still run. A macOS runner checks all workspace targets and exercises the Local Computer's Seatbelt fence. On Linux, pull requests install only bubblewrap. `main` also runs the Windows and minimum-supported-Rust jobs and installs the X server, window manager, and terminal so the real-desktop tests run after merge. Main queues, and GitHub keeps only the newest pending run.
+Pull requests run only the Linux `Checks` and `Tests` jobs; CI keeps them separate so the checks report while the tests still run. `main` also runs the macOS, Windows, and minimum-supported-Rust jobs and installs the X server, window manager, and terminal so the real-desktop tests run after merge. Merge-queue groups run the two Linux jobs and skip the platform jobs. Main queues, and GitHub keeps only the newest pending run.
+
+The workflow is ready for a merge queue, but GitHub offers merge queue for public repositories only when the repository is owned by an organization. This repository is user-owned, so the queue cannot be enabled until ownership moves.
+
+CI uses GitHub-hosted runners by default. Set `CI_MAIN_SELF_HOSTED=true` to run the two Linux `main` jobs on a trusted runner labelled `neha-main`; that runner needs the workspace toolchain, Docker, bubblewrap, and the desktop test packages. Pull requests and merge-queue groups stay on hosted runners because a merge group contains unmerged pull-request code. Runner labels and event expressions are not an access boundary: a public pull request can edit the workflow to target a repository runner, so do not register a persistent self-hosted runner with this repository unless it is isolated and ephemeral (destroyed after each job).
+
+Pull-request and merge-group runs restore the Cargo cache; pnpm caching is enabled only on `main`. This avoids new pull-request-specific cache entries as concurrency rises.
 
 File-tool behavior uses the test-support file runtime, whose bubblewrap path does not exist: a file tool that wrongly starts a sandbox fails the test. Integration tests that construct a fenced runtime still require `NEHA_TEST_BWRAP=1` and a working bubblewrap installation.
 
