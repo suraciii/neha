@@ -227,6 +227,19 @@ impl SpaceServer {
         Ok(())
     }
 
+    /// Ends one host session's credentials in this Space without signing the
+    /// Account out of the deployment or any other Space.
+    pub(crate) async fn revoke_space_session(&self, session: Id) -> Result<(), ApiError> {
+        let Some((space_id, auth)) = self.auth_mode.delegated() else {
+            return Ok(());
+        };
+        auth.revoke_space_session(space_id, session)
+            .await
+            .map_err(delegated_error)?;
+
+        Ok(())
+    }
+
     /// Ends every host session of one delegated subject.
     pub(crate) async fn revoke_host_subject(
         &self,

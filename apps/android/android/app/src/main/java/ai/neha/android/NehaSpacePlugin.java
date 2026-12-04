@@ -233,7 +233,7 @@ public class NehaSpacePlugin extends Plugin {
         boolean confirmed = false;
         HttpURLConnection connection = null;
         try {
-            byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+            byte[] body = "{\"scope\":\"space\"}".getBytes(StandardCharsets.UTF_8);
             URL url = new URL(origin + "/api/logout");
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("POST");

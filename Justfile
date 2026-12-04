@@ -55,6 +55,13 @@ desktop-deps:
 desktop-check: desktop-deps
     pnpm --dir apps/desktop test
 
+# Fast Android shell lint for pull requests: syntax-check the web assets, compile
+# the plain-Java address/list rules for Java 8, and parse JSON configuration.
+# Needs Node and a JDK, but no Android SDK, Gradle, node_modules, or JUnit;
+# nightly owns the Gradle unit tests and APK packaging.
+android-lint:
+    python3 scripts/check_android.py
+
 # Install the Android shell's locked dependencies.
 android-deps:
     pnpm --dir apps/android install --frozen-lockfile
@@ -91,7 +98,7 @@ check-specs-tests:
     python3 scripts/test_check_specs.py
 
 # The gate's fast half; none of it starts the sandbox or the S3 store.
-checks: check-python-cache check-python check-specs fmt clippy wire-types deny doc ui-check desktop-check test-deploy
+checks: check-python-cache check-python check-specs fmt clippy wire-types deny doc ui-check desktop-check android-lint test-deploy
 
 # Check the container deployment's Supervisor request construction.
 test-deploy:

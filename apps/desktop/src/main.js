@@ -1108,6 +1108,27 @@ async function removeSpace(key) {
   // address the User typed: a loopback address redirects to the Space's own
   // host, and that host holds the cookie.
   const origin = entry?.origin ?? key;
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: origin });
+    const cookie = cookies.find((item) => selection.isSpaceCookie(item.name) && item.value);
+    if (cookie) {
+      const response = await fetch(`${origin.replace(/\/+$/, "")}/api/logout`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${cookie.value}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ scope: "space" }),
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) {
+        throw new Error(`the Space refused the sign-out (${response.status})`);
+      }
+    }
+  } catch (error) {
+    log("the Space did not confirm the sign-out:", error.message);
+  }
   await clearSpaceCookies(origin);
   if (entry) {
     const wasActive = activeKey === entry.key;

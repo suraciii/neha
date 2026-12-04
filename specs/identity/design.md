@@ -54,7 +54,9 @@ A revoked session's identifier is broadcast to the Space's open sockets. A socke
 
 Before each command the socket checks that its session is still live, so a removal whose broadcast a crash lost cannot leave a removed session acting.
 
-Signing out through `POST /api/logout` ends the current session, or every session of the account with `{ "all": true }`. The Space broadcasts the ended sessions and clears the browser's session cookie.
+Signing out through `POST /api/logout` ends the current session, or every session of the account with `{ "all": true }`. `{ "scope": "space" }` ends only the current Space's delegated credential and keeps the deployment root session, so one Space can be forgotten without signing out its siblings; `all` and `scope: "space"` cannot be combined.
+
+The Space broadcasts the ended sessions and clears the browser's session cookie.
 
 Changing a password verifies the current password, stores the new Argon2id hash, ends the account's other sessions, and answers with their identifiers so their sockets close. The calling session stays.
 

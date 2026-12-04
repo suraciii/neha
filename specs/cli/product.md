@@ -472,7 +472,9 @@ It then clears Host and Space sessions, invitations, handoffs, Operator tokens, 
 
 Every Local Computer MUST pair again. External File-store bytes and Worker containers are handled separately.
 
-`neha space invite <address>` prints a one-time Space invitation link. `neha space accept <link-or-token> [--name <local-name>]` shows the Space and inviter, accepts, and points to the deployment root where Your Spaces opens it. A name already used in the Space MUST be replaced with another local name.
+`neha space invite <address>` prints a one-time Space invitation link. `neha space invite <address> --list` prints invitation metadata and state without a token, and `neha space invite <address> --revoke <id>` revokes an unused invitation; the two flags are mutually exclusive.
+
+`neha space accept <link-or-token> [--name <local-name>]` shows the Space and inviter, accepts, and points to the deployment root where Your Spaces opens it. A name already used in the Space MUST be replaced with another local name.
 
 `neha space register <link-or-token> --email <email> --name <display-name>` creates an Account from a Space invitation, verifies its email when needed, and signs it in. Only the Space Owner MAY invite.
 

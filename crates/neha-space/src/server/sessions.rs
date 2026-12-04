@@ -858,19 +858,36 @@ pub(super) struct LogoutRequest {
     /// End every session of the account, not only this one.
     #[serde(default)]
     all: bool,
+    /// Limit a delegated sign-out to the current Space's local session.
+    #[serde(default)]
+    scope: Option<LogoutScope>,
 }
 
-/// Signs the caller out, or every client of the caller out.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LogoutScope {
+    Space,
+}
+
+/// Signs the caller out of one Space, or every client of the caller out.
 pub(super) async fn logout(
     State(server): State<Arc<SpaceServer>>,
     headers: HeaderMap,
     Authed { account, session }: Authed,
     Json(request): Json<LogoutRequest>,
 ) -> Result<Response, ApiError> {
-    // A delegated Space ends the host session first: the host is the
-    // authority, and its revocation broadcast already removes the local rows.
-    // Ending them again would ask whether the caller is still live after the
-    // host just ended it and turn a successful sign-out into a 401.
+    let space_only = matches!(request.scope, Some(LogoutScope::Space));
+    if space_only && request.all {
+        return Err(ApiError::invalid_argument(
+            "scope=space cannot be combined with all=true",
+        ));
+    }
+    // An ordinary delegated sign-out ends the host session first: the host is
+    // the authority, and its revocation broadcast already removes the local
+    // rows. Ending them again would ask whether the caller is still live after
+    // the host just ended it and turn a successful sign-out into a 401. A
+    // Space-only sign-out removes just this Space's credential instead, then
+    // ends its local projection below.
     let delegated = server.auth_mode.is_delegated();
     let mut host_ended = false;
     if request.all {
@@ -885,8 +902,12 @@ pub(super) async fn logout(
             host_ended = true;
         }
     } else if delegated {
-        server.revoke_host_session(session.id).await?;
-        host_ended = true;
+        if space_only {
+            server.revoke_space_session(session.id).await?;
+        } else {
+            server.revoke_host_session(session.id).await?;
+            host_ended = true;
+        }
     }
     let revoked = if host_ended {
         Vec::new()
