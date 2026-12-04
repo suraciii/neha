@@ -56,7 +56,7 @@ Removing a skill takes it away from every Bot that enabled it.
 
 ## In the browser client
 
-Plugins → Added lists the skills kept for the Space and for each Bot you own. A
+The Skills view lists the skills kept for the Space and for each Bot you own. A
 row shows the skill's name, its description, the scripts it carries, and the
 package that brought it when one did. An Admin adds a skill for the Space; a
 Bot's owner adds one for that Bot and turns its skills on or off. The browser
@@ -72,11 +72,6 @@ describes.
 An enabled skill's name and description enter the Bot's context before each run. The body enters only when the Bot loads it with the `skill` tool, so a large body costs tokens only when the task matches the description.
 
 Loading a skill touches no Computer and asks no approval.
-
-Skills brought by a Package may carry read-only `references/` and `assets/`
-alongside `SKILL.md` and `scripts/`. The Bot's `skill` tool lists reference file
-names and reads reference text by file name. References and assets add no
-authority and are never executed.
 
 ## Scripts
 

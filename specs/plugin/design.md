@@ -19,7 +19,7 @@ Owned by plugin. [Bot](../bot/product.md) depends on this topic for Package-prov
 9. A Package holds no Record of its own.
 10. An MCP server's credential lives in the Vault and never reaches a Bot, the Record, or a Computer. A Vault entry of kind secret is not an MCP server's credential and follows the [Vault](../vault/design.md) instead.
 11. A tool a Package brings meets the same [Approval](../bot/design.md#approvals) as a built-in tool.
-12. An update reuses identities for matching servers and Skills and preserves their credentials, Bot bindings, and Approval rules.
+12. An update reuses identities only for components whose identity matches and preserves their credentials, Bot bindings, and Approval rules.
 
 ## Seams
 
@@ -98,7 +98,17 @@ Only a member of the index's base MAY serve its archives. The install records th
 
 ## Updates
 
-An update matches a server by name and transport, and a Skill by name. Matching components keep their ids; new components receive new ids; removed components are removed.
+An update matches components by the identities in this table.
+
+| Component | Identity required to reuse its id |
+| --- | --- |
+| HTTP server | Same name and URL |
+| stdio server | Same name, command, and args |
+| Skill | Same name |
+
+An endpoint or launch change removes the old server and adds a new one. The old server's Vault credentials, Bot bindings, and Approval rules do not migrate.
+
+Components that match keep their ids; new components receive new ids; removed components are removed.
 
 An update preserves matching components' Vault credentials, Bot bindings, and Approval rules. It records `neha.plugin.updated` and the component updates in the Record.
 
@@ -113,8 +123,6 @@ On Windows an Admin allows an unsandboxed server with `NEHA_ALLOW_UNSANDBOXED_MC
 ## Tools
 
 The Model sees a server's tool as `mcp__<server>__<tool>`. A server's name holds letters, digits, and `-` only, so the first `__` after the prefix ends it.
-
-An update reuses a matching server's id, so its Vault credentials, Bot bindings, and tool Approval rules keep their existing references.
 
 A server's name is unique in a Space. A Package's server takes a name from the Package's name and its key, and a name already taken skips that server with a report.
 
@@ -166,7 +174,7 @@ The Bot's `skill` tool lists reference file names and returns a reference's text
 
 A script a Skill carries runs as the `run_skill_script` action on the Computer. [Bot](../bot/design.md#instructions-and-data) states its Approval.
 
-An update reuses a matching Skill's id, so its Bot bindings and script Approval rules keep their existing references.
+A Skill whose name is unchanged keeps its id, Bot bindings, and script Approval rules.
 
 ## Cards
 

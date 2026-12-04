@@ -695,7 +695,9 @@ The Tools section lists a connected server's tools by name and description. Befo
 
 The Skills section shows each Skill's instructions, reference and asset file names, and scripts as read-only content. A custom Skill offers Edit to the User who is allowed to change it.
 
-An Admin sees Update when a newer version exists, plus Enable, Disable, and Remove. Removing uses an inline confirmation that names the affected Bots and credentials.
+An Admin sees Update only when the same source provides a parseable version newer than the installed version. Downgrades, cross-source changes, and unknown versions show no Update. An Admin can also Enable, Disable, or Remove the Package.
+
+Removing uses an inline confirmation that names the affected Bots and credentials.
 
 Technical details collapse source address, commit, digest, supported Neha versions, whether the Space's version is supported, and skipped parts.
 

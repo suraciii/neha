@@ -679,7 +679,7 @@ pub struct IndexEntryView {
     pub icon: Option<String>,
     /// The installed package's version under the same name, when it names one.
     pub installed_version: Option<String>,
-    /// Whether the entry is newer than the package the Space holds.
+    /// Whether the same source offers a parseable newer SemVer version.
     pub update_available: bool,
 }
 
@@ -692,6 +692,8 @@ pub struct InstalledPackage {
     pub version: Option<String>,
     /// The digest of its installed content.
     pub digest: String,
+    /// The source its installation record names.
+    pub source: String,
 }
 
 /// The built-in directory and configured indexes, with the packages they offer.
@@ -717,8 +719,9 @@ pub struct PackageBrowseView {
 /// [`MAX_BROWSE_PACKAGES`] of them in all; a page that leaves packages out says
 /// so. The optional built-in directory is embedded, needs no fetch, and comes
 /// first. A package is marked installed when the Space holds one under the same
-/// name. A remote entry has an update when both versions exist and differ; a
-/// built-in entry also has an update when its content digest differs.
+/// name. An entry has an update only when its source matches the installation
+/// record and both versions parse as SemVer with the offered version newer. A
+/// same-version content change is not an update.
 pub async fn browse(
     indexes: &[String],
     cache: &PackageIndexCache,
@@ -749,14 +752,10 @@ pub async fn browse(
                 break;
             }
             let held = installed.iter().find(|held| held.name == package.name);
-            let digest = crate::plugins::digest(&crate::builtin_plugins::files(package));
-            let version_changed =
-                held.is_some_and(
-                    |held| match (Some(package.version), held.version.as_deref()) {
-                        (Some(offered), Some(current)) => offered != current,
-                        _ => false,
-                    },
-                );
+            let update_available = held.is_some_and(|held| {
+                held.source == crate::builtin_plugins::OFFICIAL
+                    && newer_version(Some(package.version), held.version.as_deref())
+            });
             packages.push(IndexEntryView {
                 index: position,
                 name: package.name.to_owned(),
@@ -771,7 +770,7 @@ pub async fn browse(
                 installed: held.is_some(),
                 icon: Some(package.icon.to_owned()),
                 installed_version: held.and_then(|held| held.version.clone()),
-                update_available: version_changed || held.is_some_and(|held| held.digest != digest),
+                update_available,
             });
         }
         position += 1;
@@ -780,7 +779,7 @@ pub async fn browse(
         match answer {
             Ok((document, fetched_at)) => {
                 views.push(PackageIndexView {
-                    url: base,
+                    url: base.clone(),
                     state: "ready".to_owned(),
                     error: None,
                     fetched_at,
@@ -791,11 +790,13 @@ pub async fn browse(
                         break;
                     }
                     let held = installed.iter().find(|held| held.name == package.name);
-                    let update_available =
-                        held.is_some_and(|held| match (&package.version, &held.version) {
-                            (Some(offered), Some(current)) => offered != current,
-                            _ => false,
-                        });
+                    let entry_source = resolve_archive(&base, &package.archive)
+                        .map(|address| address.to_string())
+                        .ok();
+                    let update_available = held.is_some_and(|held| {
+                        entry_source.as_deref() == Some(held.source.as_str())
+                            && newer_version(package.version.as_deref(), held.version.as_deref())
+                    });
                     packages.push(IndexEntryView {
                         index: position,
                         installed: held.is_some(),
@@ -826,6 +827,17 @@ pub async fn browse(
         indexes: views,
         packages,
         truncated,
+    }
+}
+
+/// Whether both versions parse as SemVer and the offered one is newer.
+fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
+    match (
+        offered.and_then(|version| semver::Version::parse(version).ok()),
+        current.and_then(|version| semver::Version::parse(version).ok()),
+    ) {
+        (Some(offered), Some(current)) => offered > current,
+        _ => false,
     }
 }
 
@@ -1233,6 +1245,7 @@ mod tests {
             name: "beta".to_owned(),
             version: Some("1.0.0".to_owned()),
             digest: "a".repeat(64),
+            source: "https://example.com/beta.tar.gz".to_owned(),
         }];
         let page = browse(&indexes, &cache, &installed, false, false).await;
 
@@ -1284,59 +1297,68 @@ mod tests {
 
     #[tokio::test]
     async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
+        const BASE: &str = "https://packages.example.com";
+        let remote_source = resolve_archive(BASE, "packages/reports-1.2.0.tar.gz")
+            .unwrap()
+            .to_string();
         let mut same = package("same");
         same["version"] = json!("1.2.0");
         let mut unknown = package("unknown");
         unknown.as_object_mut().unwrap().remove("version");
-        let ready = parse(1, vec![package("reports"), same, unknown]).unwrap();
-        let cache = cache_with(&[("remote", ready, Instant::now())]);
-        let linear_digest = crate::plugins::digest(&crate::builtin_plugins::files(
-            crate::builtin_plugins::find("linear").unwrap(),
-        ));
-        let sentry_digest = crate::plugins::digest(&crate::builtin_plugins::files(
-            crate::builtin_plugins::find("sentry").unwrap(),
-        ));
+        let mut older = package("older");
+        older["version"] = json!("1.0.0");
+        let mut elsewhere = package("elsewhere");
+        elsewhere["version"] = json!("2.0.0");
+        let mut unknown_current = package("unknown-current");
+        unknown_current["version"] = json!("2.0.0");
+        let mut invalid = package("invalid");
+        invalid["version"] = json!("not-semver");
+        let ready = parse(
+            1,
+            vec![
+                package("reports"),
+                same,
+                unknown,
+                older,
+                elsewhere,
+                unknown_current,
+                invalid,
+            ],
+        )
+        .unwrap();
+        let cache = cache_with(&[(BASE, ready, Instant::now())]);
+        let held = |name: &str, version: Option<&str>, source: &str| InstalledPackage {
+            name: name.to_owned(),
+            version: version.map(str::to_owned),
+            digest: "a".repeat(64),
+            source: source.to_owned(),
+        };
+        let official = crate::builtin_plugins::OFFICIAL;
         let installed = [
-            InstalledPackage {
-                name: "context7".to_owned(),
-                version: Some("1.0.0".to_owned()),
-                digest: "0".repeat(64),
-            },
-            InstalledPackage {
-                name: "linear".to_owned(),
-                version: Some("1.0.0".to_owned()),
-                digest: linear_digest,
-            },
-            InstalledPackage {
-                name: "sentry".to_owned(),
-                version: Some("0.9.0".to_owned()),
-                digest: sentry_digest,
-            },
-            InstalledPackage {
-                name: "reports".to_owned(),
-                version: Some("1.0.0".to_owned()),
-                digest: "a".repeat(64),
-            },
-            InstalledPackage {
-                name: "same".to_owned(),
-                version: Some("1.2.0".to_owned()),
-                digest: "a".repeat(64),
-            },
-            InstalledPackage {
-                name: "unknown".to_owned(),
-                version: None,
-                digest: "a".repeat(64),
-            },
+            held("context7", Some("1.0.0"), official),
+            held("linear", Some("1.0.0"), official),
+            held("sentry", Some("0.9.0"), official),
+            held("reports", Some("1.0.0"), &remote_source),
+            held("same", Some("1.2.0"), &remote_source),
+            held("unknown", None, &remote_source),
+            held("older", Some("2.0.0"), &remote_source),
+            held(
+                "elsewhere",
+                Some("1.0.0"),
+                "https://other.example.com/packages/reports-1.2.0.tar.gz",
+            ),
+            held("unknown-current", None, &remote_source),
+            held("invalid", Some("1.0.0"), &remote_source),
         ];
 
-        let page = browse(&["remote".to_owned()], &cache, &installed, true, false).await;
+        let page = browse(&[BASE.to_owned()], &cache, &installed, true, false).await;
 
         assert_eq!(page.indexes.len(), 2);
         assert_eq!(page.indexes[0].url, crate::builtin_plugins::OFFICIAL);
         assert_eq!(page.indexes[0].state, "ready");
         assert_eq!(page.indexes[0].error, None);
         assert_eq!(page.indexes[0].fetched_at, None);
-        assert_eq!(page.indexes[1].url, "remote");
+        assert_eq!(page.indexes[1].url, BASE);
         assert!(page.indexes[1].fetched_at.is_some());
         assert!(!page.truncated);
 
@@ -1366,8 +1388,8 @@ mod tests {
             Some("1.0.0")
         );
         assert!(
-            entry("context7").update_available,
-            "the same version at another digest is an update"
+            !entry("context7").update_available,
+            "the same version at another digest is not an update"
         );
         assert!(entry("linear").installed);
         assert!(
@@ -1376,21 +1398,49 @@ mod tests {
         );
         assert!(
             entry("sentry").update_available,
-            "a different version is an update"
+            "a newer version from the same source is an update"
         );
 
-        for name in ["reports", "same", "unknown"] {
+        for name in [
+            "reports",
+            "same",
+            "unknown",
+            "older",
+            "elsewhere",
+            "unknown-current",
+            "invalid",
+        ] {
             assert_eq!(entry(name).index, 1);
             assert_eq!(entry(name).icon, None, "a remote entry carries no icon");
             assert!(entry(name).installed);
         }
         assert_eq!(entry("reports").installed_version.as_deref(), Some("1.0.0"));
-        assert!(entry("reports").update_available);
+        assert!(
+            entry("reports").update_available,
+            "a newer version from the same source is an update"
+        );
         assert!(!entry("same").update_available);
         assert_eq!(entry("unknown").installed_version, None);
         assert!(
             !entry("unknown").update_available,
             "unknown versions cannot be compared"
+        );
+        assert!(
+            !entry("older").update_available,
+            "an older version is not an update"
+        );
+        assert!(
+            !entry("elsewhere").update_available,
+            "another source is not an update"
+        );
+        assert_eq!(entry("unknown-current").installed_version, None);
+        assert!(
+            !entry("unknown-current").update_available,
+            "an unknown installed version cannot be compared"
+        );
+        assert!(
+            !entry("invalid").update_available,
+            "versions that are not SemVer cannot be compared"
         );
     }
 

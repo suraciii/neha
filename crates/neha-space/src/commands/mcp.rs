@@ -805,13 +805,14 @@ pub(super) async fn mcp_add(
         neha::record::McpScope::Space => None,
         neha::record::McpScope::User => Some(account.id),
     };
-    let connected = mcp_reachable(
+    let connection = mcp_reachable(
         &url,
         arguments.credential.as_deref(),
         &std::collections::BTreeMap::new(),
     )
-    .await
-    .is_ok();
+    .await;
+    let connected = connection.is_ok();
+    let reason = connection.err().map(mcp_http_failure_reason);
     if let Some(credential) = &arguments.credential {
         context
             .secrets
@@ -830,7 +831,7 @@ pub(super) async fn mcp_add(
             "by": account.id,
         }),
     );
-    let result = json!({
+    let mut result = json!({
         "server": server,
         "name": name,
         "url": url,
@@ -846,6 +847,9 @@ pub(super) async fn mcp_add(
         "by": account.id,
         "connected": connected,
     });
+    if let Some(reason) = reason {
+        result["reason"] = json!(reason);
+    }
     let appended = match append(
         context.store,
         context.state,

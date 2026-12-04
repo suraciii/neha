@@ -832,16 +832,21 @@ pub(super) async fn plugin_preview(
 /// Reads a package from an index without installing it.
 ///
 /// The package is fetched from the index and checked against its digest, then
-/// planned exactly as a source's preview plans it, so the page shows what the
-/// install would bring. Nothing is recorded and no package is written.
+/// an Admin sees the plan an install would apply. A Member sees only what the
+/// package declares, without conflicts inferred from other users' private
+/// servers or skills. Nothing is recorded and no package is written.
 pub(super) async fn plugin_preview_index(
     context: &CommandContext<'_>,
-    _account: &Account,
+    account: &Account,
     index: String,
     name: String,
 ) -> Result<Outcome, ApiError> {
-    let read = read_index_package(context, &index, &name, None).await;
-    preview_read(context, read?)
+    let read = read_index_package(context, &index, &name, None).await?;
+    if account.is_admin {
+        preview_read(context, read)
+    } else {
+        preview_declared(read)
+    }
 }
 
 /// Answers a preview of one package that was already read.
@@ -876,6 +881,23 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
         declared_servers(&plan.servers),
         declared_skills(&plan.skills),
         bound_skipped(plan.skipped),
+    );
+
+    view_outcome(view)
+}
+
+/// Answers an index preview without consulting the Space's libraries.
+///
+/// The full plan names conflicts with servers and skills the Space holds,
+/// including another User's private resources. A Member's read-only preview
+/// therefore states only the package's own contents and loader report.
+fn preview_declared(read: ReadPackage) -> Result<Outcome, ApiError> {
+    let view = read.view(
+        None,
+        None,
+        declared_servers(&read.package.servers),
+        declared_skills(&read.package.skills),
+        bound_skipped(read.skipped.clone()),
     );
 
     view_outcome(view)
@@ -1347,6 +1369,7 @@ pub(super) async fn plugin_browse(
                 name: view.name.clone(),
                 version: view.version.clone(),
                 digest: view.digest.clone(),
+                source: view.source.clone(),
             })
             .collect()
     };

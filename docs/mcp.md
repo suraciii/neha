@@ -58,7 +58,7 @@ directory is expanded before it starts.
 The Space launches the server when it discovers the server's tools and when it
 calls one of them, and stops it after: it is not a daemon between calls. A
 credential attached to it — by an Admin with `neha mcp add <name>` for the
-Space, or in the Plugins view for a User — reaches the process as
+Space, or in the Integrations view for a User — reaches the process as
 `NEHA_MCP_TOKEN`; the package's own environment is data and never holds one. A
 command the package writes as `./path` names a file the package carries, and
 the install publishes that file executable so the launch can start it.
@@ -86,9 +86,8 @@ offers is not offered to the run.
 
 ## In the browser client
 
-The Plugins view lists the MCP servers the Space and you hold, the installed
-packages, and the Bots that use each server. Every signed-in User can browse
-packages and read their details. Added also lists custom MCP servers and Skills.
+The Integrations view lists the MCP servers the Space and you hold, the packages
+an Admin installed, and the Bots that use each server.
 
 A server row says whether it is connected, who connected it, and where it comes
 from: an HTTP server's address, or a stdio server's command line and working
@@ -103,9 +102,9 @@ after a successful handshake. HTTP 401 or 403 shows sign-in required, and the
 page offers browser sign-in or an access token. A stdio server has no address to
 sign in to; a token attached to it reaches the process as `NEHA_MCP_TOKEN`.
 
-Only an Admin installs, updates, removes, enables, or disables a package. A Bot
-uses a server only when its owner enables it, so every server row carries a
-switch for each of the reader's Bots.
+Only an Admin sees the packages and enables or disables one. A Bot uses a
+server only when its owner enables it, so every server row carries a switch for
+each of the reader's Bots.
 
 ## Approvals
 

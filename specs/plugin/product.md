@@ -12,7 +12,7 @@ Owned by plugin. [Bot](../bot/product.md) uses the MCP servers and Skills that P
 4. Installing or updating a Package MUST NOT execute code from it.
 5. An MCP credential MUST stay in the Vault and MUST NOT enter a Bot's context.
 6. A Package adds no authority: its tools and Skills follow the same Approval rules as built-in capabilities.
-7. An update MUST preserve matching component identities, Vault credentials, Bot bindings, and Approval rules.
+7. An update MUST preserve unchanged component identities and keep their Vault credentials, Bot bindings, and Approval rules.
 
 ## Built-in official index
 
@@ -71,9 +71,11 @@ An install names the digest and source that the preview showed. A Package that c
 
 ## Updating and removing
 
-Installing a Package with an existing name updates it in place. Matching servers and Skills keep their identities.
+Installing a Package with an existing name updates it in place. A server keeps its identity only when its connection identity is unchanged; a Skill keeps its identity when its name is unchanged.
 
-An update preserves Vault credentials, Bot enablement, and Approval rules for matching components. Components removed by the new version lose their Bot bindings, Approval rules, and any stored credentials.
+[Design](design.md#updates) defines connection identity. An update preserves Vault credentials, Bot enablement, and Approval rules for components that keep their identities.
+
+A changed endpoint or launch command removes the old server and adds a new one, so the User MUST reconnect and approve its tools again. Components removed by the new version lose their Bot bindings, Approval rules, and any stored credentials.
 
 Removing a Package removes the servers and Skills it brought, their Bot bindings, their Approval rules, and their stored credentials. The Record's history stays unchanged.
 

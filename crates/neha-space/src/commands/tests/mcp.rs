@@ -662,6 +662,11 @@ async fn an_http_server_without_a_credential_connects_after_its_handshake() {
     .await
     .unwrap();
     assert_eq!(added.result["connected"], json!(true));
+    assert!(
+        added.result.get("reason").is_none(),
+        "a connected add carries no reason: {}",
+        added.result
+    );
 
     let listed = super::super::mcp_list(&context, &admin).await.unwrap();
     let row = &listed.result[0];
@@ -696,9 +701,23 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
         axum::http::StatusCode::FORBIDDEN,
     ] {
         let (url, server_task) = mcp_status_server(status).await;
-        let server = space
-            .connect_server(admin.id, &format!("docs-{}", status.as_u16()), &url)
-            .await;
+        let added = super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            format!("anonymous-{}", status.as_u16()),
+            neha::surface::McpAdd {
+                name: format!("docs-{}", status.as_u16()),
+                url,
+                scope: neha::record::McpScope::Space,
+                credential: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(added.result["connected"], json!(false));
+        assert_eq!(added.result["reason"], json!("auth_required"));
+        let server: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
         let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
         let row = super::super::mcp_view(&context, view.clone(), admin.id)
             .await

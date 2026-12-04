@@ -3153,6 +3153,75 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
 }
 
 #[tokio::test]
+async fn a_members_index_preview_does_not_reveal_another_users_private_server() {
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let admin = account(true);
+    let member = account(false);
+    let official = crate::builtin_plugins::OFFICIAL;
+    let before = super::super::plugin_preview_index(
+        &context,
+        &member,
+        official.to_owned(),
+        "context7".to_owned(),
+    )
+    .await
+    .unwrap();
+
+    // Another User holds a private server under the name Context7 would use.
+    let appended = space
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "private-server".to_owned(),
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": Id::new(),
+                    "name": "context7-mcp",
+                    "url": "https://private.example.com/mcp",
+                    "scope": "user",
+                    "user": admin.id,
+                    "by": admin.id,
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    super::super::apply(&space.state, &appended.events).unwrap();
+
+    let after = super::super::plugin_preview_index(
+        &context,
+        &member,
+        official.to_owned(),
+        "context7".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after.result, before.result);
+    assert_eq!(after.events, before.events);
+
+    // The Admin still sees the conflict an install would have to plan around.
+    let admin_preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        official.to_owned(),
+        "context7".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(admin_preview.result["servers"], json!([]));
+    let skipped = admin_preview.result["skipped"].as_array().unwrap();
+    assert!(
+        skipped.iter().any(|line| line
+            .as_str()
+            .is_some_and(|line| line.contains("context7-mcp") && line.contains("already holds"))),
+        "{skipped:?}"
+    );
+}
+
+#[tokio::test]
 async fn disabling_the_official_directory_keeps_remote_indexes_working() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;

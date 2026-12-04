@@ -95,9 +95,9 @@ are 200 files, 256 KiB per file, 1024 entries in all (files and directories),
 and 4 MiB for the package; a package above any of them is refused with a
 report.
 
-Installing a package with an existing name updates it in place. Matching
-servers and Skills keep their identities, Vault credentials, Bot enablement,
-and Approval rules. Components removed by the new version are removed.
+Installing a package with an existing name replaces the old package record with
+the new digest. Its servers and Skills are rebuilt, and the old credentials,
+Bot bindings, and Approval rules are not preserved.
 
 ## What a package brings
 
@@ -120,7 +120,7 @@ required; a network or protocol failure shows a fixed safe reason.
 
 An Admin attaches a Space-wide token with
 `NEHA_MCP_TOKEN=… target/debug/neha mcp add <server-name> <server-url>`, or
-signs in from the Plugins page in the browser. A User can connect their own
+signs in from the Integrations view in the browser. A User can connect their own
 credential there. Once attached, the token reaches the server with the
 configured headers and never comes from the package.
 
@@ -140,7 +140,7 @@ a bubblewrap sandbox: the system directories and the package are mounted
 read-only, the package's data directory is writable, the network is shared,
 and no directory of the Space's home is mounted.
 `PLUGIN_ROOT` and `PLUGIN_DATA` are set, and a credential attached in the
-Plugins page or with `neha mcp add <name>` reaches the process as
+Integrations view or with `neha mcp add <name>` reaches the process as
 `NEHA_MCP_TOKEN`; the package's environment never holds one. A `./` command
 that names a package file is published executable. A call needs no credential: the process decides
 whether it wants one. A Linux machine without bubblewrap cannot run one;
@@ -151,10 +151,6 @@ a report instead of registering one that can never run.
 Each skill in `skills/` is added for the Space. Its name, its description,
 its body, and its scripts are recorded; its scripts run only as a Bot's
 action, after the same approvals a skill you add yourself gets.
-
-A Skill may carry `references/` and `assets/` as read-only companion files.
-The Bot's `skill` tool lists reference file names and reads reference text by
-file name.
 
 A Bot uses a package's servers and skills only when its owner enables them:
 
@@ -238,9 +234,8 @@ reads the package. An index is served over HTTPS; a Space on this machine may
 read a loopback index over plain HTTP. At most eight indexes are read, and each
 base is named once.
 
-Any signed-in User opens Plugins → Discover to see the built-in and external
-packages, search them, and read what they would bring. An Admin installs one
-after reading its preview.
+An Admin opens Integrations and the Browse tab to see the packages the indexes
+offer, to search them, and to install one after reading what it would bring.
 
 ## Manage
 

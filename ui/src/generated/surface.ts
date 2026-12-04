@@ -1114,7 +1114,7 @@ icon: string | null,
  */
 installed_version: string | null, 
 /**
- * Whether the entry is newer than the package the Space holds.
+ * Whether the same source offers a parseable newer SemVer version.
  */
 update_available: boolean, };
 
