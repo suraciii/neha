@@ -65,7 +65,7 @@ let mainWindow;
 let launcherView;
 let pickerView;
 let localOrigin;
-let localUrl;
+let localUrl = null;
 let localListening;
 let activeKey = null;
 let pickerOpen = false;

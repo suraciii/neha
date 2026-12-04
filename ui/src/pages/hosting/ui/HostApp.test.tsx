@@ -2313,7 +2313,7 @@ describe("HostApp Space return", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     expect(view.getByRole("alert").textContent).toContain(
-      "This Space is not available to your Account. Choose one of your Spaces below.",
+      "This Space is not available to your Account.",
     );
     expect(window.location.search).toBe("");
     expect(

@@ -50,9 +50,9 @@ The list is saved in `desktop-space.json` under the app's user data. A later
 launch opens the Space it showed last. A missing or expired session shows the
 Space's own sign-in page for a Local Space; a Hosted Space goes to the deployment
 root's sign-in page and returns after sign-in. The shell never signs in for the
-User. A Hosted Space
-must be served over `https`, normally by a trusted TLS proxy in front of its
-loopback listener with `NEHA_PUBLIC_URL` set; see [Quick start](../../docs/quickstart.md#connect-a-client-over-the-network).
+User. A Hosted Space must be served over `https`, normally by a trusted TLS
+proxy in front of its loopback listener with `NEHA_PUBLIC_URL` set; see
+[Quick start](../../docs/quickstart.md#connect-a-client-over-the-network).
 
 **Neha → Spaces…** (`Ctrl/Cmd+Shift+K`) opens the Spaces page: the same list,
 beside the Space chip, without forgetting anything. The roster's top line holds

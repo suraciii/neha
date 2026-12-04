@@ -1438,8 +1438,7 @@ const en = {
   "host.login.hint": "Use the email and password of your deployment account.",
   "host.login.return_hint": "After you sign in, you will return to the Space you opened.",
   "host.login.return_failed": "The Space could not finish signing you in.",
-  "host.login.return_unavailable":
-    "This Space is not available to your Account. Choose one of your Spaces below.",
+  "host.login.return_unavailable": "This Space is not available to your Account.",
   "host.login.action": "Sign in",
   "host.login.forgot": "Forgot password?",
   "host.logout": "Sign out",
@@ -3134,7 +3133,7 @@ const zh: Record<MessageKey, string> = {
   "host.login.hint": "使用部署账号的邮箱和密码。",
   "host.login.return_hint": "登录后将返回你打开的 Space。",
   "host.login.return_failed": "该 Space 未能完成登录。",
-  "host.login.return_unavailable": "这个 Space 不在你的账号可用范围内。请在下方选择其他 Space。",
+  "host.login.return_unavailable": "这个 Space 不在你的账号可用范围内。",
   "host.login.action": "登录",
   "host.login.forgot": "重置密码？",
   "host.logout": "退出登录",
