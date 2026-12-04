@@ -28,9 +28,12 @@ libc = "0.2"
 x11rb.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+base64 = "0.23"
+tempfile = "3"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
+base64 = "0.23"
 serde_json.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
@@ -45,6 +48,7 @@ required-features = ["test-support"]
 # directory file descriptors so no symlink or hard link is followed, creating
 # the anonymous file that holds a skill script's verified bytes, and keeping
 # the verified Bot folder descriptor open across the sandbox exec so bubblewrap
-# binds that object instead of a path it can no longer trust.
+# binds that object instead of a path it can no longer trust. Windows also calls
+# Win32 here to put a suspended shell and its descendants in a Job Object.
 [lints.rust]
 unsafe_code = "allow"
