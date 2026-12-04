@@ -27,9 +27,11 @@ A Space runs as a Local Space or a Hosted Space. The contract is the same.
 
 A Local Space runs on the computer where the desktop app or `neha serve` starts it. It is created on first use, and its first User becomes its Space Owner. Another client, including a phone, reaches it only through an origin that computer exposes and that the other client can reach.
 
-A Hosted Space runs on a server. Its Operator supplies the server and its origin; a Neha-run Hosted Space is the same contract with Neha as Operator. Its Users reach it over the network.
+A Hosted Space runs on a server or a cluster. Its Operator supplies the infrastructure and its origin; a Neha-run Hosted Space keeps the same contract with Neha as Operator. Its Users reach it over the network.
 
-A Hosted Space MAY run in containers. A containerized Hosted Space puts only its TLS proxy on a public port; the Space, its Supervisor, and its Hosted Computer workers run on private Docker networks.
+A Hosted Space MAY run in a Standalone single-host deployment or a Cluster multi-node deployment. A containerized or Cluster Hosted Space puts only its TLS edge on a public port; the Space, its Supervisor, and its Workers run on private deployment networks.
+
+In a Cluster deployment, losing a Space node drops live connections for that node's Spaces until another node claims them. Reconnecting clients and Workers resume from their last cursor and interrupted Runs recover from their last completed Step without losing committed Record Events or Files.
 
 The deployment mode changes where a Hosted Computer runs, not what a User sees: the record, Bots, Chats, Files, and the Computer channel keep the same contract.
 
@@ -41,7 +43,7 @@ A client shows one Space at a time. The desktop app saves several Spaces on this
 
 A multi-Space deployment runs many Spaces for one Operator. The root domain shows the deployment's Account page; each Space answers on its own address, `<address>.<domain>`.
 
-Each Space keeps its own home, Record, keys, Files, Bots, and running state. Another Space's data never appears in it.
+Each Space keeps its own isolated Record, keys, Files, Bots, and running state. Another Space's data never appears in it.
 
 Each Space uses its own master key. A multi-Space deployment refuses a process-wide key that would unlock more than one Space.
 
@@ -59,7 +61,7 @@ One deployment has one root domain and one Account directory. [Identity](../iden
 
 A Local Space is created on first use; its first User becomes the Space Owner through the invitation page.
 
-One home runs one Space. Starting a second Space in the same home is refused while the first runs.
+A Space runs in at most one process at a time. Starting a second Space in the same local home is refused while the first runs.
 
 A new Space has no Provider. Connecting one is the first thing its Admin does, before any Bot can work; see [Model](../model/product.md).
 
@@ -169,3 +171,4 @@ A Space decides whether to deliver each Notification. It applies the User's mute
   Restore ends every Host session, Space session, account and Space invitation, handoff, Operator token, email code, Worker token, and Local Computer pairing token; every Local Computer MUST pair again. It does not restore a deleted Space during its retention.
 - The leave and removal confirmations do not yet preview resource counts, and the creators of Standing Work on a shared Bot are not yet notified when the Bot owner leaves or is removed.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or Board cards.
+- Cluster multi-node failover and automatic Space transfer across nodes are not yet implemented.

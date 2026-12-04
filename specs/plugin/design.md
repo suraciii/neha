@@ -60,7 +60,7 @@ A declaration this client cannot use is reported in the package's skipped parts,
 
 A range this client cannot read, and the npm union and hyphen forms, are reported in the package's skipped parts and ignored.
 
-Neha keeps an installed package under `<home>/plugins/<name>@<digest>/`. A page of an installed package reads that copy and checks its digest, so a source that changes later does not change the page.
+Neha stores an installed package's verified archive in the Space's File store keyed by its digest. A page of an installed package reads that stored copy and checks its digest, so upstream changes do not alter the page and Cluster Space Pods need no local volume.
 
 An install and a preview apply the same checks against the Space's current state, so a preview states what an install would bring then. A page states the report the install recorded.
 
@@ -92,7 +92,7 @@ Only a member of the index's base MAY serve its archives. The install records th
 
 A `streamable-http` server runs elsewhere; the Space calls it over HTTPS, or over HTTP on loopback.
 
-A `stdio` server runs on the Space's machine in a sandbox that mounts the system read-only and the server's data directory read-write. On Linux that sandbox is bubblewrap.
+A `stdio` server runs on the Space's machine in a sandbox that mounts the system read-only and the server's data directory read-write. On Linux that sandbox is bubblewrap. Multi-Space and Cluster deployments MUST NOT run `stdio` MCP servers.
 
 On Windows an Admin allows an unsandboxed server with `NEHA_ALLOW_UNSANDBOXED_MCP=1`. Without it, Neha skips the server and reports why.
 
@@ -159,3 +159,7 @@ A package declares its range in `engines.neha`. The Space refuses to install a p
 A Plugin that fails to activate does not prevent another Plugin from activating.
 
 A server that fails to connect or to answer leaves the other servers and the skills of its package usable.
+
+## Gaps
+
+- Installed Plugin packages currently remain under `<home>/plugins/<name>@<digest>/` on local disk and are not yet stored in the File store for stateless Cluster Pods.

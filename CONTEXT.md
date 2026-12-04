@@ -90,7 +90,7 @@ A Space that runs on a User's own computer, started from the desktop app or with
 _Avoid_: built-in Space, desktop Space, local server
 
 **Hosted Space**:
-A Space deployed on a server. Its Users reach it over the network; its Operator, which may be a User or Neha, runs it. A Hosted Space may be containerized, with one Worker per Hosted Computer.
+A Space deployed on a server or a cluster. Its Users reach it over the network; its Operator, which may be a User or Neha, runs it. A Hosted Space runs as a Standalone single-host deployment or a Cluster deployment on Kubernetes, and may run one Worker per Hosted Computer.
 _Avoid_: remote Space, cloud Space, hosted server
 
 **Worker**:
@@ -153,7 +153,7 @@ A Member ending their own Space Membership. It takes effect at once, keeps autho
 A Space Owner ending another Account's Membership in that Space. It has the same immediate access loss and resource disposal as leaving, leaves the Account and its other Spaces untouched, and requires a new invitation to return.
 
 **Deployment backup**:
-A verified offline snapshot of the Hosting root, host database, and every Space Home. Restoring one ends all old Sessions, invitations, handoffs, one-time codes, Worker credentials, and Local Computer pairings; accounts, passwords, passkeys, and Space data remain. Workers are rebuilt.
+A verified offline snapshot of a Local or Standalone Hosting root, host database, and every Space Home. Restoring one ends all old Sessions, invitations, handoffs, one-time codes, Worker credentials, and Local Computer pairings; accounts, passwords, passkeys, and Space data remain. Workers are rebuilt. Cluster deployments back up PostgreSQL and the File store with native tooling instead.
 
 **Space restore**:
 Bringing a Space deleted within its seven-day retention back to service. The address stays sealed, old credentials end, and Members sign in again.
@@ -202,7 +202,7 @@ A Computer provided by a machine a User controls. It runs Neha's Computer proces
 _Avoid_: real Computer, user Computer, local machine
 
 **Hosted Computer**:
-A Computer the Space provides on its own machine, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space or a Hosted Space without containers, and in a Worker in a containerized Hosted Space.
+A Computer provided by the Space's deployment, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive. It runs in the Space process in a Local Space or a Hosted Space without containers, and in a Worker in a containerized or Cluster Hosted Space.
 _Avoid_: managed Computer, sandbox Computer, cloud Computer
 
 **Desktop**:
@@ -246,7 +246,7 @@ A User's answer to a Takeover request that declines it; the Bot continues withou
 _Avoid_: decline, skip, cancel
 
 **Workspace**:
-The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the Space, and a Local Computer keeps it on the machine. Each Bot works in its own directory inside its Computer's Workspace. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
+The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the deployment's storage, and a Local Computer keeps it on the machine. Each Bot works in its own directory inside its Computer's Workspace. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
 _Avoid_: home, volume, sandbox disk
 
 **Run**:
