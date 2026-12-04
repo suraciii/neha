@@ -1,11 +1,4 @@
-import {
-  createSignal,
-  createUniqueId,
-  For,
-  onCleanup,
-  onSettled,
-  Show,
-} from "solid-js";
+import { createSignal, createUniqueId, For, onCleanup, onSettled, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Brand from "@/shared/ui/Brand";
