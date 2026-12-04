@@ -177,6 +177,73 @@ pub(super) fn normalize_dos_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Resolves the existing prefix of a target through verified handles and
+/// appends any missing suffix lexically. Short-name aliases therefore compare
+/// as the same object as their final paths without creating anything.
+pub(super) fn final_target_path(path: &Path) -> std::io::Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the file path is not absolute",
+        ));
+    }
+    let names = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(OsString::from("..")),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let (last, parents) = names.split_last().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "the file path is empty")
+    })?;
+    let mut current = open_volume_root(path)?;
+    let mut final_path = opened_path(&current)?;
+    for (index, name) in parents.iter().enumerate() {
+        if name == ".." {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the file path contains `..`",
+            ));
+        }
+        match open_relative_directory(&current, name, FILE_GENERIC_READ) {
+            Ok(directory) => {
+                current = directory;
+                final_path = opened_path(&current)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                final_path.push(name);
+                final_path.extend(&parents[index + 1..]);
+                final_path.push(last);
+                return Ok(final_path);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if last == ".." {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the file path contains `..`",
+        ));
+    }
+    match open_relative_file_metadata(&current, last) {
+        Ok(file) => {
+            if is_reparse_point(&file.metadata()?) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "the target is a reparse point",
+                ));
+            }
+            opened_path(&file)
+        }
+        Err(_) => {
+            final_path.push(last);
+            Ok(final_path)
+        }
+    }
+}
+
 /// Opens an absolute grant or run directory, checking every component.
 pub(super) fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, File)> {
     let normalized = normalize_recorded_for(directory, PathStyle::Windows).map_err(|error| {
@@ -771,7 +838,7 @@ fn reopen_for_write(file: &File) -> std::io::Result<File> {
             file.as_raw_handle(),
             FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_TRAVERSE | SYNCHRONIZE,
             SHARE_ALL,
-            0,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         )
     };
     if handle == INVALID_HANDLE_VALUE {

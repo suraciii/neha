@@ -177,6 +177,9 @@ impl LocalRuntime {
                 } else {
                     normalize_path(&self.base().join(path))
                 };
+                #[cfg(windows)]
+                let target = super::windows_fs::final_target_path(&target)
+                    .map_err(|error| ByteError::Failed(error.to_string()))?;
                 if !self.full_access && (self.is_hidden(&target) || self.is_denied(&target)) {
                     return Err(ByteError::Failed(hidden_error(shown)));
                 }
