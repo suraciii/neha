@@ -280,6 +280,50 @@ async fn local_control_verifies_the_receiving_x11_application() {
             .expect("an external application accepts key down and key up");
     }
 
+    // A browser-like receiver grabs the pointer on press. Motion and release
+    // while held must follow the saved recipient instead of being rejected by
+    // the idle-route grab probe.
+    let button_ready = root.path().join("button-ready");
+    let button_events = root.path().join("button-events");
+    let helper = script(
+        &root.path().join("button-helper.sh"),
+        &format!(
+            "#!/bin/sh\n'{}' --exact screen::x11_button_receiver_helper --ignored >/dev/null 2>&1 &\n",
+            std::env::current_exe()
+                .expect("the test binary path is read")
+                .display()
+        ),
+    );
+    std::process::Command::new(&helper)
+        .env("DISPLAY", &display)
+        .env("NEHA_TEST_BUTTON_READY", &button_ready)
+        .env("NEHA_TEST_BUTTON_EVENTS", &button_events)
+        .status()
+        .expect("the button receiver launches");
+    await_ready(&button_ready).await;
+    for event in [
+        ControlEvent::Pointer { x: 140, y: 100 },
+        ControlEvent::Button {
+            button: 1,
+            pressed: true,
+        },
+        ControlEvent::Pointer { x: 160, y: 120 },
+        ControlEvent::Button {
+            button: 1,
+            pressed: false,
+        },
+    ] {
+        local
+            .inject("bot-1", &[event])
+            .expect("a press-motion-release sequence stays connected");
+    }
+    assert_eq!(written_line(&button_events, 1).await, "press");
+    assert_eq!(written_line(&button_events, 2).await, "release");
+    let helper_pid = std::fs::read_to_string(&button_ready).expect("the helper PID is written");
+    let _ = std::process::Command::new("kill")
+        .arg(helper_pid.trim())
+        .status();
+
     // Unknown keysyms are refused before the driver can borrow a spare keycode
     // and rewrite the shared keyboard map.
     let before = keyboard_mapping(&display);
@@ -419,6 +463,12 @@ async fn local_control_verifies_the_receiving_x11_application() {
             .expect_err("Neha's own window refuses key down and key up");
         assert!(error.contains("Neha"), "{error}");
     }
+    driver
+        .pointer(Pointer::Move {
+            x: u32::from(point.0),
+            y: u32::from(point.1),
+        })
+        .expect("the test returns the pointer to the external client");
     local
         .inject(
             "bot-1",
@@ -1053,4 +1103,121 @@ async fn typing_desktop(
         display,
         received,
     })
+}
+
+/// A detached X client used by the Local control test to prove that a held
+/// button's motion and release reach the original receiver.
+#[test]
+#[ignore]
+fn x11_button_receiver_helper() {
+    use std::io::Write as _;
+
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{
+        AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
+        GrabMode, GrabStatus, PropMode, WindowClass,
+    };
+
+    let display = std::env::var("DISPLAY").expect("the helper display is set");
+    let ready = std::env::var("NEHA_TEST_BUTTON_READY").expect("the helper ready path is set");
+    let events = std::env::var("NEHA_TEST_BUTTON_EVENTS").expect("the helper event path is set");
+    let (connection, screen) = x11rb::connect(Some(&display)).expect("the helper display opens");
+    let root = connection.setup().roots[screen].root;
+    let window = connection
+        .generate_id()
+        .expect("the helper window id is allocated");
+    let auxiliary = CreateWindowAux::default()
+        .override_redirect(1u32)
+        .background_pixel(0xffff_ffffu32);
+    connection
+        .create_window(
+            0,
+            window,
+            root,
+            40,
+            40,
+            200,
+            120,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &auxiliary,
+        )
+        .expect("the helper window is created")
+        .check()
+        .expect("the helper window creation is checked");
+    let pid_atom = connection
+        .intern_atom(false, b"_NET_WM_PID")
+        .expect("the helper PID atom is interned")
+        .reply()
+        .expect("the helper PID atom is read")
+        .atom;
+    connection
+        .change_property(
+            PropMode::REPLACE,
+            window,
+            pid_atom,
+            AtomEnum::CARDINAL,
+            32,
+            1,
+            &std::process::id().to_ne_bytes(),
+        )
+        .expect("the helper PID is written")
+        .check()
+        .expect("the helper PID is checked");
+    let attributes = ChangeWindowAttributesAux::default()
+        .event_mask(EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE);
+    connection
+        .change_window_attributes(window, &attributes)
+        .expect("the helper button mask is selected")
+        .check()
+        .expect("the helper button mask is checked");
+    connection
+        .map_window(window)
+        .expect("the helper window is mapped")
+        .check()
+        .expect("the helper window mapping is checked");
+    connection.flush().expect("the helper window is flushed");
+    std::fs::write(&ready, std::process::id().to_string())
+        .expect("the helper ready file is written");
+    let mut output = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&events)
+        .expect("the helper event file is opened");
+
+    while let Ok(event) = connection.wait_for_event() {
+        match event {
+            Event::ButtonPress(_) => {
+                writeln!(output, "press").expect("the helper press is written");
+                output.flush().expect("the helper press is flushed");
+                let status = connection
+                    .grab_pointer(
+                        false,
+                        window,
+                        EventMask::BUTTON_RELEASE,
+                        GrabMode::ASYNC,
+                        GrabMode::ASYNC,
+                        0u32,
+                        0u32,
+                        x11rb::CURRENT_TIME,
+                    )
+                    .expect("the helper grab is requested")
+                    .reply()
+                    .expect("the helper grab status is read");
+                assert_eq!(status.status, GrabStatus::SUCCESS);
+            }
+            Event::ButtonRelease(_) => {
+                writeln!(output, "release").expect("the helper release is written");
+                output.flush().expect("the helper release is flushed");
+                connection
+                    .ungrab_pointer(x11rb::CURRENT_TIME)
+                    .expect("the helper grab is released")
+                    .check()
+                    .expect("the helper grab release is checked");
+            }
+            _ => {}
+        }
+    }
 }

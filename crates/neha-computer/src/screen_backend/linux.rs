@@ -72,8 +72,25 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
         .map(|root| root.root)
         .ok_or_else(|| unsupported("the display has no screen"))?;
     let event = map_event(event, driver.size())?;
-    let owner = target_owner(&connection, root, event)?;
+    let held = held_target(display)?;
+    let pointer_held = held.is_some()
+        && matches!(
+            event,
+            ControlEvent::Pointer { .. } | ControlEvent::Button { .. } | ControlEvent::Wheel { .. }
+        );
+    let owner = if pointer_held {
+        held.expect("a held pointer event has a saved target")
+    } else {
+        target_owner(&connection, root, event)?
+    };
     super::local::verify_input_pid(owner.1)?;
+    let pointed = if pointer_held {
+        let pointed = target_owner(&connection, root, event)?;
+        super::local::verify_input_pid(pointed.1)?;
+        Some(pointed)
+    } else {
+        None
+    };
     let pressed_target = match event {
         ControlEvent::Button {
             button,
@@ -104,13 +121,31 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
     // change focus or install a grab between that check and XTest injection.
     let result = driver
         .inject_with_route(event, |connection| {
-            let current = target_owner(connection, root, event).map_err(DriverError::Refused)?;
+            let current = if pointer_held {
+                window_owner(connection, root, owner.0, None)
+            } else {
+                target_owner(connection, root, event)
+            }
+            .map_err(DriverError::Refused)?;
             if current != owner {
                 return Err(DriverError::Refused(
                     "the input target changed while it was being verified".into(),
                 ));
             }
-            probe_input_grab(connection, root, event).map_err(DriverError::Refused)
+            if let Some(pointed) = pointed {
+                let current_pointed =
+                    target_owner(connection, root, event).map_err(DriverError::Refused)?;
+                if current_pointed != pointed {
+                    return Err(DriverError::Refused(
+                        "the pointer target changed while it was being verified".into(),
+                    ));
+                }
+            }
+            if pointer_held {
+                Ok(())
+            } else {
+                probe_input_grab(connection, root, event).map_err(DriverError::Refused)
+            }
         })
         .map_err(unsupported);
     if result.is_ok() {
@@ -147,6 +182,24 @@ fn button_targets() -> MutexGuard<'static, HashMap<(String, u8), ButtonTarget>> 
 
 fn held_button(display: &str, button: u8) -> Option<ButtonTarget> {
     button_targets().get(&(display.to_owned(), button)).copied()
+}
+
+/// Returns the one client receiving held pointer input, or fails when held
+/// buttons disagree about their recipient.
+fn held_target(display: &str) -> Result<Option<ButtonTarget>, String> {
+    let mut target = None;
+    for ((held_display, _), owner) in button_targets().iter() {
+        if held_display != display {
+            continue;
+        }
+        if target.is_some_and(|target| target != *owner) {
+            return Err(unsupported(
+                "held pointer buttons have different receiving clients",
+            ));
+        }
+        target = Some(*owner);
+    }
+    Ok(target)
 }
 
 /// Whether the display has at least one viewable window whose process ownership
@@ -281,10 +334,12 @@ fn target_owner(
 /// successful probe is released immediately; any existing grab keeps the input
 /// route unverified and therefore fails closed.
 ///
-/// A third-party grab installed between a verified press and its release can
-/// still change routing: core X11 cannot name the active grab's owner. Releases
-/// therefore recheck the original client window and PID under the same server
-/// grab, but cannot prove that the implicit grab still belongs to that client.
+/// The caller skips this probe while a verified button is held: this press may
+/// have activated the receiver's own implicit or passive grab. A third-party
+/// grab installed between that press and its release can still change routing,
+/// because core X11 cannot name the active grab's owner. Held input therefore
+/// rechecks both the saved client window/PID and the pointer-under target under
+/// the same server grab, but cannot prove who owns a replacement grab.
 fn probe_input_grab(
     connection: &x11rb::rust_connection::RustConnection,
     root: Window,
@@ -293,9 +348,6 @@ fn probe_input_grab(
     use x11rb::protocol::xproto::{EventMask, GrabMode, GrabStatus};
 
     match event {
-        // A release finishes the implicit grab created by a verified press;
-        // probing here would reject the receiving application's own grab.
-        ControlEvent::Button { pressed: false, .. } => Ok(()),
         ControlEvent::Key { .. } => {
             let reply = connection
                 .grab_keyboard(
@@ -317,9 +369,7 @@ fn probe_input_grab(
                 .check()
                 .map_err(unsupported)
         }
-        ControlEvent::Pointer { .. }
-        | ControlEvent::Button { pressed: true, .. }
-        | ControlEvent::Wheel { .. } => {
+        ControlEvent::Pointer { .. } | ControlEvent::Button { .. } | ControlEvent::Wheel { .. } => {
             let reply = connection
                 .grab_pointer(
                     false,
