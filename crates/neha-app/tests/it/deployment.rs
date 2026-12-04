@@ -391,13 +391,26 @@ async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
     assert_success(&restore(&snapshot, &restored, false));
 
     let mut second = RunningDeployment::start(&restored);
-    let old = client
-        .get(format!("{}/api/host/me", second.base))
-        .header(HOST, "localhost")
-        .header(COOKIE, &old_cookie)
-        .send()
-        .await
-        .expect("check the old Host cookie");
+    let mut old = None;
+    for _ in 0..50 {
+        match client
+            .get(format!("{}/api/host/me", second.base))
+            .header(HOST, "localhost")
+            .header(COOKIE, &old_cookie)
+            .send()
+            .await
+        {
+            Ok(response) => {
+                old = Some(response);
+                break;
+            }
+            Err(error) if error.is_connect() => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(error) => panic!("check the old Host cookie: {error}"),
+        }
+    }
+    let old = old.expect("the restarted deployment accepts a request");
     assert_eq!(old.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     let login = client
