@@ -32,8 +32,10 @@ import { createSpaceActions, type SpaceActionRefs } from "../model/spaceActions"
 import { createSpaceInviteFlow, type SpaceInviteRefs } from "../model/spaceInviteFlow";
 import AdminView from "./AdminView";
 import JoinView from "./JoinView";
+import LoginView from "./LoginView";
 import OperatorInvitationControls from "./OperatorInvitationControls";
 import ResetView from "./ResetView";
+import SetupView from "./SetupView";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
 import SpaceInviteView from "./SpaceInviteView";
 import SpaceMembersDialog from "./SpaceMembersDialog";
@@ -1088,58 +1090,18 @@ export default function HostApp() {
               !joining() && !spaceJoining() && !resetting() && config() && !config()?.initialized
             }
           >
-            <section class="host__card">
-              <h1>{t("host.setup.title")}</h1>
-              <p class="host__muted">{t("host.setup.hint")}</p>
-              <form onSubmit={setup}>
-                <label class="field">
-                  <span class="field__label">{t("host.setup.token")}</span>
-                  <input
-                    class="input"
-                    value={token()}
-                    onInput={(event) => setToken(event.currentTarget.value)}
-                    autocomplete="one-time-code"
-                    required
-                  />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("host.email")}</span>
-                  <input
-                    class="input"
-                    type="email"
-                    value={email()}
-                    onInput={(event) => setEmail(event.currentTarget.value)}
-                    autocomplete="email"
-                    required
-                  />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("host.display_name")}</span>
-                  <input
-                    class="input"
-                    value={displayName()}
-                    onInput={(event) => setDisplayName(event.currentTarget.value)}
-                    autocomplete="name"
-                    required
-                  />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("host.password")}</span>
-                  <input
-                    class="input"
-                    type="password"
-                    value={password()}
-                    onInput={(event) => setPassword(event.currentTarget.value)}
-                    autocomplete="new-password"
-                    minlength={8}
-                    required
-                  />
-                </label>
-                <button class="btn btn--primary" type="submit" disabled={busy()}>
-                  {busy() ? t("host.working") : t("host.setup.action")}
-                </button>
-              </form>
-            </section>
+            <SetupView
+              token={token}
+              setToken={setToken}
+              email={email}
+              setEmail={setEmail}
+              displayName={displayName}
+              setDisplayName={setDisplayName}
+              password={password}
+              setPassword={setPassword}
+              busy={busy}
+              onSubmit={setup}
+            />
           </Show>
 
           <Show
@@ -1147,48 +1109,17 @@ export default function HostApp() {
               !joining() && !spaceJoining() && !resetting() && config()?.initialized && !account()
             }
           >
-            <section class="host__card">
-              <h1>{t("host.login.title")}</h1>
-              <p class="host__muted">{t("host.login.hint")}</p>
-              <Show when={returnSpaceId()}>
-                <p class="host__muted">
-                  {t(returnFailed() ? "host.login.return_failed" : "host.login.return_hint")}
-                </p>
-              </Show>
-              <Show when={admin()}>
-                <p class="host__muted">{t("host.admin.login_hint")}</p>
-              </Show>
-              <form onSubmit={login}>
-                <label class="field">
-                  <span class="field__label">{t("host.email")}</span>
-                  <input
-                    class="input"
-                    type="email"
-                    value={email()}
-                    onInput={(event) => setEmail(event.currentTarget.value)}
-                    autocomplete="email"
-                    required
-                  />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("host.password")}</span>
-                  <input
-                    class="input"
-                    type="password"
-                    value={password()}
-                    onInput={(event) => setPassword(event.currentTarget.value)}
-                    autocomplete="current-password"
-                    required
-                  />
-                </label>
-                <button class="btn btn--primary" type="submit" disabled={busy()}>
-                  {busy() ? t("host.working") : t("host.login.action")}
-                </button>
-              </form>
-              <a class="host__forgot" href="/reset">
-                {t("host.login.forgot")}
-              </a>
-            </section>
+            <LoginView
+              email={email}
+              setEmail={setEmail}
+              password={password}
+              setPassword={setPassword}
+              busy={busy}
+              returnSpaceId={returnSpaceId}
+              returnFailed={returnFailed}
+              admin={admin}
+              onSubmit={login}
+            />
           </Show>
 
           <Show when={!joining() && !spaceJoining() && !resetting() && account() && !admin()}>
