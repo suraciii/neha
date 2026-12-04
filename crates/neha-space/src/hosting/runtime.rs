@@ -77,31 +77,19 @@ impl Hosting {
         }
     }
 
-    /// Makes the host directory current for one management action even when
-    /// the target was never opened in this process. An active cold Space opens
-    /// once so its Record can repair the cached Owner; a failure is fail-closed.
-    async fn refresh_directory_for(
+    /// Makes the host directory current for one management action. An open
+    /// Space uses its runtime; a cold or disabled Space is read from its
+    /// durable Record without opening it.
+    pub(super) async fn refresh_directory_for(
         self: &Arc<Self>,
         space: &HostSpace,
     ) -> Result<(), HostingError> {
-        // An opening Space already owns the lifecycle; a caller may also hold
-        // the Spaces lock while it settles. Do not wait on either here.
+        // The opening path will reconcile through its own runtime. Waiting on
+        // the Spaces lock here catches a caller that is still settling it.
         if self.opening.lock().await.contains_key(&space.id) {
             return Ok(());
         }
-        if self.spaces.lock().await.contains_key(&space.id) {
-            return self.sync_open_directories().await;
-        }
-        if space.status == "active" {
-            self.open_runtime(&space.address)
-                .await
-                .map(|_| ())
-                .map_err(|_| {
-                    HostingError::Unavailable("the Space directory is unavailable".to_owned())
-                })?;
-            return Ok(());
-        }
-        self.sync_open_directories().await
+        self.sync_space(space).await
     }
 
     /// Renames one Space the account owns.

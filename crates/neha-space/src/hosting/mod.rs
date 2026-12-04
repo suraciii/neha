@@ -526,6 +526,88 @@ impl Hosting {
         Ok(())
     }
 
+    /// Rebuilds one Space's directory from its durable Record without opening
+    /// the Space. This covers a cold or disabled Space after a role change or
+    /// transfer, where no runtime is available to reconcile from.
+    async fn sync_directory_offline(&self, space: &HostSpace) -> Result<(), HostingError> {
+        let path = self.space_path(space.id);
+        if !path.is_dir() {
+            // A Space with no Record yet has nothing to reconcile; its host
+            // row is the only authority until the first open creates the home.
+            return Ok(());
+        }
+        let home = Home::resolve(path)?;
+        let store = crate::store::Store::open(&home).await?;
+        let mut state = crate::state::State::default();
+        store.replay(&mut state).await?;
+        let roles = state
+            .users
+            .values()
+            .map(|user| (user.id, user.role))
+            .collect::<Vec<_>>();
+        let identity = crate::identity::Identity::open(&home).await?;
+        let accounts = self.store.all_accounts().await?;
+        let mut directory = Vec::new();
+        let mut owner = None;
+        for account in accounts {
+            let subject = self.subject(space.id, account.id);
+            let Some(local) = identity
+                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .await?
+            else {
+                continue;
+            };
+            let Some((_, role)) = roles.iter().find(|(id, _)| *id == local.id) else {
+                continue;
+            };
+            if role.owns() {
+                owner = Some(account.id);
+            }
+            directory.push((account.id, role.as_str()));
+        }
+        let Some(owner) = owner.or_else(|| {
+            // A Space created and owned by the deployment root may not have a
+            // delegated local Account yet. Its host row is then the only
+            // mapping available; keep that binding until a delegated row
+            // exists.
+            roles
+                .iter()
+                .any(|(_, role)| role.owns())
+                .then_some(space.owner_account_id)
+        }) else {
+            return Err(HostingError::Message(
+                "the Space Record has no Owner".to_owned(),
+            ));
+        };
+        if !directory.iter().any(|(account, _)| *account == owner) {
+            directory.push((owner, "owner"));
+        }
+        self.store
+            .apply_space_directory(space.id, owner, &directory)
+            .await?;
+        Ok(())
+    }
+
+    /// Reconciles one Space from its runtime when open, or from its Record
+    /// when cold. Owner-sensitive host requests call this before authorizing.
+    pub(crate) async fn sync_space(&self, space: &HostSpace) -> Result<(), HostingError> {
+        let runtime = self.spaces.lock().await.get(&space.id).cloned();
+        match runtime {
+            Some(runtime) => self.sync_directory(space.id, &runtime.server).await,
+            None => self.sync_directory_offline(space).await,
+        }
+    }
+
+    /// Reconciles one Space by id.
+    pub(crate) async fn sync_space_id(&self, space_id: Id) -> Result<(), HostingError> {
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        self.sync_space(&space).await
+    }
+
     /// Returns the deployment's data root.
     #[must_use]
     pub fn root(&self) -> &Path {

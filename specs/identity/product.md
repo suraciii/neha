@@ -40,7 +40,7 @@ An existing Account MAY accept it to raise its quota. An invitation whose quota 
 
 A Delegated Space applies ownership transfer and role changes from its Record. The deployment follows them into its Account directory: the new Owner gains the Space even when its own Space quota is zero, and the previous Owner becomes an Admin. A crash or restart reconciles the directory from the Record.
 
-From the deployment root, a Space Owner MAY make a Space invitation for one Account. It admits that Account as a Member, lasts seven days, and is used once; a person who already belongs joins without using it. It grants no Space quota.
+From the deployment root, a Space Owner or Admin MAY make a Space invitation for one Account. It admits that Account as a Member, lasts seven days, and is used once; a person who already belongs joins without using it. It grants no Space quota.
 
 A new Account created from the link starts with no Space quota, and MUST verify its email when the deployment sends email.
 

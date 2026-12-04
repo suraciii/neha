@@ -36,6 +36,20 @@ impl Hosting {
         if space.owner_account_id == account.id {
             return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
         }
+        // A stale non-Owner may leave: the host commit is followed by cleanup,
+        // which opens the Space and refuses the current Owner. A directory
+        // read failure therefore leaves cleanup pending rather than granting
+        // access. A stale Owner is refused above from the host row.
+        if let Ok(()) = self.refresh_directory_for(&space).await {
+            let space = self
+                .store
+                .space(id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Space"))?;
+            if space.owner_account_id == account.id {
+                return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
+            }
+        }
         if !self.store.space_membership_exists(id, account.id).await? {
             return Err(HostingError::NotFound("no such Space"));
         }
@@ -58,6 +72,7 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
         let caller_role = self.store.space_role(id, owner.id).await?;
         if !matches!(caller_role.as_deref(), Some("owner" | "admin")) {
             return Err(HostingError::NotFound("no such Space"));
@@ -105,6 +120,12 @@ impl Hosting {
             .space(id)
             .await?
             .filter(|space| space.deleted_at.is_none() && space.status == "active")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
+        let space = self
+            .store
+            .space(id)
+            .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
         if self_leave {
             if target_id != caller {

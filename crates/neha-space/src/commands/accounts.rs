@@ -758,6 +758,9 @@ pub(super) async fn user_set_role(
         }
         target.id
     };
+    if !context.delegated_member_active(target).await? {
+        return Err(ApiError::not_found("no such User"));
+    }
     if target == account.id {
         return Err(ApiError::invalid_argument(
             "the Space Owner cannot change its own role",
@@ -835,6 +838,12 @@ pub(super) async fn user_transfer(
         if !state.users.contains_key(&user) {
             return Err(ApiError::not_found("no such User"));
         }
+    }
+    // A Host removal may have committed `left_at` before this Space finished
+    // disposing the Membership. Never transfer to an Account that can no
+    // longer sign in here.
+    if !context.delegated_member_active(user).await? {
+        return Err(ApiError::not_found("no such User"));
     }
     let draft = EventDraft::new(
         EventKind::UserTransferred,

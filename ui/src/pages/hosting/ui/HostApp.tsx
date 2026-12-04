@@ -2665,6 +2665,8 @@ export default function HostApp() {
                                     ? t("host.space_invite.generating")
                                     : t("host.space_invite.invite")}
                                 </button>
+                              </Show>
+                              <Show when={ownsSpace(space)}>
                                 <button
                                   class="btn btn--quiet"
                                   type="button"

@@ -8288,12 +8288,16 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
             json!({}),
         )
         .await;
-    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let failed_status = failed.status();
+    let failed_body = failed.text().await.expect("the response body");
     assert_eq!(
-        failed
-            .json::<Value>()
-            .await
-            .expect("the pending cleanup answer"),
+        failed_status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{failed_body}"
+    );
+    let failed = serde_json::from_str::<Value>(&failed_body).expect("JSON body");
+    assert_eq!(
+        failed,
         json!({
             "code": "cleanup_pending",
             "message": "你已离开，清理将在后台完成",

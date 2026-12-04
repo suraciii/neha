@@ -144,13 +144,13 @@ A six-digit code that proves control of an email address for an Account invitati
 A one-time link an Operator makes to admit one Account to a multi-Space deployment and give it a Space quota. It lasts seven days, may be revoked until used, and the deployment stores only a hash of its secret. Redeeming it creates the Account and its first Session together; an existing Account may accept it to raise its quota. A quota invitation never makes its holder an Operator.
 
 **Space invitation**:
-A one-time link a Space Owner makes to admit one Account—existing or new—as a Member of a Space. It lasts seven days, is used once, and grants no Space quota. A person who already belongs joins without using it.
+A one-time link a Space Owner or Admin makes to admit one Account—existing or new—as a Member of a Space. It lasts seven days, is used once, and grants no Space quota. A person who already belongs joins without using it.
 
 **Member leave**:
 A Member ending their own Space Membership. It takes effect at once, keeps authored history, disposes of personal Space resources, and requires a new invitation to return. The Space Owner cannot leave.
 
 **Member removal**:
-A Space Owner ending another Account's Membership in that Space. It has the same immediate access loss and resource disposal as leaving, leaves the Account and its other Spaces untouched, and requires a new invitation to return.
+A Space Owner or Admin ending another Account's Membership in that Space; an Admin removes only a Member. It has the same immediate access loss and resource disposal as leaving, leaves the Account and its other Spaces untouched, and requires a new invitation to return.
 
 **Deployment backup**:
 A verified offline snapshot of a Local or Standalone Hosting root, host database, and every Space Home. Restoring one ends all old Sessions, invitations, handoffs, one-time codes, Worker credentials, and Local Computer pairings; accounts, passwords, passkeys, and Space data remain. Workers are rebuilt. Cluster deployments back up PostgreSQL and the File store with native tooling instead.

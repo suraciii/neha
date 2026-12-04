@@ -861,9 +861,9 @@ Each Provider shows its own empty state when it offers no Models.
 
 The Members section lists the Space's Users and each User's role for every signed-in User. [Identity](../identity/product.md#roles) covers the roles.
 
-On a Local or Standalone Space, the Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
+On any Space, the Space Owner changes a User's role there, and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
-On a Delegated Space, every role reads the same list without changes. It shows names and roles only, with no role, transfer, Authenticator state, or reset control.
+A Delegated Space shows the same role and transfer controls, but no Authenticator state or reset control because the deployment owns credentials.
 
 ### Invitations
 

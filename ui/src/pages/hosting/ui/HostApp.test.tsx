@@ -25,6 +25,7 @@ interface TestAdminSpace {
   name: string;
   owner_email: string;
   status: string;
+  role?: "owner" | "admin" | "member";
   deleted_at?: number;
 }
 
@@ -2024,6 +2025,28 @@ describe("HostApp Space members", () => {
     expect(members.getAttribute("aria-label")).toBe("Manage members of Work");
     expect(members.disabled).toBe(false);
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/members"))).toBe(false);
+  });
+
+  it("lets an Admin manage Members and invitations without Owner-only controls", async () => {
+    const adminAccount = { ...account, id: "admin-1", display_name: "Admin" };
+    const adminSpace = {
+      ...space,
+      owner_account_id: "owner-1",
+      owner_email: "owner@example.test",
+      role: "admin" as const,
+    };
+    mockHostApi({ account: adminAccount, quota: 1, spaces: [adminSpace] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const row = spaceRowByText(view.container, adminSpace.name);
+    expect(buttonByText(row, "Members")).not.toBeNull();
+    expect(buttonByText(row, "Invitations")).not.toBeNull();
+    expect(buttonByText(row, "Invite")).not.toBeNull();
+    expect(buttonByText(row, "Rename")).toBeUndefined();
+    expect(buttonByText(row, "Delete")).toBeUndefined();
+    expect(buttonByText(row, "Leave")).not.toBeNull();
+    expect(row.textContent).toContain("Admin");
   });
 
   it("loads the roster, traps focus, and cancels removal before closing on Escape", async () => {

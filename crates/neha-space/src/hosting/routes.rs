@@ -848,6 +848,7 @@ async fn spaces(
         .await?;
     let mut views = Vec::with_capacity(spaces.len());
     for space in spaces {
+        hosting.sync_space(&space).await?;
         let role = hosting
             .store()
             .space_role(space.id, authed.account.id)
@@ -920,6 +921,7 @@ async fn leave_impact(
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.sync_space_id(id).await?;
     let impact = hosting.leave_impact(&authed.account, id).await?;
     Ok(Json(json!(impact)))
 }
@@ -966,6 +968,7 @@ async fn list_space_members(
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.sync_space_id(id).await?;
     let members = hosting.space_members(&authed.account, id).await?;
     Ok(Json(json!({"members": members})))
 }
@@ -984,6 +987,7 @@ async fn remove_space_member(
     let account_id: Id = account_id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Member"))?;
+    hosting.sync_space_id(id).await?;
     hosting
         .remove_space_member(&authed.account, id, account_id)
         .await?;
@@ -1019,6 +1023,7 @@ async fn create_space_invitation(
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.sync_space_id(id).await?;
     let (url, invitation) = hosting.create_space_invitation(&authed.account, id).await?;
     Ok(Json(json!({"url": url, "invitation": invitation})))
 }
@@ -1034,6 +1039,7 @@ async fn list_space_invitations(
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.sync_space_id(id).await?;
     let invitations = hosting.list_space_invitations(&authed.account, id).await?;
     Ok(Json(json!({"invitations": invitations})))
 }

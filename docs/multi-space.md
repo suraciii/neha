@@ -210,7 +210,7 @@ Operator quota invitation does not make its holder an Operator.
 
 ## Space invitations
 
-A Space Owner may invite another Account to a Space. The Owner chooses
+A Space Owner or Admin may invite another Account to a Space. They choose
 **Invite** on the Space in Your Spaces, or runs
 `neha space invite <address>`. The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
@@ -316,7 +316,8 @@ just to clean up a departing Member; its cleanup waits for restore or deletion.
 
 ## Removing a Member
 
-The Space Owner sees every active Member in **Members** and may remove one,
+The Space Owner or an Admin sees every active Member in **Members**. An Admin
+removes a Member; the Owner removes a Member or an Admin,
 or run `neha space member remove <address> <email>`. Removal ends that
 person's access and sessions in this Space at once and cleans up their
 personal Space resources the same way leaving does. It does not affect their
