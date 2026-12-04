@@ -25,6 +25,7 @@ const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
 
 const selection = require("./selection");
+const { probe } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
 const logs = require("./logs");
@@ -964,15 +965,8 @@ async function addRemoteSpace(input) {
   // Do not follow a redirect here: the Space may redirect to its browser host
   // (`*.localhost`), which Node cannot resolve on Windows. Chromium resolves it
   // when the window loads the address.
-  const original = new URL(key);
-  const probe = new URL(selection.probeUrl(key));
-  const headers = probe.hostname !== original.hostname ? { host: original.host } : undefined;
-  const response = await fetch(probe, {
-    redirect: "manual",
-    headers,
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (!response.ok && !(response.status >= 300 && response.status < 400)) {
+  const response = await probe(key);
+  if (!(response.status >= 200 && response.status < 400)) {
     throw new Error(`the Space did not answer (${response.status})`);
   }
   writeModel(selection.withRemote(model, location));
@@ -998,7 +992,12 @@ async function removeSpace(key) {
   const origin = entry?.origin ?? key;
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
-    for (const cookie of cookies) await session.defaultSession.cookies.remove(origin, cookie.name);
+    for (const cookie of cookies) {
+      // The deployment's root sign-in cookie may also be visible here when the
+      // root itself was saved. It belongs to every Space, so Remove keeps it.
+      if (!cookie.name.includes("neha_space_")) continue;
+      await session.defaultSession.cookies.remove(origin, cookie.name);
+    }
   } catch (error) {
     log("could not clear the Space's cookies:", error.message);
   }

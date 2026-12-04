@@ -8,10 +8,10 @@ Owned by client. The Space serves the client, and the command surface carries ev
 
 ## Laws
 
-1. A browser client reaches a Space through the Space's origin only.
+1. A browser client reaches a Space through the Space's origin. A browser without a Space session MAY pass through the deployment root's `/login` once before the root hands it back to that Space.
 2. The Space serves client files only from the configured client directory, and a File's bytes only from its File store.
 3. A same-origin request carries the session cookie; a foreign origin requires a Bearer token.
-4. The session cookie is `HttpOnly` and `SameSite=Strict`, and its name is unique to the Space's home.
+4. The session cookie is `HttpOnly`, and its name is unique to the Space's home. It is `SameSite=Strict`, except that a delegated HTTP deployment uses `SameSite=Lax` so the root's top-level handoff return carries it.
 5. The client holds no second copy of the record; the Space's record is the source of truth.
 
 ## Serving
@@ -106,11 +106,12 @@ development. The shell opens no sidecar for them.
 
 A Space page MUST NOT navigate outside its Space's origin, except the narrow
 loopback-to-canonical-`*.localhost` redirect a local Space uses for its browser
-host.
+host, and the deployment root's `/login` page that names that Space.
 
-**Remove** sends `POST /api/logout` with that Space's session cookie, removes the
-saved entry, and clears that origin's cookies. A Space that does not answer does
-not stop the removal. The session the Space still holds lasts until it expires.
+**Remove** removes the saved entry and clears the Space cookies visible for its
+origin, keeping the deployment root session every saved Space shares. It never
+sends a Space logout, because the delegated logout ends the root session for all
+Spaces, and it never leaves or deletes the Space.
 
 The shell MAY read the local Space's `HttpOnly` cookie from its own Electron
 session to ask the Space for a Local Computer ticket after sign-in. It sends the
