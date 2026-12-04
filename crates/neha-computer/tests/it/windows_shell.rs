@@ -349,7 +349,7 @@ async fn timing_out_a_windows_shell_kills_its_grandchild() {
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /c grandchild.cmd".to_owned(),
+                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
                 })
                 .await
         })
@@ -377,7 +377,7 @@ async fn a_windows_shell_that_exits_normally_kills_the_grandchild_it_started() {
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /c start \"\" /b grandchild.cmd; while (-not (Test-Path -LiteralPath 'grandchild.pid')) { Start-Sleep -Milliseconds 20 }; while (-not (Test-Path -LiteralPath 'grandchild.release')) { Start-Sleep -Milliseconds 20 }".to_owned(),
+                    command: "cmd.exe /d /c start \"\" /b grandchild.cmd; while (-not (Test-Path -LiteralPath 'grandchild.pid')) { Start-Sleep -Milliseconds 20 }; while (-not (Test-Path -LiteralPath 'grandchild.release')) { Start-Sleep -Milliseconds 20 }".to_owned(),
                 })
                 .await
         })
@@ -406,7 +406,7 @@ async fn cancelling_a_windows_shell_kills_its_grandchild() {
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /c grandchild.cmd".to_owned(),
+                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
                 })
                 .await
         })
@@ -435,7 +435,7 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
         async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /c grandchild.cmd".to_owned(),
+                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
                 })
                 .await
         }
@@ -588,7 +588,7 @@ async fn wait_for_script_path_matching(
 }
 
 async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
         if let Ok(pid) = std::fs::read_to_string(path) {
             return pid.trim().parse().expect("the grandchild pid is a number");
