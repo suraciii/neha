@@ -97,6 +97,7 @@ async fn the_admin_installs_a_package_and_its_bot_uses_it() {
                 .to_owned(),
             scope: neha::record::McpScope::Space,
             credential: Some("token-1".to_owned()),
+            probe_only: false,
         }),
     )
     .await;
@@ -686,6 +687,7 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
             url: url.clone(),
             scope: neha::record::McpScope::User,
             credential: Some("token-2".to_owned()),
+            probe_only: false,
         }),
     )
     .await;
@@ -702,6 +704,7 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
             url: url.clone(),
             scope: neha::record::McpScope::Space,
             credential: Some("attached-token".to_owned()),
+            probe_only: false,
         }),
     )
     .await;
@@ -1172,6 +1175,7 @@ async fn a_personal_credential_attachment_stays_the_members_own() {
             url: url.clone(),
             scope: neha::record::McpScope::Space,
             credential: Some("space-token".to_owned()),
+            probe_only: false,
         }),
     )
     .await;

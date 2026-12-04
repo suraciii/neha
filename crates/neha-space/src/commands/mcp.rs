@@ -603,6 +603,11 @@ pub(super) async fn mcp_add(
             neha::record::MAX_MCP_NAME_BYTES
         )));
     }
+    if arguments.probe_only && arguments.url.trim().is_empty() {
+        return Err(ApiError::invalid_argument(
+            "an MCP probe needs an HTTP server address",
+        ));
+    }
     // An empty address names no HTTP endpoint: it names the existing stdio
     // server of that name, whose credential belongs to the Space. `mcp add`
     // still registers HTTP servers, and every other empty address is refused
@@ -651,6 +656,29 @@ pub(super) async fn mcp_add(
         return Err(ApiError::invalid_argument(
             "an MCP credential holds only the characters a bearer token takes",
         ));
+    }
+    if arguments.probe_only {
+        if arguments.scope == neha::record::McpScope::Space && !account.is_admin {
+            return Err(ApiError::forbidden(
+                "only the Admin connects an MCP server for the Space",
+            ));
+        }
+        let connection = mcp_reachable(
+            &url,
+            arguments.credential.as_deref(),
+            &std::collections::BTreeMap::new(),
+        )
+        .await;
+        let mut result = json!({"connected": connection.is_ok()});
+        if let Err(error) = connection {
+            result["reason"] = json!(mcp_http_failure_reason(error));
+        }
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
     }
     let existing = {
         let state = context

@@ -795,6 +795,7 @@ async fn an_empty_token_connects_when_the_server_accepts_an_anonymous_handshake(
             url,
             scope: neha::record::McpScope::Space,
             credential: Some(String::new()),
+            probe_only: false,
         }),
     )
     .await;

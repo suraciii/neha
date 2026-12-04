@@ -75,7 +75,9 @@ Installing a Package with an existing name updates it in place. A server keeps i
 
 [Design](design.md#updates) defines connection identity. An update preserves Vault credentials, Bot enablement, and Approval rules for components that keep their identities.
 
-A changed endpoint or launch command removes the old server and adds a new one, so the User MUST reconnect and approve its tools again. Components removed by the new version lose their Bot bindings, Approval rules, and any stored credentials.
+Component alignment also requires the same Package source; a source change removes all old components and adds new ones without migrating Vault credentials, Bot bindings, or Approval rules.
+
+A changed server connection identity removes the old server and adds a new one, so the User MUST reconnect, enable it again, and approve its tools again. Components removed by the new version lose their Bot bindings, Approval rules, and any stored credentials.
 
 Removing a Package removes the servers and Skills it brought, their Bot bindings, their Approval rules, and their stored credentials. The Record's history stays unchanged.
 

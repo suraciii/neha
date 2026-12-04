@@ -1142,7 +1142,11 @@ scope: McpScope,
  * The credential, which the Space stores encrypted. Absent connects the
  * server without one.
  */
-credential?: string | null, };
+credential?: string | null, 
+/**
+ * Probe the server without registering it or storing a credential.
+ */
+probe_only?: boolean, };
 
 /**
  * The parameters of `mcp_sign_in_start`.

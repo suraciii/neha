@@ -719,8 +719,8 @@ pub struct PackageBrowseView {
 /// [`MAX_BROWSE_PACKAGES`] of them in all; a page that leaves packages out says
 /// so. The optional built-in directory is embedded, needs no fetch, and comes
 /// first. A package is marked installed when the Space holds one under the same
-/// name. An entry has an update only when its source matches the installation
-/// record and both versions parse as SemVer with the offered version newer. A
+/// name. An entry has an update only when the installed source belongs to that
+/// index and both versions parse as SemVer with the offered version newer. A
 /// same-version content change is not an update.
 pub async fn browse(
     indexes: &[String],
@@ -790,11 +790,8 @@ pub async fn browse(
                         break;
                     }
                     let held = installed.iter().find(|held| held.name == package.name);
-                    let entry_source = resolve_archive(&base, &package.archive)
-                        .map(|address| address.to_string())
-                        .ok();
                     let update_available = held.is_some_and(|held| {
-                        entry_source.as_deref() == Some(held.source.as_str())
+                        source_belongs_to_index(&base, &held.source)
                             && newer_version(package.version.as_deref(), held.version.as_deref())
                     });
                     packages.push(IndexEntryView {
@@ -836,9 +833,36 @@ fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
         offered.and_then(|version| semver::Version::parse(version).ok()),
         current.and_then(|version| semver::Version::parse(version).ok()),
     ) {
-        (Some(offered), Some(current)) => offered > current,
+        (Some(offered), Some(current)) => offered.cmp_precedence(&current).is_gt(),
         _ => false,
     }
+}
+
+/// Whether an installed source is an archive below one index's base.
+///
+/// Archive names change between versions, so the stable identity is the URL
+/// origin and the index's base path. A root base accepts any path on its origin;
+/// a path base accepts only strict descendants, not siblings with the same
+/// prefix.
+fn source_belongs_to_index(base: &str, installed_source: &str) -> bool {
+    let (Ok(base), Ok(installed)) = (
+        reqwest::Url::parse(base),
+        reqwest::Url::parse(installed_source),
+    ) else {
+        return false;
+    };
+    if base.scheme() != installed.scheme()
+        || base.host_str() != installed.host_str()
+        || base.port_or_known_default() != installed.port_or_known_default()
+    {
+        return false;
+    }
+    let base_path = base.path().trim_end_matches('/');
+    base_path.is_empty()
+        || installed
+            .path()
+            .strip_prefix(base_path)
+            .is_some_and(|suffix| suffix.starts_with('/') && suffix.len() > 1)
 }
 
 /// Returns at most `max_chars` characters of the text, cut at a character.
@@ -862,7 +886,7 @@ mod tests {
     use super::{
         CachedIndex, INDEX_CACHE_TTL, IndexDocument, InstalledPackage, MAX_BROWSE_PACKAGES,
         MAX_INDEX_PACKAGES, PackageIndexCache, base_key, base_parts, browse, parse_base,
-        parse_document, resolve_archive,
+        parse_document, resolve_archive, source_belongs_to_index,
     };
 
     /// A digest an index may name.
@@ -1297,10 +1321,12 @@ mod tests {
 
     #[tokio::test]
     async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
-        const BASE: &str = "https://packages.example.com";
-        let remote_source = resolve_archive(BASE, "packages/reports-1.2.0.tar.gz")
-            .unwrap()
-            .to_string();
+        const BASE: &str = "https://packages.example.com/team";
+        // The installed archive has an older name: identity is the index base,
+        // not the current entry's complete archive URL.
+        let remote_source = "https://packages.example.com/team/packages/reports-1.0.0.tar.gz";
+        let mut reports = package("reports");
+        reports["version"] = json!("1.3.0");
         let mut same = package("same");
         same["version"] = json!("1.2.0");
         let mut unknown = package("unknown");
@@ -1309,20 +1335,26 @@ mod tests {
         older["version"] = json!("1.0.0");
         let mut elsewhere = package("elsewhere");
         elsewhere["version"] = json!("2.0.0");
+        let mut other_base = package("other-base");
+        other_base["version"] = json!("2.0.0");
         let mut unknown_current = package("unknown-current");
         unknown_current["version"] = json!("2.0.0");
         let mut invalid = package("invalid");
         invalid["version"] = json!("not-semver");
+        let mut build = package("build");
+        build["version"] = json!("1.3.0+build.2");
         let ready = parse(
             1,
             vec![
-                package("reports"),
+                reports,
                 same,
                 unknown,
                 older,
                 elsewhere,
+                other_base,
                 unknown_current,
                 invalid,
+                build,
             ],
         )
         .unwrap();
@@ -1338,17 +1370,23 @@ mod tests {
             held("context7", Some("1.0.0"), official),
             held("linear", Some("1.0.0"), official),
             held("sentry", Some("0.9.0"), official),
-            held("reports", Some("1.0.0"), &remote_source),
-            held("same", Some("1.2.0"), &remote_source),
-            held("unknown", None, &remote_source),
-            held("older", Some("2.0.0"), &remote_source),
+            held("reports", Some("1.2.0"), remote_source),
+            held("same", Some("1.2.0"), remote_source),
+            held("unknown", None, remote_source),
+            held("older", Some("2.0.0"), remote_source),
             held(
                 "elsewhere",
                 Some("1.0.0"),
                 "https://other.example.com/packages/reports-1.2.0.tar.gz",
             ),
-            held("unknown-current", None, &remote_source),
-            held("invalid", Some("1.0.0"), &remote_source),
+            held(
+                "other-base",
+                Some("1.0.0"),
+                "https://packages.example.com/other/packages/reports-1.2.0.tar.gz",
+            ),
+            held("unknown-current", None, remote_source),
+            held("invalid", Some("1.0.0"), remote_source),
+            held("build", Some("1.3.0+build.1"), remote_source),
         ];
 
         let page = browse(&[BASE.to_owned()], &cache, &installed, true, false).await;
@@ -1407,14 +1445,16 @@ mod tests {
             "unknown",
             "older",
             "elsewhere",
+            "other-base",
             "unknown-current",
             "invalid",
+            "build",
         ] {
             assert_eq!(entry(name).index, 1);
             assert_eq!(entry(name).icon, None, "a remote entry carries no icon");
             assert!(entry(name).installed);
         }
-        assert_eq!(entry("reports").installed_version.as_deref(), Some("1.0.0"));
+        assert_eq!(entry("reports").installed_version.as_deref(), Some("1.2.0"));
         assert!(
             entry("reports").update_available,
             "a newer version from the same source is an update"
@@ -1433,6 +1473,10 @@ mod tests {
             !entry("elsewhere").update_available,
             "another source is not an update"
         );
+        assert!(
+            !entry("other-base").update_available,
+            "another base path on the same host is not an update"
+        );
         assert_eq!(entry("unknown-current").installed_version, None);
         assert!(
             !entry("unknown-current").update_available,
@@ -1442,6 +1486,65 @@ mod tests {
             !entry("invalid").update_available,
             "versions that are not SemVer cannot be compared"
         );
+        assert!(
+            !entry("build").update_available,
+            "build metadata does not change SemVer precedence"
+        );
+    }
+
+    #[test]
+    fn an_index_source_is_its_origin_and_base_path() {
+        for (base, installed) in [
+            (
+                "https://packages.example.com",
+                "https://packages.example.com/packages/reports-1.0.0.tar.gz",
+            ),
+            (
+                "https://packages.example.com/team/",
+                "https://packages.example.com/team/packages/reports-1.3.0.tar.gz",
+            ),
+            (
+                "https://packages.example.com:8443/team",
+                "https://packages.example.com:8443/team/archive.tar.gz",
+            ),
+        ] {
+            assert!(
+                source_belongs_to_index(base, installed),
+                "{base}: {installed}"
+            );
+        }
+        for (base, installed) in [
+            (
+                "https://packages.example.com/team",
+                "https://other.example.com/team/archive.tar.gz",
+            ),
+            (
+                "https://packages.example.com/team",
+                "https://packages.example.com/other/archive.tar.gz",
+            ),
+            (
+                "https://packages.example.com/team",
+                "https://packages.example.com/teamthing/archive.tar.gz",
+            ),
+            (
+                "https://packages.example.com/team",
+                "https://packages.example.com/team",
+            ),
+            (
+                "https://packages.example.com/team",
+                "https://packages.example.com:8443/team/archive.tar.gz",
+            ),
+            (
+                "https://packages.example.com/team",
+                "http://packages.example.com/team/archive.tar.gz",
+            ),
+            ("https://packages.example.com/team", "/team/archive.tar.gz"),
+        ] {
+            assert!(
+                !source_belongs_to_index(base, installed),
+                "{base}: {installed}"
+            );
+        }
     }
 
     #[tokio::test]

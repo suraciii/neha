@@ -32,8 +32,8 @@ use crate::state::State;
 use super::mcp::recorded_working_directory;
 use super::{
     CLEANUP_FINISHED, CommandContext, Outcome, append, cleanup_warning, json_error, read,
-    recorded_outcome, replay_owned, require_still_administers, store_error, warned_replay,
-    with_cleanup,
+    recorded_outcome, replay_owned, require_still_administers, still_administers, store_error,
+    warned_replay, with_cleanup,
 };
 
 /// Maps a package reader failure to the answer its caller sees.
@@ -711,7 +711,7 @@ fn plan_package(
 /// Reads one installed package and what it brought.
 pub(super) fn plugin_detail(
     context: &CommandContext<'_>,
-    _account: &Account,
+    account: &Account,
     plugin: Id,
 ) -> Result<Outcome, ApiError> {
     let (recorded, servers, skills) = {
@@ -795,14 +795,19 @@ pub(super) fn plugin_detail(
         version: recorded.version.clone(),
         skipped: recorded.skipped.clone(),
     };
-    // The page states the install's own report: what it brought and what it
-    // skipped are the record's, not a new reading of the same bytes.
+    // The Admin sees the install's own report. A report can name a private
+    // server or skill the install collided with, so a Member gets no report.
+    let skipped = if account.is_admin {
+        recorded.skipped.clone()
+    } else {
+        Vec::new()
+    };
     let view = read.view(
         Some(recorded.plugin),
         Some(recorded.enabled),
         servers,
         skills,
-        recorded.skipped.clone(),
+        skipped,
     );
 
     view_outcome(view)
@@ -842,7 +847,9 @@ pub(super) async fn plugin_preview_index(
     name: String,
 ) -> Result<Outcome, ApiError> {
     let read = read_index_package(context, &index, &name, None).await?;
-    if account.is_admin {
+    // The fetch can outlive the role that admitted it. Only the current Admin
+    // sees conflicts derived from the Space's private libraries.
+    if still_administers(context, account)? {
         preview_read(context, read)
     } else {
         preview_declared(read)

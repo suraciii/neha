@@ -2308,15 +2308,9 @@ struct IndexFixture {
     archive: Vec<u8>,
 }
 
-/// Serves one package index and its archive on a loopback address.
-///
-/// A local index is plain HTTP on a loopback address, which is the one
-/// non-HTTPS transport the index rules admit.
-async fn index_fixture(archive: Vec<u8>, sha256: String) -> IndexFixture {
-    use axum::Router;
-    use axum::routing::get;
-
-    let document = json!({
+/// One index document for the package `reports`.
+fn index_document(sha256: &str) -> String {
+    json!({
         "version": 1,
         "packages": [{
             "name": "reports",
@@ -2328,7 +2322,18 @@ async fn index_fixture(archive: Vec<u8>, sha256: String) -> IndexFixture {
             "sha256": sha256,
         }],
     })
-    .to_string();
+    .to_string()
+}
+
+/// Serves one package index and its archive on a loopback address.
+///
+/// A local index is plain HTTP on a loopback address, which is the one
+/// non-HTTPS transport the index rules admit.
+async fn index_fixture(archive: Vec<u8>, sha256: String) -> IndexFixture {
+    use axum::Router;
+    use axum::routing::get;
+
+    let document = index_document(&sha256);
     let served_archive = archive.clone();
     let app = Router::new()
         .route(
@@ -2354,6 +2359,67 @@ async fn index_fixture(archive: Vec<u8>, sha256: String) -> IndexFixture {
     IndexFixture {
         base: format!("http://{address}"),
         archive,
+    }
+}
+
+/// One index whose first response waits until the test releases it.
+struct GatedIndex {
+    /// The base URL the configuration names.
+    base: String,
+    /// Signals that the index fetch has started.
+    started: tokio::sync::mpsc::Receiver<()>,
+    /// Releases the index response.
+    release: tokio::sync::oneshot::Sender<()>,
+    /// The fixture server, aborted when the test finishes.
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// Serves an index that pauses its first response under the test's control.
+async fn gated_index_fixture(archive: Vec<u8>, sha256: String) -> GatedIndex {
+    use axum::Router;
+    use axum::routing::get;
+    use std::sync::Arc;
+
+    let document = index_document(&sha256);
+    let (started_tx, started) = tokio::sync::mpsc::channel(1);
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let release = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+    let served_archive = archive.clone();
+    let app = Router::new()
+        .route(
+            "/index.json",
+            get(move || {
+                let document = document.clone();
+                let started_tx = started_tx.clone();
+                let release = release.clone();
+                async move {
+                    let _ = started_tx.send(()).await;
+                    let receiver = release.lock().await.take();
+                    if let Some(receiver) = receiver {
+                        let _ = receiver.await;
+                    }
+                    document
+                }
+            }),
+        )
+        .route(
+            "/packages/reports-1.2.0.tar.gz",
+            get(move || {
+                let archive = served_archive.clone();
+                async move { archive }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    GatedIndex {
+        base: format!("http://{address}"),
+        started,
+        release: release_tx,
+        task,
     }
 }
 
@@ -2825,6 +2891,31 @@ async fn a_member_gets_the_same_index_refusal_as_an_admin() {
     }
 }
 
+/// Gives one User a private MCP server no other account should see named.
+async fn add_private_server(space: &TestSpace, user: Id, name: &str) {
+    let appended = space
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "private-server".to_owned(),
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(user),
+                json!({
+                    "server": Id::new(),
+                    "name": name,
+                    "url": format!("https://private.example.com/{name}"),
+                    "scope": "user",
+                    "user": user,
+                    "by": user,
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    super::super::apply(&space.state, &appended.events).unwrap();
+}
+
 #[tokio::test]
 async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
     let archive = index_package();
@@ -3169,27 +3260,7 @@ async fn a_members_index_preview_does_not_reveal_another_users_private_server() 
     .unwrap();
 
     // Another User holds a private server under the name Context7 would use.
-    let appended = space
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "private-server".to_owned(),
-            vec![EventDraft::new(
-                EventKind::McpServerAdded,
-                Author::User(admin.id),
-                json!({
-                    "server": Id::new(),
-                    "name": "context7-mcp",
-                    "url": "https://private.example.com/mcp",
-                    "scope": "user",
-                    "user": admin.id,
-                    "by": admin.id,
-                }),
-            )],
-        ))
-        .await
-        .unwrap();
-    super::super::apply(&space.state, &appended.events).unwrap();
+    add_private_server(&space, admin.id, "context7-mcp").await;
 
     let after = super::super::plugin_preview_index(
         &context,
@@ -3219,6 +3290,144 @@ async fn a_members_index_preview_does_not_reveal_another_users_private_server() 
             .is_some_and(|line| line.contains("context7-mcp") && line.contains("already holds"))),
         "{skipped:?}"
     );
+}
+
+#[tokio::test]
+async fn a_members_package_detail_hides_private_conflict_reports() {
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let admin = account(true);
+    let member = account(false);
+    let official = crate::builtin_plugins::OFFICIAL;
+    add_private_server(&space, admin.id, "context7-mcp").await;
+    let package = crate::builtin_plugins::find("context7").unwrap();
+    let digest = crate::plugins::digest(&crate::builtin_plugins::files(package));
+
+    let installed = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        official.to_owned(),
+        "context7".to_owned(),
+        digest,
+        official.to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.result["servers"], json!([]));
+    assert!(
+        installed.result["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line
+                .as_str()
+                .is_some_and(|line| line.contains("context7-mcp"))),
+        "{:?}",
+        installed.result
+    );
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+
+    let member_detail = super::super::plugin_detail(&context, &member, plugin).unwrap();
+    assert_eq!(member_detail.result["skipped"], json!([]));
+    assert!(
+        !member_detail.result.to_string().contains("context7-mcp"),
+        "{}",
+        member_detail.result
+    );
+    let admin_detail = super::super::plugin_detail(&context, &admin, plugin).unwrap();
+    assert!(
+        admin_detail.result["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line
+                .as_str()
+                .is_some_and(|line| line.contains("context7-mcp"))),
+        "{}",
+        admin_detail.result
+    );
+}
+
+#[tokio::test]
+async fn an_index_preview_rechecks_the_role_after_its_fetch() {
+    let manifest = format!(
+        "{{\"$schema\":\"{}\",\"name\":\"reports\",\"version\":\"1.2.0\"}}",
+        crate::plugins::PLUGIN_SCHEMA
+    );
+    let mcp = format!(
+        "{{\"$schema\":\"{}\",\"mcpServers\":{{\"mcp\":{{\"type\":\
+          \"streamable-http\",\"url\":\"https://example.com/mcp\"}}}}}}",
+        crate::plugins::MCP_SCHEMA
+    );
+    let archive = index_tarball(&[
+        ("plugin.json", manifest.as_bytes()),
+        ("mcp.json", mcp.as_bytes()),
+    ]);
+    let mut server = gated_index_fixture(archive.clone(), index_sha256(&archive)).await;
+    let mut space = TestSpace::open().await;
+    space.plugins = PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: false,
+        indexes: vec![server.base.clone()],
+    };
+    let admin = account(true);
+    let admin_id = admin.id;
+    add_private_server(&space, admin_id, "reports-mcp").await;
+    let context = space.context();
+    let base = server.base.clone();
+    let mut preview = Box::pin(super::super::plugin_preview_index(
+        &context,
+        &admin,
+        base,
+        "reports".to_owned(),
+    ));
+    assert!(futures_util::poll!(&mut preview).is_pending());
+
+    // The fetch is in flight. Demote the account before releasing the index,
+    // so the preview must decide from the role it has after the await.
+    let mut started = Box::pin(server.started.recv());
+    let started = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        futures_util::future::select(&mut preview, &mut started),
+    )
+    .await
+    .unwrap();
+    match started {
+        futures_util::future::Either::Left((Ok(_), _)) => {
+            panic!("the preview finished before the index fetch started");
+        }
+        futures_util::future::Either::Left((Err(error), _)) => {
+            panic!("the preview failed before the index fetch started: {error}");
+        }
+        futures_util::future::Either::Right((Some(()), _)) => {}
+        futures_util::future::Either::Right((None, _)) => {
+            panic!("the index fetch did not start");
+        }
+    }
+    {
+        let mut state = space.state.lock().unwrap();
+        assert!(
+            state
+                .users
+                .insert(
+                    admin_id,
+                    crate::state::UserView {
+                        id: admin_id,
+                        display_name: "Admin".to_owned(),
+                        role: neha::role::Role::Member,
+                        authenticator: false,
+                    },
+                )
+                .is_none()
+        );
+    }
+    server.release.send(()).unwrap();
+    let preview = preview.await.unwrap();
+    assert_eq!(preview.result["servers"][0]["name"], json!("reports-mcp"));
+    assert_eq!(preview.result["skipped"], json!([]));
+    server.task.abort();
 }
 
 #[tokio::test]

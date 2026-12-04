@@ -657,6 +657,7 @@ async fn an_http_server_without_a_credential_connects_after_its_handshake() {
             url,
             scope: neha::record::McpScope::Space,
             credential: None,
+            probe_only: false,
         },
     )
     .await
@@ -691,6 +692,62 @@ async fn an_http_server_without_a_credential_connects_after_its_handshake() {
 }
 
 #[tokio::test]
+async fn a_probe_only_mcp_add_does_not_write_the_record_or_vault() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let context = space.context();
+    let cursor = space.store.last_seq().await.unwrap();
+    let vault_entries = || {
+        let mut entries = std::fs::read_dir(space.home.root().join("secrets"))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        entries.sort();
+        entries
+    };
+    let vault_before = vault_entries();
+
+    let probe = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "probe".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: Some("probe-token".to_owned()),
+            probe_only: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(probe.result, json!({"connected": true}));
+    assert!(probe.committed.is_none());
+    assert!(probe.events.is_empty());
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert!(space.state.lock().unwrap().mcps.is_empty());
+    assert_eq!(
+        vault_entries(),
+        vault_before,
+        "a probe stores no credential"
+    );
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|received| received.message["method"] == "initialize"),
+        "the probe performed the handshake"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn an_http_row_reports_auth_required_for_401_and_403() {
     let space = TestSpace::open().await;
     let admin = account(true);
@@ -711,6 +768,7 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
                 url,
                 scope: neha::record::McpScope::Space,
                 credential: None,
+                probe_only: false,
             },
         )
         .await
@@ -1067,6 +1125,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
             url: url.clone(),
             scope: neha::record::McpScope::User,
             credential: Some("user-token".to_owned()),
+            probe_only: false,
         },
     )
     .await
@@ -1109,6 +1168,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
                 url: url.clone(),
                 scope: neha::record::McpScope::Space,
                 credential: Some("another-token".to_owned()),
+                probe_only: false,
             },
         )
         .await,
@@ -1122,6 +1182,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
         url: url.clone(),
         scope: neha::record::McpScope::Space,
         credential: Some("space-token".to_owned()),
+        probe_only: false,
     };
     let attached = super::super::mcp_add(
         &context,
@@ -1246,6 +1307,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         url: String::new(),
         scope,
         credential: credential.map(str::to_owned),
+        probe_only: false,
     };
 
     // Only the Admin gives the Space a credential, and only as the Space's
@@ -1286,6 +1348,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         url: String::new(),
         scope: neha::record::McpScope::Space,
         credential: Some("space-token".to_owned()),
+        probe_only: false,
     };
     let error = refused(
         super::super::mcp_add(
@@ -1480,6 +1543,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
                 url: url.clone(),
                 scope: neha::record::McpScope::Space,
                 credential: Some("new-token".to_owned()),
+                probe_only: false,
             },
         )
         .await
@@ -1537,6 +1601,7 @@ async fn a_direct_add_refuses_a_query_string() {
                 url: "https://example.com/mcp?access_token=secret".to_owned(),
                 scope: neha::record::McpScope::Space,
                 credential: None,
+                probe_only: false,
             },
         )
         .await,
@@ -2393,6 +2458,7 @@ async fn two_clients_cannot_register_one_server_name() {
         url: url.clone(),
         scope: neha::record::McpScope::Space,
         credential: Some("token-1".to_owned()),
+        probe_only: false,
     };
 
     // Both registrations start at once. The first is inside the registry
@@ -2441,6 +2507,7 @@ async fn a_replayed_space_registration_answers_and_appends_nothing() {
         url: url.clone(),
         scope: neha::record::McpScope::Space,
         credential: Some("space-token".to_owned()),
+        probe_only: false,
     };
     let command = Id::new();
     let added = super::super::mcp_add(&context, &admin, command, "add".to_owned(), call())

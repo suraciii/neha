@@ -98,15 +98,26 @@ Only a member of the index's base MAY serve its archives. The install records th
 
 ## Updates
 
-An update matches components by the identities in this table.
+An update aligns components only when the Package source is unchanged.
+
+| Source | Identity required for alignment |
+| --- | --- |
+| Built-in index | Same `builtin://official` directory |
+| External index | Same index base |
+| Repository | Same repository source |
+| Directory | Same directory source |
+
+A source change removes every old component and adds every new component. No Vault credentials, Bot bindings, or Approval rules migrate.
+
+Within an unchanged source, an update matches components by the identities in this table.
 
 | Component | Identity required to reuse its id |
 | --- | --- |
 | HTTP server | Same name and URL |
-| stdio server | Same name, command, and args |
+| stdio server | Same name, command, args, `cwd`, `data_cwd`, and `env` |
 | Skill | Same name |
 
-An endpoint or launch change removes the old server and adds a new one. The old server's Vault credentials, Bot bindings, and Approval rules do not migrate.
+A connection identity change removes the old server and adds a new one. The old server's Vault credentials, Bot bindings, and Approval rules do not migrate.
 
 Components that match keep their ids; new components receive new ids; removed components are removed.
 

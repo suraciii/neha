@@ -115,8 +115,8 @@ the Space's value always wins. The rest of the headers are sent with every
 request, including discovery.
 
 An HTTP server without a credential is discovered with a handshake. A successful
-handshake connects it and offers its tools. HTTP 401 or 403 shows sign-in
-required; a network or protocol failure shows a fixed safe reason.
+handshake connects it and offers its tools. Otherwise it remains listed as not
+connected.
 
 An Admin attaches a Space-wide token with
 `NEHA_MCP_TOKEN=… target/debug/neha mcp add <server-name> <server-url>`, or
@@ -132,13 +132,13 @@ is skipped with a report. A server whose `env` names a variable the Space
 reserves (`PLUGIN_ROOT`, `PLUGIN_DATA`, `NEHA_MCP_TOKEN`, `NEHA_HOME`, or
 `NEHA_ALLOW_UNSANDBOXED_MCP`) is skipped with a report. The install creates
 the package's data directory, `<home>/plugin-data/<plugin-name>/`, which
-outlives an update. The Space creates a missing working directory the package
-roots under the data directory when it starts the server; a package-rooted one
-must already exist. The Space starts the program when it discovers its tools
-or calls one, and stops it after: it is not a daemon between calls. It runs in
-a bubblewrap sandbox: the system directories and the package are mounted
-read-only, the package's data directory is writable, the network is shared,
-and no directory of the Space's home is mounted.
+outlives a same-name reinstall. The Space creates a missing working directory
+the package roots under the data directory when it starts the server; a
+package-rooted one must already exist. The Space starts the program when it
+discovers its tools or calls one, and stops it after: it is not a daemon between
+calls. It runs in a bubblewrap sandbox: the system directories and the package
+are mounted read-only, the package's data directory is writable, the network is
+shared, and no directory of the Space's home is mounted.
 `PLUGIN_ROOT` and `PLUGIN_DATA` are set, and a credential attached in the
 Integrations view or with `neha mcp add <name>` reaches the process as
 `NEHA_MCP_TOKEN`; the package's environment never holds one. A `./` command

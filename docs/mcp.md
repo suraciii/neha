@@ -40,9 +40,9 @@ A User-scope server is offered to a Bot only while the Bot acts for that User.
 `neha mcp list` prints each server, its scope, who connected it, how the Space
 reaches it, and whether it can: an HTTP server's address, or a stdio server's
 `stdio` and command line. An HTTP server is connected after a successful
-handshake, with or without a credential. HTTP 401 or 403 shows sign-in required;
-a network or protocol failure shows a fixed safe reason. A stdio server is
-connected when the Space could launch it, whether or not its process is running.
+handshake, with or without a credential. Otherwise the list shows it as not
+connected. A stdio server is connected when the Space could launch it, whether
+or not its process is running.
 `neha mcp remove <server>` disconnects one.
 
 ## Package servers
@@ -69,7 +69,7 @@ namespaces a sandbox needs. On Windows one runs unsandboxed only after the
 administrator sets `NEHA_ALLOW_UNSANDBOXED_MCP=1`, and every other platform has
 no sandbox for one; on such a machine the install skips the server with a
 report instead of registering one that can never run, and a server row that
-outlives its sandbox says why it is not connected. [Plugins](plugins.md) covers
+outlives its sandbox is listed as not connected. [Plugins](plugins.md) covers
 how a package brings one.
 
 ## Give the tools to a Bot
@@ -98,9 +98,10 @@ or connects a Space server with their own credential, by naming it, its
 address, and an access token. The token goes to the Space in that one command:
 the page clears the field, never shows the token again, and says whether the
 Space can reach the server. An HTTP server that needs no credential connects
-after a successful handshake. HTTP 401 or 403 shows sign-in required, and the
-page offers browser sign-in or an access token. A stdio server has no address to
-sign in to; a token attached to it reaches the process as `NEHA_MCP_TOKEN`.
+after a successful handshake. A server that needs authentication shows as not
+connected until the User signs in or supplies an access token. A stdio server
+has no address to sign in to; a token attached to it reaches the process as
+`NEHA_MCP_TOKEN`.
 
 Only an Admin sees the packages and enables or disables one. A Bot uses a
 server only when its owner enables it, so every server row carries a switch for
