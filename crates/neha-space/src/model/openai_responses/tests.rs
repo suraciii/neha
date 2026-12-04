@@ -1,0 +1,463 @@
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::OriginalUri;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::post;
+use serde_json::json;
+
+use super::image_data_url;
+use crate::model::{
+    ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
+    ProviderProtocol, ThinkingLevel, Usage, bodies, event_stream, provider, record, recorder,
+    request, screenshot_call, screenshot_result, sse, sse_reply, tool_image, wire,
+};
+
+fn responses_request(base_url: &str) -> ChatRequest<'static> {
+    let mut request = request(base_url, "sk-test");
+    request.protocol = ProviderProtocol::OpenAiResponses;
+    request.thinking = Some(ThinkingLevel::High);
+    request.max_output = 256;
+    request.tools = vec![ChatTool {
+        name: "read_file".to_owned(),
+        description: "Read a file.".to_owned(),
+        parameters: serde_json::json!({
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+        }),
+    }];
+    request
+}
+
+#[tokio::test]
+async fn a_failed_responses_call_is_retried_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let stream = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "retried"}),
+        json!({
+            "type": "response.completed",
+            "response": {"status": "completed", "usage": {"input_tokens": 1, "output_tokens": 1}},
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move || {
+            let seen = Arc::clone(&seen);
+            let stream = stream.clone();
+            async move {
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "later").into_response();
+                }
+                event_stream(stream).into_response()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(responses_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "retried");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_failed_responses_stream_keeps_its_usage_and_is_retried() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let failed = sse(&[json!({
+        "type": "response.failed",
+        "response": {
+            "status": "failed",
+            "error": {"code": "server_error", "message": "later"},
+            "usage": {"input_tokens": 5, "output_tokens": 2},
+        },
+    })]);
+    let ok = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "retried"}),
+        json!({
+            "type": "response.completed",
+            "response": {"status": "completed",
+                "usage": {"input_tokens": 3, "output_tokens": 1}},
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move || {
+            let seen = Arc::clone(&seen);
+            let failed = failed.clone();
+            let ok = ok.clone();
+            async move {
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    event_stream(failed)
+                } else {
+                    event_stream(ok)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let reply = client.chat(responses_request(&base)).await.unwrap();
+    assert_eq!(reply.text, "retried");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        reply.usage,
+        Usage {
+            uncached_input: 8,
+            cache_read: 0,
+            cache_write: 0,
+            output: 3,
+            reasoning: 0,
+        }
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn openai_responses_streams_text_and_tool_calls_with_reasoning() {
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let stream = sse(&[
+        json!({
+            "type": "response.output_item.done",
+            "item": {"type": "reasoning", "id": "rs_1", "summary": []},
+        }),
+        json!({"type": "response.output_text.delta", "delta": "Done"}),
+        json!({
+            "type": "response.function_call_arguments.delta",
+            "item_id": "fc_1",
+            "delta": "{\"path\":\"a.txt\"}",
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "read_file",
+                "arguments": "{\"path\":\"a.txt\"}",
+            },
+        }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [
+                    {"type": "reasoning", "id": "rs_1", "summary": []},
+                    {
+                        "type": "message",
+                        "id": "msg_1",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "Done"}],
+                    },
+                    {
+                        "type": "function_call",
+                        "id": "fc_1",
+                        "call_id": "call_1",
+                        "name": "read_file",
+                        "arguments": "{\"path\":\"a.txt\"}",
+                    },
+                ],
+                "usage": {
+                    "input_tokens": 10,
+                    "input_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2},
+                    "output_tokens": 2,
+                    "output_tokens_details": {"reasoning_tokens": 1},
+                },
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |uri: OriginalUri, headers: HeaderMap, body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let stream = stream.clone();
+            async move {
+                assert_eq!(uri.path(), "/v1/responses");
+                assert_eq!(
+                    headers.get("authorization").unwrap().to_str().unwrap(),
+                    "Bearer sk-test"
+                );
+                record(&seen, &body);
+                event_stream(stream)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(responses_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "Done");
+    assert_eq!(reply.tool_calls.len(), 1);
+    assert_eq!(reply.tool_calls[0].id, "call_1");
+    assert_eq!(reply.tool_calls[0].name, "read_file");
+    assert_eq!(reply.tool_calls[0].arguments, "{\"path\":\"a.txt\"}");
+    assert_eq!(
+        reply.usage,
+        Usage {
+            uncached_input: 4,
+            cache_read: 4,
+            cache_write: 2,
+            output: 2,
+            reasoning: 1,
+        }
+    );
+
+    let body = bodies(&recorded).pop().unwrap();
+    assert_eq!(body["model"], "test-model");
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["max_output_tokens"].as_u64(), Some(256));
+    assert_eq!(body["reasoning"]["effort"], "high");
+    assert_eq!(body["instructions"], "be brief");
+    assert!(body.get("messages").is_none());
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input.len(), 1);
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(input[0]["content"][0]["type"], "input_text");
+    assert_eq!(input[0]["content"][0]["text"], "hello");
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["name"], "read_file");
+    assert_eq!(body["tools"][0]["description"], "Read a file.");
+    assert_eq!(body["tools"][0]["parameters"]["type"], "object");
+
+    let continuation = reply
+        .continuation
+        .expect("a tool call keeps the native state");
+    assert_eq!(
+        continuation.protocol,
+        wire(ProviderProtocol::OpenAiResponses)
+    );
+    assert_eq!(continuation.provider, "test-provider");
+    assert_eq!(continuation.model, "test-model");
+    let items = continuation.state["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["type"], "reasoning");
+    assert_eq!(items[1]["type"], "message");
+    assert_eq!(items[2]["type"], "function_call");
+    assert_eq!(items[2]["call_id"], "call_1");
+    task.abort();
+}
+
+#[tokio::test]
+async fn openai_responses_continuation_replays_the_native_assistant_items() {
+    let native = sse(&[
+        json!({
+            "type": "response.output_item.done",
+            "item": {"type": "reasoning", "id": "rs_1", "summary": []},
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "read_file",
+                "arguments": "{\"path\":\"a.txt\"}",
+            },
+        }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [
+                    {"type": "reasoning", "id": "rs_1", "summary": []},
+                    {
+                        "type": "function_call",
+                        "id": "fc_1",
+                        "call_id": "call_1",
+                        "name": "read_file",
+                        "arguments": "{\"path\":\"a.txt\"}",
+                    },
+                ],
+                "usage": {"input_tokens": 8, "output_tokens": 3},
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move || {
+            let native = native.clone();
+            async move { event_stream(native) }
+        }),
+    );
+    let (first_base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let first = client.chat(responses_request(&first_base)).await.unwrap();
+    assert!(first.text.is_empty());
+    assert_eq!(first.tool_calls.len(), 1);
+    let continuation = first
+        .continuation
+        .expect("a tool call keeps the native state");
+    task.abort();
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let second = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "ok"}),
+        json!({
+            "type": "response.completed",
+            "response": {"status": "completed", "usage": {"input_tokens": 5, "output_tokens": 1}},
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let second = second.clone();
+            async move {
+                record(&seen, &body);
+                event_stream(second)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let mut request = responses_request(&base);
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "be brief"),
+        ChatMessage::new(ChatRole::User, "hello"),
+        ChatMessage::assistant_calls(
+            Some("Calling read_file.".to_owned()),
+            vec![ChatToolCall {
+                id: "call_1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{\"path\":\"a.txt\"}".to_owned(),
+            }],
+        ),
+        ChatMessage::tool_result("call_1", "file contents"),
+    ];
+    request.continuation = Some(continuation);
+
+    let reply = client.chat(request).await.unwrap();
+
+    assert_eq!(reply.text, "ok");
+    let body = bodies(&recorded).pop().unwrap();
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(
+        input.len(),
+        4,
+        "the native items replace the generated assistant message"
+    );
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(input[1]["type"], "reasoning");
+    assert_eq!(input[2]["type"], "function_call");
+    assert_eq!(input[2]["call_id"], "call_1");
+    assert_eq!(input[3]["type"], "function_call_output");
+    assert_eq!(input[3]["call_id"], "call_1");
+    assert_eq!(input[3]["output"], "file contents");
+    assert!(
+        input.iter().all(|item| item["role"] != "assistant"),
+        "no generated assistant message survives: {input:?}"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_sends_a_tool_results_picture_as_input_image() {
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let reply = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "ok"}),
+        json!({
+            "type": "response.completed",
+            "response": {"status": "completed", "usage": {"input_tokens": 5, "output_tokens": 1}},
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let reply = reply.clone();
+            async move {
+                record(&seen, &body);
+                event_stream(reply)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let image = tool_image();
+    let mut request = responses_request(&base);
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "be brief"),
+        ChatMessage::new(ChatRole::User, "look at the screen"),
+        screenshot_call(),
+        screenshot_result(image.clone()),
+    ];
+
+    client.chat(request).await.unwrap();
+
+    let body = bodies(&recorded).pop().unwrap();
+    let output = &body["input"][2];
+    assert_eq!(output["type"], "function_call_output");
+    assert_eq!(output["call_id"], "call_1");
+    let parts = output["output"]
+        .as_array()
+        .expect("a tool result with a picture sends its output as parts");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["type"], "input_text");
+    assert_eq!(parts[0]["text"], "screenshot 1280x800 (4 bytes)");
+    assert_eq!(parts[1]["type"], "input_image");
+    assert_eq!(parts[1]["image_url"], image_data_url(&image));
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_responses_failure_reads_only_its_error_fields() {
+    // The failed response's own error is an invalid key; a fixture value
+    // elsewhere in the payload mentions the context limit.
+    let body = sse(&[json!({
+        "type": "response.failed",
+        "response": {
+            "status": "failed",
+            "error": {"code": "invalid_api_key", "message": "invalid API key"},
+            "metadata": {"test_case": "context_length_exceeded"},
+        },
+    })]);
+    let app = sse_reply(Router::new(), ProviderProtocol::OpenAiResponses, body);
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(responses_request(&base)).await.unwrap_err();
+
+    assert!(
+        !matches!(error, ModelError::ContextTooLarge),
+        "an unrelated error is not the context limit: {error:?}"
+    );
+    match error {
+        ModelError::ProviderStream { message, .. } => {
+            assert_eq!(message, "invalid API key");
+        }
+        other => panic!("expected the Provider's own error, got {other:?}"),
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_responses_error_code_that_names_too_long_compacts() {
+    let body = sse(&[json!({
+        "type": "response.failed",
+        "response": {
+            "status": "failed",
+            "error": {"code": "context_length_exceeded", "message": "too long"},
+        },
+    })]);
+    let app = sse_reply(Router::new(), ProviderProtocol::OpenAiResponses, body);
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(responses_request(&base)).await.unwrap_err();
+
+    assert!(matches!(error, ModelError::ContextTooLarge), "{error:?}");
+    task.abort();
+}
