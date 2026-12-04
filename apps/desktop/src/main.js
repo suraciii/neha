@@ -916,7 +916,7 @@ async function readLimited(response, limit) {
 
 async function syncCatalogNow() {
   let changed = false;
-  for (const root of model.roots ?? []) {
+  for (const root of selection.catalogRoots(model)) {
     try {
       const response = await session.defaultSession.fetch(`${root}/api/host/spaces`, {
         redirect: "error",
@@ -929,9 +929,10 @@ async function syncCatalogNow() {
       if (!Array.isArray(body?.spaces) || body.spaces.length > 100) continue;
       const before = new Set(model.remotes.map((entry) => selection.originKey(entry.url)));
       const next = selection.mergeCatalog(model, root, body.spaces);
+      const listChanged = JSON.stringify(next.remotes) !== JSON.stringify(model.remotes);
       if (JSON.stringify(next) === JSON.stringify(model)) continue;
       writeModel(next);
-      changed = true;
+      changed ||= listChanged;
       const kept = new Set(next.remotes.map((entry) => selection.originKey(entry.url)));
       for (const key of before) {
         if (key === null || kept.has(key)) continue;
@@ -1595,6 +1596,13 @@ function registerIpc() {
     const result = renameSpace(String(key), String(label ?? ""));
     installMenu();
     return result;
+  });
+
+  ipcMain.handle("desktop:spaces-sync", async (event) => {
+    if (!isTrustedPage(event.sender)) return { ok: false };
+    const changed = await syncCatalog(true);
+    if (changed) refreshSpaceLists();
+    return { ok: true, changed };
   });
 
   ipcMain.handle("desktop:spaces-close", (event) => {

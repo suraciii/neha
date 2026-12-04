@@ -5,6 +5,7 @@ const {
   LOCAL_KEY,
   addressOf,
   canonicalRootLogin,
+  catalogRoots,
   emptyModel,
   evictionVictim,
   hasOtherViewOnHost,
@@ -320,6 +321,26 @@ test("one root's catalog leaves another root's Spaces alone", () => {
     ["https://studio.two.example.net/"],
   );
   assert.deepEqual(model.roots, ["https://one.example.com", "https://two.example.net"]);
+});
+
+test("only visited deployment roots carry the catalog Session", () => {
+  const model = withRemote(emptyModel(), "https://acme.deploy.example/");
+  // A saved Space records no root of its own: cookies are host-scoped, so an
+  // inferred root on another port could receive the wrong Session.
+  assert.deepEqual(catalogRoots(model), []);
+
+  const known = mergeCatalog(emptyModel(), "https://deploy.example", [
+    { address: "acme", name: "Acme" },
+  ]);
+  assert.deepEqual(catalogRoots(known), ["https://deploy.example"]);
+
+  const ported = withRemote(emptyModel(), "https://acme.deploy.example:8443/");
+  assert.deepEqual(catalogRoots({ ...ported, roots: ["https://deploy.example:8443"] }), [
+    "https://deploy.example:8443",
+  ]);
+  assert.deepEqual(catalogRoots({ ...ported, roots: ["https://deploy.example"] }), [
+    "https://deploy.example",
+  ]);
 });
 
 test("paused catalog entries are not added", () => {

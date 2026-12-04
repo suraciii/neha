@@ -31,6 +31,8 @@ export default function SpacesMenu() {
   const [addError, setAddError] = createSignal<string | null>(null);
   const [connecting, setConnecting] = createSignal(false);
   const [startingLocal, setStartingLocal] = createSignal(false);
+  const [syncing, setSyncing] = createSignal(false);
+  const [syncNote, setSyncNote] = createSignal<string | null>(null);
 
   // A Space that starts or stops waiting while the list is open changes the
   // number on its row; the shell says so, and the picker reads the list again.
@@ -108,6 +110,7 @@ export default function SpacesMenu() {
   });
 
   async function open(entry: SpaceEntry) {
+    setSyncNote(null);
     if (!api || busy() !== null) return;
     setBusy(entry.key);
     setRowError(null);
@@ -123,6 +126,7 @@ export default function SpacesMenu() {
   }
 
   async function rename(entry: SpaceEntry, label: string) {
+    setSyncNote(null);
     if (!api) return;
     if (label === entry.label) {
       setRenaming(null);
@@ -148,6 +152,7 @@ export default function SpacesMenu() {
   }
 
   async function remove(entry: SpaceEntry) {
+    setSyncNote(null);
     if (!api) return;
     setBusy(entry.key);
     setRowError(null);
@@ -166,7 +171,28 @@ export default function SpacesMenu() {
     }
   }
 
+  async function sync() {
+    if (!api || syncing()) return;
+    setSyncing(true);
+    setRowError(null);
+    setSyncNote(null);
+    try {
+      const result = await api.sync();
+      if (!result.ok) {
+        setRowError(result.message ?? t("spaces.sync.failed"));
+        return;
+      }
+      await load();
+      setSyncNote(result.changed ? t("spaces.sync.done") : t("spaces.sync.none"));
+    } catch {
+      setRowError(t("spaces.sync.failed"));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   async function chooseLocal() {
+    setSyncNote(null);
     if (!launcher || startingLocal()) return;
     setStartingLocal(true);
     setRowError(null);
@@ -182,6 +208,7 @@ export default function SpacesMenu() {
   }
 
   function startAdd() {
+    setSyncNote(null);
     setAddError(null);
     setAdding(true);
   }
@@ -226,6 +253,14 @@ export default function SpacesMenu() {
         <header class="spaces__head">
           <h1 class="spaces__title">{t("spaces.title")}</h1>
           <button
+            class="btn btn--quiet spaces__sync"
+            type="button"
+            disabled={syncing()}
+            onClick={() => void sync()}
+          >
+            {syncing() ? t("common.loading") : t("spaces.sync.action")}
+          </button>
+          <button
             class="spaces__close"
             type="button"
             ref={closeButton}
@@ -245,6 +280,11 @@ export default function SpacesMenu() {
           </Show>
           <Show when={loading()}>
             <p class="spaces__note">{t("common.loading")}</p>
+          </Show>
+          <Show when={syncNote()}>
+            <p class="spaces__note" role="status">
+              {syncNote()}
+            </p>
           </Show>
           <Show when={!loading() && spaces().length > 0}>
             <SpaceList

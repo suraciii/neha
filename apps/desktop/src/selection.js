@@ -648,11 +648,25 @@ function settledRemoteUrl(model, url) {
   return samePage || joined ? next.href : null;
 }
 
+/**
+ * The deployment roots worth reading for one saved list.
+ *
+ * Only a root the browser reached is kept. Saved Spaces never imply one,
+ * because an inferred origin could receive a Session from another port.
+ */
+function catalogRoots(model) {
+  // Only an origin the browser actually recorded as a deployment root may
+  // receive its Session. A root merely inferred from a saved Space can point
+  // at another port on that host, and browser cookies ignore the port.
+  return [...new Set(model.roots ?? [])];
+}
+
 module.exports = {
   LOCAL_KEY,
   addressOf,
   canonicalRootLogin,
   canonicalLocalRedirect,
+  catalogRoots,
   emptyModel,
   evictionVictim,
   hostedRootFor,

@@ -140,6 +140,9 @@ logs.
 Every return from the root view to a Space synchronizes the Account catalog and
 refreshes the launcher and Spaces lists. A failed return performs neither.
 
+Only a deployment root the app recorded itself is queried with the root Session;
+a root inferred from a saved Space is never queried, because cookies ignore ports.
+
 **Remove** sends `POST /api/logout/space`, which ends only this Space's
 credential, then removes the saved entry and clears the Space cookies visible for
 its origin. It keeps the deployment root session every saved

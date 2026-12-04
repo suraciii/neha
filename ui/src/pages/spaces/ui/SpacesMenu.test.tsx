@@ -46,6 +46,7 @@ function picker(listed: SpaceEntry[] = spaces) {
     add: vi.fn().mockResolvedValue({ ok: true }),
     remove: vi.fn().mockResolvedValue({ ok: true }),
     rename: vi.fn().mockResolvedValue({ ok: true }),
+    sync: vi.fn().mockResolvedValue({ ok: true, changed: true }),
     close: vi.fn(),
     onChanged: vi.fn(() => () => {}),
   };
@@ -105,6 +106,25 @@ describe("the Spaces picker", () => {
     await waitFor(() => expect(document.activeElement).toBe(rows(view)[0]));
   });
 
+  it("reports when a sync changed no Space", async () => {
+    const api = picker();
+    api.sync.mockResolvedValue({ ok: true, changed: false });
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    fireEvent.click(button(view, "Sync deployments"));
+    await waitFor(() => expect(view.container.textContent).toContain("No new Spaces found."));
+  });
+
+  it("syncs every saved deployment from the header", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    fireEvent.click(button(view, "Sync deployments"));
+    await waitFor(() => expect(api.sync).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.container.textContent).toContain("Spaces updated."));
+  });
   it("does not add a group heading when only Hosted Spaces are saved", async () => {
     picker(spaces.filter((space) => space.kind === "remote"));
     const view = render(() => <SpacesMenu />);

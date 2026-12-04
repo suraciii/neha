@@ -71,8 +71,8 @@ Later visits use the email and password at the root domain.
 
 ## Your Spaces
 
-The root domain lists the Spaces the Account owns. **Make a Space** asks for a
-name and, optionally, the address:
+The root domain lists the Spaces the Account owns or belongs to. **Make a
+Space** asks for a name and, optionally, the address:
 
 - an address is 3 to 48 lowercase letters, digits, and hyphens;
 - it starts and ends with a letter or digit and has no `--`;
@@ -81,6 +81,13 @@ name and, optionally, the address:
 
 The row opens the Space at its address. Renaming changes the name the list
 shows, not the address.
+
+The desktop app's **Spaces** picker also lists hosted Spaces saved on this
+computer. Opening it asks each deployment root the Account has visited for the
+active Spaces it can open. **Sync deployments** repeats that read and reports
+whether the Space list changed; a root with no session leaves the saved list
+alone. A Space added by address does not record a root origin, because cookies
+ignore the port and an inferred origin could receive another origin's Session.
 
 ## Use it from the CLI
 
