@@ -51,8 +51,7 @@ pub(super) async fn socket(
     // wait for the server handle and home lock it owns.
     let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
     let failed_upgrade = Arc::clone(&live_socket);
-    ws.max_message_size(MAX_FRAME_BYTES)
-        .max_frame_size(MAX_FRAME_BYTES)
+    limit_frames(ws, MAX_FRAME_BYTES)
         .on_failed_upgrade(move |_error| {
             // The handler never ran; its count ends with the failed upgrade.
             drop(failed_upgrade);
@@ -623,6 +622,19 @@ async fn handle_socket(
     }
     drop(out);
     let _ = writer.await;
+}
+
+/// Applies one frame limit to a WebSocket upgrade.
+///
+/// A message may carry several frames, so both limits name the same number: a
+/// frame limit below it would let one message assemble from more frames than a
+/// single read allows, and a message limit below it would refuse what the Space
+/// itself can send.
+pub(super) fn limit_frames(
+    upgrade: axum::extract::WebSocketUpgrade,
+    bytes: usize,
+) -> axum::extract::WebSocketUpgrade {
+    upgrade.max_message_size(bytes).max_frame_size(bytes)
 }
 
 async fn send_raw(socket: &mut WebSocket, frame: ServerFrame) -> Result<(), ()> {
