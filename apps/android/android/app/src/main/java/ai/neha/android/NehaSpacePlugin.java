@@ -3,12 +3,14 @@ package ai.neha.android;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.util.Locale;
+import org.json.JSONObject;
 
 /**
  * The shell half of Neha's Android app.
@@ -30,8 +32,20 @@ public class NehaSpacePlugin extends Plugin {
 
     @PluginMethod
     public void state(PluginCall call) {
+        SpaceList list = store.spaces();
+        JSArray spaces = new JSArray();
+        for (String origin : list.origins()) {
+            JSObject space = new JSObject();
+            space.put("origin", origin);
+            space.put("label", label(origin));
+            space.put("active", origin.equals(list.activeOrigin()));
+            spaces.put(space);
+        }
         JSObject result = new JSObject();
-        result.put("origin", store.origin());
+        Object active = list.activeOrigin();
+        result.put("origin", active == null ? JSONObject.NULL : active);
+        result.put("spaces", spaces);
+        result.put("active", active == null ? JSONObject.NULL : active);
         call.resolve(result);
     }
 
@@ -49,9 +63,58 @@ public class NehaSpacePlugin extends Plugin {
             call.reject("The Android shell is not available.");
             return;
         }
-        store.saveOrigin(address.origin());
+        if (!store.add(address.origin())) {
+            call.reject("You can save up to 20 Spaces. Remove one before adding another.");
+            return;
+        }
         call.resolve();
         activity.openSpace(address.page());
+    }
+
+    @PluginMethod
+    public void switchSpace(PluginCall call) {
+        MainActivity activity = shell();
+        if (activity == null) {
+            call.reject("The Android shell is not available.");
+            return;
+        }
+        String origin;
+        try {
+            origin = SpaceAddress.parse(call.getString("origin")).origin();
+        } catch (IllegalArgumentException refused) {
+            call.reject(refused.getMessage());
+            return;
+        }
+        if (!store.switchTo(origin)) {
+            call.reject("That Space is not saved on this device.");
+            return;
+        }
+        call.resolve();
+        activity.openSpace(origin + "/");
+    }
+
+    @PluginMethod
+    public void forget(PluginCall call) {
+        MainActivity activity = shell();
+        if (activity == null) {
+            call.reject("The Android shell is not available.");
+            return;
+        }
+        String origin;
+        try {
+            origin = SpaceAddress.parse(call.getString("origin")).origin();
+        } catch (IllegalArgumentException refused) {
+            call.reject(refused.getMessage());
+            return;
+        }
+        SpaceList list = store.spaces();
+        boolean removedActive = origin.equals(list.activeOrigin());
+        if (!store.forget(origin)) {
+            call.reject("That Space is not saved on this device.");
+            return;
+        }
+        call.resolve();
+        if (removedActive) activity.showChooser();
     }
 
     @PluginMethod
@@ -109,6 +172,11 @@ public class NehaSpacePlugin extends Plugin {
 
     private MainActivity shell() {
         return getActivity() instanceof MainActivity ? (MainActivity) getActivity() : null;
+    }
+
+    private static String label(String origin) {
+        String host = Uri.parse(origin).getHost();
+        return host == null || host.isEmpty() ? origin : host;
     }
 
     private boolean isLocal(Uri url) {

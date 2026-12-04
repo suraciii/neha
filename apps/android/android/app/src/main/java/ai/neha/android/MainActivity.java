@@ -106,7 +106,7 @@ public class MainActivity extends BridgeActivity {
         );
         watchBack();
 
-        String saved = new SpaceStore(this).origin();
+        String saved = new SpaceStore(this).spaces().activeOrigin();
         if (saved != null) openSpace(saved);
     }
 
@@ -187,12 +187,25 @@ public class MainActivity extends BridgeActivity {
             lastRequested = url;
             if (space == null || local == null) return;
             closeAuth();
+            String committedOrigin = SpaceAddress.originOf(committedSpaceUrl);
+            String nextOrigin = SpaceAddress.originOf(url);
+            boolean sameSpace = nextOrigin != null && nextOrigin.equals(committedOrigin);
+            if (!sameSpace) {
+                // A new origin must not inherit the previous Space's committed
+                // page, history, or handoff state. Cookies and DOM storage stay
+                // in Android's jar, so each Space keeps its own session.
+                space.stopLoading();
+                space.clearHistory();
+                committedSpaceUrl = null;
+                lastSpaceUrl = null;
+                spaceCommitted = false;
+            }
             spaceRequested = true;
             pendingSpaceUrl = url;
             // Keep the address or previous page visible until the Space has a
             // committed first frame. Showing an empty WebView first is the
             // white flash the user sees when entering a Space.
-            boolean sameDocument = sameDocument(committedSpaceUrl, url);
+            boolean sameDocument = sameSpace && sameDocument(committedSpaceUrl, url);
             if (spaceCommitted || sameDocument) {
                 local.setVisibility(View.GONE);
                 space.setVisibility(View.VISIBLE);
@@ -210,6 +223,8 @@ public class MainActivity extends BridgeActivity {
     void showChooser() {
         runOnUiThread(() -> {
             closeAuth();
+            lastRequested = null;
+            lastSpaceUrl = null;
             leaveSpace();
             if (local == null) {
                 finish();
@@ -226,6 +241,7 @@ public class MainActivity extends BridgeActivity {
             closeAuth();
             leaveSpace();
             committedSpaceUrl = null;
+            lastSpaceUrl = null;
             if (local == null) {
                 finish();
                 return;
@@ -238,7 +254,9 @@ public class MainActivity extends BridgeActivity {
     /** Retries the last Space address from the bundled error screen. */
     void retrySpace() {
         runOnUiThread(() -> {
-            String target = lastRequested != null ? lastRequested : new SpaceStore(this).origin();
+            String target = lastRequested != null
+                ? lastRequested
+                : new SpaceStore(this).spaces().activeOrigin();
             if (target == null) {
                 showChooser();
             } else {
@@ -262,7 +280,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     boolean isSpaceAddress(String url) {
-        String origin = new SpaceStore(this).origin();
+        String origin = new SpaceStore(this).spaces().activeOrigin();
         return origin != null
             && (SpaceAddress.sameOrigin(url, origin) || SpaceAddress.canonicalLocalRedirect(origin, url));
     }
@@ -298,6 +316,7 @@ public class MainActivity extends BridgeActivity {
         spaceRequested = false;
         pendingSpaceUrl = null;
         spaceCommitted = false;
+        committedSpaceUrl = null;
         if (space != null) {
             space.stopLoading();
             space.setVisibility(View.GONE);
@@ -308,7 +327,7 @@ public class MainActivity extends BridgeActivity {
     void onSpacePageStarted(String url) {
         if (!spaceRequested || url == null || !isSpaceAddress(url)) return;
         pendingSpaceUrl = url;
-        String origin = new SpaceStore(this).origin();
+        String origin = new SpaceStore(this).spaces().activeOrigin();
         if (origin != null && SpaceAddress.sameOrigin(url, origin)) {
             // Keep the address the load was asked for until it succeeds: an
             // initial invitation that fails must be retried with its path and
@@ -319,7 +338,8 @@ public class MainActivity extends BridgeActivity {
 
     void onSpacePageFinished(String url) {
         if (!isPendingSpace(url)) return;
-        String origin = new SpaceStore(this).origin();
+        SpaceStore store = new SpaceStore(this);
+        String origin = store.spaces().activeOrigin();
         if (origin == null) return;
         if (SpaceAddress.sameOrigin(url, origin)) {
             lastRequested = origin;
@@ -329,7 +349,7 @@ public class MainActivity extends BridgeActivity {
         if (SpaceAddress.canonicalLocalRedirect(origin, url)) {
             String canonical = SpaceAddress.originOf(url);
             if (canonical != null) {
-                new SpaceStore(this).saveOrigin(canonical);
+                store.replaceOrigin(origin, canonical);
                 lastRequested = canonical;
                 lastSpaceUrl = url;
             }
@@ -350,7 +370,9 @@ public class MainActivity extends BridgeActivity {
     }
 
     void restoreSpace(WebView view) {
-        String target = lastSpaceUrl != null ? lastSpaceUrl : new SpaceStore(this).origin();
+        String target = lastSpaceUrl != null
+            ? lastSpaceUrl
+            : new SpaceStore(this).spaces().activeOrigin();
         if (target == null) {
             showChooser();
         } else {
@@ -508,7 +530,7 @@ public class MainActivity extends BridgeActivity {
                                     space.evaluateJavascript("history.back()", null);
                                     return;
                                 }
-                                if (new SpaceStore(MainActivity.this).origin() != null) {
+                                if (new SpaceStore(MainActivity.this).spaces().activeOrigin() != null) {
                                     showChooser();
                                 } else {
                                     finish();

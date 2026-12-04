@@ -24,9 +24,13 @@ name and password it asks for. For a Space on your own machine, a loopback
 `http://` address works while developing.
 
 A later launch opens the Space you used last, signed in from the WebView's
-cookie. To change Space, press the system Back action on the Space's first
-page: the address screen opens with the current address. Back again leaves the
-app.
+cookie. Press the system Back action on the Space's first page: the Spaces
+screen lists every Space saved on this device, marks the active one, and offers
+Switch and Add another. Back there leaves the app.
+
+Remove on that list forgets the Space on this device only. It does not leave
+its Membership or delete the Space; use Leave Space in Your Spaces to leave, or
+Delete Space as the Owner to end it.
 
 ## What the app does
 

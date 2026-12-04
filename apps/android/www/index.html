@@ -15,11 +15,20 @@
     <script src="chooser.js" defer></script>
   </head>
   <body class="booting">
-    <main class="screen">
-      <img class="mark" src="neha-mark.svg" alt="" width="64" height="64" />
-      <h1 class="wordmark">Neha</h1>
-      <p class="lede">Connect to your Space.</p>
-      <form class="form" id="form" novalidate>
+    <main class="screen screen--chooser">
+      <header class="chooser-head">
+        <img class="mark" src="neha-mark.svg" alt="" width="64" height="64" />
+        <h1 class="wordmark">Neha</h1>
+        <p class="lede">Choose a Space.</p>
+      </header>
+      <p class="error" id="error" role="alert" hidden></p>
+      <section class="spaces" id="spaces-section" aria-labelledby="spaces-title" hidden>
+        <h2 class="section-title" id="spaces-title">Saved Spaces</h2>
+        <ul class="space-list" id="spaces" aria-label="Saved Spaces"></ul>
+      </section>
+      <p class="empty" id="empty" hidden>No saved Spaces yet.</p>
+      <button class="quiet add-space" id="add" type="button" hidden>Add another</button>
+      <form class="form" id="form" novalidate hidden>
         <label class="label" for="address">Space address</label>
         <input
           class="input"
@@ -31,12 +40,13 @@
           autocapitalize="none"
           spellcheck="false"
           placeholder="https://space.example.com"
+          aria-describedby="hint error"
           required
         />
-        <p class="error" id="error" role="alert" hidden></p>
+        <p class="hint" id="hint">The invitation link or your browser's address bar holds it.</p>
         <button class="action" id="submit" type="submit">Continue</button>
+        <button class="quiet form-cancel" id="cancel" type="button" hidden>Cancel</button>
       </form>
-      <p class="hint">The invitation link or your browser's address bar holds it.</p>
       <p class="note" id="note" hidden></p>
     </main>
   </body>

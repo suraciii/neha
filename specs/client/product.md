@@ -137,12 +137,17 @@ On first launch the app asks for a Space address. It takes an `https://`
 address or an invitation link, and it opens that page so the Space's own join
 or sign-in screen receives the invitation secret.
 
-A loopback `http://` address is accepted for development. A later launch opens
-the Space it opened last.
+A loopback `http://` address is accepted for development. The app remembers up
+to 20 Spaces in the order they were added, deduplicated by origin. A later
+launch opens the Space it opened last.
 
 The app shows one Space at a time. On the Space's first page, the system Back
-action opens the address screen; Back there leaves the app. An open Chat or
-surface still closes before the address screen opens.
+action opens the Spaces list; Back there leaves the app. The list marks the
+active Space and offers Switch, Remove, and Add another.
+
+A Space switched to keeps the WebView's cookie session; removing it forgets
+only the local entry, never the Membership or the Space. An open Chat or
+surface still closes before the Spaces list opens.
 
 A link outside the Space opens in the system browser. A File a Message carries
 downloads through Android's Downloads. A Space that cannot be reached shows a

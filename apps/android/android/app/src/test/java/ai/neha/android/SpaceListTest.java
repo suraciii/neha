@@ -1,0 +1,128 @@
+package ai.neha.android;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import java.util.Arrays;
+import java.util.Collections;
+import org.junit.Test;
+
+public class SpaceListTest {
+
+    @Test
+    public void addNormalizesDeduplicatesAndActivatesWithoutReordering() {
+        SpaceList list = new SpaceList();
+        assertTrue(list.add("HTTPS://SPACE.Example.COM:443/invite#secret"));
+        assertTrue(list.add("https://second.example.com/chat"));
+        assertTrue(list.add("https://space.example.com/another-page"));
+
+        assertEquals(
+            Arrays.asList("https://space.example.com", "https://second.example.com"),
+            list.origins()
+        );
+        assertEquals("https://space.example.com", list.activeOrigin());
+    }
+
+    @Test
+    public void switchSelectsOnlyASavedOrigin() {
+        SpaceList list = new SpaceList();
+        list.add("https://first.example.com");
+        list.add("https://second.example.com");
+
+        assertFalse(list.switchTo("https://unsaved.example.com"));
+        assertEquals("https://second.example.com", list.activeOrigin());
+        assertTrue(list.switchTo("HTTPS://FIRST.EXAMPLE.COM:443/chat"));
+        assertEquals("https://first.example.com", list.activeOrigin());
+    }
+
+    @Test
+    public void forgettingTheActiveOriginClearsItAndTheLastOriginMayBeRemoved() {
+        SpaceList list = new SpaceList();
+        list.add("https://first.example.com");
+        list.add("https://second.example.com");
+
+        assertTrue(list.forget("https://second.example.com"));
+        assertNull(list.activeOrigin());
+        assertEquals(Collections.singletonList("https://first.example.com"), list.origins());
+        assertTrue(list.forget("https://first.example.com"));
+        assertTrue(list.origins().isEmpty());
+        assertNull(list.activeOrigin());
+        assertFalse(list.forget("https://first.example.com"));
+    }
+
+    @Test
+    public void forgettingAnotherOriginKeepsTheActiveSpace() {
+        SpaceList list = new SpaceList();
+        list.add("https://first.example.com");
+        list.add("https://second.example.com");
+        list.switchTo("https://first.example.com");
+
+        assertTrue(list.forget("https://second.example.com"));
+        assertEquals("https://first.example.com", list.activeOrigin());
+        assertEquals(Collections.singletonList("https://first.example.com"), list.origins());
+    }
+
+    @Test
+    public void legacyOriginMigratesToANormalizedActiveSpace() {
+        SpaceList list = SpaceList.fromLegacy("HTTPS://SPACE.Example.COM:443/invite#secret");
+        assertEquals(Collections.singletonList("https://space.example.com"), list.origins());
+        assertEquals("https://space.example.com", list.activeOrigin());
+        assertTrue(SpaceList.fromLegacy("not an address").origins().isEmpty());
+    }
+
+    @Test
+    public void listStopsAtTwentyButCanReactivateASavedOrigin() {
+        SpaceList list = new SpaceList();
+        for (int index = 0; index < SpaceList.MAX_SPACES; index++) {
+            assertTrue(list.add("https://space-" + index + ".example.com"));
+        }
+
+        assertFalse(list.add("https://overflow.example.com"));
+        assertEquals(20, list.origins().size());
+        assertTrue(list.add("HTTPS://SPACE-19.EXAMPLE.COM:443/chat"));
+        assertEquals(20, list.origins().size());
+        assertEquals("https://space-19.example.com", list.activeOrigin());
+    }
+
+    @Test
+    public void jsonRoundTripPreservesOrderAndActiveOrigin() {
+        SpaceList list = new SpaceList();
+        list.add("https://first.example.com");
+        list.add("https://second.example.com");
+        list.add("https://third.example.com");
+        list.switchTo("https://second.example.com");
+
+        SpaceList restored = SpaceList.fromJson(list.toJson());
+        assertEquals(list.origins(), restored.origins());
+        assertEquals("https://second.example.com", restored.activeOrigin());
+    }
+
+    @Test
+    public void jsonRoundTripKeepsAnEmptyActiveSelection() {
+        SpaceList list = new SpaceList();
+        list.add("https://first.example.com");
+        list.add("https://second.example.com");
+        list.forget("https://second.example.com");
+
+        SpaceList restored = SpaceList.fromJson(list.toJson());
+        assertEquals(list.origins(), restored.origins());
+        assertNull(restored.activeOrigin());
+    }
+
+    @Test
+    public void canonicalLocalRedirectReplacesTheOriginInPlace() {
+        SpaceList list = new SpaceList();
+        list.add("https://first.example.com");
+        list.add("http://127.0.0.1:7612");
+        list.switchTo("http://127.0.0.1:7612");
+
+        assertTrue(list.replace("http://127.0.0.1:7612", "http://neha-abc123.localhost:7612"));
+        assertEquals(
+            Arrays.asList("https://first.example.com", "http://neha-abc123.localhost:7612"),
+            list.origins()
+        );
+        assertEquals("http://neha-abc123.localhost:7612", list.activeOrigin());
+    }
+}
