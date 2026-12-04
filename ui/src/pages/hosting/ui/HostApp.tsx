@@ -2,7 +2,6 @@ import { createEffect, createSignal, createUniqueId, For, onSettled, Show } from
 import { locale, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import Brand from "@/shared/ui/Brand";
-import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { call, HostError } from "../model/hostApi";
 import type { Account, Space, SpaceMember } from "../model/hostTypes";
