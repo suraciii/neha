@@ -57,6 +57,7 @@ import type {
   Usage,
   User,
 } from "@/shared/api";
+import { groupCommand, resetGroups } from "./fakeSpace/groups";
 import { providerCommand, providerState, resetProviders } from "./fakeSpace/providers";
 import {
   resetStandingWork,
@@ -1554,7 +1555,6 @@ export const space = {
     space.searches = [];
     space.searchDelay = null;
     space.chats = [chat];
-    space.groups = [];
     space.boards = [];
     space.tasks = [];
     space.groupMessages = [];
@@ -1562,17 +1562,12 @@ export const space = {
     space.groupCreates = [];
     space.groupMemberAdds = [];
     space.groupMemberRemoves = [];
-    space.groupGrants = [];
-    space.groupSubscriptions = [];
-    space.groupGrantRevokes = [];
-    space.groupThreads = [];
     space.threadReadDelay = null;
     space.groupLeaves = [];
     space.groupDeletes = [];
     space.boardCreates = [];
     space.boardUpdates = [];
     space.boardDeletes = [];
-    space.groupBoardSets = [];
     space.taskCreates = [];
     space.taskPromotes = [];
     space.taskUpdates = [];
@@ -1625,6 +1620,7 @@ export const space = {
     space.decidesDone = 0;
     resetProviders(space);
     space.rules = [];
+    resetGroups(space);
     resetStandingWork(space);
     space.memories = {};
     space.memoryLimits = { ...MEMORY_LIMITS };
@@ -2137,17 +2133,13 @@ export class FakeCommands {
         // the Space projects the Chat to be doing and the Run it follows.
         return space.chats.map((known) => project(known)) as T;
       case "group_list":
-        return JSON.parse(
-          JSON.stringify(
-            space.groups.filter(
-              (group) =>
-                group.everyone !== undefined ||
-                group.members.some(
-                  (member) => member.member.kind === "user" && member.member.id === account.id,
-                ),
-            ),
-          ),
-        ) as T;
+      case "group_show":
+      case "group_grant_set":
+      case "group_bot_subscribe":
+      case "group_grant_revoke":
+      case "group_board_set":
+      case "group_threads_list":
+        return groupCommand<T>(space, account, emit, refuseCommand, groupRole, name, args);
       case "notification_list":
         return {
           mutes: space.storedNotificationMutes.map((mute) => ({
@@ -2181,77 +2173,6 @@ export class FakeCommands {
         return standingWorkRemove<T>(space, account.id, emit, args);
       case "standing_work_run":
         return standingWorkRun<T>(space, emit, args);
-      case "group_show": {
-        const asked = args as { group: string };
-        const known = space.groups.find((group) => group.id === asked.group);
-        if (!known) throw refuseCommand("not_found", "no such Group");
-        return JSON.parse(JSON.stringify(known)) as T;
-      }
-      case "group_grant_set": {
-        const asked = args as { group: string; principal: GroupPrincipal; role: GroupRole };
-        const known = space.groups.find((group) => group.id === asked.group);
-        if (!known) throw refuseCommand("not_found", "no such Group");
-        if (asked.principal.kind === "user" && asked.principal.id === known.owner) {
-          throw refuseCommand("invalid_argument", "the Group Owner's role is implicit");
-        }
-        if (asked.principal.kind === "bot" && asked.role !== "post") {
-          throw refuseCommand("invalid_argument", "a Bot holds Post");
-        }
-        if (asked.principal.kind === "everyone" && asked.role === "manage") {
-          throw refuseCommand("invalid_argument", "everyone holds Read or Post");
-        }
-        space.groupGrants.push(asked);
-        if (asked.principal.kind === "everyone") {
-          known.everyone = asked.role;
-        } else {
-          const member = known.members.find(
-            (known) =>
-              known.member.kind === asked.principal.kind && known.member.id === asked.principal.id,
-          );
-          if (member) member.role = asked.role;
-          else {
-            known.members.push({
-              member: asked.principal,
-              role: asked.role,
-              ...(asked.principal.kind === "bot" ? { subscription: "mentions" as const } : {}),
-            });
-          }
-        }
-        emit("neha.group.grant_set", { ...asked });
-        return { ...asked, group: known.id, user: account.id } as T;
-      }
-      case "group_bot_subscribe": {
-        const asked = args as {
-          group: string;
-          bot: string;
-          subscription: "mentions" | "new_threads";
-        };
-        const known = space.groups.find((group) => group.id === asked.group);
-        if (!known) throw refuseCommand("not_found", "no such Group");
-        const member = known.members.find(
-          (entry) => entry.member.kind === "bot" && entry.member.id === asked.bot,
-        );
-        if (!member) throw refuseCommand("not_found", "no such Bot");
-        space.groupSubscriptions.push(asked);
-        member.subscription = asked.subscription;
-        return {} as T;
-      }
-      case "group_grant_revoke": {
-        const asked = args as { group: string; principal: GroupPrincipal };
-        const known = space.groups.find((group) => group.id === asked.group);
-        if (!known) throw refuseCommand("not_found", "no such Group");
-        space.groupGrantRevokes.push(asked);
-        if (asked.principal.kind === "everyone") delete known.everyone;
-        else {
-          known.members = known.members.filter(
-            (member) =>
-              member.member.kind !== asked.principal.kind ||
-              member.member.id !== asked.principal.id,
-          );
-        }
-        emit("neha.group.grant_revoked", { ...asked });
-        return { group: known.id, principal: asked.principal, user: account.id } as T;
-      }
       case "board_create": {
         const asked = args as { name: string; claimants: string[]; tags: string[] };
         if (asked.name.trim() === "")
@@ -2343,25 +2264,6 @@ export class FakeCommands {
             space.groups.some((group) => group.board_id === known.board && readsGroup(group)));
         if (!readable) throw refuseCommand("not_found", "no such Board");
         return JSON.parse(JSON.stringify(known)) as T;
-      }
-      case "group_board_set": {
-        const asked = args as { group: string; board?: string | null };
-        const group = space.groups.find((known) => known.id === asked.group);
-        if (!group) throw refuseCommand("not_found", "no such Group");
-        if (groupRole(group) !== "manage") {
-          throw refuseCommand("forbidden", "only a Group manager attaches a Board");
-        }
-        if (asked.board && !space.boards.some((board) => board.board === asked.board)) {
-          throw refuseCommand("not_found", "no such Board");
-        }
-        space.groupBoardSets.push(asked);
-        if (asked.board) group.board_id = asked.board;
-        else delete group.board_id;
-        emit("neha.group.board_set", {
-          group: group.id,
-          ...(asked.board ? { board: asked.board } : {}),
-        });
-        return { group: group.id, board: asked.board ?? null } as T;
       }
       case "task_create": {
         const asked = args as {
@@ -2652,14 +2554,6 @@ export class FakeCommands {
           by: account.id,
         });
         return { task: next.task, state: next.state } as T;
-      }
-      case "group_threads_list": {
-        const asked = args as { group: string };
-        return JSON.parse(
-          JSON.stringify(
-            space.groupThreads.filter((summary) => summary.thread.chat === asked.group),
-          ),
-        ) as T;
       }
       case "group_create": {
         const asked = args as { name: string; users?: string[]; bots?: string[]; public?: boolean };
