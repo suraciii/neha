@@ -26,6 +26,7 @@ use crate::expiry::Expiry;
 use crate::home::Home;
 use crate::model::ModelClient;
 use crate::remote::{RemoteRuntime, TIMEOUT_GRACE};
+use crate::runs::RunDeps;
 use crate::runs::{
     Compactor, Finished, McpCatalog, OfferedTools, PendingRun, PromptParts, RunExecution, RunLog,
     RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, bot_environment, build_history,
@@ -45,28 +46,48 @@ use super::runtime::RedactingRuntime;
 /// It still uses the ordinary Action approval gate and runtime redaction. The
 /// only record effects are one Action (plus its possible Approval) and the run's
 /// terminal event: no Message, Conversation activity, or push.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn finish_quiet_run(
-    store: &Store,
-    state: &Mutex<State>,
-    home: &Home,
-    blobs: &Blobs,
-    instructions_only: bool,
-    secrets: &Secrets,
-    model: &ModelClient,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    tool_timeout: Duration,
-    links: &ComputerLinks,
-    screens: &crate::screens::Screens,
-    approvals: &tokio::sync::Mutex<()>,
-    groups: &crate::commands::GroupLocks,
-    deps: &crate::runs::RunDeps,
+    deps: &RunDeps,
     pending: PendingRun,
-    runs: &RunQueue,
-    expiry: &Expiry,
-    standing: &crate::standing::StandingControl,
-    plane: &Arc<CommandPlane>,
 ) -> Result<Finished, ApiError> {
+    let RunDeps {
+        store,
+        state,
+        home,
+        blobs,
+        instructions_only,
+        secrets,
+        model,
+        events,
+        tool_timeout,
+        links,
+        screens,
+        approvals,
+        groups,
+        runs,
+        expiry,
+        standing,
+        plane,
+        ..
+    } = deps;
+    let store: &Store = store;
+    let state: &Mutex<State> = state;
+    let home: &Home = home;
+    let blobs: &Blobs = blobs;
+    let instructions_only: bool = *instructions_only;
+    let secrets: &Secrets = secrets;
+    let model: &ModelClient = model;
+    let events: &tokio::sync::broadcast::Sender<Event> = events;
+    let tool_timeout: Duration = *tool_timeout;
+    let links: &ComputerLinks = links;
+    let screens: &crate::screens::Screens = screens;
+    let approvals: &tokio::sync::Mutex<()> = approvals;
+    let groups: &crate::commands::GroupLocks = groups;
+    let runs: &RunQueue = runs;
+    let expiry: &Expiry = expiry;
+    let standing: &crate::standing::StandingControl = standing;
+    let plane: &Arc<CommandPlane> = plane;
+
     if !pending.quiet {
         return Err(ApiError::internal("a quiet finish needs a quiet run"));
     }
@@ -440,28 +461,39 @@ async fn finish_quiet_cancelled(
 /// whose Computer action waits for an approval returns [`Finished::Waiting`];
 /// the approval request is already recorded and the run finishes after the
 /// acting User answers.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn finish_run(
-    store: &Store,
-    state: &Mutex<State>,
-    home: &Home,
-    blobs: &Blobs,
-    instructions_only: bool,
-    secrets: &Secrets,
-    model: &ModelClient,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    tool_timeout: Duration,
-    links: &ComputerLinks,
-    screens: &crate::screens::Screens,
-    approvals: &tokio::sync::Mutex<()>,
-    groups: &crate::commands::GroupLocks,
-    deps: &crate::runs::RunDeps,
-    pending: PendingRun,
-    runs: &RunQueue,
-    expiry: &Expiry,
-    standing: &crate::standing::StandingControl,
-    plane: &Arc<CommandPlane>,
-) -> Result<Finished, ApiError> {
+pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {
+    let RunDeps {
+        store,
+        state,
+        home,
+        blobs,
+        instructions_only,
+        secrets,
+        model,
+        events,
+        links,
+        approvals,
+        runs,
+        expiry,
+        standing,
+        plane,
+        ..
+    } = deps;
+    let store: &Store = store;
+    let state: &Mutex<State> = state;
+    let home: &Home = home;
+    let blobs: &Blobs = blobs;
+    let instructions_only: bool = *instructions_only;
+    let secrets: &Secrets = secrets;
+    let model: &ModelClient = model;
+    let events: &tokio::sync::broadcast::Sender<Event> = events;
+    let links: &ComputerLinks = links;
+    let approvals: &tokio::sync::Mutex<()> = approvals;
+    let runs: &RunQueue = runs;
+    let expiry: &Expiry = expiry;
+    let standing: &crate::standing::StandingControl = standing;
+    let plane: &Arc<CommandPlane> = plane;
+
     let history = build_history(state, &pending)?;
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
@@ -513,6 +545,52 @@ pub(crate) async fn finish_run(
         .with_budget_guard(&budget);
     let history = compact_history(state, &log, &compactor, &pending, &offered, history).await;
     finish_run_with(
+        deps,
+        FinishInput {
+            pending,
+            history,
+            continuation: None,
+            resume: None,
+            base_usage: neha::usage::Usage::default(),
+            recovery: None,
+            attempted,
+            offered,
+        },
+    )
+    .await
+}
+
+/// The one Run a finish call continues, and what the caller already read
+/// about it.
+///
+/// The caller builds it while holding the Run's `PendingRun`; the finish never
+/// re-reads these, so a retry continues exactly what it started.
+pub(super) struct FinishInput {
+    pub(super) pending: PendingRun,
+    pub(super) history: Vec<neha_loop::Message>,
+    pub(super) continuation: Option<neha_loop::Continuation>,
+    pub(super) resume: Option<Resume>,
+    pub(super) base_usage: neha::usage::Usage,
+    pub(super) recovery: Option<(u32, Option<crate::state::ActionView>)>,
+    pub(super) attempted: std::sync::Arc<AtomicBool>,
+    pub(super) offered: OfferedTools,
+}
+
+pub(super) async fn finish_run_with(
+    deps: &RunDeps,
+    input: FinishInput,
+) -> Result<Finished, ApiError> {
+    let FinishInput {
+        pending,
+        history,
+        continuation,
+        resume,
+        base_usage,
+        recovery,
+        attempted,
+        offered,
+    } = input;
+    let RunDeps {
         store,
         state,
         home,
@@ -526,52 +604,30 @@ pub(crate) async fn finish_run(
         screens,
         approvals,
         groups,
-        deps,
-        pending,
-        history,
-        None,
-        None,
-        neha::usage::Usage::default(),
-        None,
-        attempted,
-        offered,
         runs,
         expiry,
         standing,
         plane,
-    )
-    .await
-}
+        ..
+    } = deps;
+    let store: &Store = store;
+    let state: &Mutex<State> = state;
+    let home: &Home = home;
+    let blobs: &Blobs = blobs;
+    let instructions_only: bool = *instructions_only;
+    let secrets: &Secrets = secrets;
+    let model: &ModelClient = model;
+    let events: &tokio::sync::broadcast::Sender<Event> = events;
+    let tool_timeout: Duration = *tool_timeout;
+    let links: &ComputerLinks = links;
+    let screens: &crate::screens::Screens = screens;
+    let approvals: &tokio::sync::Mutex<()> = approvals;
+    let groups: &crate::commands::GroupLocks = groups;
+    let runs: &RunQueue = runs;
+    let expiry: &Expiry = expiry;
+    let standing: &crate::standing::StandingControl = standing;
+    let plane: &Arc<CommandPlane> = plane;
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn finish_run_with(
-    store: &Store,
-    state: &Mutex<State>,
-    home: &Home,
-    blobs: &Blobs,
-    instructions_only: bool,
-    secrets: &Secrets,
-    model: &ModelClient,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    tool_timeout: Duration,
-    links: &ComputerLinks,
-    screens: &crate::screens::Screens,
-    approvals: &tokio::sync::Mutex<()>,
-    groups: &crate::commands::GroupLocks,
-    deps: &crate::runs::RunDeps,
-    pending: PendingRun,
-    history: Vec<neha_loop::Message>,
-    continuation: Option<neha_loop::Continuation>,
-    resume: Option<Resume>,
-    base_usage: neha::usage::Usage,
-    recovery: Option<(u32, Option<crate::state::ActionView>)>,
-    attempted: std::sync::Arc<AtomicBool>,
-    offered: OfferedTools,
-    runs: &RunQueue,
-    expiry: &Expiry,
-    standing: &crate::standing::StandingControl,
-    plane: &Arc<CommandPlane>,
-) -> Result<Finished, ApiError> {
     let computer = pending.computer;
     // A Vault entry that cannot be read no longer stops the run: each
     // action resolves its own entries, delivers the readable ones, and leaves

@@ -614,30 +614,9 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             "a run resumed"
                         );
                     });
-                    match commands::resume_run(
-                        &deps.store,
-                        &deps.state,
-                        &deps.home,
-                        &deps.blobs,
-                        deps.instructions_only,
-                        &deps.model,
-                        &deps.secrets,
-                        &deps.events,
-                        deps.tool_timeout,
-                        &deps.links,
-                        &deps.screens,
-                        &deps.approvals,
-                        &deps.groups,
-                        &deps,
-                        &deps.provider_commit,
-                        &run,
-                        &deps.runs,
-                        &deps.expiry,
-                        &deps.standing,
-                        &deps.plane,
-                    )
-                    .instrument(run_span.clone())
-                    .await
+                    match commands::resume_run(&deps, &run)
+                        .instrument(run_span.clone())
+                        .await
                     {
                         Ok(commands::Finished::Completed(events)) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
@@ -992,53 +971,13 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         );
                     });
                     let outcome = if pending.quiet {
-                        commands::finish_quiet_run(
-                            &deps.store,
-                            &deps.state,
-                            &deps.home,
-                            &deps.blobs,
-                            deps.instructions_only,
-                            &deps.secrets,
-                            &deps.model,
-                            &deps.events,
-                            deps.tool_timeout,
-                            &deps.links,
-                            &deps.screens,
-                            &deps.approvals,
-                            &deps.groups,
-                            &deps,
-                            pending,
-                            &deps.runs,
-                            &deps.expiry,
-                            &deps.standing,
-                            &deps.plane,
-                        )
-                        .instrument(run_span.clone())
-                        .await
+                        commands::finish_quiet_run(&deps, pending)
+                            .instrument(run_span.clone())
+                            .await
                     } else {
-                        commands::finish_run(
-                            &deps.store,
-                            &deps.state,
-                            &deps.home,
-                            &deps.blobs,
-                            deps.instructions_only,
-                            &deps.secrets,
-                            &deps.model,
-                            &deps.events,
-                            deps.tool_timeout,
-                            &deps.links,
-                            &deps.screens,
-                            &deps.approvals,
-                            &deps.groups,
-                            &deps,
-                            pending,
-                            &deps.runs,
-                            &deps.expiry,
-                            &deps.standing,
-                            &deps.plane,
-                        )
-                        .instrument(run_span.clone())
-                        .await
+                        commands::finish_run(&deps, pending)
+                            .instrument(run_span.clone())
+                            .await
                     };
                     match outcome {
                         Ok(commands::Finished::Completed(events)) => {
