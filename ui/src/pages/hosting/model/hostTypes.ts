@@ -1,5 +1,13 @@
 //! The Host App shapes shared by its API client and dialogs.
 
+export interface Config {
+  initialized: boolean;
+  domain: string;
+  origin: string;
+  email_verification: boolean;
+  account: Account | null;
+}
+
 export interface Account {
   id: string;
   email: string;
