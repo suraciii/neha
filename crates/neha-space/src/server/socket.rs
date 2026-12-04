@@ -323,7 +323,12 @@ async fn handle_socket(
                     state.computers.get(&computer).is_some_and(|c| c.owner == account.id)
                         || state.bots.values().any(|bot| bot.computer == computer && state.can_use_bot(bot.id, account.id).is_some())
                 };
-                if readable && send(&out, ServerFrame::ComputerChanged { computer }).await.is_err() { break; }
+                if readable {
+                    if !server.session_is_live(account.id, session.id).await.unwrap_or(false) {
+                        break;
+                    }
+                    if send(&out, ServerFrame::ComputerChanged { computer }).await.is_err() { break; }
+                }
             }
             revoked = revocations.recv() => {
                 // A command or a sign-out ended this session; finish the frames
