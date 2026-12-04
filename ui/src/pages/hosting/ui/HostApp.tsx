@@ -26,7 +26,8 @@ import {
   spaceReturnFromLocation,
   tookReturnAttempt,
 } from "../model/hostLocation";
-import type { Account, Space, SpaceMember } from "../model/hostTypes";
+import type { Account, Invitation, Space, SpaceMember } from "../model/hostTypes";
+import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
 import AdminView from "./AdminView";
 import JoinView from "./JoinView";
 import ResetView from "./ResetView";
@@ -45,32 +46,6 @@ interface Config {
   account: Account | null;
 }
 
-interface Invitation {
-  id: string;
-  quota: number;
-  created_at: number;
-  expires_at: number;
-  used_at: number | null;
-  used_by: string | null;
-  expires?: boolean;
-}
-
-interface CreatedInvitation {
-  url: string;
-  invitation: Invitation;
-}
-
-interface SpaceInvitation {
-  id: string;
-  space_id: string;
-  created_by: string;
-  created_at: number;
-  expires_at: number;
-  used_at: number | null;
-  used_by: string | null;
-  revoked_at: number | null;
-}
-
 interface SpaceInvitationSummary {
   id: string;
   created_by: string;
@@ -79,11 +54,6 @@ interface SpaceInvitationSummary {
   used_at: number | null;
   revoked_at: number | null;
   status: SpaceInvitationStatus;
-}
-
-interface CreatedSpaceInvitation {
-  url: string;
-  invitation: SpaceInvitation;
 }
 
 interface SpaceInvitationVerification {
@@ -450,18 +420,7 @@ export default function HostApp() {
   const [error, setError] = createSignal<string | null>(null);
   const [spaces, setSpaces] = createSignal<Space[]>([]);
   const [notice, setNotice] = createSignal<string | null>(null);
-  const [invitations, setInvitations] = createSignal<Invitation[]>([]);
-  const [invitationQuota, setInvitationQuota] = createSignal("1");
-  const [generated, setGenerated] = createSignal<CreatedInvitation | null>(null);
-  const [copied, setCopied] = createSignal(false);
-  const [generatedSpaceInvitation, setGeneratedSpaceInvitation] = createSignal<
-    (CreatedSpaceInvitation & { spaceName: string }) | null
-  >(null);
-  const [spaceInvitationCopied, setSpaceInvitationCopied] = createSignal(false);
-  const [generatingSpaceInvitation, setGeneratingSpaceInvitation] = createSignal<string | null>(
-    null,
-  );
-  const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
+  const operatorRefs: OperatorRefs = {};
   const [admin, setAdmin] = createSignal(isAdminLocation());
   const [resetting, setResetting] = createSignal(isResetLocation());
   const [returnSpaceId, setReturnSpaceId] = createSignal(spaceReturnFromLocation());
@@ -550,9 +509,39 @@ export default function HostApp() {
     return space.role === "admin" || ownsSpace(space);
   }
 
-  let inviteUrlInput: HTMLInputElement | undefined;
-  let spaceInviteUrlInput: HTMLInputElement | undefined;
-  let spaceInviteTrigger: HTMLButtonElement | undefined;
+  const {
+    invitations,
+    setInvitations,
+    invitationQuota,
+    setInvitationQuota,
+    generated,
+    setGenerated,
+    copied,
+    setCopied,
+    generatedSpaceInvitation,
+    setGeneratedSpaceInvitation,
+    spaceInvitationCopied,
+    setSpaceInvitationCopied,
+    generatingSpaceInvitation,
+    armedRevoke,
+    setArmedRevoke,
+    loadInvitations,
+    generateInvitation,
+    generatedLink,
+    copyInvitation,
+    generateSpaceInvitation,
+    copySpaceInvitation,
+    dismissSpaceInvitation,
+    revokeInvitation,
+  } = createOperatorInvitations({
+    busy,
+    withBusy,
+    setError,
+    setNotice,
+    managesSpace,
+    invitationStatus,
+    refs: operatorRefs,
+  });
   let spaceInviteNameInput: HTMLInputElement | undefined;
   let spaceInviteEmailInput: HTMLInputElement | undefined;
   let spaceRegisterPasswordInput: HTMLInputElement | undefined;
@@ -613,11 +602,6 @@ export default function HostApp() {
   async function loadSpaces() {
     const value = await call<{ spaces: Space[] }>("GET", "/api/host/spaces");
     setSpaces(value.spaces);
-  }
-
-  async function loadInvitations() {
-    const value = await call<{ invitations: Invitation[] }>("GET", "/api/host/invitations");
-    setInvitations(value.invitations);
   }
 
   async function loadAccountData(value: Account, availableSpaces?: Space[]) {
@@ -789,122 +773,6 @@ export default function HostApp() {
       setArmedSpace(null);
       setViewingMembers(null);
       setViewingInvitations(null);
-    });
-  }
-
-  function generateInvitation(event: SubmitEvent) {
-    event.preventDefault();
-    void withBusy(async () => {
-      const quota = Number(invitationQuota());
-      if (!Number.isInteger(quota) || quota < 1 || quota > 100) {
-        setError(t("host.operator.quota_invalid"));
-        return;
-      }
-      setGenerated(null);
-      setCopied(false);
-      setArmedRevoke(null);
-      const answer = await call<CreatedInvitation>("POST", "/api/host/invitations", { quota });
-      setGenerated(answer);
-      setInvitations((current) => [
-        answer.invitation,
-        ...current.filter((invitation) => invitation.id !== answer.invitation.id),
-      ]);
-      setNotice(t("host.operator.generated"));
-    });
-  }
-
-  const generatedLink = () => {
-    const answer = generated();
-    if (!answer) return null;
-    const known = invitations().find((invitation) => invitation.id === answer.invitation.id);
-    if (!known || invitationStatus(known) !== "pending") return null;
-    return answer.url;
-  };
-
-  async function copyInvitation() {
-    const link = generatedLink();
-    if (!link) return;
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      setNotice(t("host.operator.copied"));
-    } catch {
-      inviteUrlInput?.focus();
-      inviteUrlInput?.select();
-      setNotice(t("host.operator.copy_failed"));
-    }
-  }
-
-  function generateSpaceInvitation(space: Space, event: MouseEvent) {
-    if (busy() || !managesSpace(space) || space.status !== "active") return;
-    spaceInviteTrigger = event.currentTarget as HTMLButtonElement;
-    setGeneratedSpaceInvitation(null);
-    setSpaceInvitationCopied(false);
-    setGeneratingSpaceInvitation(space.id);
-    void withBusy(async () => {
-      try {
-        const answer = await call<CreatedSpaceInvitation>(
-          "POST",
-          `/api/host/spaces/${encodeURIComponent(space.id)}/invitations`,
-          {},
-        );
-        if (!answer || typeof answer.url !== "string" || !answer.url) {
-          throw new HostError(t("host.error.generic"));
-        }
-        setGeneratedSpaceInvitation({ ...answer, spaceName: space.name });
-        setNotice(t("host.space_invite.generated"));
-        queueMicrotask(() => {
-          spaceInviteUrlInput?.focus();
-          spaceInviteUrlInput?.select();
-        });
-      } catch (reason) {
-        if (reason instanceof HostError && (reason.status === 403 || reason.status === 404)) {
-          setError(t("host.space_invite.forbidden"));
-          return;
-        }
-        throw reason;
-      }
-    }).finally(() => setGeneratingSpaceInvitation(null));
-  }
-
-  async function copySpaceInvitation() {
-    const link = generatedSpaceInvitation()?.url;
-    if (!link) return;
-    setError(null);
-    setNotice(null);
-    try {
-      await navigator.clipboard.writeText(link);
-      setSpaceInvitationCopied(true);
-      setNotice(t("host.space_invite.copied"));
-    } catch {
-      spaceInviteUrlInput?.focus();
-      spaceInviteUrlInput?.select();
-      setError(t("host.space_invite.copy_failed"));
-    }
-  }
-
-  function dismissSpaceInvitation() {
-    setGeneratedSpaceInvitation(null);
-    setSpaceInvitationCopied(false);
-    setNotice(null);
-    queueMicrotask(() => spaceInviteTrigger?.focus());
-  }
-
-  function revokeInvitation(invitation: Invitation) {
-    if (busy()) return;
-    if (armedRevoke() !== invitation.id) {
-      setArmedRevoke(invitation.id);
-      return;
-    }
-    void withBusy(async () => {
-      setArmedRevoke(null);
-      await call("DELETE", `/api/host/invitations/${encodeURIComponent(invitation.id)}`);
-      setInvitations((current) => current.filter((known) => known.id !== invitation.id));
-      if (generated()?.invitation.id === invitation.id) {
-        setGenerated(null);
-        setCopied(false);
-      }
-      setNotice(t("host.operator.revoked"));
     });
   }
 
@@ -1542,7 +1410,7 @@ export default function HostApp() {
               <span class="field__label">{t("host.operator.link")}</span>
               <input
                 ref={(element) => {
-                  inviteUrlInput = element;
+                  operatorRefs.inviteUrl = element;
                 }}
                 class="input host__invite-url mono"
                 readonly
@@ -2143,7 +2011,7 @@ export default function HostApp() {
                       <span class="field__label">{t("host.space_invite.link")}</span>
                       <input
                         ref={(element) => {
-                          spaceInviteUrlInput = element;
+                          operatorRefs.spaceInviteUrl = element;
                         }}
                         class="input host__space-invite-url mono"
                         readonly
