@@ -356,6 +356,9 @@ describe("App startup", () => {
     ];
     history.replaceState(null, "", `/?chat=${space.chat.id}&message=m1`);
     mobile();
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll as unknown as typeof Element.prototype.scrollIntoView;
     const release = space.holdCommand("provider_list");
     const view = renderApp();
     try {
@@ -385,9 +388,13 @@ describe("App startup", () => {
       release();
       await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
       await waitFor(() => expect(view.container.querySelector('[data-message="m1"]')).toBeTruthy());
+      // The link names the Message, so opening the Chat lands on it rather than
+      // merely rendering it somewhere in the stream.
+      await waitFor(() => expect(scroll).toHaveBeenCalled());
       expect(location.search).toBe("");
     } finally {
       space.refuse = {};
+      if (original) Element.prototype.scrollIntoView = original;
       history.replaceState({}, "", "/");
     }
   });

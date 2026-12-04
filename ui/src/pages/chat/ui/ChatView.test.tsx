@@ -132,6 +132,9 @@ interface Overrides {
   onSend?: ChatViewProps["onSend"];
   onDecide?: ChatViewProps["onDecide"];
   onAllowAll?: ChatViewProps["onAllowAll"];
+  error?: string | null;
+  readFailed?: boolean;
+  onRetryWorkspace?: () => void;
 }
 
 type ChatViewProps = Parameters<typeof ChatView>[0];
