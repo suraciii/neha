@@ -1174,6 +1174,29 @@ impl Hosting {
             let sessions = self.store.disable_account(account.id).await?;
             self.notify_revoked(&sessions).await;
             account.status = "disabled".to_owned();
+            // A frozen Account must stop consuming Providers now, not only
+            // lose its sessions. Each open Space cancels its Runs and its
+            // scheduler gates future Firing on the Account status.
+            let open = self
+                .spaces
+                .lock()
+                .await
+                .iter()
+                .map(|(space, runtime)| (*space, Arc::clone(runtime)))
+                .collect::<Vec<_>>();
+            for (space, runtime) in open {
+                let subject = self.subject(space, account.id);
+                if let Err(error) = runtime.server.freeze_delegated_account(&subject).await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.account.freeze_runs_failed",
+                        space = %space,
+                        account = %account.id,
+                        error = %error,
+                        "the Account is disabled; its open Space will gate new work"
+                    );
+                }
+            }
         } else if self.store.set_account_status(account.id, "active").await? {
             account.status = "active".to_owned();
         } else {

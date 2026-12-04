@@ -159,6 +159,8 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
   Cleanup retries when the Space opens and in the background. A new invitation returns `409 membership_cleanup_pending` until the previous cleanup finishes.
 - A disabled Space is never opened just to clean up a departing Member.
+- Before Leave or Remove, the confirmation shows counts of the departing Member's Bots, shared Bots, other Members' Standing Work on those Bots, shared and private Pages, and Groups that need a successor. It never shows a title or other private content.
+- When a Bot deletion removes another Member's Standing Work, that creator gets a Notification in the Conversation; the notice names no Bot, Page, or Standing Work title.
 - A Space Owner MAY remove another Member from the Space. Removal ends that Member's access and sessions at once and disposes of their personal Space resources like leaving; it leaves their Account and other Spaces untouched.
 
   The Owner cannot be removed.
@@ -169,6 +171,5 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 - A restore verifies the manifest and every digest before replacing the target. It requires an empty target or `--force`, which moves the old tree aside.
 
   Restore ends every Host session, Space session, account and Space invitation, handoff, Operator token, email code, Worker token, and Local Computer pairing token; every Local Computer MUST pair again. It does not restore a deleted Space during its retention.
-- The leave and removal confirmations do not yet preview resource counts, and the creators of Standing Work on a shared Bot are not yet notified when the Bot owner leaves or is removed.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or Board cards.
 - Cluster multi-node failover and automatic Space transfer across nodes are not yet implemented.

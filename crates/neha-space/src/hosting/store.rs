@@ -1331,6 +1331,7 @@ impl HostStore {
     ) -> Result<bool, HostError> {
         let active: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM spaces sp JOIN space_members m ON m.space_id = sp.id \
+             JOIN accounts a ON a.id = m.account_id AND a.status = 'active' \
              WHERE sp.id = ? AND m.account_id = ? AND m.left_at IS NULL \
                AND sp.status = 'active' AND sp.deleted_at IS NULL",
         )

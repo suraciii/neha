@@ -362,6 +362,8 @@ pub enum StandingSkipReason {
     Stale,
     /// The Space's concurrency or hourly limit is exhausted.
     Throttled,
+    /// The Account that created or acts for the work is disabled.
+    AccountDisabled,
 }
 
 /// What became of one due Standing Work.

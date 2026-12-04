@@ -269,6 +269,24 @@ impl SpaceServer {
         self.plane.context(connection)
     }
 
+    /// Stops Runs for one delegated Account after the deployment froze it.
+    pub(crate) async fn freeze_delegated_account(&self, subject: &str) -> Result<bool, String> {
+        let Some(account) = self
+            .plane
+            .identity
+            .delegated_account(DELEGATED_ISSUER, subject)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(false);
+        };
+        self.plane
+            .stop_account_runs(account.id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
     /// Returns the authority the browser uses for this Space.
     fn browser_authority(&self) -> Option<String> {
         self.browser_authority

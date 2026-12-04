@@ -97,6 +97,8 @@ pub(crate) struct StandingOps<'a> {
     pub expiry: &'a Expiry,
     /// Limits and decision lock.
     pub control: &'a StandingControl,
+    /// The Space whose delegated Account status gates Firing.
+    pub server: Option<&'a SpaceServer>,
 }
 
 impl<'a> StandingOps<'a> {
@@ -442,6 +444,21 @@ impl<'a> StandingOps<'a> {
         // be followed by an unreplayable RunQueued event.
         let _gate = self.runs.gate(work.bot).await;
         let work = self.view(work_id)?;
+        if let Some(server) = self.server
+            && !server.delegated_member_active(work.creator).await?
+        {
+            return self
+                .skip(
+                    work_id,
+                    scheduled_at,
+                    manual,
+                    StandingSkipReason::AccountDisabled,
+                    command,
+                    fingerprint.clone(),
+                    result_user,
+                )
+                .await;
+        }
         let now = self.expiry.clock().now();
         if !manual && is_stale(now, scheduled_at) {
             return self
@@ -1609,6 +1626,7 @@ impl SpaceServer {
             links: &self.links,
             expiry: &self.expiry,
             control: &self.standing,
+            server: Some(self),
         }
     }
 }
@@ -1919,6 +1937,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         let at = Timestamp::from_microseconds(expiry.clock().now().as_microseconds() + 300_000_000)
             .unwrap();
@@ -2002,6 +2021,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         let base = vec![
             EventDraft::new(
@@ -2122,6 +2142,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         let work = ops
             .create(
@@ -2198,6 +2219,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         let work = ops
             .create(
@@ -2310,6 +2332,7 @@ mod tests {
                 links: &links,
                 expiry: &expiry,
                 control: &control,
+                server: None,
             };
             let work = ops
                 .create(
@@ -2382,6 +2405,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         for index in 0..50 {
             ops.create(
@@ -2502,6 +2526,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         let target = ops
             .create(
@@ -2594,6 +2619,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         let mut work = Vec::new();
         for index in 0..2 {
@@ -2681,6 +2707,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         let work = ops
             .create(
@@ -2800,6 +2827,7 @@ mod tests {
             links: &links,
             expiry: &expiry,
             control: &control,
+            server: None,
         };
         let work = ops
             .create(

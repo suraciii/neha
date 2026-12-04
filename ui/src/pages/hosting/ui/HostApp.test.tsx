@@ -46,6 +46,15 @@ interface TestSpaceInvitation {
   status: "pending" | "used" | "expired" | "revoked";
 }
 
+const emptyDepartureImpact = {
+  owned_bots: 0,
+  shared_bots: 0,
+  affected_other_standing_work: 0,
+  shared_pages_to_archive: 0,
+  private_pages_deleted: 0,
+  groups_needing_successor: 0,
+};
+
 const locationDescriptor = Object.getOwnPropertyDescriptor(window, "location");
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 
@@ -132,6 +141,9 @@ function mockHostApi(options: {
   spaceLeaveStatus?: number;
   spaceLeaveFailure?: Error;
   spaceLeaveGate?: Promise<void>;
+  spaceLeaveImpact?: unknown;
+  spaceLeaveImpactStatuses?: number[];
+  spaceLeaveImpactGate?: Promise<void>;
   spaceMembers?: TestSpaceMember[];
   spaceMembersStatus?: number;
   spaceMembersFailure?: Error;
@@ -140,6 +152,9 @@ function mockHostApi(options: {
   spaceMemberRemoveCode?: string;
   spaceMemberRemoveFailure?: Error;
   spaceMemberRemoveGate?: Promise<void>;
+  spaceMemberRemoveImpact?: unknown;
+  spaceMemberRemoveImpactStatuses?: number[];
+  spaceMemberRemoveImpactGate?: Promise<void>;
   spaceInvitations?: TestSpaceInvitation[];
   spaceInvitationsStatus?: number;
   spaceInvitationsFailure?: Error;
@@ -175,6 +190,8 @@ function mockHostApi(options: {
   let spaceInvitations = options.spaceInvitations ?? [];
   let emailVerificationFailures = options.emailVerificationFailures ?? 0;
   const spaceInviteAcceptStatuses = [...(options.spaceInviteAcceptStatuses ?? [])];
+  const spaceLeaveImpactStatuses = [...(options.spaceLeaveImpactStatuses ?? [])];
+  const spaceMemberRemoveImpactStatuses = [...(options.spaceMemberRemoveImpactStatuses ?? [])];
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
@@ -263,6 +280,12 @@ function mockHostApi(options: {
         options.spaceDeleteCode ?? (status === 404 ? "not_found" : "confirmation_mismatch"),
       );
     }
+    if (path.startsWith("/api/host/spaces/") && path.endsWith("/leave-impact")) {
+      await options.spaceLeaveImpactGate;
+      const status = spaceLeaveImpactStatuses.shift() ?? 200;
+      if (status !== 200) return failure(status, "the departure impact is not available");
+      return answer(options.spaceLeaveImpact ?? emptyDepartureImpact);
+    }
     if (path.startsWith("/api/host/spaces/") && path.endsWith("/leave")) {
       if (options.spaceLeaveFailure) throw options.spaceLeaveFailure;
       await options.spaceLeaveGate;
@@ -286,6 +309,12 @@ function mockHostApi(options: {
             : "the Space could not be left",
         status === 403 ? "forbidden" : status === 404 ? "not_found" : "refused",
       );
+    }
+    if (path.startsWith("/api/host/spaces/") && path.endsWith("/remove-impact")) {
+      await options.spaceMemberRemoveImpactGate;
+      const status = spaceMemberRemoveImpactStatuses.shift() ?? 200;
+      if (status !== 200) return failure(status, "the departure impact is not available");
+      return answer(options.spaceMemberRemoveImpact ?? emptyDepartureImpact);
     }
     if (path.startsWith("/api/host/spaces/") && path.endsWith("/members")) {
       if (options.spaceMembersFailure) throw options.spaceMembersFailure;
@@ -1749,6 +1778,92 @@ describe("HostApp Space leaving", () => {
     );
   });
 
+  it("loads a count-only Leave impact without disabling confirmation", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceLeaveImpactGate: gate,
+      spaceLeaveImpact: {
+        owned_bots: 2,
+        shared_bots: 1,
+        affected_other_standing_work: 3,
+        shared_pages_to_archive: 4,
+        private_pages_deleted: 5,
+        groups_needing_successor: 6,
+        private_titles: ["Private payroll title"],
+        bot_names: ["Secret Bot"],
+      },
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
+    const { dialog } = openLeaveDialog(view.container);
+    const loading = required(
+      dialog.querySelector<HTMLElement>('[role="status"]'),
+      "the impact loading status is missing",
+    );
+    expect(loading.textContent).toContain("Loading impact…");
+    expect(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing").disabled).toBe(
+      false,
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/spaces/space-1/leave-impact",
+      expect.objectContaining({ method: "GET", credentials: "same-origin", body: undefined }),
+    );
+    release?.();
+
+    await waitFor(() => expect(dialog.textContent).toContain("Leaving will affect:"));
+    for (const summary of [
+      "Owned Bots: 2",
+      "Shared Bots other Members use: 1",
+      "Standing Work items other Members created on those Bots affected: 3",
+      "Shared Pages to archive as read-only: 4",
+      "Private Pages to delete: 5",
+      "Groups needing an in-Group successor: 6",
+    ]) {
+      expect(dialog.textContent).toContain(summary);
+    }
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain("Leaving will affect:");
+    expect(dialog.textContent).not.toContain("Private payroll title");
+    expect(dialog.textContent).not.toContain("Secret Bot");
+  });
+
+  it("keeps Leave available when impact loading fails and retries the preview", async () => {
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceLeaveImpactStatuses: [503],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
+    const { dialog } = openLeaveDialog(view.container);
+    await waitFor(() => expect(dialog.textContent).toContain("The impact is unknown."));
+    expect(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing").disabled).toBe(
+      false,
+    );
+
+    flush(() => fireEvent.click(required(buttonByText(dialog, "Try again"), "Retry is missing")));
+    await waitFor(() =>
+      expect(dialog.textContent).toContain("No tracked resources will be affected."),
+    );
+    expect(
+      fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave-impact")),
+    ).toHaveLength(2);
+
+    flush(() =>
+      fireEvent.click(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing")),
+    );
+    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    expect(view.container.textContent).toContain("Work was removed from Your Spaces.");
+  });
+
   it("treats cleanup_pending as a successful leave and removes the row", async () => {
     mockHostApi({ account, quota: 1, spaces: [space], spaceLeaveStatus: 503 });
     const view = render(() => <HostApp />);
@@ -1832,6 +1947,8 @@ describe("HostApp Space leaving", () => {
     expect(dialog.textContent).toContain("个人 Bot、工作、凭据和 Computer");
     expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
     expect(dialog.textContent).toContain("新的邀请才能回来");
+    await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));
+    expect(dialog.textContent).toContain("不会影响任何资源");
   });
 });
 
@@ -1962,6 +2079,114 @@ describe("HostApp Space members", () => {
     flush(() => fireEvent.keyDown(remove, { key: "Escape" }));
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("loads a count-only removal impact without disabling confirmation", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceMembers: [ownerMember, member],
+      spaceMemberRemoveImpactGate: gate,
+      spaceMemberRemoveImpact: {
+        owned_bots: 2,
+        shared_bots: 1,
+        affected_other_standing_work: 3,
+        shared_pages_to_archive: 4,
+        private_pages_deleted: 5,
+        groups_needing_successor: 6,
+        private_titles: ["Private payroll title"],
+        bot_names: ["Secret Bot"],
+      },
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = await openLoadedMembersDialog(view.container);
+    flush(() =>
+      fireEvent.click(
+        required(
+          buttonByText(spaceMemberRowByEmail(dialog, member.email), "Remove"),
+          "the Remove action is missing",
+        ),
+      ),
+    );
+    const loading = required(
+      dialog.querySelector<HTMLElement>('[role="status"]'),
+      "the impact loading status is missing",
+    );
+    expect(loading.textContent).toContain("Loading impact…");
+    expect(
+      required(buttonByText(dialog, "Confirm remove"), "Confirm remove is missing").disabled,
+    ).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/spaces/space-1/members/member-1/remove-impact",
+      expect.objectContaining({ method: "GET", credentials: "same-origin", body: undefined }),
+    );
+    release?.();
+
+    await waitFor(() => expect(dialog.textContent).toContain("Removing this member will affect:"));
+    for (const summary of [
+      "Owned Bots: 2",
+      "Shared Bots other Members use: 1",
+      "Standing Work items other Members created on those Bots affected: 3",
+      "Shared Pages to archive as read-only: 4",
+      "Private Pages to delete: 5",
+      "Groups needing an in-Group successor: 6",
+    ]) {
+      expect(dialog.textContent).toContain(summary);
+    }
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain(
+      "Removing this member will affect:",
+    );
+    expect(dialog.textContent).not.toContain("Private payroll title");
+    expect(dialog.textContent).not.toContain("Secret Bot");
+  });
+
+  it("keeps removal available when impact loading fails and retries the preview", async () => {
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceMembers: [ownerMember, member],
+      spaceMemberRemoveImpactStatuses: [503],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const { dialog } = await openLoadedMembersDialog(view.container);
+    flush(() =>
+      fireEvent.click(
+        required(
+          buttonByText(spaceMemberRowByEmail(dialog, member.email), "Remove"),
+          "the Remove action is missing",
+        ),
+      ),
+    );
+    await waitFor(() => expect(dialog.textContent).toContain("The impact is unknown."));
+    expect(
+      required(buttonByText(dialog, "Confirm remove"), "Confirm remove is missing").disabled,
+    ).toBe(false);
+
+    flush(() => fireEvent.click(required(buttonByText(dialog, "Try again"), "Retry is missing")));
+    await waitFor(() =>
+      expect(dialog.textContent).toContain("No tracked resources will be affected."),
+    );
+    expect(
+      fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/remove-impact")),
+    ).toHaveLength(2);
+
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(dialog, "Confirm remove"), "Confirm remove is missing"),
+      ),
+    );
+    await waitFor(() => expect(dialog.textContent).not.toContain(member.email));
+    expect(view.container.textContent).toContain("member@example.test was removed from Work.");
   });
 
   it("removes the exact member with Origin, prevents a double submit, and announces success", async () => {
@@ -2152,6 +2377,8 @@ describe("HostApp Space members", () => {
     expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
     expect(dialog.textContent).toContain("无法撤销");
     expect(dialog.textContent).toContain("新的邀请才能回来");
+    await waitFor(() => expect(dialog.textContent).toContain("移除这名成员将影响："));
+    expect(dialog.textContent).toContain("不会影响任何资源");
   });
 });
 

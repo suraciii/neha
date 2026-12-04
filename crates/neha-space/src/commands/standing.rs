@@ -21,6 +21,7 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
         links: context.links,
         expiry: &context.expiry,
         control: context.standing,
+        server: None,
     }
 }
 
@@ -194,6 +195,7 @@ pub(crate) async fn tool(
         links: log.links,
         expiry: &log.expiry,
         control: log.standing,
+        server: None,
     };
     let command = Id::from_deterministic(0, &[b"standing-tool", action.as_uuid().as_bytes()]);
     let fingerprint = format!("standing-tool:{command}");

@@ -2,9 +2,9 @@
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, PageAccess, PageTransferred, UserRemoved};
+use neha::time::Timestamp;
 use serde_json::json;
 
-use crate::identity::Account;
 use crate::server::{ApiError, SpaceServer, identity_error};
 use crate::state::RunStatus;
 
@@ -136,7 +136,7 @@ pub(crate) async fn remove(
 
     // Stop every Run that acts for the departing Member or runs on one of
     // their Bots before any resource cleanup can yield to another operation.
-    stop_member_runs(&context, &account, generation).await?;
+    stop_member_runs(&context, account.id, generation).await?;
     #[cfg(feature = "test-support")]
     pause_member_leave(account.id).await;
 
@@ -219,6 +219,7 @@ pub(crate) async fn remove(
         }
     }
 
+    notify_affected_creators(&context, account.id, generation).await?;
     let bots = owned_bots(&context, account.id);
     for bot in bots {
         let outcome = bot_delete(
@@ -459,10 +460,122 @@ fn shared_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
         .collect()
 }
 
+/// Tells each other Member whose Standing Work runs on a departing Member's
+/// Bots that it stops when those Bots are deleted.
+pub(crate) async fn notify_affected_creators(
+    context: &CommandContext<'_>,
+    account: Id,
+    generation: i64,
+) -> Result<(), ApiError> {
+    // Other Members may have built Standing Work on the departing Bots.
+    // Tell each creator before the Bot deletion removes that work, using a
+    // normal Bot Message in the work's Conversation so the existing
+    // notification and unread projections carry it. The text names no private
+    // resource of the departing Member.
+    for notice in affected_work_by_others(context, account) {
+        let draft = EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(notice.bot),
+            json!({
+                "message": Id::new(),
+                "chat": notice.conversation,
+                "text": "A Standing Work you created stopped because its Bot's owner left this Space.",
+                "mentions": [notice.creator],
+                "all_bots": false,
+            }),
+        )
+        .acting(notice.creator);
+        let appended = append(
+            context.store,
+            context.state,
+            command("notice", account, notice.work, generation),
+            fingerprint("notice", account, notice.work, generation),
+            vec![draft],
+            Some(json!({"work": notice.work, "creator": notice.creator})),
+            None,
+        )
+        .await?;
+        if !appended.existing {
+            broadcast(
+                context,
+                &Outcome {
+                    committed: appended.events.last().map(|event| event.seq),
+                    result: json!({"work": notice.work, "creator": notice.creator}),
+                    queued: Vec::new(),
+                    events: appended.events,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+struct AffectedWork {
+    work: Id,
+    bot: Id,
+    creator: Id,
+    conversation: Id,
+}
+
+fn affected_work_by_others(context: &CommandContext<'_>, account: Id) -> Vec<AffectedWork> {
+    let state = context.state.lock().expect("leave state lock");
+    let owned = state
+        .bots
+        .values()
+        .filter(|bot| bot.owner == account)
+        .map(|bot| bot.id)
+        .collect::<Vec<_>>();
+    let mut work = state
+        .standing_work
+        .values()
+        .filter(|work| work.creator != account && owned.contains(&work.bot))
+        .map(|work| AffectedWork {
+            work: work.work,
+            bot: work.bot,
+            creator: work.creator,
+            conversation: work.conversation,
+        })
+        .collect::<Vec<_>>();
+    work.sort_by_key(|work| work.work);
+    work
+}
+
 async fn stop_member_runs(
     context: &CommandContext<'_>,
-    account: &Account,
+    account: Id,
     generation: i64,
+) -> Result<(), ApiError> {
+    stop_runs(
+        context,
+        account,
+        generation,
+        b"member-leave-runs",
+        "member-leave-runs",
+    )
+    .await
+}
+
+/// Stops every Run that acts for one disabled Account or uses one of its Bots.
+pub(crate) async fn stop_account_runs(
+    context: &CommandContext<'_>,
+    account: Id,
+) -> Result<(), ApiError> {
+    stop_runs(
+        context,
+        account,
+        Timestamp::now().as_microseconds(),
+        b"account-freeze-runs",
+        "account-freeze-runs",
+    )
+    .await
+}
+
+async fn stop_runs(
+    context: &CommandContext<'_>,
+    account: Id,
+    generation: i64,
+    command_seed: &[u8],
+    fingerprint_prefix: &str,
 ) -> Result<(), ApiError> {
     let bots = {
         let state = context
@@ -473,11 +586,11 @@ async fn stop_member_runs(
             .runs
             .values()
             .filter(|run| {
-                (run.acting == account.id
+                (run.acting == account
                     || state
                         .bots
                         .get(&run.bot)
-                        .is_some_and(|bot| bot.owner == account.id))
+                        .is_some_and(|bot| bot.owner == account))
                     && matches!(
                         run.status,
                         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
@@ -509,11 +622,11 @@ async fn stop_member_runs(
             .runs
             .values()
             .filter(|run| {
-                (run.acting == account.id
+                (run.acting == account
                     || state
                         .bots
                         .get(&run.bot)
-                        .is_some_and(|bot| bot.owner == account.id))
+                        .is_some_and(|bot| bot.owner == account))
                     && bots.contains(&run.bot)
                     && matches!(
                         run.status,
@@ -546,8 +659,8 @@ async fn stop_member_runs(
     let command = Id::from_deterministic(
         0,
         &[
-            b"member-leave-runs",
-            account.id.as_uuid().as_bytes(),
+            command_seed,
+            account.as_uuid().as_bytes(),
             &identity,
             &generation.to_be_bytes(),
         ],
@@ -556,9 +669,9 @@ async fn stop_member_runs(
         context.store,
         context.state,
         command,
-        format!("member-leave-runs:{}:{generation}", account.id),
+        format!("{fingerprint_prefix}:{account}:{generation}"),
         drafts,
-        Some(json!({"user": account.id, "stopped": true})),
+        Some(json!({"user": account, "stopped": true})),
         confirmations,
     )
     .await?;
@@ -567,7 +680,7 @@ async fn stop_member_runs(
             context,
             &Outcome {
                 committed: appended.events.last().map(|event| event.seq),
-                result: json!({"user": account.id, "stopped": true}),
+                result: json!({"user": account, "stopped": true}),
                 queued: bots,
                 events: appended.events,
             },
