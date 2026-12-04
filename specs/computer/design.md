@@ -16,8 +16,8 @@ A Hosted Computer depends on [Space](../space/product.md) for the Workspace it k
 4. A tool a Bot uses runs on the Bot's Computer, or the Space calls it on an MCP server.
 5. One actor controls a screen at a time.
 6. A Computer's control and its data share one outbound connection, and its screen never shares it.
-7. The end of the control stream to the Space ends every process the Computer started during it, except a process a Bot started in background mode.
-8. A Bot's command runs on pipes with its output and error kept apart, and ending it ends its whole process tree.
+7. The end of the control stream to the Space triggers process cleanup for every command except a process a Bot started in background mode.
+8. A Bot's command runs on pipes with its output and error kept apart. Ending it ends its process tree subject to the [platform cleanup boundary](#isolation).
 9. A workspace holds no record, memory, or credential of the Space. A Bot's browser profile is the Bot's own working state, and it stays with the Bot's directory.
 10. The Space holds every File, and a lost Workspace loses no File.
 
@@ -96,6 +96,8 @@ On a Local Computer with granted folders, a Bot's write range is its own directo
 On macOS, a granted shell uses a Seatbelt filesystem policy. It permits writes within the run's write roots and a private temporary directory. Hidden configuration roots deny both reads and writes.
 
 Before connecting, the macOS daemon MUST verify that its policy permits a Bot folder write, blocks an outside write, and blocks a configuration read. A failed probe MUST stop the daemon.
+
+Linux's fenced PID namespace and Windows' assigned Job Object contain a command's descendants. On macOS the daemon ends the shell's process group and tracks observed descendants by PID and start time. A descendant can survive if it leaves the group and its parent exits before the daemon observes it.
 
 On Windows, a granted Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and a fresh daemon-created temporary directory outside it. Grants and the run's working directory remain file-tool write roots and receive no shell capability.
 

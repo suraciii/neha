@@ -28,6 +28,8 @@ use thiserror::Error;
 
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 
+#[cfg(target_os = "macos")]
+mod darwin_process;
 mod fs;
 mod process;
 #[cfg(target_os = "macos")]

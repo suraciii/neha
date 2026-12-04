@@ -205,7 +205,7 @@ Apple has deprecated `sandbox-exec`. Before connecting, the daemon checks that t
 
 | Check | What to verify |
 | --- | --- |
-| M-1 | Use a disposable file outside the allowed folders. A granted shell must refuse both overwriting and deleting it. Write in the Bot folder, a grant, and the run directory. |
+| M-1 | Use a disposable file outside the allowed folders. A granted shell must refuse both overwriting and deleting it. Write in the Bot folder, a grant, and the run directory. Check timeout and cancellation with a long-running child. |
 | M-2 | A granted shell must refuse to read a marker in the configuration directory. The desktop app must still pair and reconnect. |
 | M-3 | Use a test environment with `sandbox-exec` unavailable. Starting the daemon must report the fence failure and leave the Computer offline. |
 | M-4 | Start the packaged desktop app and check the Local Computer connection. Record the Accessibility and Screen Recording permission status for the signed app. |
@@ -262,7 +262,7 @@ If the Space itself stops while a run works, the next start continues the run fr
 
 A run recorded before the Space recorded the access it starts with continues with granted access only: no full access and no grants. A run whose record names a working directory from before the Space marked one writable does not continue: the Bot asks you to send the message again, and that directory is not made a write root.
 
-The machine ends the command it was running when the channel drops, so no action keeps running unattended.
+The machine ends the command it was running when the channel drops. macOS cleans up the process group and children it has observed. A child that leaves the group and loses its parent before an observation can remain running.
 
 ## Troubleshooting
 
@@ -301,13 +301,7 @@ The machine ends the command it was running when the channel drops, so no action
 - A Hosted Computer asks before only the first use of its screen; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent reviewer of approvals is not available.
 - The screen and process streams are not shown or carried by this channel yet.
-- A Local Computer runs on Linux under bubblewrap. On Windows it reads the
-  machine and runs shell commands under a restricted-token write fence; writes
-  stay in the Bot folder, grants, the run directory, and a private temporary
-  directory. Grants, full access, and a run directory are available on both.
-  macOS is not supported. The desktop app starts the Local Computer
-  on Linux and Windows only when **This computer** is chosen with the Local
-  Computer checkbox, and only after the local Space has a signed-in session.
+- The desktop app starts the Local Computer when you select **This computer** with the Local Computer checkbox and sign in to the Local Space. Startup requires a working [platform write fence](#the-local-computers-workspace-and-the-write-fence).
 
 ## File access and a run's directory
 

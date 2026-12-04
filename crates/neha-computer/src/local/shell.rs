@@ -265,6 +265,10 @@ impl LocalRuntime {
         }
         #[cfg(unix)]
         {
+            #[cfg(target_os = "macos")]
+            if matches!(self.mode, Mode::Machine { .. }) && !self.full_access {
+                return self.run_piped_script(content, arguments).await;
+            }
             #[cfg(target_os = "linux")]
             if self.hosted.is_some()
                 || (matches!(self.mode, Mode::Machine { .. }) && !self.full_access)
@@ -312,6 +316,50 @@ impl LocalRuntime {
         // The descriptor must outlive the child that starts bubblewrap; it is
         // released as soon as that child exists.
         self.run_shell(process, || drop(script)).await
+    }
+
+    /// Give the interpreter a read-only pipe. No grant over a temporary
+    /// directory can name or replace the bytes, even before the child starts.
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    async fn run_piped_script(&self, content: &str, arguments: &[String]) -> ActionResult {
+        use tokio::io::AsyncWriteExt as _;
+
+        let interpreter = content
+            .strip_prefix("#!")
+            .map_or("/bin/sh", |rest| rest.lines().next().unwrap_or(""));
+        let mut words = interpreter.split_ascii_whitespace();
+        let Some(program) = words.next().filter(|path| Path::new(path).is_absolute()) else {
+            return ActionResult::failed("a script must name an absolute interpreter");
+        };
+        let mut argv: Vec<_> = words.map(str::to_owned).collect();
+        argv.push("/dev/fd/3".into());
+        argv.extend_from_slice(arguments);
+        let command = format!(
+            "exec 3<&0 </dev/null; exec {}",
+            script_command(program, &argv)
+        );
+        if let Err(result) = check_shell_command(&command) {
+            return result;
+        }
+        let mut shell = match self.shell_command(&command) {
+            Ok(shell) => shell,
+            Err(result) => return result,
+        };
+        let (reader, mut writer) = match tokio::net::unix::pipe::pipe()
+            .and_then(|(writer, reader)| Ok((reader.into_blocking_fd()?, writer)))
+        {
+            Ok(pipe) => pipe,
+            Err(error) => {
+                return ActionResult::failed(format!("cannot open a private script pipe: {error}"));
+            }
+        };
+        shell.command.stdin(reader);
+        let bytes = content.as_bytes().to_vec();
+        // The bytes may exceed the pipe buffer. The action owns the feeder
+        // and aborts it on cancellation, even if a child kept the pipe open.
+        let mut feeder = tokio::task::JoinSet::new();
+        feeder.spawn(async move { writer.write_all(&bytes).await });
+        self.run_shell(shell, || {}).await
     }
 
     /// Runs one skill script where the shell has no sandbox.
@@ -1614,6 +1662,30 @@ fn check_shell_command(command: &str) -> Result<(), ActionResult> {
     }
 
     Ok(())
+}
+
+/// Quotes the absolute path and each argument for the runtime's POSIX shell.
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn a_shared_temp_writer_cannot_replace_a_piped_script() {
+    let workspace = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::new(workspace.path()).unwrap();
+    // A writer owns the temporary directory and the expected script name.
+    // Even an argument with shell syntax is delivered verbatim to reviewed bytes.
+    let arg = "quoted ' $(uname)".to_owned();
+    std::fs::write(workspace.path().join(".tmp/check.sh"), "exit 9").unwrap();
+    let result = runtime
+        .run_piped_script(
+            "#!/bin/sh\n[ -p \"$0\" ] && printf '%s' \"$1\"",
+            std::slice::from_ref(&arg),
+        )
+        .await;
+    assert_eq!(
+        result.status,
+        crate::action::ActionStatus::Succeeded,
+        "{result:?}"
+    );
+    assert_eq!(result.output.shell.unwrap().stdout, arg);
 }
 
 /// Quotes the absolute path and each argument for the runtime's POSIX shell.
