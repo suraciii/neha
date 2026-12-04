@@ -69,6 +69,7 @@ New Provider and Model metadata fields are optional additions to existing Events
 | Model overrides | Sparse explicit differences; an empty override set is omitted |
 | Model source | `Catalog { vendor, model }`, `Discovered`, `Fallback`, or `Legacy` |
 | Display metadata | Optional `display_name`, `status`, and `release_date`; `display_name` is omitted when it equals `name` |
+| Fallback disclosure | Optional `metadata_unavailable` is true when any capability used the conservative fallback |
 | Provider metadata | Optional `metadata_vendor` and `discovery_mode` |
 
 A resolved Model's source is `Catalog` for an exact Catalog match, `Discovered` for endpoint metadata, `Fallback` for defaults, and `Legacy` for an old custom record.
@@ -86,7 +87,7 @@ For that older shape, `ProviderAdded` and `ProviderModelsUpdated` MUST omit thes
 | Scope | Omitted fields |
 | --- | --- |
 | Provider | `metadata_vendor`, `discovery_mode` |
-| Model | `source`, `overrides`, `display_name`, `status`, `release_date` |
+| Model | `source`, `overrides`, `display_name`, `status`, `release_date`, `metadata_unavailable` |
 
 Existing resolved Model fields remain present in both shapes.
 

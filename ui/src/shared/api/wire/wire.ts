@@ -234,6 +234,7 @@ export interface SpaceSettings {
   welcome_bot: boolean;
   standing_work_paused: boolean;
   default_thinking?: ThinkingLevel | null;
+  default_thinking_preference?: ThinkingLevel | null;
 }
 
 // What the Space's record now says beyond the generated shapes above. The

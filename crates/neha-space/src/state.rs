@@ -199,6 +199,9 @@ pub struct ModelView {
     /// The metadata's release date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// Whether at least one capability uses the conservative fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_unavailable: Option<bool>,
     /// Whether it is the Space's default.
     pub is_default: bool,
 }

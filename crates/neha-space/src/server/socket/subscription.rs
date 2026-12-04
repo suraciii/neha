@@ -313,6 +313,7 @@ pub(crate) fn project_event(
                     model.remove("display_name");
                     model.remove("status");
                     model.remove("release_date");
+                    model.remove("metadata_unavailable");
                 }
             }
         }

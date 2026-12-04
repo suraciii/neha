@@ -16,7 +16,7 @@ use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::ModelView;
 
-use super::provider_metadata::recorded_model_view;
+use super::provider_metadata::{ensure_event_fits, recorded_model_view};
 use super::{
     CommandContext, Outcome, append, ensure_primary_bot, existing, existing_outcome, json_error,
     read, recorded_outcome,
@@ -387,6 +387,7 @@ pub(super) async fn model_default(
             "models": models,
             "default_model": model,
         });
+        ensure_event_fits(&data)?;
         let result = json!({
             "provider": provider,
             "models": models,
