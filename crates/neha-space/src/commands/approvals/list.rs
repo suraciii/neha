@@ -1,0 +1,27 @@
+//! Projects the approvals one Group member may see.
+
+use super::*;
+
+pub(crate) fn approval_cards_in(
+    state: &State,
+    group: Id,
+    account: Id,
+) -> Result<Vec<Value>, ApiError> {
+    state
+        .reads_group(group, account)
+        .ok_or_else(|| ApiError::not_found("no such Group"))?;
+    state
+        .approvals_visible_in(group, account)
+        .into_iter()
+        .map(|audience| {
+            if audience.waiting_on == account {
+                state
+                    .approval(audience.approval)
+                    .map(|view| serde_json::to_value(view).map_err(json_error))
+                    .unwrap_or_else(|| serde_json::to_value(audience).map_err(json_error))
+            } else {
+                serde_json::to_value(audience).map_err(json_error)
+            }
+        })
+        .collect()
+}
