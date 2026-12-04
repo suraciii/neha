@@ -7,6 +7,7 @@
 
 use neha::record::{
     Author, BotSkillDisabled, BotSkillEnabled, Event, SkillAdded, SkillLibrary, SkillRemoved,
+    SkillUpdated,
 };
 
 use super::*;
@@ -46,9 +47,44 @@ pub(super) fn apply_added(
         description: data.description,
         body: data.body,
         scripts: data.scripts,
+        references: data.references,
+        assets: data.assets,
         by,
         seq: event.seq,
     });
+    Ok(())
+}
+
+/// Replaces a Skill's contents while keeping its identity and library.
+pub(super) fn apply_updated(
+    state: &mut State,
+    _event: &Event,
+    data: SkillUpdated,
+) -> Result<(), String> {
+    let position = state
+        .skills
+        .iter()
+        .position(|view| view.id == data.skill)
+        .ok_or("an updated skill must exist")?;
+    let current = &state.skills[position];
+    if current.library != data.library || current.bot != data.bot || current.plugin != data.plugin {
+        return Err("a skill update keeps its library and package".to_owned());
+    }
+    if state.skills.iter().enumerate().any(|(index, view)| {
+        index != position
+            && view.library == data.library
+            && view.bot == data.bot
+            && view.name == data.name
+    }) {
+        return Err("a library holds one skill under each name".to_owned());
+    }
+    let skill = &mut state.skills[position];
+    skill.name = data.name;
+    skill.description = data.description;
+    skill.body = data.body;
+    skill.scripts = data.scripts;
+    skill.references = data.references;
+    skill.assets = data.assets;
     Ok(())
 }
 

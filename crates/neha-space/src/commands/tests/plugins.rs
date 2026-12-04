@@ -212,6 +212,148 @@ fn write_package_source(space: &TestSpace, version: &str) -> std::path::PathBuf 
     package
 }
 
+/// Writes one version of a package used to exercise in-place upgrades.
+#[cfg(target_os = "linux")]
+fn write_upgrade_package_source(
+    space: &TestSpace,
+    version: &str,
+    servers: Value,
+    skills: &[(&str, &str, &str)],
+) -> std::path::PathBuf {
+    let package = space.home.root().join("packages").join("weekly");
+    if package.exists() {
+        std::fs::remove_dir_all(&package).unwrap();
+    }
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("plugin.json"),
+        format!(
+            "{{\"$schema\":\"{}\",\"name\":\"weekly.tools\",\"version\":\"{version}\"}}",
+            crate::plugins::PLUGIN_SCHEMA
+        ),
+    )
+    .unwrap();
+    let mcp = json!({"$schema": crate::plugins::MCP_SCHEMA, "mcpServers": servers});
+    std::fs::write(package.join("mcp.json"), mcp.to_string()).unwrap();
+    for (name, description, body) in skills {
+        let directory = package.join("skills").join(name);
+        std::fs::create_dir_all(directory.join("scripts")).unwrap();
+        std::fs::create_dir_all(directory.join("references/guides")).unwrap();
+        std::fs::create_dir_all(directory.join("assets")).unwrap();
+        std::fs::write(
+            directory.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {description}\n---\n{body}"),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("scripts/gather.sh"),
+            format!("printf '{name}-{version}'"),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("references/guides/runbook.md"),
+            format!("{name} runbook {version}"),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("assets/logo.svg"),
+            format!("<svg>{name}-{version}</svg>"),
+        )
+        .unwrap();
+    }
+
+    package
+}
+
+/// Gives two Bots every package component and rules that name their ids.
+#[cfg(target_os = "linux")]
+async fn bind_upgrade_components(
+    space: &TestSpace,
+    admin: Id,
+    servers: &[Id],
+    skills: &[Id],
+) -> Vec<Id> {
+    let mut drafts = Vec::new();
+    let mut bots = Vec::new();
+    for index in 0..2 {
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        bots.push(bot);
+        drafts.push(EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(admin),
+            json!({
+                "computer": computer,
+                "owner": admin,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+        ));
+        drafts.push(EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(admin),
+            json!({
+                "bot": bot,
+                "owner": admin,
+                "name": format!("Scout {index}"),
+                "computer": computer,
+                "chat": chat,
+            }),
+        ));
+        for server in servers {
+            drafts.push(EventDraft::new(
+                EventKind::BotMcpEnabled,
+                Author::User(admin),
+                json!({"bot": bot, "server": server}),
+            ));
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(admin),
+                    json!({
+                        "rule": Id::new(),
+                        "bot": bot,
+                        "user": admin,
+                        "effect": "allow",
+                        "tool": "search",
+                        "server": server,
+                    }),
+                )
+                .acting(admin),
+            );
+        }
+        for skill in skills {
+            drafts.push(EventDraft::new(
+                EventKind::BotSkillEnabled,
+                Author::User(admin),
+                json!({"bot": bot, "skill": skill}),
+            ));
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(admin),
+                    json!({
+                        "rule": Id::new(),
+                        "bot": bot,
+                        "user": admin,
+                        "effect": "allow",
+                        "tool": "run_skill_script",
+                        "skill": skill,
+                        "script": "gather.sh",
+                    }),
+                )
+                .acting(admin),
+            );
+        }
+    }
+    space
+        .record(Id::new(), "bind-upgrade-components", drafts, json!({}))
+        .await;
+
+    bots
+}
+
 /// A directory package that declares the client extension and the display
 /// facts a package page states.
 fn write_package_page_source(space: &TestSpace, engines: &str) -> std::path::PathBuf {
@@ -1048,6 +1190,122 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
         json!({"CONFIG": "${PLUGIN_ROOT}/config.json"})
     );
     assert_eq!(added[1].data["url"], json!("https://example.com/mcp"));
+
+    // A different stdio command is a different server: its id, credential,
+    // Bot bindings, and Approval Rules do not follow the new executable.
+    space
+        .secrets
+        .store_mcp_credential(local.server, None, "old-stdio-token")
+        .unwrap();
+    std::fs::write(
+        package.join("mcp.json"),
+        json!({
+            "$schema": crate::plugins::MCP_SCHEMA,
+            "mcpServers": {
+                "local": {
+                    "type": "stdio",
+                    "command": "node",
+                    "args": ["--new"],
+                    "env": {"NEW": "yes"},
+                },
+                "remote": {"type": "streamable-http", "url": "https://example.com/mcp"},
+                "broken": {"type": "stdio", "command": "../bin/broken"},
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let upgraded = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "upgrade-stdio".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let local_v2: Id =
+        serde_json::from_value(upgraded.result["servers"][0]["server"].clone()).unwrap();
+    assert_eq!(upgraded.result["plugin"], json!(plugin));
+    assert_ne!(local_v2, local.server);
+    assert_eq!(upgraded.result["servers"][0]["command"], json!("node"));
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.mcp(local.server).is_none());
+        let updated = state.mcp(local_v2).unwrap();
+        assert_eq!(updated.command.as_deref(), Some("node"));
+        assert_eq!(updated.args, ["--new"]);
+        assert_eq!(updated.env.get("NEW").map(String::as_str), Some("yes"));
+        assert!(!updated.env.contains_key("CONFIG"));
+        assert_eq!(updated.cwd, None);
+        assert!(!updated.data_cwd);
+    }
+    assert_eq!(
+        space.secrets.mcp_credential(local.server, None).unwrap(),
+        None
+    );
+    assert_eq!(space.secrets.mcp_credential(local_v2, None).unwrap(), None);
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    assert!(page.events.iter().any(|event| {
+        event.kind == EventKind::McpServerRemoved && event.data["server"] == json!(local.server)
+    }));
+    assert!(page.events.iter().any(|event| {
+        event.kind == EventKind::McpServerAdded
+            && event.data["server"] == json!(local_v2)
+            && event.data["command"] == json!("node")
+    }));
+
+    // Environment and working-directory changes also name a different stdio
+    // server even when the command and arguments stay the same.
+    space
+        .secrets
+        .store_mcp_credential(local_v2, None, "second-stdio-token")
+        .unwrap();
+    std::fs::write(
+        package.join("mcp.json"),
+        json!({
+            "$schema": crate::plugins::MCP_SCHEMA,
+            "mcpServers": {
+                "local": {
+                    "type": "stdio",
+                    "command": "node",
+                    "args": ["--new"],
+                    "env": {"NEW": "changed"},
+                    "cwd": "${PLUGIN_DATA}/work",
+                },
+                "remote": {"type": "streamable-http", "url": "https://example.com/mcp"},
+                "broken": {"type": "stdio", "command": "../bin/broken"},
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let upgraded_again = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "upgrade-stdio-env".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let local_v3: Id =
+        serde_json::from_value(upgraded_again.result["servers"][0]["server"].clone()).unwrap();
+    assert_ne!(local_v3, local_v2);
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.mcp(local_v2).is_none());
+        let updated = state.mcp(local_v3).unwrap();
+        assert_eq!(updated.command.as_deref(), Some("node"));
+        assert_eq!(updated.args, ["--new"]);
+        assert_eq!(updated.env.get("NEW").map(String::as_str), Some("changed"));
+        assert_eq!(updated.cwd.as_deref(), Some("work"));
+        assert!(updated.data_cwd);
+    }
+    assert_eq!(space.secrets.mcp_credential(local_v2, None).unwrap(), None);
+    assert_eq!(space.secrets.mcp_credential(local_v3, None).unwrap(), None);
 }
 
 #[cfg(target_os = "linux")]
@@ -1359,7 +1617,10 @@ async fn installing_a_package_again_replaces_it() {
     .await
     .unwrap();
     let second_plugin: Id = serde_json::from_value(second.result["plugin"].clone()).unwrap();
-    assert_ne!(second_plugin, first_plugin);
+    assert_eq!(
+        second_plugin, first_plugin,
+        "the package keeps its identity"
+    );
     assert_eq!(second.result["version"], json!("2.0.0"));
     assert_eq!(
         second.result["skipped"],
@@ -1370,15 +1631,23 @@ async fn installing_a_package_again_replaces_it() {
         second.result["servers"][0]["name"],
         json!("weekly-tools-reports")
     );
+    let first_server: Id =
+        serde_json::from_value(first.result["servers"][0]["server"].clone()).unwrap();
+    let first_skill: Id =
+        serde_json::from_value(first.result["skills"][0]["skill"].clone()).unwrap();
+    assert_eq!(second.result["servers"][0]["server"], json!(first_server));
+    assert_eq!(second.result["skills"][0]["skill"], json!(first_skill));
     assert!(!first_dir.exists(), "the replaced package's bytes leave");
     {
         let state = space.state.lock().unwrap();
         assert_eq!(state.plugins.len(), 1, "a Space holds one package per name");
         assert_eq!(state.plugins[0].plugin, second_plugin);
         assert_eq!(state.plugins[0].version.as_deref(), Some("2.0.0"));
-        assert_eq!(state.mcps.len(), 1, "the old server is gone");
+        assert_eq!(state.mcps.len(), 1, "the server is updated in place");
         assert_eq!(state.mcps[0].plugin, Some(second_plugin));
-        assert_eq!(state.skills.len(), 1, "the old skill is gone");
+        assert_eq!(state.mcps[0].server, first_server);
+        assert_eq!(state.skills.len(), 1, "the skill is updated in place");
+        assert_eq!(state.skills[0].id, first_skill);
         assert_eq!(state.skills[0].plugin, Some(second_plugin));
     }
 
@@ -1390,13 +1659,854 @@ async fn installing_a_package_again_replaces_it() {
             EventKind::PluginInstalled,
             EventKind::McpServerAdded,
             EventKind::SkillAdded,
-            EventKind::PluginRemoved,
-            EventKind::PluginInstalled,
-            EventKind::McpServerAdded,
-            EventKind::SkillAdded,
+            EventKind::PluginUpdated,
+            EventKind::McpServerUpdated,
+            EventKind::SkillUpdated,
         ],
-        "the removal is recorded before the replacement's events"
+        "the update keeps the package and component identities"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot() {
+    let mut space = TestSpace::open().await;
+    let package = write_package_source(&space, "2.0.0");
+    let source = package.display().to_string();
+    let source_identity = crate::plugins::directory_source_identity(&source);
+    let admin = account(true);
+    let plugin = Id::new();
+    let old_server = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::PluginInstalled,
+            Author::User(admin.id),
+            json!({
+                "plugin": plugin,
+                "name": "weekly.tools",
+                "version": "1.0.0",
+                "digest": "a".repeat(64),
+                "source": source,
+                "source_identity": source_identity,
+                "servers": [old_server],
+                "skills": [],
+            }),
+        ),
+        EventDraft::new(
+            EventKind::McpServerAdded,
+            Author::User(admin.id),
+            json!({
+                "server": old_server,
+                "name": "weekly-tools-reports",
+                "url": "https://example.com/mcp",
+                "scope": "space",
+                "by": admin.id,
+                "plugin": plugin,
+            }),
+        ),
+    ];
+    for index in 0..(crate::state::MAX_MCP_SERVERS - 1) {
+        drafts.push(EventDraft::new(
+            EventKind::McpServerAdded,
+            Author::User(admin.id),
+            json!({
+                "server": Id::new(),
+                "name": format!("other-{index}"),
+                "url": format!("https://example.com/{index}"),
+                "scope": "space",
+                "by": admin.id,
+            }),
+        ));
+    }
+    space
+        .record(Id::new(), "full-library", drafts, json!({}))
+        .await;
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let context = space.context();
+    let preview = super::super::plugin_preview(&context, &admin, source.clone())
+        .await
+        .unwrap();
+    assert_eq!(preview.result["servers"].as_array().unwrap().len(), 1);
+    assert_eq!(preview.result["skipped"], json!([]));
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "upgrade-at-limit".to_owned(),
+        source,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.result["plugin"], json!(plugin));
+    assert_eq!(installed.result["servers"][0]["server"], json!(old_server));
+    assert_eq!(
+        space.state.lock().unwrap().mcps.len(),
+        crate::state::MAX_MCP_SERVERS
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_removed_components()
+{
+    let mut space = TestSpace::open().await;
+    let package = write_upgrade_package_source(
+        &space,
+        "1.0.0",
+        json!({
+            "reports": {
+                "type": "streamable-http",
+                "url": "https://example.com/old",
+                "headers": {"X-Tenant": "old"},
+            },
+            "stable": {
+                "type": "streamable-http",
+                "url": "https://example.com/stable",
+                "headers": {"X-Tenant": "old"},
+            },
+            "legacy": {"type": "streamable-http", "url": "https://example.com/legacy"},
+        }),
+        &[
+            ("summarize", "Old summary.", "Old body."),
+            ("legacy", "Legacy.", "Old legacy."),
+        ],
+    );
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let admin = account(true);
+    let context = space.context();
+    let source = package.display().to_string();
+    let first = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "first".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(first.result["plugin"].clone()).unwrap();
+    let server_id = |rows: &Value, name: &str| {
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == json!(name))
+            .unwrap();
+        serde_json::from_value(row["server"].clone()).unwrap()
+    };
+    let skill_id = |rows: &Value, name: &str| {
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == json!(name))
+            .unwrap();
+        serde_json::from_value(row["skill"].clone()).unwrap()
+    };
+    let reports = server_id(&first.result["servers"], "weekly-tools-reports");
+    let stable = server_id(&first.result["servers"], "weekly-tools-stable");
+    let legacy = server_id(&first.result["servers"], "weekly-tools-legacy");
+    let summarize = skill_id(&first.result["skills"], "summarize");
+    let legacy_skill = skill_id(&first.result["skills"], "legacy");
+    let bots = bind_upgrade_components(
+        &space,
+        admin.id,
+        &[reports, stable, legacy],
+        &[summarize, legacy_skill],
+    )
+    .await;
+    let user = Id::new();
+    for server in [reports, stable, legacy] {
+        space
+            .secrets
+            .store_mcp_credential(server, None, "space-token")
+            .unwrap();
+        space
+            .secrets
+            .store_mcp_credential(server, Some(user), "user-token")
+            .unwrap();
+    }
+    let first_digest = first.result["digest"].as_str().unwrap().to_owned();
+    let first_dir = space
+        .home
+        .plugins_dir()
+        .join(format!("weekly.tools@{first_digest}"));
+
+    write_upgrade_package_source(
+        &space,
+        "2.0.0",
+        json!({
+            "reports": {
+                "type": "streamable-http",
+                "url": "https://example.com/new",
+                "headers": {"X-Tenant": "new"},
+            },
+            "stable": {
+                "type": "streamable-http",
+                "url": "https://example.com/stable",
+                "headers": {"X-Tenant": "new"},
+            },
+            "extra": {"type": "streamable-http", "url": "https://example.com/extra"},
+        }),
+        &[
+            ("summarize", "New summary.", "New body."),
+            ("fresh", "Fresh.", "Fresh body."),
+        ],
+    );
+    let second_command = Id::new();
+    let second = super::super::plugin_install(
+        &context,
+        &admin,
+        second_command,
+        "second".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let extra = server_id(&second.result["servers"], "weekly-tools-extra");
+    let reports_new = server_id(&second.result["servers"], "weekly-tools-reports");
+    let fresh = skill_id(&second.result["skills"], "fresh");
+    assert_eq!(second.result["plugin"], json!(plugin));
+    assert_ne!(reports_new, reports, "a new URL is a new server identity");
+    assert_eq!(
+        server_id(&second.result["servers"], "weekly-tools-stable"),
+        stable,
+        "the same URL reuses its identity when only headers change"
+    );
+    assert_eq!(skill_id(&second.result["skills"], "summarize"), summarize);
+    assert_ne!(extra, legacy);
+    assert_ne!(fresh, legacy_skill);
+    assert_eq!(second.result["skipped"], json!([]));
+    let second_digest = second.result["digest"].as_str().unwrap().to_owned();
+    let second_dir = space
+        .home
+        .plugins_dir()
+        .join(format!("weekly.tools@{second_digest}"));
+    assert!(!first_dir.exists(), "the old digest is cleaned");
+    assert!(second_dir.is_dir(), "the new digest stays");
+
+    let (script_sha256, reference_sha256, asset_sha256) = {
+        let state = space.state.lock().unwrap();
+        assert_eq!(state.plugins.len(), 1);
+        assert_eq!(state.plugins[0].plugin, plugin);
+        assert_eq!(state.plugins[0].version.as_deref(), Some("2.0.0"));
+        assert_eq!(state.plugins[0].servers.len(), 3);
+        assert!(state.plugins[0].servers.contains(&reports_new));
+        assert!(state.plugins[0].servers.contains(&stable));
+        assert!(state.plugins[0].servers.contains(&extra));
+        assert_eq!(state.plugins[0].skills.len(), 2);
+        assert!(state.plugins[0].skills.contains(&summarize));
+        assert!(state.plugins[0].skills.contains(&fresh));
+        assert_eq!(state.mcps.len(), 3);
+        assert!(state.mcp(reports).is_none());
+        assert!(state.mcp(legacy).is_none());
+        let changed = state.mcp(reports_new).unwrap();
+        assert_eq!(changed.plugin, Some(plugin));
+        assert_eq!(changed.url.as_deref(), Some("https://example.com/new"));
+        assert_eq!(
+            changed.headers.get("X-Tenant").map(String::as_str),
+            Some("new")
+        );
+        assert!(!changed.headers.contains_key("X-Old"));
+        let server = state.mcp(stable).unwrap();
+        assert_eq!(server.url.as_deref(), Some("https://example.com/stable"));
+        assert_eq!(
+            server.headers.get("X-Tenant").map(String::as_str),
+            Some("new")
+        );
+        assert!(!server.headers.contains_key("X-Old"));
+        assert!(state.mcp(extra).is_some());
+        assert_eq!(state.skills.len(), 2);
+        assert!(state.skill(legacy_skill).is_none());
+        let skill = state.skill(summarize).unwrap();
+        assert_eq!(skill.description, "New summary.");
+        assert_eq!(skill.body, "New body.");
+        assert_eq!(skill.references[0].name, "guides/runbook.md");
+        assert_eq!(skill.assets[0].name, "logo.svg");
+        for bot in &bots {
+            assert_eq!(state.bots[bot].mcps, [stable]);
+            assert_eq!(state.bots[bot].skills, [summarize]);
+        }
+        assert_eq!(state.rules.len(), 4, "only removed components' rules leave");
+        assert!(
+            state
+                .rules
+                .iter()
+                .all(|rule| { rule.server == Some(stable) || rule.skill == Some(summarize) })
+        );
+        (
+            skill.scripts[0].sha256.clone(),
+            skill.references[0].sha256.clone(),
+            skill.assets[0].sha256.clone(),
+        )
+    };
+    assert_eq!(
+        space.blobs.get(&script_sha256).await.unwrap(),
+        b"printf 'summarize-2.0.0'"
+    );
+    assert_eq!(
+        space.blobs.get(&reference_sha256).await.unwrap(),
+        b"summarize runbook 2.0.0"
+    );
+    assert_eq!(
+        space.blobs.get(&asset_sha256).await.unwrap(),
+        b"<svg>summarize-2.0.0</svg>"
+    );
+    for server in [reports, stable, legacy, reports_new, extra] {
+        assert_eq!(
+            space.secrets.mcp_credential(server, None).unwrap(),
+            if server == stable {
+                Some("space-token".to_owned())
+            } else {
+                None
+            }
+        );
+        assert_eq!(
+            space.secrets.mcp_credential(server, Some(user)).unwrap(),
+            if server == stable {
+                Some("user-token".to_owned())
+            } else {
+                None
+            }
+        );
+    }
+
+    let page = space.store.events_from(Seq::ZERO, 1_000).await.unwrap();
+    let update_kinds: Vec<EventKind> = page
+        .events
+        .iter()
+        .filter(|event| event.command == Some(second_command))
+        .map(|event| event.kind)
+        .collect();
+    for kind in [
+        EventKind::PluginUpdated,
+        EventKind::McpServerUpdated,
+        EventKind::McpServerAdded,
+        EventKind::McpServerRemoved,
+        EventKind::SkillUpdated,
+        EventKind::SkillAdded,
+        EventKind::SkillRemoved,
+        EventKind::RuleRemoved,
+    ] {
+        assert!(update_kinds.contains(&kind), "the update records {kind:?}");
+    }
+    assert!(!update_kinds.contains(&EventKind::PluginRemoved));
+
+    let (live_plugins, live_mcps, live_skills, live_rules, live_bot_mcps, live_bot_skills) = {
+        let state = space.state.lock().unwrap();
+        (
+            state.plugins.clone(),
+            state.mcps.clone(),
+            state.skills.clone(),
+            state.rules.clone(),
+            bots.iter()
+                .map(|bot| state.bots[bot].mcps.clone())
+                .collect::<Vec<_>>(),
+            bots.iter()
+                .map(|bot| state.bots[bot].skills.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut replayed = State::default();
+    space.store.replay(&mut replayed).await.unwrap();
+    assert_eq!(replayed.plugins, live_plugins);
+    assert_eq!(replayed.mcps, live_mcps);
+    assert_eq!(replayed.skills, live_skills);
+    assert_eq!(replayed.rules, live_rules);
+    for (index, bot) in bots.iter().enumerate() {
+        assert_eq!(replayed.bots[bot].mcps, live_bot_mcps[index]);
+        assert_eq!(replayed.bots[bot].skills, live_bot_skills[index]);
+    }
+
+    // A second upgrade converges on the same identities and keeps the same
+    // credentials, Bot bindings, and rules.
+    write_upgrade_package_source(
+        &space,
+        "3.0.0",
+        json!({
+            "reports": {
+                "type": "streamable-http",
+                "url": "https://example.com/latest",
+                "headers": {"X-Tenant": "latest"},
+            },
+            "stable": {
+                "type": "streamable-http",
+                "url": "https://example.com/stable",
+                "headers": {"X-Tenant": "latest"},
+            },
+            "extra": {"type": "streamable-http", "url": "https://example.com/extra"},
+        }),
+        &[
+            ("summarize", "Latest summary.", "Latest body."),
+            ("fresh", "Fresh.", "Fresh body."),
+        ],
+    );
+    let third = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "third".to_owned(),
+        source,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(third.result["plugin"], json!(plugin));
+    let reports_latest = server_id(&third.result["servers"], "weekly-tools-reports");
+    assert_ne!(reports_latest, reports_new);
+    assert_eq!(
+        server_id(&third.result["servers"], "weekly-tools-stable"),
+        stable
+    );
+    assert_eq!(
+        server_id(&third.result["servers"], "weekly-tools-extra"),
+        extra
+    );
+    assert_eq!(skill_id(&third.result["skills"], "summarize"), summarize);
+    assert_eq!(skill_id(&third.result["skills"], "fresh"), fresh);
+    assert!(!second_dir.exists(), "the previous digest is cleaned");
+    {
+        let state = space.state.lock().unwrap();
+        assert_eq!(
+            state.mcp(reports_latest).unwrap().url.as_deref(),
+            Some("https://example.com/latest")
+        );
+        assert!(state.mcp(reports_new).is_none());
+        assert_eq!(
+            state
+                .mcp(stable)
+                .unwrap()
+                .headers
+                .get("X-Tenant")
+                .map(String::as_str),
+            Some("latest")
+        );
+        assert_eq!(state.rules.len(), 4);
+        for bot in &bots {
+            assert_eq!(state.bots[bot].mcps, [stable]);
+            assert_eq!(state.bots[bot].skills, [summarize]);
+        }
+    }
+    assert_eq!(
+        space.secrets.mcp_credential(stable, None).unwrap(),
+        Some("space-token".to_owned())
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(stable, Some(user)).unwrap(),
+        Some("user-token".to_owned())
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(reports_new, None).unwrap(),
+        None
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(reports_latest, None).unwrap(),
+        None
+    );
+
+    // Uninstall reads the latest update, removes every current server's
+    // credentials and all remaining rules, and a retry writes nothing.
+    let third_digest = third.result["digest"].as_str().unwrap().to_owned();
+    let third_dir = space
+        .home
+        .plugins_dir()
+        .join(format!("weekly.tools@{third_digest}"));
+    let remove_command = Id::new();
+    let removed = super::super::plugin_remove(
+        &context,
+        &admin,
+        remove_command,
+        "remove".to_owned(),
+        plugin,
+    )
+    .await
+    .unwrap();
+    assert!(removed.committed.is_some());
+    assert!(!third_dir.exists());
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.plugins.is_empty());
+        assert!(state.mcps.is_empty());
+        assert!(state.skills.is_empty());
+        assert!(state.rules.is_empty());
+        for bot in &bots {
+            assert!(state.bots[bot].mcps.is_empty());
+            assert!(state.bots[bot].skills.is_empty());
+        }
+    }
+    for server in [reports, reports_new, reports_latest, stable, extra, legacy] {
+        assert_eq!(space.secrets.mcp_credential(server, None).unwrap(), None);
+        assert_eq!(
+            space.secrets.mcp_credential(server, Some(user)).unwrap(),
+            None
+        );
+    }
+    let retry = super::super::plugin_remove(
+        &context,
+        &admin,
+        remove_command,
+        "remove".to_owned(),
+        plugin,
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry.result, removed.result);
+    assert!(retry.events.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn changing_a_package_source_replaces_every_component_identity() {
+    let mut space = TestSpace::open().await;
+    let package = write_upgrade_package_source(
+        &space,
+        "1.0.0",
+        json!({
+            "docs": {"type": "streamable-http", "url": "https://example.com/mcp"},
+        }),
+        &[("summarize", "Summary.", "Body.")],
+    );
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let admin = account(true);
+    let context = space.context();
+    let first = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "first".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(first.result["plugin"].clone()).unwrap();
+    let old_server: Id =
+        serde_json::from_value(first.result["servers"][0]["server"].clone()).unwrap();
+    let old_skill: Id = serde_json::from_value(first.result["skills"][0]["skill"].clone()).unwrap();
+    let bots = bind_upgrade_components(&space, admin.id, &[old_server], &[old_skill]).await;
+    space
+        .secrets
+        .store_mcp_credential(old_server, None, "old-source-token")
+        .unwrap();
+
+    // The same bytes from a different source are a different contribution:
+    // none of the old component identities or their authority may carry over.
+    let other = package.with_file_name("weekly-other");
+    std::fs::rename(&package, &other).unwrap();
+    let second = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "second-source".to_owned(),
+        other.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let new_server: Id =
+        serde_json::from_value(second.result["servers"][0]["server"].clone()).unwrap();
+    let new_skill: Id =
+        serde_json::from_value(second.result["skills"][0]["skill"].clone()).unwrap();
+    assert_eq!(second.result["plugin"], json!(plugin));
+    assert_ne!(new_server, old_server);
+    assert_ne!(new_skill, old_skill);
+    {
+        let state = space.state.lock().unwrap();
+        assert_eq!(state.plugins[0].plugin, plugin);
+        assert!(state.mcp(old_server).is_none());
+        assert!(state.skill(old_skill).is_none());
+        assert!(state.mcp(new_server).is_some());
+        assert!(state.skill(new_skill).is_some());
+        assert!(state.rules.is_empty());
+        for bot in &bots {
+            assert!(state.bots[bot].mcps.is_empty());
+            assert!(state.bots[bot].skills.is_empty());
+        }
+    }
+    assert_eq!(
+        space.secrets.mcp_credential(old_server, None).unwrap(),
+        None
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(new_server, None).unwrap(),
+        None
+    );
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let kinds: Vec<EventKind> = page.events.iter().map(|event| event.kind).collect();
+    assert!(kinds.contains(&EventKind::McpServerRemoved));
+    assert!(kinds.contains(&EventKind::McpServerAdded));
+    assert!(kinds.contains(&EventKind::SkillRemoved));
+    assert!(kinds.contains(&EventKind::SkillAdded));
+    assert!(!kinds.contains(&EventKind::McpServerUpdated));
+    assert!(!kinds.contains(&EventKind::SkillUpdated));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_old_package_without_source_identity_rebuilds_components() {
+    let mut space = TestSpace::open().await;
+    let package = write_upgrade_package_source(
+        &space,
+        "1.0.0",
+        json!({
+            "docs": {"type": "streamable-http", "url": "https://example.com/mcp"},
+        }),
+        &[("summarize", "Summary.", "Body.")],
+    );
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let admin = account(true);
+    let plugin = Id::new();
+    let old_server = Id::new();
+    let old_skill = Id::new();
+    let source = package.display().to_string();
+    space
+        .record(
+            Id::new(),
+            "legacy-install",
+            vec![
+                EventDraft::new(
+                    EventKind::PluginInstalled,
+                    Author::User(admin.id),
+                    json!({
+                        "plugin": plugin,
+                        "name": "weekly.tools",
+                        "version": "1.0.0",
+                        "digest": "a".repeat(64),
+                        "source": source,
+                        "source_identity": null,
+                        "servers": [old_server],
+                        "skills": [old_skill],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(admin.id),
+                    json!({
+                        "server": old_server,
+                        "name": "weekly-tools-docs",
+                        "url": "https://example.com/mcp",
+                        "scope": "space",
+                        "by": admin.id,
+                        "plugin": plugin,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::SkillAdded,
+                    Author::User(admin.id),
+                    json!({
+                        "skill": old_skill,
+                        "library": "space",
+                        "name": "summarize",
+                        "description": "Summary.",
+                        "body": "Body.",
+                        "scripts": [],
+                        "plugin": plugin,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    space
+        .secrets
+        .store_mcp_credential(old_server, None, "legacy-token")
+        .unwrap();
+
+    let context = space.context();
+    let upgraded = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "upgrade-legacy".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let new_server: Id =
+        serde_json::from_value(upgraded.result["servers"][0]["server"].clone()).unwrap();
+    let new_skill: Id =
+        serde_json::from_value(upgraded.result["skills"][0]["skill"].clone()).unwrap();
+    let identity = crate::plugins::directory_source_identity(&package.display().to_string());
+    assert_eq!(upgraded.result["plugin"], json!(plugin));
+    assert_ne!(new_server, old_server);
+    assert_ne!(new_skill, old_skill);
+    assert_eq!(
+        space.state.lock().unwrap().plugins[0]
+            .source_identity
+            .as_deref(),
+        Some(identity.as_str())
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(old_server, None).unwrap(),
+        None
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(new_server, None).unwrap(),
+        None
+    );
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    assert!(page.events.iter().any(|event| {
+        event.kind == EventKind::PluginUpdated && event.data["source_identity"] == json!(identity)
+    }));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
+    let mut space = TestSpace::open().await;
+    let admin = account(true);
+    let other = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    space
+        .record(
+            Id::new(),
+            "other-owner",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(other),
+                    json!({"display_name": "Other", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(other),
+                    json!({
+                        "computer": computer,
+                        "owner": other,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(other),
+                    json!({
+                        "bot": bot,
+                        "owner": other,
+                        "name": "Other Bot",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let package = write_package_source(&space, "1.0.0");
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let context = space.context();
+    let source = package.display().to_string();
+    let first = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "first".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let server: Id = serde_json::from_value(first.result["servers"][0]["server"].clone()).unwrap();
+    let skill: Id = serde_json::from_value(first.result["skills"][0]["skill"].clone()).unwrap();
+    let server_rule = Id::new();
+    let skill_rule = Id::new();
+    space
+        .record(
+            Id::new(),
+            "other-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(other),
+                    json!({
+                        "rule": server_rule,
+                        "bot": bot,
+                        "user": other,
+                        "effect": "allow",
+                        "tool": "search",
+                        "server": server,
+                    }),
+                )
+                .acting(other),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(other),
+                    json!({
+                        "rule": skill_rule,
+                        "bot": bot,
+                        "user": other,
+                        "effect": "allow",
+                        "tool": "run_skill_script",
+                        "skill": skill,
+                        "script": "gather.sh",
+                    }),
+                )
+                .acting(other),
+            ],
+            json!({}),
+        )
+        .await;
+
+    write_package_source(&space, "2.0.0");
+    std::fs::write(
+        package.join("mcp.json"),
+        format!(
+            "{{\"$schema\":\"{}\",\"mcpServers\":{{}}}}",
+            crate::plugins::MCP_SCHEMA
+        ),
+    )
+    .unwrap();
+    let upgraded = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "upgrade".to_owned(),
+        source,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(upgraded.result["servers"], json!([]));
+    assert_eq!(upgraded.result["skipped"], json!([]));
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.mcp(server).is_none());
+        assert!(state.skill(skill).is_some());
+        assert_eq!(state.rules.len(), 1);
+        assert_eq!(state.rules[0].rule, skill_rule);
+    }
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    assert!(page.events.iter().any(|event| {
+        event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(server_rule)
+    }));
+    assert!(page.events.iter().all(|event| {
+        !(event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(skill_rule))
+    }));
 }
 
 #[cfg(target_os = "linux")]
@@ -2216,6 +3326,14 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
 
     // A new version replaces the package under that name.
     write_package_source(&space, "2.0.0");
+    std::fs::write(
+        package.join("mcp.json"),
+        format!(
+            "{{\"$schema\":\"{}\",\"mcpServers\":{{}}}}",
+            crate::plugins::MCP_SCHEMA
+        ),
+    )
+    .unwrap();
     let command = Id::new();
     let second =
         super::super::plugin_install(&context, &admin, command, "second".to_owned(), source, None)
@@ -2226,6 +3344,7 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
         .home
         .plugins_dir()
         .join(format!("weekly.tools@{second_digest}"));
+    assert_eq!(second.result["servers"], json!([]));
     assert!(!first_dir.exists(), "the replaced package's bytes leave");
     assert!(second_dir.is_dir());
 
@@ -2646,7 +3765,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
         .unwrap();
     assert_eq!(browsed.result["packages"][0]["installed"], json!(true));
 
-    // Installing the same package again replaces the one the Space holds.
+    // Installing the same package again updates the one the Space holds in place.
     let preview = super::super::plugin_preview_index(
         &context,
         &admin,
@@ -2667,7 +3786,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
     )
     .await
     .unwrap();
-    assert_ne!(replaced.result["plugin"], json!(plugin));
+    assert_eq!(replaced.result["plugin"], json!(plugin));
     let state = space.state.lock().unwrap();
     assert_eq!(state.plugins.len(), 1);
     assert_eq!(state.plugins[0].name, "reports");

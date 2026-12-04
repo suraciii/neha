@@ -551,7 +551,7 @@ impl McpServerAdded {
 }
 
 /// The data of `neha.mcp.server.updated`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct McpServerUpdated {
@@ -560,6 +560,24 @@ pub struct McpServerUpdated {
     /// Its new address, when the address changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Its new fixed headers, when the HTTP configuration changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
+    /// Its new executable, when the stdio configuration changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// A stdio server's complete new arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// A stdio server's complete new environment.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// A stdio server's complete new working directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Whether the new working directory hangs from the plugin data directory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub data_cwd: bool,
     /// Whether the update replaced its credential.
     pub credential: bool,
     /// The account that changed it.
@@ -575,6 +593,68 @@ pub struct McpServerUpdated {
     /// this field has none and stays its author's.
     #[serde(default)]
     pub scope: Option<McpScope>,
+}
+
+impl McpServerUpdated {
+    /// Checks the configuration fields without knowing the server's old values.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        match (self.url.as_ref(), self.command.as_ref()) {
+            (Some(url), None) => {
+                if !McpServerAdded::valid_url(url) {
+                    return Err(EventDataError::Data(
+                        "an MCP server's address is https, or http on the Space's own loopback"
+                            .to_owned(),
+                    ));
+                }
+                if !self.args.is_empty()
+                    || !self.env.is_empty()
+                    || self.cwd.is_some()
+                    || self.data_cwd
+                {
+                    return Err(EventDataError::Data(
+                        "an HTTP MCP server names one transport".to_owned(),
+                    ));
+                }
+            }
+            (None, Some(command)) => {
+                if self
+                    .headers
+                    .as_ref()
+                    .is_some_and(|headers| !headers.is_empty())
+                {
+                    return Err(EventDataError::Data(
+                        "a stdio MCP server configures no HTTP headers".to_owned(),
+                    ));
+                }
+                StdioServer {
+                    command: command.clone(),
+                    args: self.args.clone(),
+                    env: self.env.clone(),
+                    cwd: self.cwd.clone(),
+                    data_cwd: self.data_cwd,
+                }
+                .validate()
+                .map_err(EventDataError::Data)?;
+            }
+            (None, None) => {
+                if !self.args.is_empty()
+                    || !self.env.is_empty()
+                    || self.cwd.is_some()
+                    || self.data_cwd
+                {
+                    return Err(EventDataError::Data(
+                        "an MCP server's stdio configuration names its command".to_owned(),
+                    ));
+                }
+            }
+            (Some(_), Some(_)) => {
+                return Err(EventDataError::Data(
+                    "an MCP server names one transport: a `url`, or a `command`".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The data of `neha.mcp.server.removed`.
@@ -1053,5 +1133,57 @@ mod tests {
             panic!("the data is a server removal");
         };
         assert_eq!(removal.scope, Some(McpScope::Space));
+    }
+
+    #[test]
+    fn a_server_update_replaces_http_and_stdio_configuration() {
+        let server = Id::new();
+        let by = Id::new();
+        let http = serde_json::json!({
+            "server": server,
+            "url": "https://example.com/v2/mcp",
+            "headers": {"X-Tenant": "new"},
+            "credential": false,
+            "by": by,
+            "scope": "space",
+        });
+        let EventData::McpServerUpdated(updated) =
+            EventKind::McpServerUpdated.decode(&http).unwrap()
+        else {
+            panic!("the data is an HTTP server update");
+        };
+        assert_eq!(updated.url.as_deref(), Some("https://example.com/v2/mcp"));
+        assert_eq!(
+            updated.headers.unwrap().get("X-Tenant").map(String::as_str),
+            Some("new")
+        );
+
+        let stdio = serde_json::json!({
+            "server": server,
+            "command": "./bin/server",
+            "args": ["--data", "${PLUGIN_DATA}/docs"],
+            "env": {"CONFIG": "${PLUGIN_ROOT}/config.json"},
+            "cwd": "work",
+            "data_cwd": true,
+            "credential": false,
+            "by": by,
+            "scope": "space",
+        });
+        let EventData::McpServerUpdated(updated) =
+            EventKind::McpServerUpdated.decode(&stdio).unwrap()
+        else {
+            panic!("the data is a stdio server update");
+        };
+        assert_eq!(updated.command.as_deref(), Some("./bin/server"));
+        assert_eq!(updated.args, ["--data", "${PLUGIN_DATA}/docs"]);
+        assert_eq!(updated.cwd.as_deref(), Some("work"));
+        assert!(updated.data_cwd);
+
+        let mut mixed = stdio;
+        mixed["url"] = serde_json::json!("https://example.com/mcp");
+        assert!(EventKind::McpServerUpdated.decode(&mixed).is_err());
+        let mut bad_command = http;
+        bad_command["command"] = serde_json::json!("../bin/server");
+        assert!(EventKind::McpServerUpdated.decode(&bad_command).is_err());
     }
 }

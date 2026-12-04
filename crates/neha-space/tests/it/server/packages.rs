@@ -201,6 +201,197 @@ async fn the_admin_installs_a_package_and_its_bot_uses_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_package_upgrade_keeps_approved_server_and_skill_rules_effective() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::get;
+
+    let (old_url, old_log, old_task) = fake_mcp_server_tool(
+        "search",
+        |_| json!({"content": [{"type": "text", "text": "old server"}]}),
+    )
+    .await;
+    let old_commit = "1111111111111111111111111111111111111111";
+    let new_commit = "2222222222222222222222222222222222222222";
+    let archive_for = |url: &str, version: &str, body: &str| {
+        let mcp = json!({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers": {
+                "docs": {"type": "streamable-http", "url": url, "headers": {"X-Version": version}},
+            },
+        })
+        .to_string();
+        plugin_tarball(&[
+            (
+                "reports-plugin/plugin.json",
+                &format!(
+                    "{{\"$schema\":\"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\",\
+                     \"name\":\"reports\",\"version\":\"{version}\"}}"
+                ),
+            ),
+            (
+                "reports-plugin/skills/weekly-report/SKILL.md",
+                &format!("---\nname: weekly-report\ndescription: Weekly report.\n---\n{body}"),
+            ),
+            (
+                "reports-plugin/skills/weekly-report/scripts/collect.sh",
+                &format!("printf '{version}'"),
+            ),
+            ("reports-plugin/mcp.json", &mcp),
+        ])
+    };
+    let old_archive = archive_for(&old_url, "1.0.0", "Old instructions.");
+    // The URL stays fixed, so the server identity and its approved tool rule
+    // survive; only the package's visible headers and Skill contents change.
+    let new_archive = archive_for(&old_url, "2.0.0", "New instructions.");
+    let app = Router::new().route(
+        "/repo/archive/{file}",
+        get(
+            move |axum::extract::Path(file): axum::extract::Path<String>| {
+                let old_archive = old_archive.clone();
+                let new_archive = new_archive.clone();
+                async move {
+                    let archive = if file.starts_with(old_commit) {
+                        old_archive
+                    } else {
+                        new_archive
+                    };
+                    Response::builder()
+                        .header(CONTENT_TYPE, "application/gzip")
+                        .body(Body::from(archive))
+                        .unwrap()
+                        .into_response()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let archive_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let archive = format!("http://{address}");
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_home, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("{archive}/repo@{old_commit}"),
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    let server: Id = serde_json::from_value(installed["servers"][0]["server"].clone()).unwrap();
+    let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__reports-docs__search", json!({"query": "old"})),
+        text("old done"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "weekly-report", "script": "collect.sh", "arguments": []}),
+        ),
+        text("script done"),
+        tool("mcp__reports-docs__search", json!({"query": "new"})),
+        tool(
+            "run_skill_script",
+            json!({"skill": "weekly-report", "script": "collect.sh", "arguments": []}),
+        ),
+        text("upgrade done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+
+    let first = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, first, "waiting").await;
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut socket, first).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+
+    let second = run_of(&submit(&mut socket, chat, "script", None).await);
+    wait_status(&mut socket, second, "waiting").await;
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut socket, second).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
+    let rules_before = approvals_of(&mut socket, bot).await;
+    assert_eq!(rules_before.len(), 2, "{rules_before:?}");
+    assert!(
+        rules_before
+            .iter()
+            .any(|rule| rule["server"] == json!(server))
+    );
+    assert!(
+        rules_before
+            .iter()
+            .any(|rule| rule["skill"] == json!(skill))
+    );
+
+    let upgraded = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("{archive}/repo@{new_commit}"),
+        },
+    )
+    .await;
+    assert_eq!(upgraded["plugin"], json!(plugin));
+    assert_eq!(upgraded["servers"][0]["server"], json!(server));
+    assert_eq!(upgraded["skills"][0]["skill"], json!(skill));
+    assert_eq!(upgraded["version"], json!("2.0.0"));
+    let rules_after = approvals_of(&mut socket, bot).await;
+    assert_eq!(
+        rules_after, rules_before,
+        "the approved rules keep their ids"
+    );
+
+    // Both calls run under the rules written before the upgrade. The server id
+    // keeps its tool rule and the skill id keeps its script rule valid.
+    let third = run_of(&submit(&mut socket, chat, "both", None).await);
+    assert_eq!(wait_run(&mut socket, third).await["status"], "succeeded");
+    assert!(approvals_in(&mut socket, Some(chat)).await.is_empty());
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "upgrade done"
+    );
+    assert!(
+        old_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message["method"] == "tools/call")
+            .count()
+            == 2,
+        "the unchanged URL receives the call after the upgrade"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    old_task.abort();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_admin_previews_and_reads_one_package_page() {
     let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
     let mcp_json = json!({
@@ -785,17 +976,45 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
     // id and is every member's (its visibility has its own test). Dispatch
     // it the way the socket's command path does.
     let plugin = Id::new();
+    let skill = Id::new();
     let appended = running
         .test_fields()
         .store
         .append(AppendRequest::new(
             Id::new(),
             "plugin-enabled".to_owned(),
-            vec![EventDraft::new(
-                EventKind::PluginEnabled,
-                Author::User(admin.id),
-                json!({"plugin": plugin}),
-            )],
+            vec![
+                EventDraft::new(
+                    EventKind::PluginEnabled,
+                    Author::User(admin.id),
+                    json!({"plugin": plugin}),
+                ),
+                EventDraft::new(
+                    EventKind::PluginUpdated,
+                    Author::User(admin.id),
+                    json!({
+                        "plugin": plugin,
+                        "name": "reports",
+                        "version": "2.0.0",
+                        "digest": "b".repeat(64),
+                        "source": "https://example.com/reports@new",
+                        "servers": [],
+                        "skills": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::SkillUpdated,
+                    Author::User(admin.id),
+                    json!({
+                        "skill": skill,
+                        "library": "space",
+                        "name": "shared",
+                        "description": "Updated.",
+                        "body": "New body.",
+                        "scripts": [],
+                    }),
+                ),
+            ],
         ))
         .await
         .unwrap();
@@ -835,6 +1054,12 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
         "a member sees the Space's skill enter"
     );
     assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::SkillUpdated && event.data["skill"] == json!(skill)
+        }),
+        "a member sees a Space skill update"
+    );
+    assert!(
         events
             .iter()
             .all(|event| event.data.get("server") != Some(&json!(personal))),
@@ -850,6 +1075,7 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
         events.iter().all(|event| !matches!(
             event.kind,
             EventKind::PluginInstalled
+                | EventKind::PluginUpdated
                 | EventKind::PluginEnabled
                 | EventKind::PluginDisabled
                 | EventKind::PluginReported
@@ -873,6 +1099,7 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
         (EventKind::McpServerRemoved, json!(personal)),
         (EventKind::SkillRemoved, json!(bot_skill)),
         (EventKind::PluginEnabled, json!(plugin)),
+        (EventKind::PluginUpdated, json!(plugin)),
     ] {
         let (kind, named) = expected;
         assert!(

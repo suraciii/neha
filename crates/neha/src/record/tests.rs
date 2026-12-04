@@ -8,9 +8,9 @@ use super::{
     MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PlanEntry, PlanState,
     PluginInstalled, PluginReported, QuestionDecided, QuestionDecision, QuestionInput,
     QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillLibrary,
-    SkillScript, SkippedCall, TakeoverAnswer, VaultAnswered, VaultDeclined, VaultRemoved,
-    VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillFile,
+    SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TakeoverAnswer, VaultAnswered,
+    VaultDeclined, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -174,7 +174,9 @@ fn message_and_run_events_are_presentation() {
     assert_eq!(EventKind::RuleAdded.class(), EventClass::Authority);
     assert_eq!(EventKind::RuleRemoved.class(), EventClass::Authority);
     assert_eq!(EventKind::SkillAdded.class(), EventClass::Authority);
+    assert_eq!(EventKind::SkillUpdated.class(), EventClass::Authority);
     assert_eq!(EventKind::SkillRemoved.class(), EventClass::Authority);
+    assert_eq!(EventKind::PluginUpdated.class(), EventClass::Authority);
     assert_eq!(EventKind::BotSkillEnabled.class(), EventClass::Authority);
     assert_eq!(EventKind::BotSkillDisabled.class(), EventClass::Authority);
     assert_eq!(EventKind::MemoryAdded.class(), EventClass::Presentation);
@@ -209,6 +211,14 @@ fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
             name: "collect.sh".to_owned(),
             sha256: "a".repeat(64),
         }],
+        references: vec![SkillFile {
+            name: "runbook.md".to_owned(),
+            sha256: "b".repeat(64),
+        }],
+        assets: vec![SkillFile {
+            name: "logo.svg".to_owned(),
+            sha256: "c".repeat(64),
+        }],
         plugin: None,
     };
     let value = serde_json::to_value(&data).unwrap();
@@ -225,6 +235,21 @@ fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
     let mut bad_script = value.clone();
     bad_script["scripts"] = serde_json::json!([{"name": "../x.sh", "sha256": "a".repeat(64)}]);
     assert!(EventKind::SkillAdded.decode(&bad_script).is_err());
+    let EventData::SkillAdded(old) = EventKind::SkillAdded
+        .decode(&serde_json::json!({
+            "skill": data.skill,
+            "library": "space",
+            "name": data.name,
+            "description": data.description,
+            "body": data.body,
+            "scripts": [],
+        }))
+        .unwrap()
+    else {
+        panic!("the old skill still decodes");
+    };
+    assert!(old.references.is_empty());
+    assert!(old.assets.is_empty());
     let mut old_rule = serde_json::json!({
         "rule": Id::new(), "bot": Id::new(), "user": Id::new(),
         "effect": "allow", "tool": "shell", "command_prefix": "ls"
@@ -240,6 +265,88 @@ fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
     };
     assert!(rule.skill.is_some());
     assert_eq!(rule.script.as_deref(), Some("collect.sh"));
+}
+
+#[test]
+fn a_skill_update_round_trips_its_complete_contents() {
+    let added = SkillAdded {
+        skill: Id::new(),
+        library: SkillLibrary::Space,
+        bot: None,
+        name: "weekly-report".to_owned(),
+        description: "Write the weekly status report.".to_owned(),
+        body: "1. Collect the docs.\n2. Summarize.".to_owned(),
+        scripts: vec![SkillScript {
+            name: "collect.sh".to_owned(),
+            sha256: "a".repeat(64),
+        }],
+        references: vec![SkillFile {
+            name: "guides/runbook.md".to_owned(),
+            sha256: "b".repeat(64),
+        }],
+        assets: vec![SkillFile {
+            name: "logo.svg".to_owned(),
+            sha256: "c".repeat(64),
+        }],
+        plugin: Some(Id::new()),
+    };
+    let updated = SkillUpdated {
+        skill: added.skill,
+        library: added.library,
+        bot: added.bot,
+        name: added.name.clone(),
+        description: added.description.clone(),
+        body: added.body.clone(),
+        scripts: added.scripts.clone(),
+        references: added.references.clone(),
+        assets: added.assets.clone(),
+        plugin: added.plugin,
+    };
+    let value = serde_json::to_value(&updated).unwrap();
+    assert_eq!(
+        EventKind::SkillUpdated.decode(&value).unwrap(),
+        EventData::SkillUpdated(updated)
+    );
+    assert!(
+        EventKind::SkillUpdated
+            .validate_author(Author::User(Id::new()), None)
+            .is_ok()
+    );
+    assert!(
+        EventKind::SkillUpdated
+            .validate_author(Author::Bot(Id::new()), Some(Id::new()))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_package_update_round_trips_the_installed_shape() {
+    let value = serde_json::json!({
+        "plugin": Id::new(),
+        "name": "reports",
+        "version": "2.0.0",
+        "digest": "a".repeat(64),
+        "commit": "abc1234",
+        "source": "https://example.com/acme/reports@abc1234",
+        "source_identity": "repository:https://example.com/acme/reports",
+        "servers": [Id::new()],
+        "skills": [Id::new()],
+    });
+    let EventData::PluginUpdated(updated) = EventKind::PluginUpdated.decode(&value).unwrap() else {
+        panic!("the data is a package update");
+    };
+    assert_eq!(updated.version.as_deref(), Some("2.0.0"));
+    assert_eq!(
+        updated.source_identity.as_deref(),
+        Some("repository:https://example.com/acme/reports")
+    );
+    assert_eq!(updated.servers.len(), 1);
+    assert_eq!(updated.skills.len(), 1);
+    assert!(
+        EventKind::PluginUpdated
+            .validate_author(Author::User(Id::new()), None)
+            .is_ok()
+    );
 }
 
 #[test]

@@ -187,6 +187,8 @@ event_kinds! {
         RuleRemoved => "neha.rule.removed",
         /// A skill entered a library.
         SkillAdded => "neha.skill.added",
+        /// A skill's contents changed without leaving its library.
+        SkillUpdated => "neha.skill.updated",
         /// A skill left its library.
         SkillRemoved => "neha.skill.removed",
         /// A Bot may use a skill.
@@ -205,6 +207,8 @@ event_kinds! {
         BotMcpDisabled => "neha.bot.mcp.disabled",
         /// A package was installed.
         PluginInstalled => "neha.plugin.installed",
+        /// An installed package was replaced in place.
+        PluginUpdated => "neha.plugin.updated",
         /// A package was removed.
         PluginRemoved => "neha.plugin.removed",
         /// The Space offers a package.

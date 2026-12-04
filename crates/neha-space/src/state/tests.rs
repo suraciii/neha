@@ -31,6 +31,7 @@ mod files;
 mod groups;
 mod mcp;
 mod pages;
+mod plugins;
 mod settings;
 
 fn event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64) -> Event {

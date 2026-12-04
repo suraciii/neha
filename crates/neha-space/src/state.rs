@@ -18,8 +18,8 @@ use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
     ComputerSharing, Event, EventData, GroupBotSubscription, GroupMemberRef, GroupRole, McpScope,
     McpTransport, NotificationScope, PageAccess, PlanEntry, QuestionDecision, QuestionInput,
-    RuleEffect, RunReply, RunResumeReason, RunWaitReason, ScreenControlAction, SkillLibrary,
-    TakeoverAnswer,
+    RuleEffect, RunReply, RunResumeReason, RunWaitReason, ScreenControlAction, SkillFile,
+    SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -467,6 +467,12 @@ pub struct SkillView {
     pub body: String,
     /// The scripts it carries, each stored in the File store by digest.
     pub scripts: Vec<neha::record::SkillScript>,
+    /// The reference documents it carries, each stored by digest.
+    #[serde(default)]
+    pub references: Vec<SkillFile>,
+    /// The assets it carries, each stored by digest.
+    #[serde(default)]
+    pub assets: Vec<SkillFile>,
     /// The User who added it.
     pub by: Id,
     /// The package that brought it, when one did.
@@ -2120,6 +2126,7 @@ impl Projection for State {
             EventData::RuleAdded(data) => approvals::apply_rule_added(self, event, data)?,
             EventData::RuleRemoved(data) => approvals::apply_rule_removed(self, event, data)?,
             EventData::SkillAdded(data) => skills::apply_added(self, event, data)?,
+            EventData::SkillUpdated(data) => skills::apply_updated(self, event, data)?,
             EventData::SkillRemoved(data) => skills::apply_removed(self, data)?,
             EventData::BotSkillEnabled(data) => skills::apply_bot_enabled(self, data)?,
             EventData::BotSkillDisabled(data) => skills::apply_bot_disabled(self, data)?,
@@ -2129,6 +2136,7 @@ impl Projection for State {
             EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(self, data)?,
             EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(self, data)?,
             EventData::PluginInstalled(data) => plugins::apply_installed(self, event, data)?,
+            EventData::PluginUpdated(data) => plugins::apply_updated(self, event, data)?,
             EventData::PluginReported(data) => plugins::apply_reported(self, data)?,
             EventData::PluginRemoved(data) => plugins::apply_removed(self, data)?,
             EventData::PluginEnabled(data) => plugins::apply_enabled(self, data)?,
