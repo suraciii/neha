@@ -3400,6 +3400,10 @@ async fn a_version_fifteen_database_upgrades_with_writable_vault_values() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("ALTER TABLE invitations DROP COLUMN label")
         .execute(&mut connection)
         .await

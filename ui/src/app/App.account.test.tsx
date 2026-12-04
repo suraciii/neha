@@ -303,7 +303,9 @@ describe("Settings Account", () => {
     await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
     press(view, "Remove");
     await waitFor(() => expect(button(view, "Remove passkey?")).toBeTruthy());
-    expect(panelText(view, "Account")).toContain("may include this client");
+    expect(panelText(view, "Account")).toContain(
+      "This ends the sessions that signed in with this passkey, which may include this device. Your password still works.",
+    );
     expect(removePasskey).not.toHaveBeenCalled();
 
     press(view, "Remove passkey?");
@@ -312,6 +314,98 @@ describe("Settings Account", () => {
     expect(panelText(view, "Account")).toContain(
       "The passkey is removed, and the sessions it signed in have ended.",
     );
+  });
+
+  it("renames a passkey in place through its row editor", async () => {
+    vi.spyOn(api, "passkeys").mockResolvedValue([
+      { id: "pk1", createdAt: 1_700_000_000_000, name: "Old name" },
+    ]);
+    const renamePasskey = vi.spyOn(api, "renamePasskey").mockResolvedValue(undefined);
+    const view = await openAccount();
+    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
+
+    press(view, "Rename");
+    type(view, "passkey_rename", "  Work laptop  ");
+    flush(() =>
+      fireEvent.keyDown(field<HTMLInputElement>(view, "passkey_rename"), { key: "Enter" }),
+    );
+
+    await waitFor(() => expect(renamePasskey).toHaveBeenCalledWith("pk1", "Work laptop"));
+    await waitFor(() => expect(panelText(view, "Account")).toContain("Work laptop"));
+    expect(panelText(view, "Account")).not.toContain("Old name");
+    expect(panelText(view, "Account")).toContain("Passkey renamed");
+  });
+
+  it("keeps Settings open while an IME composition handles Escape", async () => {
+    vi.spyOn(api, "passkeys").mockResolvedValue([
+      { id: "pk1", createdAt: 1_700_000_000_000, name: "Old name" },
+    ]);
+    const view = await openAccount();
+    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
+
+    press(view, "Rename");
+    flush();
+    const input = field<HTMLInputElement>(view, "passkey_rename");
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    flush();
+
+    expect(view.container.querySelector(".settings")).toBeTruthy();
+    expect(field(view, "passkey_rename")).toBe(input);
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(view.container.querySelector('[name="passkey_rename"]')).toBeNull());
+    expect(view.container.querySelector(".settings")).toBeTruthy();
+  });
+
+  it("leaves the signed-in client when removing its current-session passkey is unauthorized", async () => {
+    vi.spyOn(api, "passkeys").mockResolvedValue([
+      {
+        id: "pk1",
+        createdAt: 1_700_000_000_000,
+        name: "This device",
+        currentSession: true,
+        sessionCount: 1,
+      },
+    ]);
+    const removePasskey = vi
+      .spyOn(api, "removePasskey")
+      .mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    const view = await openAccount();
+    await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
+
+    press(view, "Remove");
+    await waitFor(() => expect(button(view, "Remove passkey?")).toBeTruthy());
+    expect(panelText(view, "Account")).toContain("this device signs out immediately");
+    press(view, "Remove passkey?");
+
+    await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
+    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    expect(view.container.querySelector(".settings")).toBeNull();
+  });
+
+  it("leaves immediately after a current-session passkey removal succeeds without rereading", async () => {
+    const passkeys = vi.spyOn(api, "passkeys").mockResolvedValue([
+      {
+        id: "pk1",
+        createdAt: 1_700_000_000_000,
+        name: "This device",
+        currentSession: true,
+        sessionCount: 1,
+      },
+    ]);
+    const removePasskey = vi.spyOn(api, "removePasskey").mockResolvedValue(undefined);
+    const view = await openAccount();
+    await waitFor(() => expect(button(view, "Remove")).toBeTruthy());
+
+    press(view, "Remove");
+    await waitFor(() => expect(button(view, "Remove passkey?")).toBeTruthy());
+    press(view, "Remove passkey?");
+
+    await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
+    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    expect(passkeys).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector(".settings")).toBeNull();
   });
 
   it("formats a passkey's added time in the reader's language", async () => {

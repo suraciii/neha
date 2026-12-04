@@ -79,9 +79,11 @@ A Local or Standalone Space offers the ways below. A Delegated Space offers none
 | An external provider | An Admin has added one as a Plugin |
 | An Authenticator code | The User has added an Authenticator |
 
-A User MAY add a passkey to their account on a Space that offers one, and a passkey then signs them in without the password. A password remains a way in wherever the Space offers one, so removing or losing every passkey leaves that sign-in as it was, with the code an Authenticator asks for.
+A User MAY add a passkey to their account on a Space that offers one, and MAY name or rename their own passkey. The optional name is trimmed before storage. A nonempty name contains at most 64 Unicode characters and no control or bidirectional control characters.
 
-Removing a passkey ends the sessions it signed in. A session the Space cannot attribute to a passkey, such as one a password made on the same device, stays until it is signed out or its lifetime runs out.
+An empty name is stored as no name and shown as the generic Passkey label. The passkey then signs the User in without the password. A password remains a way in wherever the Space offers one, so removing or losing every passkey leaves that sign-in as it was, with the code an Authenticator asks for.
+
+Removing a passkey ends the sessions it signed in. If one is the current session, the current client is signed out immediately. A session the Space cannot attribute to a passkey, such as one a password made on the same device, stays until it is signed out or its lifetime runs out.
 
 A signed-in client stays signed in until the User signs out, signs out everywhere, removes that client from the session list, or its lifetime runs out.
 

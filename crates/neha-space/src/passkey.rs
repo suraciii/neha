@@ -120,6 +120,13 @@ pub struct PasskeyView {
     pub id: String,
     /// When the account added it.
     pub created_at: i64,
+    /// The name the User gave it, or none for an unnamed credential.
+    pub name: Option<String>,
+    /// Whether this credential signed the current session in.
+    pub current_session: bool,
+    /// How many live sessions this credential signed in, including the current
+    /// one when it belongs to this credential.
+    pub session_count: u32,
 }
 
 impl Passkeys {
