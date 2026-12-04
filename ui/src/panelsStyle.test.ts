@@ -60,7 +60,7 @@ const spaceComputers = read(
 );
 const authenticator = read("src", "pages", "settings", "ui", "AccountAuthenticator.tsx");
 const invitations = read("src", "pages", "settings", "ui", "settings", "InvitationsSection.tsx");
-const inlineConfirm = read("src", "pages", "settings", "ui", "InlineConfirm.tsx");
+const inlineConfirm = read("src", "shared", "ui", "InlineConfirm", "InlineConfirm.tsx");
 const search = read("src", "pages", "search", "ui", "SearchDialog.tsx");
 const appCard = read("src", "pages", "chat", "ui", "AppCard.tsx");
 

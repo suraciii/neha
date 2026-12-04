@@ -56,12 +56,18 @@ Removing a skill takes it away from every Bot that enabled it.
 
 ## In the browser client
 
-The Skills view lists the skills kept for the Space and for each Bot you own. A
-row shows the skill's name, its description, the scripts it carries, and the
-package that brought it when one did. An Admin adds a skill for the Space; a
-Bot's owner adds one for that Bot and turns its skills on or off. The browser
-takes a name, a description, the instructions, and optional scripts, and the
-Space records them as one `SKILL.md`.
+Skills has no separate page. Open Plugins → Added to list the skills kept for
+the Space and for each Bot you own. The old Skills route opens this same view.
+
+Use Manual add to create a custom Skill. An Admin creates a Space Skill; a Bot's
+owner creates a Bot Skill. Added lets the owner turn skills on or off.
+
+A Skill brought by a Package appears in that Package's details and stays
+read-only. Its row shows the skill's name, its description, the scripts it
+carries, and the Package that brought it.
+
+The browser takes a name, a description, the instructions, and optional scripts,
+and the Space records them as one `SKILL.md`.
 
 Adding a skill loads nothing and runs nothing. A script a skill carries still
 runs only as one of the Bot's actions, under the approvals [Scripts](#scripts)

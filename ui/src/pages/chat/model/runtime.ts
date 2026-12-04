@@ -168,7 +168,7 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 // The shell views the chat's route callbacks name.
-export type ChatView = "chats" | "bots" | "integrations" | "skills" | "boards" | "all-tasks";
+export type ChatView = "chats" | "bots" | "plugins" | "boards" | "all-tasks";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.

@@ -120,7 +120,7 @@ connected.
 
 An Admin attaches a Space-wide token with
 `NEHA_MCP_TOKEN=… target/debug/neha mcp add <server-name> <server-url>`, or
-signs in from the Integrations view in the browser. A User can connect their own
+signs in from the Plugins view in the browser. A User can connect their own
 credential there. Once attached, the token reaches the server with the
 configured headers and never comes from the package.
 
@@ -140,7 +140,7 @@ calls. It runs in a bubblewrap sandbox: the system directories and the package
 are mounted read-only, the package's data directory is writable, the network is
 shared, and no directory of the Space's home is mounted.
 `PLUGIN_ROOT` and `PLUGIN_DATA` are set, and a credential attached in the
-Integrations view or with `neha mcp add <name>` reaches the process as
+Plugins view or with `neha mcp add <name>` reaches the process as
 `NEHA_MCP_TOKEN`; the package's environment never holds one. A `./` command
 that names a package file is published executable. A call needs no credential: the process decides
 whether it wants one. A Linux machine without bubblewrap cannot run one;
@@ -234,8 +234,27 @@ reads the package. An index is served over HTTPS; a Space on this machine may
 read a loopback index over plain HTTP. At most eight indexes are read, and each
 base is named once.
 
-An Admin opens Integrations and the Browse tab to see the packages the indexes
-offer, to search them, and to install one after reading what it would bring.
+## In the browser client
+
+The Plugins page opens on Discover by default. Discover lists the built-in
+official index before configured external indexes and provides search and
+category filters.
+
+Every signed-in User can browse Discover and read installed package details. An
+Admin sees Add or Update; another User sees “Added by an Admin.”
+
+Added lists installed packages and any custom MCP servers or Skills. A package
+row shows its connection state and how many Bots use it.
+
+Manual add offers a custom MCP server and a custom Skill. An Admin adds a Space
+server or Space Skill; a Bot's owner adds a personal server or Bot Skill.
+
+Only an Admin sees installation from a repository or URL. Members can connect
+their own credentials and enable components for Bots they own from Added or
+package details.
+
+Adding a package continues to connection when needed, then to Bot enablement. A
+public server skips sign-in.
 
 ## Manage
 

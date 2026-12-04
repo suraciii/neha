@@ -2,9 +2,9 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
 import { permissionSummary, t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
 import CommandSnippet from "../CommandSnippet";
-import InlineConfirm from "../InlineConfirm";
 import type { SectionProps } from "./SectionProps";
 import type { createComputersSectionState } from "./sectionState";
 

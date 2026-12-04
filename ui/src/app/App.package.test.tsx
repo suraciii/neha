@@ -1,11 +1,19 @@
-// The package page in the client: opening it from the installed list and
-// keeping it current from the record's events.
+// Installed package details: every member reads them, members connect their own
+// credential, and Admins manage the package and its Bot bindings.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { space } from "@/test/fakeSpace";
-import { button, drain, element, record, renderApp, useView, type View } from "@/test/view";
+import {
+  button,
+  element,
+  maybeButton,
+  openPlugins,
+  renderApp,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -14,142 +22,270 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
-// Opens the Integrations library from the Plugins row.
-async function openInstalledList(view: View) {
-  await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".roster__plugins")));
-  await waitFor(() => expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy());
+function click(target: HTMLElement) {
+  flush(() => fireEvent.click(target));
 }
 
-// Returns the library to the roster, the way a reader leaving it does.
-async function backToRoster(view: View) {
-  flush(() => fireEvent.click(element(view, ".library__head button")));
-  await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
+function type(input: HTMLInputElement, value: string) {
+  flush(() => fireEvent.input(input, { target: { value } }));
 }
 
-async function openInstalledPackage(view: View) {
-  await openInstalledList(view);
-  flush(() => fireEvent.click(button(view, "Details")));
+async function openDetails(view: View) {
+  await openPlugins(view);
+  click(element(view, '[data-plugins-tab-button="added"]'));
+  await waitFor(() => expect(element(view, '[data-package="g1"]')).toBeTruthy());
+  const manage = [...element(view, '[data-package="g1"]').querySelectorAll("button")].find(
+    (known) => known.textContent?.trim() === "Manage",
+  );
+  if (!manage) throw new Error("no package Manage button");
+  await waitFor(() => expect(manage.disabled).toBe(false));
+  click(manage);
   await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
 }
 
-describe("the package page in the client", () => {
-  it("opens from the installed list and returns to it", async () => {
+function botSwitch(view: View, bot: string): HTMLInputElement {
+  return element<HTMLInputElement>(view, `[data-plugin-bot="${bot}"] input[type="checkbox"]`);
+}
+
+describe("installed package details", () => {
+  it("lets a Member read the package and connect a personal credential", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
     const view = renderApp();
-    await openInstalledPackage(view);
+    await openDetails(view);
+
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("reports");
+    expect(maybeButton(view, "Update")).toBeNull();
+    expect(maybeButton(view, "Disable")).toBeNull();
+    expect(view.container.textContent).toContain("Sign-in required");
+    expect(view.container.querySelector('[data-connection-server="s2"]')).toBeTruthy();
+
+    click(button(view, "Use access token"));
+    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "member-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.sent.at(-1)).toEqual({ server: "s2", credential: "member-token" });
+    await waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-connection-server="s2"] [data-connection-state]')
+          ?.getAttribute("data-connection-state"),
+      ).toBe("connected"),
+    );
+  });
+
+  it("attaches an Admin's Space token with mcp_add", async () => {
+    const view = renderApp();
+    await openDetails(view);
+    expect(element<HTMLSelectElement>(view, 'select[name="connection_scope"]').value).toBe("space");
+
+    click(button(view, "Use access token"));
+    const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
+    type(token, "space-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_add"));
+    expect(space.frames.find((frame) => frame.name === "mcp_add")?.args).toEqual({
+      name: "Reports",
+      url: "https://mcp.example.com/reports",
+      scope: "space",
+      credential: "space-token",
+    });
+    expect(space.asked).not.toContain("mcp_connect");
+    expect(token.value).toBe("");
+    expect(view.container.innerHTML).not.toContain("space-token");
+  });
+
+  it("uses mcp_connect when an Admin chooses a personal token", async () => {
+    const view = renderApp();
+    await openDetails(view);
+    flush(() =>
+      fireEvent.change(element<HTMLSelectElement>(view, 'select[name="connection_scope"]'), {
+        target: { value: "user" },
+      }),
+    );
+
+    click(button(view, "Use access token"));
+    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "admin-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
+      credential: "admin-token",
+    });
+  });
+
+  it("defaults a single-member Space to a personal token without a scope choice", async () => {
+    space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
+    const view = renderApp();
+    await openDetails(view);
+    expect(view.container.querySelector('select[name="connection_scope"]')).toBeNull();
+
+    click(button(view, "Use access token"));
+    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "solo-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
+      credential: "solo-token",
+    });
+  });
+
+  it("keeps an Admin's user-scope server on the personal credential path", async () => {
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" || server.server === "s3"
+        ? { ...server, scope: "user", user: "u1", by: "u1", by_name: "Ada" }
+        : server,
+    );
+    const view = renderApp();
+    await openDetails(view);
+    expect(view.container.querySelector('select[name="connection_scope"]')).toBeNull();
+
+    click(button(view, "Use access token"));
+    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "user-server-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
+      credential: "user-server-token",
+    });
+    expect(space.asked).not.toContain("mcp_add");
+  });
+
+  it("lets a Member use their own account on an already connected shared server", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.servers = space.servers.map((server) =>
+      server.server === "s2"
+        ? { ...server, connected: true, credential: "space", reason: undefined }
+        : server,
+    );
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const view = renderApp();
+    await openDetails(view);
+
+    expect(view.container.querySelector('[data-connection-server="s2"]')?.textContent).toContain(
+      "Connected",
+    );
+    click(button(view, "Use my account"));
+    await waitFor(() => expect(space.asked).toContain("mcp_sign_in_start"));
+
+    await waitFor(() => expect(button(view, "Use access token").disabled).toBe(false));
+    click(button(view, "Use access token"));
+    type(
+      element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'),
+      "member-shared-token",
+    );
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
+      credential: "member-shared-token",
+    });
+  });
+
+  it("refreshes mcp_list on Retry without sending a credential write", async () => {
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" ? { ...server, connected: false, reason: "unreachable" } : server,
+    );
+    const view = renderApp();
+    await openDetails(view);
+    const reads = space.asked.filter((name) => name === "mcp_list").length;
+
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
+    );
+    click(button(view, "Try again"));
+    await waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-connection-server="s2"] [data-connection-state]')
+          ?.getAttribute("data-connection-state"),
+      ).toBe("connected"),
+    );
+    expect(space.asked.filter((name) => name === "mcp_list")).toHaveLength(reads + 1);
+    expect(space.asked).not.toContain("mcp_connect");
+  });
+
+  it("names the affected Bots and credentials before an Admin removes a package", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.otherBot.mcps = ["s2"];
+    space.removeCleanup = "incomplete: locked file";
+    const view = renderApp();
+    await openDetails(view);
+
+    click(button(view, "Remove"));
+    expect(view.container.textContent).toContain("Bots that use it");
+    expect(view.container.textContent).toContain("credentials are cleared");
+    expect(space.asked).not.toContain("plugin_remove");
+
+    click(button(view, "Remove reports"));
+    await waitFor(() => expect(space.asked).toContain("plugin_remove"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
+    expect(space.packages.some((pkg) => pkg.plugin === "g1")).toBe(false);
+    expect(view.container.textContent).toContain("Some files could not be cleaned up");
+  });
+
+  it("enables and disables the package from its own page", async () => {
+    const view = renderApp();
+    await openDetails(view);
+
+    click(button(view, "Disable"));
+    await waitFor(() => expect(button(view, "Enable")).toBeTruthy());
+    expect(space.packages.find((pkg) => pkg.plugin === "g1")?.enabled).toBe(false);
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "Disabled",
+    );
+
+    click(button(view, "Enable"));
+    await waitFor(() => expect(button(view, "Disable")).toBeTruthy());
+  });
+
+  it("turns every server and Skill on for a Bot with one package-level switch", async () => {
+    space.chats = [space.chat, space.otherChat];
+    const view = renderApp();
+    await openDetails(view);
+    await waitFor(() => expect(botSwitch(view, "b1").disabled).toBe(false));
+
+    expect(botSwitch(view, "b1").checked).toBe(false);
+    click(botSwitch(view, "b1"));
+    await waitFor(() => expect(space.asked).toContain("bot_mcp_enable"));
+    expect(space.bot.mcps).toEqual(expect.arrayContaining(["s2", "s3"]));
+    expect(space.bot.skills).toContain("k1");
+    await waitFor(() => expect(botSwitch(view, "b1").checked).toBe(true));
+
+    await waitFor(() => expect(botSwitch(view, "b2").disabled).toBe(false));
+    click(botSwitch(view, "b2"));
+    await waitFor(() => expect(space.otherBot.mcps).toEqual(expect.arrayContaining(["s2", "s3"])));
+    expect(space.otherBot.skills).toContain("k1");
+  });
+
+  it("keeps machine facts in collapsed technical details", async () => {
+    const view = renderApp();
+    await openDetails(view);
+
+    const details = element<HTMLDetailsElement>(view, "[data-technical-details]");
+    expect(details.open).toBe(false);
+    expect(view.container.querySelector(".package-detail__facts")?.textContent).not.toContain(
+      "Content digest",
+    );
+    click(element(view, "[data-technical-details] summary"));
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain("Content digest");
+    expect(details.textContent).toContain("https://github.com/example/reports");
+  });
+
+  it("shows update availability without an Admin update action", async () => {
+    const view = renderApp();
+    await openDetails(view);
 
     expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
-      "What it brings",
+      "Update available",
     );
-    expect(view.container.querySelector('[data-package="g1"]')).toBeNull();
-
-    flush(() => fireEvent.click(button(view, "Back to Integrations")));
-    expect(view.container.querySelector("[data-package-detail]")).toBeNull();
-    expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy();
-  });
-
-  it("changes the package's state from its own page", async () => {
-    const view = renderApp();
-    await openInstalledPackage(view);
-
-    // The page's own read answers while the list behind it is still being read
-    // again, so the page shows the state its command set rather than the list's
-    // older one.
-    space.holdLists();
-    try {
-      flush(() => fireEvent.click(button(view, "Disable")));
-      await waitFor(() => expect(button(view, "Enable")).toBeTruthy());
-    } finally {
-      space.releaseLists();
-    }
-    await waitFor(() => expect(button(view, "Enable")).toBeTruthy());
-    expect(space.packages.find((plugin) => plugin.plugin === "g1")?.enabled).toBe(false);
-  });
-
-  it("keeps the package's page open across an unrelated record event", async () => {
-    const view = renderApp();
-    await openInstalledPackage(view);
-
-    record("neha.plugin.enabled", { plugin: "g1" });
-    await drain();
-    expect(view.container.querySelector("[data-package-detail]")).toBeTruthy();
-    // The event reads the list alone; the page's own read is not asked for
-    // again.
-    expect(space.asked.filter((asked) => asked === "plugin_detail")).toHaveLength(1);
-  });
-
-  it("shows the state another client gave the package", async () => {
-    const view = renderApp();
-    await openInstalledPackage(view);
-
-    // Another client disabled the package: the list this view holds reads
-    // itself again, and the open page follows the list rather than its own
-    // older answer.
-    space.packages = space.packages.map((known) =>
-      known.plugin === "g1" ? { ...known, enabled: false } : known,
-    );
-    record("neha.plugin.disabled", { plugin: "g1" });
-
-    await waitFor(() => expect(button(view, "Enable")).toBeTruthy());
-    expect(view.container.querySelector("[data-package-detail]")).toBeTruthy();
-    expect(view.container.textContent).toContain("Disabled");
-  });
-
-  it("closes the page when another client removes the package", async () => {
-    const view = renderApp();
-    await openInstalledPackage(view);
-
-    // The package and the servers it brought leave the Space; the record names
-    // only the package, and the lists this view holds read themselves again.
-    space.packages = [];
-    space.servers = space.servers.filter((server) => server.plugin !== "g1");
-    record("neha.plugin.removed", { plugin: "g1" });
-
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
-    await waitFor(() => expect(view.container.textContent).toContain("No packages installed."));
-  });
-
-  it("does not reopen the page when its answer lands after the reader left", async () => {
-    const view = renderApp();
-    await openInstalledList(view);
-
-    // The page's read is still on its way when the reader leaves the view and
-    // comes back to the list.
-    space.holdDetails();
-    try {
-      flush(() => fireEvent.click(button(view, "Details")));
-      await waitFor(() => expect(space.asked).toContain("plugin_detail"));
-      await backToRoster(view);
-      await drain();
-      flush(() => fireEvent.click(element(view, ".roster__plugins")));
-    } finally {
-      space.releaseDetails();
-    }
-
-    // The answer belongs to the opening the reader left: the page stays closed,
-    // and the read is over once its buttons are usable again.
-    await waitFor(() => expect(button(view, "Details").disabled).toBe(false));
-    expect(view.container.querySelector("[data-package-detail]")).toBeNull();
-  });
-
-  it("closes the page when the reader loses the Admin role", async () => {
-    const view = renderApp();
-    await openInstalledPackage(view);
-
-    // The Space's Owner demoted the reader; the record names the new role and
-    // the directory answer takes the reader's own from it.
-    space.users = space.users.map((known) =>
-      known.id === "u1" ? { ...known, role: "member" } : known,
-    );
-    record("neha.user.updated", { user: "u1", role: "member" });
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
-
-    // The role comes back, but the page the reader lost stays closed.
-    space.users = space.users.map((known) =>
-      known.id === "u1" ? { ...known, role: "owner" } : known,
-    );
-    record("neha.user.updated", { user: "u1", role: "owner" });
-    await waitFor(() => expect(button(view, "Details")).toBeTruthy());
-    expect(view.container.querySelector("[data-package-detail]")).toBeNull();
+    expect(maybeButton(view, "Update")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_index");
   });
 });

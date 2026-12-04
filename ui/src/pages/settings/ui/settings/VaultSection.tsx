@@ -3,9 +3,9 @@ import type { Bot, VaultBots, VaultEntry, VaultKind, VaultUpdate } from "@/share
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
 import { sameVaultBots } from "../../model/vault";
-import InlineConfirm from "../InlineConfirm";
 import type { SectionProps } from "./SectionProps";
 import type { createVaultSectionState, VaultEditor } from "./sectionState";
 

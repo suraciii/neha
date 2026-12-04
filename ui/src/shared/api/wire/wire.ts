@@ -282,7 +282,7 @@ export interface Rule extends RuleView {
   server_name?: string | null;
 }
 
-// One MCP server as the Integrations view lists it: how the Space reaches it,
+// One MCP server as the Plugins view lists it: how the Space reaches it,
 // who connected it, and whether a call by the reader would find it.
 export interface McpServer {
   server: string;
@@ -317,6 +317,8 @@ export interface McpServer {
   // What a call by the reader would find: a personal credential wins over the
   // Space's, so this names both when both are stored.
   credential?: "none" | "space" | "user" | "space-and-user";
+  // Why a call by the reader would not connect. A connected row carries none.
+  reason?: "auth_required" | "unreachable" | "failed";
 }
 
 // One package an Admin installed, and what it brought.

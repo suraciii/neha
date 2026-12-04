@@ -1,78 +1,83 @@
 import { createSignal, For, Match, Show, Switch } from "solid-js";
-import type { PackageView } from "@/shared/api";
+import type { Bot, McpServer, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { ownedBots } from "../model/selectors";
+import PluginBotControls from "./PluginBotControls";
+import PluginConnection from "./PluginConnection";
 
 export interface PackageDetailViewProps {
   package: PackageView;
+  servers: McpServer[];
+  bots: Bot[];
+  accountId: string;
+  isAdmin: boolean;
+  members: number;
   busy: boolean;
   error: string | null;
-  // The way back to the list the package was opened from.
+  updateAvailable: boolean;
+  scope: "space" | "user";
+  onScopeChange: (scope: "space" | "user") => void;
   onBack: () => void;
-  // What the way back says, when the list it returns to has its own name.
   backLabel?: string;
-  onEnabled?: (enabled: boolean) => Promise<void>;
-  // Installs the package a preview shows. A page that names this is a preview:
-  // it states what the install would bring and asks once before running it. An
-  // installed package's page names no install, and shows the state instead.
+  onEnabled?: (enabled: boolean) => Promise<boolean>;
+  onRemove?: (plugin: string) => Promise<boolean>;
+  onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
+  onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
+  onRetry: (server: string) => Promise<void>;
+  onBot: (bot: string, enabled: boolean) => Promise<boolean>;
   onInstall?: () => Promise<void>;
-  // The install this page asked for is on its way.
   installBusy?: boolean;
+  installNote?: string;
 }
 
-// Reads the address a manifest names, keeping only the link the browser may
-// open: a package's homepage is package data, and the page renders it as a
-// link only when it is one.
 function homepage(homepage: string | null): string | null {
   if (homepage === null) return null;
   const address = homepage.trim();
-  if (!/^https?:\/\/[^\s]+$/i.test(address)) return null;
-
-  return address;
+  return /^https?:\/\/[^\s]+$/i.test(address) ? address : null;
 }
 
-// One package's own page: the facts a reader can check, the images it declares,
-// and everything it brought. A page opened before an install is the same page:
-// it states what the install would bring and asks once before running it, then
-// the package's own page shows the state the install left. The account block A
-// adds belongs under "What it brings", after the servers and skills; nothing
-// here renders it yet.
+function run(action: () => Promise<unknown>) {
+  void action().catch(() => undefined);
+}
+
+// Installed packages and previews share one readable page. Connection and Bot
+// controls precede the package's contents; machine facts stay collapsed.
 export default function PackageDetailView(props: PackageDetailViewProps) {
   const view = (): PackageView => props.package;
   const enabled = (): boolean | null => view().enabled;
-  const homepageAddress = (): string | null => homepage(view().homepage);
-  const hasContents = (): boolean => view().servers.length > 0 || view().skills.length > 0;
-  // A preview states no record identity and no enabled state, so the page reads
-  // the install it was given rather than the state of a package the Space holds.
-  const preview = (): boolean => props.onInstall !== undefined || enabled() === null;
-  // Whether the reader asked to install and the package is waiting for the one
-  // confirmation that runs the command.
+  const preview = () => props.onInstall !== undefined || enabled() === null;
+  const homepageAddress = () => homepage(view().homepage);
+  const hasContents = () => view().servers.length > 0 || view().skills.length > 0;
   const [confirming, setConfirming] = createSignal(false);
+  const [removeArmed, setRemoveArmed] = createSignal(false);
+  const removeHint = () => t("plugins.remove.hint", { name: view().name });
 
   function toggle() {
-    if (props.busy || enabled() === null || props.onEnabled === undefined) return;
-    void props.onEnabled(!enabled()).catch(() => undefined);
+    const current = enabled();
+    const action = props.onEnabled;
+    if (props.busy || current === null || action === undefined) return;
+    run(() => action(!current));
   }
 
   function askInstall() {
-    if (props.installBusy) return;
+    if (props.installBusy || props.onInstall === undefined) return;
     setConfirming(true);
   }
 
   async function confirmInstall() {
-    if (props.installBusy) return;
-    // The question closes before the command runs: the install button carries
-    // the wait, and a refusal belongs in the error banner above the page.
+    if (props.installBusy || props.onInstall === undefined) return;
     setConfirming(false);
-    try {
-      await props.onInstall?.();
-    } catch {
-      // The caller reports the refusal through `error`.
-    }
+    await props.onInstall?.();
   }
 
   return (
-    <div class="library package-detail" data-package-detail={view().plugin ?? "preview"}>
+    <div
+      class="library package-detail"
+      data-package-detail={view().plugin ?? "preview"}
+      aria-busy={props.installBusy ? "true" : undefined}
+    >
       <div class="library__back">
         <button class="btn btn--quiet" type="button" onClick={props.onBack}>
           <Icon name="chevron-left" size="sm" />
@@ -101,11 +106,17 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           <Show when={view().description}>
             {(description) => <p class="library__description">{description()}</p>}
           </Show>
+          <Show when={!preview() && enabled() !== null}>
+            <span class={`badge${enabled() ? " browse__installed" : ""}`}>
+              {enabled() ? t("package.enabled") : t("package.disabled")}
+            </span>
+          </Show>
+          <Show when={!preview() && props.updateAvailable}>
+            <span class="badge">{t("plugins.updateAvailable")}</span>
+          </Show>
         </div>
-        <Show when={preview() ? props.onInstall !== undefined : enabled() !== null}>
+        <Show when={preview() ? props.onInstall !== undefined : props.isAdmin}>
           <div class="library__actions">
-            {/* The confirmation owns the action while it waits for an answer,
-                so the page shows one call to action at a time. */}
             <Show when={preview() && !confirming()}>
               <button
                 class="btn btn--primary"
@@ -123,9 +134,15 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </Show>
           </div>
         </Show>
+        <Show when={preview() && !props.isAdmin}>
+          <span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>
+        </Show>
+        <Show when={preview() && props.installNote}>
+          {(note) => <p class="library__description">{note()}</p>}
+        </Show>
       </header>
 
-      <Show when={confirming()}>
+      <Show when={confirming() && props.onInstall !== undefined}>
         <section class="package-detail__confirm" aria-label={t("package.install")}>
           <p>{t("package.install.trust")}</p>
           <div class="library__actions">
@@ -149,7 +166,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </section>
       </Show>
 
-      <div class="facts">
+      <div class="facts package-detail__facts">
         <Show when={view().author}>
           {(author) => (
             <div class="fact">
@@ -170,61 +187,72 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </div>
           )}
         </Show>
-        <Show when={!preview() && enabled() !== null}>
-          <div class="fact">
-            <span class="fact__label">{t("package.state")}</span>
-            <span class="fact__value">
-              {enabled() ? t("package.enabled") : t("package.disabled")}
-            </span>
-          </div>
-        </Show>
-        <div class="fact">
-          <span class="fact__label">{t("package.source")}</span>
-          <span class="fact__value mono">{view().source}</span>
-        </div>
-        <Show when={view().commit}>
-          {(commit) => (
-            <div class="fact">
-              <span class="fact__label">{t("integrations.commit")}</span>
-              <span class="fact__value mono">{commit()}</span>
-            </div>
-          )}
-        </Show>
-        <div class="fact">
-          <span class="fact__label">{t("package.digest")}</span>
-          <span class="fact__value mono">{view().digest}</span>
-        </div>
-        <Show when={view().engines}>
-          {(range) => (
-            <div class="fact">
-              <span class="fact__label">{t("package.requires")}</span>
-              <span class="fact__value">
-                <span class="mono">{range()}</span>{" "}
-                <Switch
-                  fallback={
-                    <span class="state state--done">
-                      <span class="dot" />
-                      {t("package.compatible")}
-                    </span>
-                  }
-                >
-                  <Match when={!view().compatible}>
-                    <span class="state state--attention">
-                      <span class="dot" />
-                      {t("package.incompatible")}
-                    </span>
-                  </Match>
-                </Switch>
-              </span>
-            </div>
-          )}
-        </Show>
       </div>
 
       <Show when={view().preview}>
-        {(preview) => (
-          <img class="package-detail__preview" src={preview()} alt={t("package.previewAlt")} />
+        {(image) => (
+          <img class="package-detail__preview" src={image()} alt={t("package.previewAlt")} />
         )}
+      </Show>
+
+      <Show when={!preview() && props.servers.length > 0}>
+        <section
+          class="library__group"
+          data-group="connections"
+          aria-label={t("plugins.connection.title")}
+        >
+          <div class="library__head">
+            <h2>{t("plugins.connection.title")}</h2>
+          </div>
+          <PluginConnection
+            servers={props.servers}
+            accountId={props.accountId}
+            isAdmin={props.isAdmin}
+            members={props.members}
+            busy={props.busy}
+            scope={props.scope}
+            onScopeChange={props.onScopeChange}
+            onSignIn={props.onSignIn}
+            onConnect={props.onConnect}
+            onRetry={props.onRetry}
+          />
+        </section>
+      </Show>
+
+      <Show when={!preview() && hasContents()}>
+        <section class="library__group" data-group="bots" aria-label={t("plugins.bots.title")}>
+          <div class="library__head">
+            <h2>{t("plugins.bots.title")}</h2>
+          </div>
+          <PluginBotControls
+            contents={view()}
+            bots={ownedBots(props.bots, props.accountId)}
+            busy={props.busy}
+            onSet={props.onBot}
+          />
+        </section>
+      </Show>
+
+      <Show when={!preview() && props.isAdmin && props.onRemove}>
+        <div class="package-detail__admin">
+          <InlineConfirm
+            armed={removeArmed()}
+            label={t("common.remove")}
+            ariaLabel={t("plugins.remove.named", { name: view().name })}
+            confirmLabel={t("plugins.remove.confirm", { name: view().name })}
+            hint={removeHint()}
+            disabled={props.busy}
+            onArm={() => setRemoveArmed(true)}
+            onCancel={() => setRemoveArmed(false)}
+            onConfirm={async () => {
+              const plugin = view().plugin;
+              const action = props.onRemove;
+              if (plugin === null || action === undefined) return;
+              const removed = await action(plugin);
+              if (removed) setRemoveArmed(false);
+            }}
+          />
+        </div>
       </Show>
 
       <section class="library__group" data-group="contents" aria-label={t("package.contents")}>
@@ -264,15 +292,13 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             {(skill) => (
               <div class="library__row" data-package-skill={skill.skill ?? skill.name}>
                 <div class="library__server">
-                  <div class="facts">
-                    <div class="fact">
-                      <span class="fact__label">{t("package.skills")}</span>
-                      <span class="fact__value">{skill.name}</span>
-                    </div>
-                    <Show when={skill.description}>
-                      {(description) => <p class="library__description">{description()}</p>}
-                    </Show>
+                  <div class="fact">
+                    <span class="fact__label">{t("package.skills")}</span>
+                    <span class="fact__value">{skill.name}</span>
                   </div>
+                  <Show when={skill.description}>
+                    {(description) => <p class="library__description">{description()}</p>}
+                  </Show>
                 </div>
               </div>
             )}
@@ -280,16 +306,60 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </Show>
       </section>
 
-      <Show when={view().skipped.length > 0}>
-        <section class="library__group" data-group="skipped" aria-label={t("package.skipped")}>
-          <div class="library__head">
-            <h2>{t("package.skipped")}</h2>
+      <details class="package-detail__technical" data-technical-details>
+        <summary>{t("plugins.technical")}</summary>
+        <div class="facts">
+          <div class="fact">
+            <span class="fact__label">{t("package.source")}</span>
+            <span class="fact__value mono">{view().source}</span>
           </div>
-          <ul class="package-detail__skipped">
-            <For each={view().skipped}>{(line) => <li class="muted mono">{line}</li>}</For>
-          </ul>
-        </section>
-      </Show>
+          <div class="fact">
+            <span class="fact__label">{t("package.digest")}</span>
+            <span class="fact__value mono">{view().digest}</span>
+          </div>
+          <Show when={view().commit}>
+            {(commit) => (
+              <div class="fact">
+                <span class="fact__label">{t("integrations.commit")}</span>
+                <span class="fact__value mono">{commit()}</span>
+              </div>
+            )}
+          </Show>
+          <Show when={view().engines}>
+            {(range) => (
+              <div class="fact">
+                <span class="fact__label">{t("package.requires")}</span>
+                <span class="fact__value">
+                  <span class="mono">{range()}</span>{" "}
+                  <Switch
+                    fallback={
+                      <span class="state state--done">
+                        <span class="dot" />
+                        {t("package.compatible")}
+                      </span>
+                    }
+                  >
+                    <Match when={!view().compatible}>
+                      <span class="state state--attention">
+                        <span class="dot" />
+                        {t("package.incompatible")}
+                      </span>
+                    </Match>
+                  </Switch>
+                </span>
+              </div>
+            )}
+          </Show>
+          <Show when={view().skipped.length > 0}>
+            <div class="fact">
+              <span class="fact__label">{t("package.skipped")}</span>
+              <ul class="package-detail__skipped">
+                <For each={view().skipped}>{(line) => <li class="mono">{line}</li>}</For>
+              </ul>
+            </div>
+          </Show>
+        </div>
+      </details>
     </div>
   );
 }

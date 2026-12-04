@@ -1,7 +1,7 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { type MessageKey, t } from "@/shared/i18n";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminComputer, DesktopCapability, SettingsReadStatus } from "../../model/store";
-import InlineConfirm from "../InlineConfirm";
 import type { createSpaceComputersSectionState } from "./sectionState";
 
 const MAX_QUOTA = 4_294_967_295;

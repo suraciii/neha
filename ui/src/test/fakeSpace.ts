@@ -373,6 +373,7 @@ const reportServer: McpServer = {
   plugin: "g1",
   connected: false,
   credential: "none",
+  reason: "auth_required",
 };
 // The stdio server the same package brought: the Space launches its command on
 // its own machine, so it has no address. It is connected when the sandbox,
@@ -510,6 +511,7 @@ export function indexPreview(
   entry: IndexEntryView,
   overrides: Partial<PackageView> = {},
 ): PackageView {
+  const publicServer = entry.name === "context7";
   return {
     plugin: null,
     enabled: null,
@@ -528,19 +530,21 @@ export function indexPreview(
     servers: [
       {
         server: null,
-        name: "Reports",
+        name: publicServer ? "Context7" : "Reports",
         transport: "streamable-http",
-        url: "https://mcp.example.com/reports",
+        url: publicServer ? "https://mcp.context7.com/mcp" : "https://mcp.example.com/reports",
         command: null,
       },
     ],
-    skills: [
-      {
-        skill: null,
-        name: "Weekly report",
-        description: "Writes the week's report.",
-      },
-    ],
+    skills: publicServer
+      ? []
+      : [
+          {
+            skill: null,
+            name: "Weekly report",
+            description: "Writes the week's report.",
+          },
+        ],
     skipped: ["mcp.json: the server `old` is skipped because it configures a `token` header"],
     ...overrides,
   };
@@ -552,6 +556,10 @@ export function indexPreview(
 export function defaultBrowse(): PackageBrowseView {
   return browseView(
     [
+      indexState({
+        url: "builtin://official",
+        fetched_at: "2026-01-01T00:00:00.000Z",
+      }),
       indexState(),
       indexState({
         url: unavailableIndex,
@@ -562,21 +570,41 @@ export function defaultBrowse(): PackageBrowseView {
     ],
     [
       indexEntry({
+        name: "context7",
+        version: "1.0.0",
+        description: "Looks up current library documentation.",
+        category: "Tools",
+        keywords: ["documentation", "library"],
+        icon: "data:image/png;base64,iVBORw0KGgo=",
+      }),
+      indexEntry({
+        name: "github",
+        version: "1.0.0",
+        description: "Works with GitHub issues and pull requests.",
+        category: "Developer tools",
+        keywords: ["issues", "pull requests"],
+        icon: "data:image/png;base64,iVBORw0KGgo=",
+      }),
+      indexEntry({
+        index: 1,
         name: "reports",
-        version: "1.2.0",
+        version: "1.3.0",
         description: "Writes the weekly report.",
         category: "Writing",
         keywords: ["report", "weekly"],
         installed: true,
+        installed_version: "1.2.0",
+        update_available: true,
       }),
       indexEntry({
+        index: 1,
         name: "search",
         version: "0.4.1",
         description: "Searches the web.",
         category: "Tools",
         keywords: ["search"],
       }),
-      indexEntry({ name: "notes", category: "Writing" }),
+      indexEntry({ index: 1, name: "notes", category: "Writing" }),
     ],
   );
 }
@@ -599,25 +627,80 @@ function previewFor(entry: IndexEntryView, index: string): PackageView {
   );
 }
 
-// The package row the Space records when an index entry installs: the name and
-// version the index declared, the content digest the preview stated, and the
-// source it was read from.
-function indexInstalledPackage(
+function nextSkillId(): string {
+  const taken = new Set(space.skills.map((skill) => skill.id));
+  let index = 1;
+  while (taken.has(`k${index}`)) index += 1;
+  return `k${index}`;
+}
+
+// The package and the MCP/Skill rows an install records. Updates reuse the
+// identifiers a package already holds, so Bot bindings and credentials remain
+// meaningful while its declared contents change.
+function installPreview(
   entry: IndexEntryView,
-  digest: string,
+  preview: PackageView,
   source: string,
 ): InstalledPackage {
-  return {
-    plugin: `g${space.packages.length + 1}`,
+  const previous = space.packages.find((known) => known.name === entry.name);
+  const plugin = previous?.plugin ?? `g${space.packages.length + 1}`;
+  const serverRows: McpServer[] = preview.servers.map((declared) => {
+    const old = previous?.servers.find((known) => known.name === declared.name);
+    const server = declared.server ?? old?.server ?? nextServerId();
+    const state = space.indexServerStates[`${entry.index} ${entry.name} ${declared.name}`] ?? {
+      connected: entry.name === "context7",
+      reason: entry.name === "context7" ? undefined : ("auth_required" as const),
+    };
+    return {
+      server,
+      name: declared.name,
+      transport: declared.transport as McpServer["transport"],
+      url: declared.url,
+      command: declared.command,
+      scope: "space",
+      user: null,
+      by: account.id,
+      by_name: account.display_name,
+      plugin,
+      connected: state.connected,
+      credential: state.connected ? "space" : "none",
+      ...(state.connected ? {} : { reason: state.reason ?? ("auth_required" as const) }),
+    };
+  });
+  const skillRows: Skill[] = preview.skills.map((declared) => {
+    const old = previous?.skills.find((known) => known.name === declared.name);
+    return {
+      id: declared.skill ?? old?.skill ?? nextSkillId(),
+      name: declared.name,
+      description: declared.description,
+      body: "",
+      scripts: [],
+      library: "space",
+      bot: null,
+      plugin,
+    };
+  });
+  space.servers = [...space.servers.filter((server) => server.plugin !== plugin), ...serverRows];
+  space.skills = [...space.skills.filter((skill) => skill.plugin !== plugin), ...skillRows];
+  const installed: InstalledPackage = {
+    plugin,
     name: entry.name,
     version: entry.version,
-    commit: null,
-    digest,
+    commit: preview.commit,
+    digest: preview.digest,
     source,
-    enabled: true,
-    servers: [],
-    skills: [],
+    enabled: previous?.enabled ?? true,
+    servers: serverRows.map((server) => ({
+      server: server.server,
+      name: server.name,
+      transport: server.transport,
+      url: server.url,
+      command: server.command,
+    })),
+    skills: skillRows.map((skill) => ({ skill: skill.id, name: skill.name })),
   };
+  space.packages = [...space.packages.filter((known) => known.name !== entry.name), installed];
+  return installed;
 }
 
 const spaceSkill: Skill = {
@@ -1136,6 +1219,7 @@ interface SignInFlow {
   server: string | null;
   name: string | null;
   url: string | null;
+  scope: "space" | "user";
   done: boolean;
 }
 
@@ -1247,6 +1331,15 @@ export const space = {
   // `${index} ${name}`. An entry a test does not name answers with its own
   // preview of the index's package.
   indexPreviews: {} as Record<string, PackageView>,
+  // The connection result an installed preview server starts with, by
+  // `${index} ${package} ${server}`. Context7 is public by default; another
+  // server starts at sign-in required unless a test says otherwise.
+  indexServerStates: {} as Record<
+    string,
+    { connected: boolean; reason?: "auth_required" | "unreachable" | "failed" }
+  >,
+  // The package a repository or URL preview reads, by source.
+  sourcePreviews: {} as Record<string, PackageView>,
   // The package names whose index install the fake records but answers with a
   // reason the test chose: a timeout-shaped refusal whose install the Space
   // still finished.
@@ -1255,6 +1348,7 @@ export const space = {
   // look like another index installed the same bytes; null records the source
   // the preview page stated.
   indexInstallSource: null as string | null,
+  removeCleanup: null as string | null,
   // What the newest started sign-in's next poll answers with. A finished
   // sign-in connects the server the start named, or registers the new one; a
   // newer start fails an older pending one with `signInReplacedReason`.
@@ -1603,8 +1697,11 @@ export const space = {
     space.skills = [spaceSkill];
     space.browse = defaultBrowse();
     space.indexPreviews = {};
+    space.indexServerStates = {};
+    space.sourcePreviews = {};
     space.lostIndexInstalls = new Map();
     space.indexInstallSource = null;
+    space.removeCleanup = null;
     space.signInState = "pending";
     space.signInSeq = 0;
     space.signIns = [];
@@ -1926,9 +2023,18 @@ export const space = {
   // package's id. A member sees the rows leave the lists it holds, without
   // ever reading the package list the Admin alone may see.
   removePackage(plugin: string) {
+    const removed = space.packages.find((pkg) => pkg.plugin === plugin);
     space.packages = space.packages.filter((pkg) => pkg.plugin !== plugin);
     space.servers = space.servers.filter((server) => server.plugin !== plugin);
     space.skills = space.skills.filter((skill) => skill.plugin !== plugin);
+    for (const known of [space.bot, space.otherBot, space.thirdBot, space.sharedBot]) {
+      known.mcps = (known.mcps ?? []).filter(
+        (server) => !removed?.servers.some((entry) => entry.server === server),
+      );
+      known.skills = (known.skills ?? []).filter(
+        (skill) => !removed?.skills.some((entry) => entry.skill === skill),
+      );
+    }
     emit("neha.plugin.removed", { plugin });
   },
   // A Bot Message that carries an app Card, as the Space records a tool's
@@ -2139,14 +2245,17 @@ export class FakeCommands {
         return space.providers.map((known) => ({ ...known })) as T;
       case "model_list":
         return space.models.map((known) => ({ ...known })) as T;
-      case "bot_list":
-        // Each Chat's Bot answers, like the Space lists them, and a Bot the test
+      case "bot_list": // Each Chat's Bot answers, like the Space lists them, and a Bot the test
         // listed without a Chat comes after them. Only the Bots the caller may
         // use are listed, and each carries `viewer_chat`: the caller's own Chat
         // with it, or null.
-        return [...space.chats.map((known) => botFor(known.bot)), ...space.extraBots]
-          .filter(canUseBot)
-          .map(viewerBot) as T;
+        {
+          const snapshot = [...space.chats.map((known) => botFor(known.bot)), ...space.extraBots]
+            .filter(canUseBot)
+            .map(viewerBot);
+          if (listGate) await listGate;
+          return snapshot as T;
+        }
       case "chat_list":
         // Like the Space's JSON, each answer carries its own copies, with what
         // the Space projects the Chat to be doing and the Run it follows.
@@ -3355,8 +3464,9 @@ export class FakeCommands {
         } as T;
       }
       case "mcp_list": {
+        const snapshot = space.servers.map((server) => ({ ...server }));
         if (listGate) await listGate;
-        return space.servers.map((server) => ({ ...server })) as T;
+        return snapshot as T;
       }
       case "mcp_add": {
         const asked = args as {
@@ -3366,6 +3476,28 @@ export class FakeCommands {
           credential?: string;
         };
         space.sent.push(asked);
+        const existing = space.servers.find(
+          (server) =>
+            asked.scope === "space" &&
+            server.name === asked.name &&
+            (asked.url === "" || server.url === asked.url),
+        );
+        if (existing) {
+          space.servers = space.servers.map((server) =>
+            server.server === existing.server
+              ? { ...server, connected: true, credential: "space", reason: undefined }
+              : server,
+          );
+          return {
+            server: existing.server,
+            name: existing.name,
+            url: existing.url,
+            scope: existing.scope,
+            user: account.id,
+            by: account.id,
+            connected: true,
+          } as T;
+        }
         const connected = asked.credential !== undefined;
         const added: McpServer = {
           server: nextServerId(),
@@ -3379,6 +3511,7 @@ export class FakeCommands {
           connected,
           credential:
             asked.credential === undefined ? "none" : asked.scope === "user" ? "user" : "space",
+          ...(connected ? {} : { reason: "auth_required" as const }),
         };
         space.servers = [...space.servers, added];
         return {
@@ -3394,6 +3527,9 @@ export class FakeCommands {
       case "mcp_connect": {
         const asked = args as { server: string; credential?: string };
         space.sent.push(asked);
+        if (asked.credential === undefined || asked.credential === "") {
+          throw refuseCommand("invalid_argument", "a credential is required");
+        }
         // The caller's credential is personal: a Space server keeps its own
         // credential too, while a User's server has only this one.
         space.servers = space.servers.map((server) =>
@@ -3402,6 +3538,7 @@ export class FakeCommands {
                 ...server,
                 connected: true,
                 credential: server.scope === "space" ? "space-and-user" : "user",
+                reason: undefined,
               }
             : server,
         );
@@ -3436,6 +3573,7 @@ export class FakeCommands {
           server: asked.server ?? null,
           name: asked.name ?? null,
           url: asked.url ?? null,
+          scope: asked.scope ?? "space",
           done: false,
         };
         space.signInState = "pending";
@@ -3459,6 +3597,7 @@ export class FakeCommands {
                     ...server,
                     connected: true,
                     credential: server.scope === "space" ? "space-and-user" : "user",
+                    reason: undefined,
                   }
                 : server,
             );
@@ -3470,12 +3609,12 @@ export class FakeCommands {
                 name: signingIn.name ?? "server",
                 transport: "streamable-http",
                 url: signingIn.url ?? "https://mcp.example.com",
-                scope: "space",
-                user: null,
+                scope: signingIn.scope,
+                user: signingIn.scope === "user" ? account.id : null,
                 by: account.id,
                 by_name: account.display_name,
                 connected: true,
-                credential: "space",
+                credential: signingIn.scope === "user" ? "user" : "space",
               },
             ];
           }
@@ -3510,8 +3649,9 @@ export class FakeCommands {
         return { bot: asked.bot, server: asked.server, name: serverName ?? "server" } as T;
       }
       case "skill_list": {
+        const snapshot = space.skills.map((skill) => ({ ...skill }));
         if (listGate) await listGate;
-        return space.skills.map((skill) => ({ ...skill })) as T;
+        return snapshot as T;
       }
       case "skill_add": {
         const asked = args as {
@@ -3572,8 +3712,9 @@ export class FakeCommands {
         } as T;
       }
       case "plugin_list": {
+        const snapshot = space.packages.map((plugin) => ({ ...plugin }));
         if (listGate) await listGate;
-        return space.packages.map((plugin) => ({ ...plugin })) as T;
+        return snapshot as T;
       }
       case "plugin_detail": {
         const asked = args as { plugin: string };
@@ -3588,15 +3729,24 @@ export class FakeCommands {
         // indexes and their packages were configured.
         const asked = args as { refresh: boolean };
         space.sent.push(asked);
-        if (browseGate) await browseGate;
-        return {
+        const snapshot = {
           indexes: space.browse.indexes.map((known) => ({ ...known })),
-          packages: space.browse.packages.map((known) => ({
-            ...known,
-            keywords: [...known.keywords],
-          })),
+          packages: space.browse.packages.map((known) => {
+            const installed = space.packages.find((pkg) => pkg.name === known.name);
+            return {
+              ...known,
+              installed: installed !== undefined,
+              installed_version: installed?.version ?? null,
+              update_available: installed
+                ? known.update_available && installed.version !== known.version
+                : false,
+              keywords: [...known.keywords],
+            };
+          }),
           truncated: space.browse.truncated,
-        } as T;
+        };
+        if (browseGate) await browseGate;
+        return snapshot as T;
       }
       case "plugin_preview_index": {
         const asked = args as { index: string; name: string };
@@ -3631,23 +3781,23 @@ export class FakeCommands {
             "the package's source changed since it was previewed; review it again before installing",
           );
         }
-        const installed = indexInstalledPackage(
+        const installed = installPreview(
           entry,
-          preview.digest,
+          preview,
           space.indexInstallSource ?? preview.source,
         );
-        // Installing a package under a name the Space holds replaces it.
-        space.packages = [
-          ...space.packages.filter((known) => known.name !== entry.name),
-          installed,
-        ];
         // The entry is one the Space holds now, so the next browse answer marks
         // it as installed.
         space.browse = {
           ...space.browse,
           packages: space.browse.packages.map((known) =>
             known.index === entry.index && known.name === entry.name
-              ? { ...known, installed: true }
+              ? {
+                  ...known,
+                  installed: true,
+                  installed_version: installed.version,
+                  update_available: false,
+                }
               : known,
           ),
         };
@@ -3657,6 +3807,8 @@ export class FakeCommands {
           space.lostIndexInstalls.delete(entry.name);
           throw lost;
         }
+        // The command returns an install summary, not the package detail. The
+        // client must read plugin_detail with this new id.
         return {
           plugin: installed.plugin,
           name: installed.name,
@@ -3664,8 +3816,51 @@ export class FakeCommands {
           digest: installed.digest,
           commit: installed.commit,
           source: installed.source,
-          servers: [],
-          skills: [],
+          servers: installed.servers,
+          skills: installed.skills,
+          skipped: [],
+          user: account.id,
+        } as T;
+      }
+      case "plugin_preview": {
+        const asked = args as { source: string };
+        space.sent.push(asked);
+        if (previewGate) await previewGate;
+        return (space.sourcePreviews[asked.source] ??
+          indexPreview(indexEntry({ name: "custom", version: null }), {
+            source: asked.source,
+            digest: `sha256:${"4".repeat(64)}`,
+          })) as T;
+      }
+      case "plugin_install_pinned": {
+        const asked = args as { source: string; digest: string };
+        space.sent.push(asked);
+        const preview =
+          space.sourcePreviews[asked.source] ??
+          indexPreview(indexEntry({ name: "custom", version: null }), {
+            source: asked.source,
+            digest: `sha256:${"4".repeat(64)}`,
+          });
+        if (preview.digest !== asked.digest) {
+          throw refuseCommand(
+            "invalid_argument",
+            "the package changed since it was previewed; review it again before installing",
+          );
+        }
+        const installed = installPreview(
+          indexEntry({ name: preview.name, version: preview.version }),
+          preview,
+          asked.source,
+        );
+        return {
+          plugin: installed.plugin,
+          name: installed.name,
+          version: installed.version,
+          digest: installed.digest,
+          commit: installed.commit,
+          source: installed.source,
+          servers: installed.servers,
+          skills: installed.skills,
           skipped: [],
           user: account.id,
         } as T;
@@ -3713,7 +3908,23 @@ export class FakeCommands {
         space.sent.push(asked);
         const removed = space.packages.find((plugin) => plugin.plugin === asked.plugin);
         space.packages = space.packages.filter((plugin) => plugin.plugin !== asked.plugin);
-        return { plugin: asked.plugin, name: removed?.name ?? "package", user: account.id } as T;
+        space.servers = space.servers.filter((server) => server.plugin !== asked.plugin);
+        space.skills = space.skills.filter((skill) => skill.plugin !== asked.plugin);
+        for (const known of [space.bot, space.otherBot, space.thirdBot, space.sharedBot]) {
+          known.mcps = (known.mcps ?? []).filter(
+            (server) => !removed?.servers.some((entry) => entry.server === server),
+          );
+          known.skills = (known.skills ?? []).filter(
+            (skill) => !removed?.skills.some((entry) => entry.skill === skill),
+          );
+        }
+        emit("neha.plugin.removed", { plugin: asked.plugin });
+        return {
+          plugin: asked.plugin,
+          name: removed?.name ?? "package",
+          user: account.id,
+          cleanup: space.removeCleanup,
+        } as T;
       }
       case "user_list":
         // Like the Space's answer, each row is its own copy, in join order.
@@ -3960,8 +4171,9 @@ export class FakeCommands {
           | "computer_add"
           | "conversation_list"
           | "mcp_sign_in_finish"
-          | "plugin_install_pinned"
-          | "plugin_preview"
+          | "model_reset"
+          | "model_set"
+          | "provider_preview"
           | "control_release"
           | "vault_set";
         const unsupported: UnsupportedCommandName = name;

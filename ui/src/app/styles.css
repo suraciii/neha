@@ -2834,10 +2834,25 @@ button.page-card:active {
   background: var(--attention);
 }
 
+.state--failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.state--failed .dot {
+  background: var(--danger);
+}
+.state--idle {
+  background: var(--sunken);
+  color: var(--ink-3);
+}
+.state--idle .dot {
+  background: var(--ink-4);
+}
+
 /* ------------------------------------------------------------- library --- */
 
-/* The Integrations and Skills pages: one column of groups, each a heading and
-   rows separated by a hairline. They own no card and no shadow. */
+/* The Plugins page: one column of groups, each a heading and rows separated by
+   a hairline. It owns no card and no shadow. */
 .library {
   flex: 1;
   min-height: 0;
@@ -2852,10 +2867,9 @@ button.page-card:active {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: var(--text-display);
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  font-weight: 500;
+  font-size: var(--text-lg);
+  line-height: 1.3;
+  font-weight: 600;
 }
 
 .library > .panel {
@@ -2891,6 +2905,7 @@ button.page-card:active {
 
 .library__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   flex: none;
@@ -2899,7 +2914,7 @@ button.page-card:active {
   padding-top: var(--sp-2);
 }
 
-.library__head .btn {
+.library__back-button {
   width: 44px;
   height: 44px;
   flex: none;
@@ -2939,13 +2954,240 @@ button.page-card:active {
 }
 
 .library__head h2 {
-  font-size: var(--text-base);
-  font-weight: 500;
+  font-size: var(--text-lg);
+  font-weight: 600;
   letter-spacing: -0.005em;
 }
 
 .library__head .badge {
   margin-left: auto;
+}
+
+.chip__count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-row__icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+
+.plugin-row__name {
+  min-height: 40px;
+  padding: 0;
+  text-align: left;
+}
+
+.plugin-row__name-text {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.plugin-row__name:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.plugin-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  font-size: var(--text-sm);
+}
+
+.plugin-row__member-note {
+  max-width: 18ch;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+.plugin-filters {
+  margin-top: var(--sp-3);
+  gap: 6px;
+}
+
+.plugin-filters .chip--button.is-active,
+.plugin-manual__choices .chip--button.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.plugin-manual {
+  display: grid;
+  gap: var(--sp-4);
+  width: min(100% - 40px, 880px);
+  margin: var(--sp-5) auto 0;
+  padding: var(--sp-4) 0 var(--sp-6);
+  border-bottom: 1px solid var(--line);
+}
+
+.plugin-manual form {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.plugin-manual__choices {
+  margin: 0;
+}
+
+.plugin-manual__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.plugin-manual__actions .panel__note {
+  margin-right: auto;
+}
+
+.plugin-manage {
+  display: grid;
+  gap: var(--sp-4);
+  padding: var(--sp-2) 0 var(--sp-5);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.plugin-connections {
+  display: grid;
+}
+
+.plugin-connections__scope {
+  width: min(100%, 360px);
+  margin-bottom: var(--sp-3);
+}
+
+.plugin-connections__token {
+  align-items: end;
+  max-width: 560px;
+}
+
+.plugin-bots {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.plugin-bot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 56px;
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--line-soft);
+  cursor: pointer;
+}
+
+.plugin-bot__text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.plugin-bot__name {
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.plugin-bot__state {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.plugin-switch__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.plugin-switch__track {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  padding: 2px;
+  border: 1px solid var(--control-line);
+  border-radius: 999px;
+  background: var(--sunken);
+  transition:
+    background-color 140ms var(--ease-soft),
+    border-color 140ms var(--ease-soft);
+}
+
+.plugin-switch__thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ink-4);
+  transition:
+    transform 140ms var(--ease-soft),
+    background-color 140ms var(--ease-soft);
+}
+
+.plugin-switch__input:checked + .plugin-switch__track {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.plugin-switch__input:checked + .plugin-switch__track .plugin-switch__thumb {
+  background: var(--bg);
+  transform: translateX(16px);
+}
+
+.plugin-switch__input:focus-visible + .plugin-switch__track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.plugin-switch__input:disabled + .plugin-switch__track {
+  opacity: 0.55;
+}
+
+.plugin-flow {
+  margin-top: var(--sp-5);
+}
+
+.plugin-flow__lede {
+  margin-top: var(--sp-2);
+}
+
+.plugin-flow__actions {
+  margin-top: var(--sp-4);
+}
+
+.plugin-flow__enabled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+
+.library__signin {
+  width: min(100% - 40px, 880px);
+  margin: var(--sp-3) auto 0;
 }
 
 .library__row {
@@ -3060,10 +3302,9 @@ textarea.library__script__content {
 }
 
 .package-detail h1 {
-  font-size: var(--text-display);
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  font-weight: 500;
+  font-size: var(--text-lg);
+  line-height: 1.3;
+  font-weight: 600;
 }
 
 .package-detail__version {
@@ -3084,6 +3325,28 @@ textarea.library__script__content {
   margin-top: 18px;
 }
 
+.package-detail__admin {
+  margin-top: var(--sp-5);
+}
+
+.package-detail__technical {
+  margin-top: var(--sp-6);
+  border-top: 1px solid var(--line);
+}
+
+.package-detail__technical summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.package-detail__technical .facts {
+  padding-top: var(--sp-2);
+}
+
 .package-detail__skipped {
   display: grid;
   gap: 6px;
@@ -3096,13 +3359,16 @@ textarea.library__script__content {
   margin-top: 2px;
 }
 
-/* The Integrations page's tabs: the installed list and the packages the Space's
-   indexes offer. They reuse the chip the sidebar uses for the same two views. */
+/* Discover and Added share the page head and the same selected-chip state. */
 .library__tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 18px;
+}
+
+.library__head .library__tabs {
+  margin-top: 0;
 }
 
 .library__tabs .chip--button.is-active {
@@ -3207,10 +3473,9 @@ textarea.library__script__content {
   align-items: center;
   gap: 12px;
   margin-top: 18px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--sunken);
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 .package-detail__confirm p {
@@ -5375,6 +5640,10 @@ textarea.library__script__content {
   .library__head {
     width: calc(100% - 28px);
   }
+  .plugin-manual,
+  .library__signin {
+    width: calc(100% - 28px);
+  }
   .library {
     padding-top: var(--sp-5);
   }
@@ -5385,6 +5654,10 @@ textarea.library__script__content {
   .library__actions {
     justify-content: flex-start;
     width: 100%;
+  }
+  .plugin-row__member-note {
+    max-width: none;
+    text-align: left;
   }
   .page__back {
     display: grid;
@@ -6074,6 +6347,25 @@ html[lang="zh-CN"] .library__name h3 {
 @media (max-width: 560px) {
   .field-row {
     grid-template-columns: 1fr;
+  }
+  .library__head {
+    gap: var(--sp-2);
+  }
+  .library__head .library__tabs {
+    order: 4;
+    width: 100%;
+  }
+  .plugin-manual-add {
+    margin-left: auto;
+  }
+  .plugin-manual__actions {
+    justify-content: flex-start;
+  }
+  .plugin-manual__actions .panel__note {
+    flex-basis: 100%;
+  }
+  .plugin-manual .link-btn {
+    min-height: 40px;
   }
   /* The chooser keeps both choices side by side on a phone; the levels take
      less of the width so the Model names and their abilities still read. */

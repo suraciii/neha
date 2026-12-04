@@ -4,67 +4,67 @@ import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 
 export interface PluginBrowseViewProps {
-  // The indexes and the packages they offered, once the read answered. A null
-  // view means the read has not answered yet, or the Space refused it.
   data: PackageBrowseView | null;
-  // The first read of the indexes is on its way.
   loading: boolean;
-  // A command this view owns is in flight: the read, a refresh, or a details
-  // read the page opened.
   busy: boolean;
   error: string | null;
+  isAdmin: boolean;
+  packagesLoaded: boolean;
   onRefresh: () => Promise<void>;
   onDetails: (entry: IndexEntryView) => Promise<void>;
+  onInstall: (entry: IndexEntryView) => Promise<void>;
 }
 
-// One category's packages: the shelf the index files them under, named in the
-// reader's words when the index names none.
 interface CategoryGroup {
   label: string;
   entries: IndexEntryView[];
 }
 
-// Whether one index entry matches what the reader typed. The search reads the
-// fields a browse page shows, so a package is found by what the reader can see:
-// its name, its description, and the search words the index gives it.
+type Source = "all" | "builtin" | "remote";
+
 function matches(entry: IndexEntryView, needle: string): boolean {
   if (needle === "") return true;
-  const fields = [entry.name, entry.description ?? "", ...entry.keywords];
-  return fields.some((field) => field.toLowerCase().includes(needle));
+  return [entry.name, entry.description ?? "", ...entry.keywords].some((field) =>
+    field.toLowerCase().includes(needle),
+  );
 }
 
-// The Browse tab: the packages the Space's indexes offer, searched and grouped
-// by category. Selecting one reads it before the install, so the Admin reads
-// what the package would bring before deciding.
+function builtin(data: PackageBrowseView | null, entry: IndexEntryView): boolean {
+  return data?.indexes[entry.index]?.url === "builtin://official";
+}
+
+// Discover searches the names, descriptions, and keywords the indexes state.
+// Source and category chips narrow the same hairline list; the built-in index
+// always arrives first, as the Space answers it.
 export default function PluginBrowseView(props: PluginBrowseViewProps) {
   const [query, setQuery] = createSignal("");
+  const [source, setSource] = createSignal<Source>("all");
+  const [category, setCategory] = createSignal("all");
+  const needle = () => query().trim().toLowerCase();
 
-  const needle = (): string => query().trim().toLowerCase();
-
-  // The packages that match the search. A blank search shows every package the
-  // indexes offered, in the order the indexes listed them.
   function shown(): IndexEntryView[] {
-    const packages = props.data?.packages ?? [];
     const text = needle();
-    return text === "" ? packages : packages.filter((entry) => matches(entry, text));
+    return (props.data?.packages ?? []).filter((entry) => {
+      if (source() === "builtin" && !builtin(props.data, entry)) return false;
+      if (source() === "remote" && builtin(props.data, entry)) return false;
+      if (category() !== "all" && (entry.category?.trim() ?? "") !== category()) return false;
+      return matches(entry, text);
+    });
   }
 
-  // The configured indexes the Space could not read. A ready index needs no
-  // row: the packages it offered say all there is to know about it.
-  function unavailable(): { url: string; error: string | null }[] {
-    return (props.data?.indexes ?? []).filter((index) => index.state !== "ready");
+  function categories(): string[] {
+    const values = new Set<string>();
+    for (const entry of props.data?.packages ?? []) {
+      const label = entry.category?.trim() ?? "";
+      if (label !== "") values.add(label);
+    }
+    return [...values];
   }
 
-  const noIndexes = (): boolean => props.data !== null && props.data.indexes.length === 0;
-
-  // Groups keep the order their first package arrived in, so each index's
-  // entries stay together within their shelf. The Other shelf holds the
-  // packages no index files under a category.
   function groups(): CategoryGroup[] {
     const byLabel = new Map<string, CategoryGroup>();
     for (const entry of shown()) {
-      const category = entry.category?.trim() ?? "";
-      const label = category === "" ? t("browse.category.other") : category;
+      const label = entry.category?.trim() || t("browse.category.other");
       let group = byLabel.get(label);
       if (!group) {
         group = { label, entries: [] };
@@ -75,67 +75,98 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
     return [...byLabel.values()];
   }
 
+  function unavailable() {
+    return (props.data?.indexes ?? []).filter((index) => index.state !== "ready");
+  }
+
   function run(action: () => Promise<void>) {
     void action().catch(() => undefined);
   }
 
-  function refresh() {
-    if (props.busy) return;
-    run(props.onRefresh);
-  }
-
-  function openDetails(entry: IndexEntryView) {
-    if (props.busy) return;
-    run(() => props.onDetails(entry));
-  }
-
   function entryRow(entry: IndexEntryView) {
+    const official = () => builtin(props.data, entry);
     return (
-      <div class="library__row" data-browse-index={entry.index} data-browse-name={entry.name}>
+      <div
+        class="library__row"
+        data-browse-index={entry.index}
+        data-browse-name={entry.name}
+        data-browse-source={official() ? "builtin" : "remote"}
+      >
+        <Show when={entry.icon}>
+          {(icon) => <img class="plugin-row__icon" src={icon()} alt="" />}
+        </Show>
         <div class="library__server">
           <div class="library__name">
-            <h3>{entry.name}</h3>
+            <button
+              class="plugin-row__name"
+              type="button"
+              onClick={() => run(() => props.onDetails(entry))}
+            >
+              <span class="plugin-row__name-text">{entry.name}</span>
+            </button>
             <Show when={entry.version}>
               {(version) => <span class="mono browse__version">{version()}</span>}
             </Show>
-            <Show when={entry.installed}>
-              <span class="badge browse__installed">
-                <Icon name="check" size="sm" />
-                {t("browse.installed")}
-              </span>
+            <Show when={entry.installed_version}>
+              {(version) => (
+                <span class="badge">{t("plugins.installedVersion", { version: version() })}</span>
+              )}
             </Show>
           </div>
           <Show when={entry.description}>
             {(description) => <p class="library__description">{description()}</p>}
           </Show>
-          <Show when={entry.keywords.length > 0}>
-            <ul class="browse__keywords" aria-label={t("browse.keywords")}>
-              <For each={entry.keywords}>
-                {(keyword) => <li class="browse__keyword">{keyword}</li>}
-              </For>
-            </ul>
-          </Show>
         </div>
         <div class="library__actions">
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.busy}
-            onClick={() => openDetails(entry)}
+          <Show
+            when={props.isAdmin}
+            fallback={<span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>}
           >
-            {t("integrations.details")}
-          </button>
+            <Show when={entry.update_available}>
+              <span class="plugin-row__member-note">{t("plugins.updateAvailable")}</span>
+            </Show>
+            <Show when={!entry.update_available && entry.installed}>
+              <span class="badge browse__installed">
+                <Icon name="check" size="sm" />
+                {t("browse.installed")}
+              </span>
+            </Show>
+            <Show when={!entry.update_available && !entry.installed}>
+              <Show
+                when={props.packagesLoaded}
+                fallback={
+                  <span class="plugin-row__member-note">{t("plugins.install.unconfirmed")}</span>
+                }
+              >
+                <button
+                  class="btn btn--primary"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => run(() => props.onInstall(entry))}
+                >
+                  <Icon name="plus" size="sm" />
+                  {t("plugins.add")}
+                </button>
+              </Show>
+            </Show>
+          </Show>
         </div>
       </div>
     );
   }
 
   return (
-    <>
+    <div class="library" data-plugins-tab="discover">
       <Show when={props.error}>
         <p class="banner banner--error" role="alert">
           <Icon name="alert" size="sm" />
           {props.error}
+        </p>
+      </Show>
+      <Show when={!props.packagesLoaded && !props.busy}>
+        <p class="banner banner--error" role="alert">
+          <Icon name="alert" size="sm" />
+          {t("plugins.install.unconfirmed")}
         </p>
       </Show>
 
@@ -152,22 +183,75 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
         </label>
-        <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={refresh}>
+        <button
+          class="btn btn--quiet"
+          type="button"
+          disabled={props.busy}
+          onClick={() => run(props.onRefresh)}
+        >
           <Icon name="repeat" size="sm" />
           {props.busy && props.data !== null ? t("browse.refreshing") : t("browse.refresh")}
         </button>
       </div>
 
-      <Show
-        when={props.data}
-        fallback={
-          <Show when={props.loading}>
-            <p class="muted library__loading">{t("library.loading")}</p>
-          </Show>
-        }
-      >
+      <Show when={props.data}>
         {(data) => (
           <>
+            {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+            <div class="chips plugin-filters" role="group" aria-label={t("plugins.filters.source")}>
+              <button
+                class={`chip chip--button${source() === "all" ? " is-active" : ""}`}
+                type="button"
+                aria-pressed={source() === "all" ? "true" : "false"}
+                onClick={() => setSource("all")}
+              >
+                {t("plugins.source.all")}
+              </button>
+              <button
+                class={`chip chip--button${source() === "builtin" ? " is-active" : ""}`}
+                type="button"
+                aria-pressed={source() === "builtin" ? "true" : "false"}
+                onClick={() => setSource("builtin")}
+              >
+                {t("plugins.source.builtin")}
+              </button>
+              <button
+                class={`chip chip--button${source() === "remote" ? " is-active" : ""}`}
+                type="button"
+                aria-pressed={source() === "remote" ? "true" : "false"}
+                onClick={() => setSource("remote")}
+              >
+                {t("plugins.source.remote")}
+              </button>
+            </div>
+            {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+            <div
+              class="chips plugin-filters"
+              role="group"
+              aria-label={t("plugins.filters.category")}
+            >
+              <button
+                class={`chip chip--button${category() === "all" ? " is-active" : ""}`}
+                type="button"
+                aria-pressed={category() === "all" ? "true" : "false"}
+                onClick={() => setCategory("all")}
+              >
+                {t("plugins.category.all")}
+              </button>
+              <For each={categories()}>
+                {(label) => (
+                  <button
+                    class={`chip chip--button${category() === label ? " is-active" : ""}`}
+                    type="button"
+                    aria-pressed={category() === label ? "true" : "false"}
+                    onClick={() => setCategory(label)}
+                  >
+                    {label}
+                  </button>
+                )}
+              </For>
+            </div>
+
             <Show when={unavailable().length > 0}>
               <div class="browse__indexes">
                 <For each={unavailable()}>
@@ -175,11 +259,9 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                     <p class="browse__index-warning">
                       <Icon name="alert" size="sm" />
                       <span>
-                        <span class="browse__index-prefix">{t("browse.index.unavailable")}</span>{" "}
+                        <span>{t("browse.index.unavailable")}</span>{" "}
                         <span class="mono browse__index-url">{index.url}</span>
-                        <Show when={index.error}>
-                          {(error) => <span class="browse__index-error"> {error()}</span>}
-                        </Show>
+                        <Show when={index.error}>{(error) => <span> {error()}</span>}</Show>
                       </span>
                     </p>
                   )}
@@ -187,21 +269,16 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
               </div>
             </Show>
 
-            {/* The answer may leave packages out when the indexes or one frame
-                are too large; the page says so instead of looking complete. */}
             <Show when={data().truncated}>
               <p class="browse__truncated">{t("browse.truncated")}</p>
             </Show>
-
-            <Show when={noIndexes()}>
+            <Show when={data().indexes.length === 0}>
               <p class="muted browse__empty">{t("browse.empty.indexes")}</p>
             </Show>
-
-            <Show when={!noIndexes() && data().packages.length === 0}>
+            <Show when={data().indexes.length > 0 && data().packages.length === 0}>
               <p class="muted browse__empty">{t("browse.empty")}</p>
             </Show>
-
-            <Show when={!noIndexes() && data().packages.length > 0 && shown().length === 0}>
+            <Show when={data().packages.length > 0 && shown().length === 0}>
               <p class="muted browse__empty">
                 {t("browse.empty.search", { query: query().trim() })}
               </p>
@@ -224,6 +301,9 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           </>
         )}
       </Show>
-    </>
+      <Show when={props.data === null && props.loading}>
+        <p class="muted library__loading">{t("library.loading")}</p>
+      </Show>
+    </div>
   );
 }

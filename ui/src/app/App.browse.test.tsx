@@ -1,20 +1,21 @@
-// The Admin's Browse tab: the packages the Space's indexes offer, the page that
-// reads one before it is installed, and the install that follows.
+// Discover: every member reads the directory, while an Admin adds packages and
+// moves through the one-place install flow.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { ProtocolError } from "@/shared/api";
+import { space } from "@/test/fakeSpace";
 import {
-  browseView,
-  indexEntry,
-  indexPreview,
-  indexState,
-  readyIndex,
-  space,
-  unavailableIndex,
-} from "@/test/fakeSpace";
-import { button, drain, element, record, renderApp, useView, type View } from "@/test/view";
+  button,
+  drain,
+  element,
+  maybeButton,
+  openPlugins,
+  record,
+  renderApp,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -31,55 +32,18 @@ function type(input: HTMLInputElement, value: string) {
   flush(() => fireEvent.input(input, { target: { value } }));
 }
 
-// Renders the client and waits for the shell a signed-in account sees.
 async function boot(): Promise<View> {
   const view = renderApp();
   await waitFor(() => expect(view.container.querySelector(".roster")).toBeTruthy());
+  await openPlugins(view);
+  await waitFor(() => expect(view.container.querySelector("[data-browse-name]")).toBeTruthy());
   return view;
 }
 
-// Opens the Integrations page from the Plugins row.
-async function openIntegrations(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".roster__plugins")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".roster__plugins")));
-  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Integrations"));
-}
-
-// Opens the Browse tab and waits for the index read it asks for.
-async function openBrowse(view: View): Promise<void> {
-  click(button(view, "Browse"));
-  await waitFor(() => expect(view.container.querySelector("[data-browse-name]")).toBeTruthy());
-}
-
-// What the browse page read: the refresh flag of every `plugin_browse` it sent.
-function browseReads(): boolean[] {
-  return space.frames
-    .filter((frame) => frame.name === "plugin_browse")
-    .map((frame) => (frame.args as { refresh: boolean }).refresh);
-}
-
-// One package row of the Browse tab, by the name the index gave it.
 function row(view: View, name: string): HTMLElement {
   return element<HTMLElement>(view, `[data-browse-name="${name}"]`);
 }
 
-function hasRow(view: View, name: string): boolean {
-  return view.container.querySelector(`[data-browse-name="${name}"]`) !== null;
-}
-
-// One fact the open preview page states. The install pins what the page showed,
-// so a test reads it from the page rather than from the fixture.
-function previewFact(view: View, label: string): string {
-  const page = element<HTMLElement>(view, "[data-package-detail]");
-  const fact = [...page.querySelectorAll(".fact")].find(
-    (candidate) => candidate.querySelector(".fact__label")?.textContent?.trim() === label,
-  );
-  const value = fact?.querySelector(".fact__value")?.textContent?.trim();
-  if (!value) throw new Error(`the preview page states no ${label}`);
-  return value;
-}
-
-// One row's button, by the label it shows.
 function rowButton(within: HTMLElement, label: string): HTMLButtonElement {
   const found = [...within.querySelectorAll("button")].find(
     (candidate) => candidate.textContent?.trim() === label,
@@ -88,466 +52,363 @@ function rowButton(within: HTMLElement, label: string): HTMLButtonElement {
   return found;
 }
 
-describe("the Browse tab", () => {
-  it("stays away from a Member, who sends no browse read", async () => {
+describe("Plugins Discover", () => {
+  it("lets a Member read the directory and preview a package without write controls", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
     const view = await boot();
-    await openIntegrations(view);
-    await waitFor(() => expect(space.asked).toContain("mcp_list"));
 
-    expect(view.container.querySelector(".library__tabs")).toBeNull();
-    expect(view.container.textContent).not.toContain("Browse");
-    expect(space.asked).not.toContain("plugin_browse");
-    // The installed list is still the member's to see.
-    expect(view.container.querySelector(".panel")).toBeTruthy();
-  });
+    expect(space.asked).toContain("plugin_browse");
+    expect(row(view, "context7").textContent).toContain("Added by an Admin");
+    expect(row(view, "context7").querySelector("button.btn--primary")).toBeNull();
+    expect(row(view, "reports").textContent).toContain("Added by an Admin");
+    expect(row(view, "reports").querySelector("button.btn--primary")).toBeNull();
 
-  it("groups the entries by category, with the index that failed reported quietly", async () => {
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-
-    // A row states what the index declared about the package.
-    const reports = row(view, "reports");
-    expect(reports.textContent).toContain("1.2.0");
-    expect(reports.textContent).toContain("Writes the weekly report.");
-    expect(reports.textContent).toContain("report");
-    expect(reports.textContent).toContain("weekly");
-    expect(reports.querySelector(".browse__installed")).toBeTruthy();
-    expect(row(view, "search").querySelector(".browse__installed")).toBeNull();
-
-    // Entries sit under the shelf the index files them under.
-    const writing = element<HTMLElement>(view, '[data-browse-category="Writing"]');
-    expect(writing.querySelector('[data-browse-name="reports"]')).toBeTruthy();
-    expect(writing.querySelector('[data-browse-name="notes"]')).toBeTruthy();
-    expect(writing.querySelector('[data-browse-name="search"]')).toBeNull();
-    expect(
-      element<HTMLElement>(view, '[data-browse-category="Tools"]').querySelector(
-        '[data-browse-name="search"]',
-      ),
-    ).toBeTruthy();
-
-    // The index that answered needs no row; the one that failed says why.
-    const warnings = view.container.querySelectorAll(".browse__index-warning");
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.textContent).toContain(unavailableIndex);
-    expect(warnings[0]?.textContent).toContain("the index answered 502");
-    expect(view.container.textContent).not.toContain(readyIndex);
-  });
-
-  it("puts a package the index files under no category on the Other shelf", async () => {
-    space.browse = browseView([indexState()], [indexEntry({ name: "loose" })]);
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-
-    const other = element<HTMLElement>(view, '[data-browse-category="Other"]');
-    expect(other.querySelector('[data-browse-name="loose"]')).toBeTruthy();
-  });
-
-  it("searches names, descriptions, and keywords without regard to case", async () => {
-    space.browse = browseView(
-      [indexState()],
-      [
-        indexEntry({
-          name: "reports",
-          description: "Writes the weekly report.",
-          keywords: ["analytics"],
-        }),
-        indexEntry({ name: "search", description: "Searches the web.", keywords: ["lookup"] }),
-      ],
+    click(rowButton(row(view, "github"), "github"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "What it brings",
     );
+    expect(maybeButton(view, "Install")).toBeNull();
+  });
+
+  it("adds a built-in package in one press and enables it for the only Bot", async () => {
+    space.chats = [space.chat];
     const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
+
+    click(rowButton(row(view, "context7"), "Add"));
+    await waitFor(() => expect(view.container.textContent).toContain("Enabled for Scout"));
+
+    const install = space.frames.find((frame) => frame.name === "plugin_install_index");
+    expect(install?.args).toMatchObject({
+      index: "builtin://official",
+      name: "context7",
+    });
+    const installed = space.packages.find((pkg) => pkg.name === "context7");
+    const server = space.servers.find((known) => known.plugin === installed?.plugin);
+    expect(space.bot.mcps).toContain(server?.server);
+    expect(space.asked).toContain("bot_mcp_enable");
+
+    click(button(view, "Undo"));
+    await waitFor(() => expect(space.bot.mcps).not.toContain(server?.server));
+    expect(space.asked).toContain("bot_mcp_disable");
+  });
+
+  it("offers per-Bot switches and Enable all when the reader owns several Bots", async () => {
+    space.chats = [space.chat, space.otherChat];
+    const view = await boot();
+
+    click(rowButton(row(view, "context7"), "Add"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+        "enable",
+      ),
+    );
+    expect(view.container.textContent).not.toContain("Enabled for Scout");
+    expect(view.container.querySelector('[data-plugin-bot="b1"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-plugin-bot="b2"]')).toBeTruthy();
+
+    click(button(view, "Enable all"));
+    const installed = space.packages.find((pkg) => pkg.name === "context7");
+    const server = space.servers.find((known) => known.plugin === installed?.plugin);
+    await waitFor(() => expect(space.bot.mcps).toContain(server?.server));
+    await waitFor(() => expect(space.otherBot.mcps).toContain(server?.server));
+  });
+
+  it("filters by source and category and searches descriptions and keywords", async () => {
+    const view = await boot();
     const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
 
-    // A keyword, in another case.
-    type(search, "ANALYTICS");
-    expect(hasRow(view, "reports")).toBe(true);
-    expect(hasRow(view, "search")).toBe(false);
+    type(search, "documentation");
+    expect(view.container.querySelector("[data-browse-name]")).toBeTruthy();
+    expect(row(view, "context7")).toBeTruthy();
+    expect(view.container.querySelector('[data-browse-name="github"]')).toBeNull();
 
-    // A description.
-    type(search, "web");
-    expect(hasRow(view, "reports")).toBe(false);
-    expect(hasRow(view, "search")).toBe(true);
-
-    // A name.
-    type(search, "repor");
-    expect(hasRow(view, "reports")).toBe(true);
-    expect(hasRow(view, "search")).toBe(false);
-
-    // Nothing matches, and the page says so instead of showing an empty list.
-    type(search, "nothing");
-    expect(view.container.textContent).toContain("No package matches “nothing”.");
-    expect(hasRow(view, "reports")).toBe(false);
-
-    // Clearing the search brings every entry back.
     type(search, "");
-    expect(hasRow(view, "reports")).toBe(true);
-    expect(hasRow(view, "search")).toBe(true);
-  });
+    click(button(view, "Developer tools"));
+    expect(row(view, "github")).toBeTruthy();
+    expect(view.container.querySelector('[data-browse-name="context7"]')).toBeNull();
 
-  it("reads the indexes again when the Admin refreshes", async () => {
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-    expect(browseReads()).toEqual([false]);
-
-    click(button(view, "Refresh"));
-    await waitFor(() => expect(browseReads()).toEqual([false, true]));
-    // The list stays on screen across the read.
+    click(button(view, "All categories"));
+    click(button(view, "Remote indexes"));
+    expect(view.container.querySelector('[data-browse-name="github"]')).toBeNull();
     expect(row(view, "reports")).toBeTruthy();
   });
 
-  it("keeps a read in flight when the Admin switches tabs", async () => {
+  it("previews a remote package before installing it, then continues to connection", async () => {
     const view = await boot();
-    await openIntegrations(view);
+
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(space.asked).not.toContain("plugin_install_index");
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "Back to Discover",
+    );
+
+    click(button(view, "Install"));
+    click(button(view, "Confirm"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+        "connect",
+      ),
+    );
+    expect(space.asked).toContain("plugin_install_index");
+    expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+      "connect",
+    );
+  });
+
+  it("shows update availability without offering a replacement install", async () => {
+    const view = await boot();
+    expect(row(view, "reports").textContent).toContain("Update available");
+    expect(maybeButton(view, "Update")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_index");
+  });
+
+  it("does not offer Install when an installed index entry opens its preview", async () => {
+    const view = await boot();
+    click(rowButton(row(view, "reports"), "reports"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "Update available",
+    );
+    expect(maybeButton(view, "Install")).toBeNull();
+    expect(maybeButton(view, "Confirm")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_index");
+  });
+
+  it("blocks installation when the installed-package list could not be read", async () => {
+    space.refuse.plugin_list = new Error("the package list could not be read");
+    const view = await boot();
+    expect(view.container.textContent).toContain(
+      "Installed packages could not be confirmed. Try again shortly.",
+    );
+
+    click(rowButton(row(view, "reports"), "reports"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(maybeButton(view, "Install")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_index");
+  });
+
+  it("refreshes directory markers after a package removal event", async () => {
+    const view = await boot();
+    expect(row(view, "reports").textContent).toContain("Update available");
+
+    space.removePackage("g1");
+    await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+    expect(row(view, "reports").textContent).not.toContain("Update available");
+    expect(row(view, "reports").textContent).not.toContain("Installed 1.2.0");
+  });
+
+  it("refreshes directory markers after another client installs a package", async () => {
+    const view = await boot();
+    space.packages = [
+      ...space.packages,
+      {
+        plugin: "g9",
+        name: "search",
+        version: "0.4.1",
+        commit: null,
+        digest: `sha256:${"9".repeat(64)}`,
+        source: "https://index.example.com/search",
+        enabled: true,
+        servers: [],
+        skills: [],
+      },
+    ];
+    record("neha.plugin.installed", { plugin: "g9", name: "search" });
+
+    await waitFor(() => expect(row(view, "search").textContent).toContain("Installed"));
+    expect(row(view, "search").querySelector("button.btn--primary")).toBeNull();
+  });
+
+  it("queues a directory refresh when a package event arrives during the first read", async () => {
     space.holdBrowse();
+    const view = renderApp();
     try {
-      click(button(view, "Browse"));
+      await openPlugins(view);
       await waitFor(() => expect(space.asked).toContain("plugin_browse"));
-      // The indexes are still being read when the Admin looks at the installed
-      // list and comes back.
-      click(button(view, "Installed"));
-      click(button(view, "Browse"));
+      const listReads = space.asked.filter((name) => name === "plugin_list").length;
+
+      space.removePackage("g1");
+      await waitFor(() =>
+        expect(space.asked.filter((name) => name === "plugin_list").length).toBeGreaterThan(
+          listReads,
+        ),
+      );
+      space.releaseBrowse();
+
+      await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+      expect(space.asked.filter((name) => name === "plugin_browse")).toHaveLength(2);
     } finally {
       space.releaseBrowse();
     }
-
-    // The answer still lands on the tab that asked for it.
-    await waitFor(() => expect(row(view, "reports")).toBeTruthy());
   });
 
-  it("names the operator that configures indexes, and the empty answer once they do", async () => {
-    space.browse = browseView([], []);
+  it("waits for the library to become writable before auto-enabling one Bot", async () => {
+    space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
     const view = await boot();
-    await openIntegrations(view);
-    click(button(view, "Browse"));
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("No package indexes are configured."),
-    );
-    expect(view.container.textContent).toContain("An operator configures the indexes");
-
-    // Every configured index failed: the warning still reports each one, and
-    // the page says the indexes offered nothing.
-    space.browse = browseView(
-      [
-        indexState({
-          url: unavailableIndex,
-          state: "unavailable",
-          error: "the index answered 502",
-        }),
-      ],
-      [],
-    );
-    click(button(view, "Refresh"));
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("The indexes offer no packages."),
-    );
-    expect(view.container.querySelectorAll(".browse__index-warning")).toHaveLength(1);
-  });
-
-  it("opens a preview page with what the install would bring and cancels without it", async () => {
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-
-    click(rowButton(row(view, "search"), "Details"));
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    const page = element<HTMLElement>(view, "[data-package-detail]");
-    const text = page.textContent ?? "";
-    expect(text).toContain("search");
-    expect(text).toContain("0.4.1");
-    expect(text).toContain("What it brings");
-    expect(text).toContain("Reports");
-    expect(text).toContain("Weekly report");
-    expect(text).toContain("Skipped");
-    // The installed page's own state belongs to the record, not a preview.
-    expect(text).not.toContain("State");
-    expect(text).toContain("Back to Browse");
-
-    // The install waits on one confirmation that keeps the operator assurance
-    // and states the Space runs no code while installing, and cancelling sends
-    // no command.
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
     click(button(view, "Install"));
+    click(button(view, "Confirm"));
     await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "This package is installed from an index an operator allows. The Space runs no code while it installs this package.",
+      expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+        "connect",
       ),
     );
-    expect(space.asked).not.toContain("plugin_install_index");
-    click(button(view, "Cancel"));
-    expect(view.container.textContent).not.toContain(
-      "This package is installed from an index an operator allows.",
-    );
-    expect(space.asked).not.toContain("plugin_install_index");
 
-    // The way back returns to the Browse list.
-    click(button(view, "Back to Browse"));
-    await waitFor(() => expect(view.container.querySelector("[data-browse-name]")).toBeTruthy());
-  });
-
-  it("installs the previewed entry and reads the lists the install changed", async () => {
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-    const pluginReads = () => space.frames.filter((frame) => frame.name === "plugin_list");
-    expect(pluginReads()).toHaveLength(1);
-
-    click(rowButton(row(view, "search"), "Details"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-    const digest = previewFact(view, "Content digest");
-    const source = previewFact(view, "Source");
-    click(button(view, "Install"));
-    click(button(view, "Confirm"));
-
-    // The preview closes and the Admin stays on Browse.
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
-    await waitFor(() => expect(view.container.querySelector("[data-browse-name]")).toBeTruthy());
-    expect(view.container.querySelector(".library__tabs .is-active")?.textContent).toBe("Browse");
-
-    // The Space was asked to install that entry from its index, pinning the
-    // digest and source the preview page stated.
-    const install = space.frames.find((frame) => frame.name === "plugin_install_index");
-    expect(install?.args).toEqual({
-      index: readyIndex,
-      name: "search",
-      expected_digest: digest,
-      expected_source: source,
-    });
-
-    // The installed list is read again, and Browse reads the indexes again, so
-    // the entry now says the Space holds it.
-    await waitFor(() => expect(pluginReads().length).toBeGreaterThan(1));
-    await waitFor(() =>
-      expect(row(view, "search").querySelector(".browse__installed")).toBeTruthy(),
-    );
-    expect(browseReads()).toEqual([false, true]);
-
-    // The installed tab lists the package the install recorded.
-    click(button(view, "Installed"));
-    await waitFor(() => {
-      const rows = [...view.container.querySelectorAll<HTMLElement>("[data-package]")];
-      expect(rows.some((candidate) => candidate.textContent?.includes("search"))).toBe(true);
-    });
-  });
-
-  it("says when the answer left packages out", async () => {
-    space.browse = browseView([indexState()], [indexEntry({ name: "reports" })], true);
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-
-    const note = element<HTMLElement>(view, ".browse__truncated");
-    expect(note.textContent).toContain(
-      "Some packages are omitted. Search covers the packages shown.",
-    );
-    // The page still lists what the answer did carry.
-    expect(row(view, "reports")).toBeTruthy();
-  });
-
-  it("shows a refused install on the preview page and keeps it open", async () => {
-    space.refuse.plugin_install_index = new ProtocolError(
-      "unavailable",
-      "the index archive is gone",
-    );
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-
-    click(rowButton(row(view, "search"), "Details"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-    click(button(view, "Install"));
-    click(button(view, "Confirm"));
-
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-package-detail] .banner--error")?.textContent,
-      ).toContain("The Space cannot complete this request."),
-    );
-    // The page stays open, so the refusal reads beside what the package brings
-    // and the Admin may try again.
-    expect(view.container.querySelector("[data-browse-name]")).toBeNull();
-    expect(button(view, "Install")).toBeTruthy();
-  });
-
-  it("states a package changed since the preview on the page, and pins its digest", async () => {
-    space.refuse.plugin_install_index = new ProtocolError(
-      "invalid_argument",
-      "the package changed since it was previewed; review it again before installing",
-    );
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-
-    click(rowButton(row(view, "search"), "Details"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-    const digest = previewFact(view, "Content digest");
-    const source = previewFact(view, "Source");
-    click(button(view, "Install"));
-    click(button(view, "Confirm"));
-
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-package-detail] .banner--error")?.textContent,
-      ).toContain("The package changed since it was previewed. Review it again before installing."),
-    );
-    // The page stays open, so the Admin reads the changed package's next step
-    // beside what the install would bring.
-    expect(view.container.querySelector("[data-browse-name]")).toBeNull();
-    expect(button(view, "Install")).toBeTruthy();
-
-    // The confirmation pinned what the preview page showed.
-    const install = space.frames.find((frame) => frame.name === "plugin_install_index");
-    expect(install?.args).toEqual({
-      index: readyIndex,
-      name: "search",
-      expected_digest: digest,
-      expected_source: source,
-    });
-  });
-
-  it("keeps a stale-preview refusal even when a matching package is installed", async () => {
-    // The Space already holds this name and digest, so the installed list
-    // matches the preview before the command. The Space refuses the stale
-    // preview all the same, and a stated refusal is the answer: the copy in the
-    // list must not close the page as if this install had succeeded.
-    const reports = indexEntry({ name: "reports", version: "1.2.0" });
-    const known = space.packages.find((entry) => entry.name === "reports");
-    if (!known) throw new Error("the fake Space holds no reports package");
-    space.indexPreviews[`${readyIndex} reports`] = indexPreview(reports, {
-      digest: known.digest,
-    });
-    space.refuse.plugin_install_index = new ProtocolError(
-      "invalid_argument",
-      "the package's source changed since it was previewed; review it again before installing",
-    );
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-
-    click(rowButton(row(view, "reports"), "Details"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-    click(button(view, "Install"));
-    click(button(view, "Confirm"));
-
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-package-detail] .banner--error")?.textContent,
-      ).toContain("The package changed since it was previewed. Review it again before installing."),
-    );
-    // The page stays open with the refusal; the old copy is not this install.
-    expect(view.container.querySelector("[data-package-detail]")).toBeTruthy();
-    expect(view.container.querySelector("[data-browse-name]")).toBeNull();
-    expect(button(view, "Install")).toBeTruthy();
-  });
-
-  it("closes the preview when an uncertain install was still recorded", async () => {
-    // The Space recorded the package and the answer was lost on the way back:
-    // the client stopped waiting, but the package was not the Space's before
-    // the command and the installed list now holds the preview's digest and
-    // source, so the install counts as done.
-    space.lostIndexInstalls.set(
-      "search",
-      new ProtocolError("timeout", "The Space did not answer in time.", false),
-    );
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-    const pluginReads = () => space.frames.filter((frame) => frame.name === "plugin_list");
-    const reads = pluginReads().length;
-
-    click(rowButton(row(view, "search"), "Details"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-    click(button(view, "Install"));
-    click(button(view, "Confirm"));
-
-    // The reconcile read shows the package the preview named, so the page
-    // closes on Browse instead of reporting an error the record contradicts.
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
-    await waitFor(() =>
-      expect(row(view, "search").querySelector(".browse__installed")).toBeTruthy(),
-    );
-    expect(pluginReads().length).toBeGreaterThan(reads);
-    expect(view.container.querySelector(".banner--error")).toBeNull();
-    expect(view.container.querySelector(".library__tabs .is-active")?.textContent).toBe("Browse");
-  });
-
-  it("keeps an uncertain install open when another source recorded the bytes", async () => {
-    // Another Admin installed identical bytes from another index while this
-    // command's answer was lost: name and digest match the preview, but the
-    // source does not, so the installed list is not proof of this install.
-    space.indexInstallSource = "https://mirror.example.com/search";
-    space.lostIndexInstalls.set(
-      "search",
-      new ProtocolError("timeout", "The Space did not answer in time.", false),
-    );
-    const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-
-    click(rowButton(row(view, "search"), "Details"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-    click(button(view, "Install"));
-    click(button(view, "Confirm"));
-
-    // The page keeps the preview and states what the client could not learn; a
-    // matching digest from another source is not this install.
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-package-detail] .banner--error")?.textContent,
-      ).toContain("The client cannot reach this Space. Is it still running?"),
-    );
-    expect(view.container.querySelector("[data-package-detail]")).toBeTruthy();
-    expect(space.packages.find((known) => known.name === "search")?.source).toBe(
-      "https://mirror.example.com/search",
-    );
-  });
-
-  it("does not reopen a preview whose answer lands after the Admin left Browse", async () => {
-    const view = await boot();
-    await openIntegrations(view);
-    space.holdPreview();
+    space.holdBrowse();
     try {
-      await openBrowse(view);
-      click(rowButton(row(view, "reports"), "Details"));
-      await waitFor(() => expect(space.asked).toContain("plugin_preview_index"));
-      // The Admin leaves Browse while the package is still being read.
-      click(button(view, "Installed"));
-    } finally {
-      space.releasePreview();
-    }
-    await drain();
+      click(button(view, "Use access token"));
+      const token = element<HTMLInputElement>(view, '[data-add-flow] input[type="password"]');
+      type(token, "search-token");
+      flush(() => fireEvent.submit(element(view, "[data-add-flow] form")));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+          "enable",
+        ),
+      );
+      expect(space.asked).not.toContain("bot_mcp_enable");
 
-    // The answer belongs to the opening the Admin left: no page opens, even
-    // after coming back to the tab.
-    expect(view.container.querySelector("[data-package-detail]")).toBeNull();
-    click(button(view, "Browse"));
-    await drain();
-    expect(view.container.querySelector("[data-package-detail]")).toBeNull();
-    expect(row(view, "reports")).toBeTruthy();
+      space.releaseBrowse();
+      await waitFor(() => expect(view.container.textContent).toContain("Enabled for Scout"));
+      const installed = space.packages.find((pkg) => pkg.name === "search");
+      const server = space.servers.find((known) => known.plugin === installed?.plugin);
+      expect(space.bot.mcps).toContain(server?.server);
+      expect(space.asked).toContain("bot_mcp_enable");
+
+      click(button(view, "Undo"));
+      await waitFor(() => expect(space.bot.mcps).not.toContain(server?.server));
+    } finally {
+      space.releaseBrowse();
+    }
   });
 
-  it("closes the preview page when the Admin loses the role", async () => {
+  it("keeps one install submit while the first detail read is in flight", async () => {
     const view = await boot();
-    await openIntegrations(view);
-    await openBrowse(view);
-    click(rowButton(row(view, "reports"), "Details"));
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    const reads = space.asked.filter((name) => name === "plugin_browse").length;
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    const release = space.holdCommand("plugin_detail");
+    try {
+      click(button(view, "Install"));
+      const confirm = button(view, "Confirm");
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
+      expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
+      expect(maybeButton(view, "Confirm")).toBeNull();
+      expect(element(view, "[data-package-detail]").getAttribute("aria-busy")).toBe("true");
 
-    // The Space Owner demoted the reader; the directory answer takes the
-    // reader's own role from the record's word.
-    space.users = space.users.map((known) =>
-      known.id === "u1" ? { ...known, role: "member" } : known,
+      release();
+      await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
+      expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
+    } finally {
+      release();
+    }
+  });
+
+  it("replays package and directory reads after an event during the first load", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector(".roster__plugins")).toBeTruthy());
+    space.holdLists();
+    space.holdBrowse();
+    try {
+      await openPlugins(view);
+      await waitFor(() => {
+        for (const name of ["mcp_list", "plugin_list", "skill_list", "bot_list", "plugin_browse"]) {
+          expect(space.asked).toContain(name);
+        }
+      });
+
+      space.removePackage("g1");
+      await drain();
+      space.releaseLists();
+      space.releaseBrowse();
+
+      await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+      expect(space.asked.filter((name) => name === "plugin_list").length).toBeGreaterThanOrEqual(2);
+      expect(space.asked.filter((name) => name === "plugin_browse").length).toBeGreaterThanOrEqual(
+        2,
+      );
+      click(element(view, '[data-plugins-tab-button="added"]'));
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      );
+      expect(view.container.querySelector('[data-package="g1"]')).toBeNull();
+    } finally {
+      space.releaseLists();
+      space.releaseBrowse();
+    }
+  });
+
+  it("does not close a later preview when an earlier install callback arrives", async () => {
+    const view = await boot();
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    const release = space.holdCommand("plugin_detail");
+    try {
+      click(button(view, "Install"));
+      click(button(view, "Confirm"));
+      await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
+
+      click(button(view, "Back to Discover"));
+      click(rowButton(row(view, "github"), "github"));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+          "Works with GitHub",
+        ),
+      );
+
+      release();
+      await waitFor(() => expect(space.asked).toContain("plugin_detail"));
+      await drain();
+      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+        "Works with GitHub",
+      );
+      expect(view.container.querySelector("[data-add-flow]")).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
+  it("discards an install success that lands after the reader left its preview", async () => {
+    const view = await boot();
+    const release = space.holdCommand("plugin_install_index");
+    try {
+      click(rowButton(row(view, "search"), "Add"));
+      await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+      click(button(view, "Install"));
+      click(button(view, "Confirm"));
+      await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
+
+      click(button(view, "Back to Discover"));
+      release();
+      await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
+      await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "search")).toBe(true));
+      expect(view.container.querySelector("[data-add-flow]")).toBeNull();
+      expect(space.asked).not.toContain("bot_mcp_enable");
+    } finally {
+      release();
+    }
+  });
+
+  it("reconciles an install whose answer was lost", async () => {
+    const view = await boot();
+    const { ProtocolError } = await import("@/shared/api");
+    space.lostIndexInstalls.set(
+      "search",
+      new ProtocolError("timeout", "The Space did not answer in time.", false),
     );
-    record("neha.user.updated", { user: "u1", role: "member" });
 
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
-    expect(view.container.querySelector(".library__tabs")).toBeNull();
-    // A Member's page reads no indexes.
-    expect(space.asked.filter((name) => name === "plugin_browse")).toHaveLength(reads);
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    click(button(view, "Install"));
+    click(button(view, "Confirm"));
+
+    await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
+    expect(view.container.querySelector(".banner--error")).toBeNull();
+    await drain();
   });
 });

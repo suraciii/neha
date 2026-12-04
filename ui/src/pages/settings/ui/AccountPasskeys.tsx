@@ -5,8 +5,8 @@ import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../model/store";
-import InlineConfirm from "./InlineConfirm";
 import type { createAccountSectionState } from "./settings/sectionState";
 
 // The Account section's passkeys. A Space that answers on no public HTTPS
