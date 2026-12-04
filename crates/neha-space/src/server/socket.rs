@@ -14,7 +14,7 @@ use neha::surface::{
     ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY,
     ServerFrame,
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
@@ -78,6 +78,22 @@ pub(super) async fn socket(
             }
         })
 }
+/// Sends one Error frame and closes the socket.
+///
+/// Every refusal in the handshake answers the same way, so a removed session
+/// and a failed read cannot answer differently.
+async fn close_with(socket: &mut WebSocket, code: ErrorCode, message: String) {
+    let _ = send_raw(
+        socket,
+        ServerFrame::Error {
+            id: None,
+            code,
+            message,
+        },
+    )
+    .await;
+    let _ = socket.close().await;
+}
 
 async fn handle_socket(
     mut socket: WebSocket,
@@ -93,29 +109,16 @@ async fn handle_socket(
     match server.session_is_live(account.id, session.id).await {
         Ok(true) => {}
         Ok(false) => {
-            let _ = send_raw(
+            close_with(
                 &mut socket,
-                ServerFrame::Error {
-                    id: None,
-                    code: ErrorCode::Unauthorized,
-                    message: "this session was removed".to_owned(),
-                },
+                ErrorCode::Unauthorized,
+                "this session was removed".to_owned(),
             )
             .await;
-            let _ = socket.close().await;
             return;
         }
         Err(error) => {
-            let _ = send_raw(
-                &mut socket,
-                ServerFrame::Error {
-                    id: None,
-                    code: ErrorCode::Internal,
-                    message: error.to_string(),
-                },
-            )
-            .await;
-            let _ = socket.close().await;
+            close_with(&mut socket, ErrorCode::Internal, error.to_string()).await;
             return;
         }
     }
@@ -138,25 +141,15 @@ async fn handle_socket(
                 return;
             }
             revoked = revocations.recv() => {
-                let removed = match revoked {
-                    Ok(id) => id == session.id,
-                    Err(broadcast::error::RecvError::Lagged(_)) => !server
-                        .session_is_live(account.id, session.id)
-                        .await
-                        .unwrap_or(false),
-                    Err(broadcast::error::RecvError::Closed) => false,
-                };
+                let removed =
+                    super::sessions::revocation_ends(&server, account.id, session.id, revoked).await;
                 if removed {
-                    let _ = send_raw(
+                    close_with(
                         &mut socket,
-                        ServerFrame::Error {
-                            id: None,
-                            code: ErrorCode::Unauthorized,
-                            message: "this session was removed".to_owned(),
-                        },
+                        ErrorCode::Unauthorized,
+                        "this session was removed".to_owned(),
                     )
                     .await;
-                    let _ = socket.close().await;
                     return;
                 }
             }
@@ -166,16 +159,12 @@ async fn handle_socket(
                     .await
                     .unwrap_or(false)
                 {
-                    let _ = send_raw(
+                    close_with(
                         &mut socket,
-                        ServerFrame::Error {
-                            id: None,
-                            code: ErrorCode::Unauthorized,
-                            message: "this session was removed".to_owned(),
-                        },
+                        ErrorCode::Unauthorized,
+                        "this session was removed".to_owned(),
                     )
                     .await;
-                    let _ = socket.close().await;
                     return;
                 }
             }
@@ -334,18 +323,8 @@ async fn handle_socket(
                 // A command or a sign-out ended this session; finish the frames
                 // already queued and tell the client why its next request will
                 // fail, rather than letting a removed session act.
-                let removed = match revoked {
-                    Ok(id) => id == session.id,
-                    // Revocations outran the channel: ask the record whether
-                    // this session is still one of them.
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        !server
-                            .session_is_live(account.id, session.id)
-                            .await
-                            .unwrap_or(false)
-                    }
-                    Err(broadcast::error::RecvError::Closed) => false,
-                };
+                let removed =
+                    super::sessions::revocation_ends(&server, account.id, session.id, revoked).await;
                 if removed {
                     let _ = send(
                         &out,

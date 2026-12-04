@@ -312,15 +312,8 @@ async fn serve_viewer(
                 }
             }
             revoked = revocations.recv() => {
-                let removed = match revoked {
-                    Ok(id) => id == login,
-                    // A burst can drop a message, so the record answers.
-                    Err(broadcast::error::RecvError::Lagged(_)) => !server
-                        .session_is_live(account, login)
-                        .await
-                        .unwrap_or(false),
-                    Err(broadcast::error::RecvError::Closed) => false,
-                };
+                let removed =
+                    super::sessions::revocation_ends(&server, account, login, revoked).await;
                 if removed {
                     refuse_viewer(&mut sink, "this session was removed", Some("unauthorized"))
                         .await;
@@ -764,15 +757,7 @@ async fn wait_for_link(
             // still offline: the watch goes with it instead of waiting out
             // the attach limit for a screen nobody may see.
             revoked = revocations.recv() => {
-                let removed = match revoked {
-                    Ok(id) => id == login,
-                    Err(broadcast::error::RecvError::Lagged(_)) => !server
-                        .session_is_live(account, login)
-                        .await
-                        .unwrap_or(false),
-                    Err(broadcast::error::RecvError::Closed) => false,
-                };
-                if removed {
+                if super::sessions::revocation_ends(server, account, login, revoked).await {
                     return LinkWait::Removed;
                 }
             }

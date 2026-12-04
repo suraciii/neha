@@ -120,15 +120,7 @@ pub(super) fn spawn_forwarder(
         loop {
             let received = tokio::select! {
                 revoked = revocations.recv() => {
-                    let removed = match revoked {
-                        Ok(id) => id == session,
-                        Err(broadcast::error::RecvError::Lagged(_)) => !server
-                            .session_is_live(account, session)
-                            .await
-                            .unwrap_or(false),
-                        Err(broadcast::error::RecvError::Closed) => false,
-                    };
-                    if removed {
+                    if super::super::sessions::revocation_ends(&server, account, session, revoked).await {
                         return;
                     }
                     continue;
