@@ -27,7 +27,11 @@ A Space listens on the loopback address of the machine that runs it, unless its 
 
 A public origin names the TLS proxy in front; the Operator keeps the Space's listener off the public network.
 
-A loopback peer is trusted as the Space's own machine. An Operator MAY name other proxies. The Space reads a forwarded client address only from a trusted peer, and only from the last value of the request's `X-Forwarded-For`.
+A loopback peer is trusted as the Space's own machine. An Operator MAY name other proxies by address, CIDR, or authenticated internal proxy identity. Cluster deployments MUST NOT rely on single-lookup proxy DNS where proxy Pods change address.
+
+The Space reads a forwarded client address only from a trusted peer, and only from the last value of the request's `X-Forwarded-For`. A Cluster Space authenticates Gateway traffic with a trusted CIDR plus a signed internal header or mTLS, and MUST NOT trust Workers as forwarded-address proxies.
+
+A Cluster TLS edge and Gateway MUST configure a WebSocket idle timeout of at least 300 seconds.
 
 It counts sign-in limits for that address; a request from any other peer is counted by its own address.
 
@@ -80,9 +84,15 @@ A local ticket route answers only a direct loopback request with no forwarded he
 
 ## Storage
 
-A Space keeps its record in one SQLite database on the Space's machine.
+A Space keeps its record in one database behind a storage seam: SQLite by default for Local and Standalone deployments, or PostgreSQL. Standalone deployments MAY choose SQLite or PostgreSQL; Cluster deployments MUST use PostgreSQL.
 
-A File's bytes live in the File store, which the Space's configuration names: a directory in the Space's home, or one prefix of an S3-compatible bucket.
+SQLite and PostgreSQL use separate backend implementations behind shared store traits. In PostgreSQL, Space tables scope every row by `space_id`, and each Space node shares one connection pool with per-Space concurrency limits.
+
+Background singleton jobs (deleted-Space purge, member-cleanup retries, and wakeup scans) MUST use database lease rows or transaction-scoped locks (`pg_try_advisory_xact_lock`). A Space MUST NOT use session-scoped advisory locks, keeping compatibility with PgBouncer transaction pooling.
+
+A Cluster deployment MUST refuse to start when the database is SQLite, when the File store is local, or when the deployment key-encryption key is absent.
+
+A File's bytes live in the File store, which the Space's configuration names: a directory in the Space's home, or one prefix of an S3-compatible bucket. Cluster deployments MUST use an S3-compatible File store.
 
 An object in the File store is named by its content hash, and the name is the same on every backend. The Space stores one copy of each content, and every File with that content shares it.
 
@@ -90,23 +100,89 @@ The Space writes a File's bytes before the record that names it. The record neve
 
 The File store only grows: the Space never overwrites an object and never deletes one.
 
-A backup of a Space is its home directory with the objects in the File store. A restore on another machine also needs the Vault's master key.
+Durable per-Space and Cluster auxiliary state lives in the database or File store so Cluster Space nodes hold no persistent local volumes:
+
+| Auxiliary state | Authoritative store |
+| --- | --- |
+| Web Push subscriptions | Database table `push_subscriptions` |
+| Sealed Provider, MCP, VAPID, and Worker secrets | Database table `space_secrets` |
+| Multi-Space pairwise subject key (`host.key`) | Encrypted `host_config` table or cluster Secret |
+| Transient Cluster auth challenges, handoffs, and sign-in rate limits | Database tables ([Identity](../identity/design.md#cluster-deployments)) |
+| Installed Plugin package archives | File store ([Plugin](../plugin/design.md#package)) |
+
+Ephemeral scratch data and model catalog caches live in memory or ephemeral container storage. A Standalone backup copies the Space home and File store objects; a Cluster backup uses native PostgreSQL and S3 snapshots plus the deployment key-encryption key. An offline logical migration command (`neha migrate-db`) moves a Standalone SQLite deployment into PostgreSQL.
 
 The Operator MAY configure server-side encryption with a KMS key (SSE-KMS) for the objects in an S3-compatible bucket.
 
 Storage is one seam: above it, no directory name and no bucket name appears.
 
-Only one Space runs in a home. A start takes an exclusive lock on `<home>/space.lock` before it reads the record, and a second start refuses while the first runs, so no authority decision is made from another process's stale projection.
+### Single-writer ownership and fencing
+
+Only one Space process owns a Space at a time, so no authority decision is made from another process's stale projection.
+
+In Local and SQLite Standalone deployments, a start takes an exclusive lock on `<home>/space.lock` before it reads the record. A second start refuses while the first runs.
+
+Any deployment using PostgreSQL (Standalone or Cluster) MUST enforce single-writer ownership in PostgreSQL rather than relying only on `<home>/space.lock`. Cluster deployments coordinate Space Virtual Actors through four PostgreSQL tables:
+
+| Table | Purpose |
+| --- | --- |
+| `cluster_nodes` | One row per Space Pod (`pod_id`, `pod_addr`, `draining`, `last_heartbeat`) |
+| `space_leases` | One row per Space (`space_id`, nullable `owner_pod_id`, monotonic `fencing_token`) |
+| `space_snapshots` | Periodic serialized projection (`space_id`, `schema_version`, `seq`, `state_blob`) |
+| `space_next_wakeups` | Earliest due Standing Work or expiry timestamp per Space (`space_id`, `next_due_at`) |
+
+Liveness tracks Pods rather than individual Spaces so renewals stay proportional to Pod count and never contend with per-Space write transactions. PostgreSQL `now()` is the sole clock for `cluster_nodes.last_heartbeat` and expiry checks.
+
+1. Each Space Pod updates its single `cluster_nodes` row every 3 seconds; a Pod whose heartbeat is older than 15 seconds is expired.
+2. Claiming a cold or orphaned Space runs one atomic transaction verifying `owner_pod_id IS NULL` or an expired owner in `cluster_nodes`, setting `owner_pod_id`, and incrementing `fencing_token`. A draining Pod keeps ownership until it releases the Space or expires.
+3. **Watchdog self-fencing**: each Pod timestamps heartbeat send start with a monotonic clock and unloads every owned Space after 8 seconds without a successful renewal, before the 15-second expiry.
+4. **Database transaction fencing**: every mutating Space transaction MUST assert `SELECT 1 FROM space_leases WHERE space_id = $1 AND fencing_token = $2 FOR SHARE` in the same transaction. This covers `events`, `Identity`, `Vault`, `Secrets`, `Push`, `space_snapshots`, `space_next_wakeups`, and `space_leases` release.
+5. **Supervisor epoch fencing**: every Worker lifecycle mutation carries `X-Neha-Epoch: <fencing_token>`. Space freeze, delete, or purge MUST atomically increment `space_leases.fencing_token` in PostgreSQL before calling the Supervisor ([Computer](../computer/design.md#lifecycle)).
+
+### Snapshots, passivation, and cold wakeups
+
+When activating a Space, the owner loads `space_snapshots` if `schema_version` matches and replays only Events after `snapshot.seq`. The owner MUST discard an incompatible snapshot and rebuild from full replay.
+
+A Space updates `space_next_wakeups` durably inside every transaction that creates, updates, or fires Standing Work, and whenever a waiting Run has a pending Request expiry.
+
+Idle passivation triggers when a Space has no connected clients, no active or queued Runs, and no online Computers for its idle window:
+
+1. Persist a fresh `space_snapshots` row under `fencing_token`.
+2. Verify `space_next_wakeups` reflects the earliest due wakeup.
+3. Unload the local runtime and set `space_leases.owner_pod_id = NULL` under `fencing_token` without deleting the row.
+
+A single elected scanner polls `space_next_wakeups WHERE next_due_at <= now()` every 5 seconds and sends an internal wake request through the Gateway so cold Spaces execute due Standing Work and Request expiries on time.
+
+## Cluster routing
+
+One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in Cluster deployments. A stateless streaming reverse proxy (`neha-gateway`) fronts all HTTP and WebSocket traffic, including client connections, Computer channels, and Screen streams, without buffering request bodies.
+
+1. In multi-Space Cluster deployments, root-domain requests load-balance across stateless host handlers (`neha-host` or `neha-space`), and `<address>.<domain>` resolves to `space_id`. In single-Space Cluster deployments, the root origin routes directly to that Space's owner Pod.
+2. Subdomain resolution uses a short-TTL cache plus a short-lived negative cache (invalidated on Space creation) and edge rate limit for unknown subdomains.
+3. For a known `space_id`, the Gateway routes to the cached `owner_addr`. On a miss or cold Space, it selects a healthy, non-draining Pod from `cluster_nodes` with Rendezvous Hashing (HRW).
+4. The Gateway refreshes node membership every 1 to 2 seconds (or via `LISTEN/NOTIFY`) and enforces a 500ms to 1s backend connect timeout so dead nodes fail fast.
+5. A Pod that does not own the requested Space answers `421 Misdirected Request` with `X-Neha-Owner-Addr`. The Gateway MUST validate `X-Neha-Owner-Addr` against active `cluster_nodes` before caching it.
+6. On `421`, the Gateway retries once only for replayable requests (WebSocket upgrades, bodyless requests, or requests using `Expect: 100-continue` before body transmission). Once body streaming has started, the Gateway returns `421` to the caller.
+
+Cross-Pod administrative actions MUST commit durable state in PostgreSQL first, then send a signed internal control request through the Gateway:
+
+- Space freeze, Space delete, and departing Member cleanup MUST NOT activate a cold or disabled Space; the Gateway answers `204` when `owner_pod_id IS NULL`.
+- Account freeze and root Session revocation fan out to every owned Space the Account belongs to so open sockets close immediately.
+- If a control request fails, bumped `fencing_token` values fence frozen or deleted Spaces immediately, while per-command session checks and background retries converge membership and session revocations.
 
 ## Schema version
 
-The Space keeps the schema version of its record inside the record's database, and each build writes the version it knows.
+The Space keeps `schema_version` (highest applied migration) and `min_reader_version` (oldest compatible build) inside the record's database, and each build writes the versions it knows.
 
-A Space migrates the record of an older version in place, in one transaction, and a migration that fails leaves the version it found.
+In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations.
 
-A Space refuses to start when the record's version is newer than its build's, and the refusal names both versions. An older build refuses a record a newer build migrated, so a downgrade needs the Operator's own copy of the home.
+A Cluster deployment MUST NOT run implicit destructive migrations on Pod boot. Upgrades MUST run an expand-and-contract pre-upgrade migration that advances `schema_version` while keeping `min_reader_version` compatible with the previous build during rolling rollouts, then raise `min_reader_version` after rollout completes.
 
-Adding a Presentation Event kind changes no table, so the record's schema version does not change.
+On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true`, then checkpoint, close, and release its owned Spaces at a bounded rate to avoid thundering herds.
+
+A Space refuses to start when `min_reader_version` is newer than its build's version, and the refusal names both versions. An older build refuses a record whose `min_reader_version` moved past it, so a downgrade needs the Operator's own backup.
+
+Adding a Presentation Event kind changes no table, so neither version changes.
 
 A Space makes no backup of its home before it migrates. [Storage](#storage) covers what a backup holds.
 
@@ -325,15 +401,17 @@ A client reads the state from a snapshot and follows the live Events from the sn
 
 ## Secrets
 
-The Vault, Provider keys, MCP credentials, and VAPID key use AES-256-GCM under one Space master key. The key comes from `NEHA_MASTER_KEY`, or from `secrets/master.key`, which the Space creates with mode 0600.
+The Vault, Provider keys, MCP credentials, VAPID keys, and Worker tokens use AES-256-GCM under one per-Space master key. In Local and Standalone deployments, the master key comes from `NEHA_MASTER_KEY` (single-Space only) or from `secrets/master.key` with mode 0600.
 
-A Vault value lives in the SQLite `vault_values` table as `nonce || ciphertext || tag`. Its associated data is `b"neha/vault/v1\0" + entry + b"\0" + owner + b"\0" + sealed`, so a row copied under another entry, owner, or generation cannot be opened.
+In a Cluster deployment, the Space seals each Space master key into the database under a deployment key-encryption key (KEK) supplied by KMS or a mounted Secret, with `space_id` bound into the associated data. A multi-Space deployment MUST NOT share one master key across two Spaces.
 
-The value row and the Event that names it commit in one `BEGIN IMMEDIATE` transaction. A replacement upserts the same entry with its new owner, generation, and ciphertext; a removal deletes the row. A failed transaction leaves neither the Event nor the value change.
+A Vault value lives in the `vault_values` table as `nonce || ciphertext || tag`. Its associated data is `b"neha/vault/v1\0" + entry + b"\0" + owner + b"\0" + sealed`, so a row copied under another entry, owner, or generation cannot be opened.
+
+The value row and the Event that names it commit in one atomic transaction. A replacement upserts the same entry with its new owner, generation, and ciphertext; a removal deletes the row. A failed transaction leaves neither the Event nor the value change.
 
 Readers query only needed entries and require the row's owner and generation to match the projection. A missing or unreadable row needs attention; no older value is substituted. A start performs no Vault sweep or old-file import: `secrets/vault-*.key` stays in place and is reported once so affected entries can be refilled.
 
-Provider keys, MCP credentials, and the VAPID key remain private files under `secrets/`.
+Each `space_secrets` row seals Provider keys, MCP credentials, VAPID keys, or Worker tokens with `space_id` and secret name bound into its associated data, preventing cross-Space or cross-entry substitution.
 
 ## Who can read the record
 
@@ -342,3 +420,6 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
+- The PostgreSQL backend, `space_secrets`, `push_subscriptions`, `host_config`, envelope KEK encryption, Cluster startup refusal checks, `pg_try_advisory_xact_lock` singleton locking, and `neha migrate-db` are not yet implemented; the codebase currently uses SQLite with local `secrets/*`, `state/push.json`, `state/workers/*`, and `host/host.key` files.
+- Cluster placement (`cluster_nodes`, `space_leases`, `fencing_token`, Watchdog self-fencing, `space_snapshots`, passivation, `space_next_wakeups`), binary role flags, `SIGTERM` rate-limited draining, `neha-gateway`, cross-Pod administrative control requests, and `min_reader_version` expand-and-contract migrations are not yet implemented.
+- `NEHA_TRUSTED_PROXIES` currently resolves proxy hostnames once at startup rather than authenticating a dynamic Cluster Gateway fleet via CIDR plus signed internal headers or mTLS.

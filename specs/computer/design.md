@@ -51,9 +51,9 @@ The view also names whether the machine fences a Bot's run, and it names nothing
 
 ## The machine
 
-A Local Computer runs on a machine its owner controls. A Hosted Computer runs on the Space's machine, in a process-local sandbox or in a worker container.
+A Local Computer runs on a machine its owner controls. A Hosted Computer runs in a process-local sandbox (Local or non-containerized Standalone), in a Worker in a Docker container on the Space's host (Standalone), or in a Kubernetes Worker Pod managed by a `kube-rs` Supervisor (Cluster).
 
-A worker-backed Hosted Computer runs as a container on the Space's machine. It connects out over the same channel, mounts only the Computer's Workspace root, and listens on no network port. The container is its isolation boundary, so it starts no nested sandbox.
+A worker-backed Hosted Computer connects out over the same channel, mounts only the Computer's Workspace root, and listens on no network port. The container or Pod runtime is its isolation boundary, so it starts no nested sandbox.
 
 A provider-backed Hosted Computer would run as a machine a provider starts, with four operations: start and stop a machine, show its screen, run a process on it, and read and write its files. That form is not specified yet.
 
@@ -61,13 +61,15 @@ The record names a Computer's kind. A provider-backed Computer would also name i
 
 ## The workspace
 
-A Computer keeps one Workspace. A Hosted Computer keeps it in the Space, whether its actions run in the Space process or in a worker container, and a restart of the Space keeps it. A Local Computer keeps it on the machine, and the Space keeps no copy.
+A Computer keeps one Workspace. A Hosted Computer keeps it in deployment-managed storage, whether its actions run in the Space process, in a Docker container, or in a Kubernetes Pod, and a restart of the Space keeps it. A Local Computer keeps it on the machine, and the Space keeps no copy.
 
-A Workspace holds one directory for each Bot assigned to the Computer. A Bot's actions start in its own directory. The Space creates the directory when the Bot first works there.
+A Workspace holds one directory for each Bot assigned to the Computer. A Bot's actions start in its own directory. The Space or Worker creates the directory when the Bot first works there.
 
 A Local Computer keeps its Workspace under one root, and the machine's owner can choose another root for it. A Local pairing MAY record no Workspace root; the root its Computer process serves is the one its runs use.
 
-A Hosted Computer's Workspace root is derived from the Space home and the Computer id. The record's `workspace` field names the root a Local Computer serves; a Hosted Computer's root follows the current home.
+In Local and Standalone deployments, a Hosted Computer's Workspace root derives from the Space home and the Computer id. In a Cluster deployment, each Hosted Computer owns a dedicated ReadWriteOnce PVC mounted at `/workspace`.
+
+In worker-backed deployments, the Space MUST NOT directly touch Worker disks to create, reset, or delete a Workspace. Those operations MUST flow through the Supervisor protocol so Space Pods never mount Worker storage.
 
 ## Moving a Bot
 
@@ -95,7 +97,13 @@ On Windows, an explicitly opted-in Local Computer has no operating-system sandbo
 
 On a Hosted Computer in the Space process, a Bot's shell runs in a sandbox that starts from an empty root. The sandbox mounts the Space machine's system directories read-only, and the Bot's directory at `/workspace` is the one place where files persist.
 
-On a Hosted Computer in a worker container, the shell runs in that container. The container starts no nested sandbox; the worker's container is the fence.
+On a Hosted Computer in a Worker, the shell runs in that container or Pod. The Worker starts no nested sandbox; the container or Pod runtime is the fence.
+
+In a Cluster deployment, core services run in `neha-system` and Workers run in a separate `neha-workers` namespace. The Kubernetes Supervisor holds a namespace-scoped `Role` restricted to `pods`, `persistentvolumeclaims`, `secrets`, and `jobs` in `neha-workers`.
+
+Untrusted multi-User Cluster deployments MUST isolate Worker Pods with a sandboxed `RuntimeClass` (such as Kata Containers or gVisor). Each Worker Pod runs as non-root UID 10001 with a read-only root filesystem and a tmpfs `/tmp`.
+
+A default-deny `NetworkPolicy` in `neha-workers` MUST permit only cluster DNS, internal `neha-gateway`, and (when egress is `auto` or `open`) public internet destinations. It MUST block RFC 1918 private ranges, CGNAT (`100.64.0.0/10`), IPv4/IPv6 link-local and ULA ranges (`169.254.0.0/16`, `fc00::/7`, `fe80::/10`), and cloud metadata (`169.254.169.254`, `fd00:ec2::254/128`).
 
 The Computer's Workspace is the only persistent writable mount, and each Bot starts in its own directory there.
 
@@ -133,7 +141,25 @@ A reset runs only when no Bot on the Computer has a queued, running, or waiting 
 
 A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its worker's channel is up.
 
-A worker-backed Hosted Computer is created stopped. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
+A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
+
+In a Cluster deployment, Kubernetes has no stopped Pod state, so the Kubernetes Supervisor maps the Supervisor HTTP contract onto PVCs, Pods, Secrets, and Jobs:
+
+| Supervisor operation | Kubernetes action | Durability and fencing |
+| --- | --- | --- |
+| `POST /v1/workers` | Verify `X-Neha-Epoch`; Server-Side Apply RWO PVC and Worker token Secret | Records high-water `neha.epoch` on durable resources; no Pod runs |
+| `POST /v1/workers/{id}/start` | Verify `X-Neha-Epoch`; create or adopt Worker Pod mounting the PVC | Adopts matching image or recreates on mismatch; blocks during reset |
+| `POST /v1/workers/{id}/stop` | Verify `X-Neha-Epoch`; delete Worker Pod | Releases CPU and memory; keeps PVC and durable `neha.epoch` |
+| `POST /v1/workers/{id}/reset` | Verify `X-Neha-Epoch` and zero Pod/Job attachments (including `Terminating`); run cleanup Job | Clears every entry inside the Computer's Workspace |
+| `DELETE /v1/spaces/{id}/workers?keep_data=true` | Verify `X-Neha-Epoch`; delete Space Worker Pods and token Secrets; retain PVCs | Preserves Workspace data for 7-day retention while ending old credentials |
+| `DELETE /v1/workers/{id}` | Verify `X-Neha-Epoch`; delete Worker Pod, PVC, and Secret | Permanently removes one Computer's storage |
+| `DELETE /v1/spaces/{id}/workers?keep_data=false` | Verify `X-Neha-Epoch`; delete all Space Worker Pods, PVCs, Secrets, and epoch metadata | Permanently purges all Space Worker storage |
+
+Every mutating Supervisor request in a Cluster deployment MUST carry `X-Neha-Epoch` matching the Space's `fencing_token`. The Supervisor MUST persist the high-water `neha.epoch` on a durable resource that outlives Pod stops (the Per-Worker PVC and per-Space epoch metadata updated with `resourceVersion` concurrency) and MUST reject any lower epoch.
+
+The Worker StorageClass MUST use `volumeBindingMode: WaitForFirstConsumer`. Multi-AZ clusters SHOULD use cross-AZ replicated block storage or per-AZ autoscaling node groups so waking a Worker is not stranded in an exhausted zone.
+
+During Cluster rolling upgrades, a Space MUST accept adjacent `N` and `N-1` Worker channel versions and pass the target worker image tag when asking the Supervisor to start a Worker.
 
 A waiting run starts when the worker's channel connects. A User MAY wake or stop a Desktop; a Wake holds it awake for ten minutes without work, and the idle period applies after the hold.
 
@@ -141,11 +167,11 @@ A run already in flight when its worker stops follows the channel-loss rule: its
 
 Deleting a Computer is specified: its owner MAY delete a Hosted Computer that is not the Space Computer and has no Bot.
 
-The Space asks the Supervisor to delete the worker (a missing worker counts as deleted), appends `neha.computer.deleted` authored by the owner, then the projection removes the Computer. The Space removes the Workspace best-effort.
+The Space asks the Supervisor to delete the worker (a missing worker counts as deleted), appends `neha.computer.deleted` authored by the owner, then the projection removes the Computer.
 
 If the append fails after the worker is deleted, the record still names the Computer and the Supervisor recreates the worker when work needs it.
 
-Removing a Bot removes its directory when that removal is implemented; the Computer's worker and Workspace root stay while another Bot uses them. Saving and restoring a Workspace are not yet specified.
+Removing a Bot removes its directory when that removal is implemented; the Computer's worker and Workspace root stay while another Bot uses them. Saving and restoring a Workspace are not specified.
 
 ## Files
 
@@ -228,3 +254,9 @@ A permission state is the Computer's own report; the Space judges no permission.
 Neha removes a credential from the Vault out of everything a Bot sends back.
 
 On a Local Computer, a Bot uses the machine's own logins.
+
+## Gaps
+
+- The Kubernetes Supervisor (`neha-supervisor-k8s`), Per-Worker PVC lifecycle, `POST /v1/workers/{id}/reset`, `keep_data` soft-delete/purge semantics, and durable `X-Neha-Epoch` fencing are not yet implemented.
+- Standalone worker deployments currently create, reset, and remove `workspaces/<computer-id>` directly on the Space's local filesystem rather than delegating Workspace operations to the Supervisor.
+- Worker channel compatibility across adjacent `N` and `N-1` versions, target worker image tag propagation, and Kubernetes `neha-workers` namespace / `RuntimeClass` / `NetworkPolicy` manifests are not yet implemented.

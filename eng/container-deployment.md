@@ -4,10 +4,10 @@ This page states how a containerized **Hosted Space** runs. It is an engineering
 
 ## Scope
 
-- A **Hosted Space** runs in one Space container behind a TLS proxy. Its Hosted Computers run in worker containers on the same host.
+- A **Standalone Hosted Space** runs in one Space container behind a TLS proxy on a single Linux host. Its Hosted Computers run in Docker worker containers on the same host.
 - A **Local Space** remains the desktop app's native, non-containerized deployment. It keeps its process-local Hosted Computer runtime and needs `bubblewrap`.
 - A **Local Computer** remains a process on a machine its User controls. Remote Local Computers are a separate capability.
-- PostgreSQL, a separate web server, and Kubernetes are out of scope. The Space keeps its SQLite record and one Rust process.
+- A Standalone deployment uses SQLite by default and targets optional PostgreSQL and S3 backends ([Space gaps](../specs/space/design.md#gaps)). Multi-node Kubernetes high availability is specified in [Architecture](architecture.md), [Space](../specs/space/design.md), and [Computer](../specs/computer/design.md) rather than in this Docker Compose guide.
 
 ## Topology
 
@@ -59,10 +59,10 @@ The Space home stays one directory on a host bind mount:
 ```text
 data/
   db/                  SQLite record and encrypted Vault values
-  secrets/             master key and sealed Provider, MCP, and VAPID keys
+  secrets/             master key and sealed Provider, MCP, and VAPID keys (target DB storage: Space design)
   blobs/               local File store, when used
   state/               private Space state
-  state/workers/       one Computer token per worker, mode 0600
+  state/workers/       one Computer token per worker, mode 0600 (target DB storage: Space design)
   workspaces/<computer-id>/        a Hosted Computer's Workspace root
     <bot-id>/                      one Bot's directory
 ```
@@ -165,12 +165,11 @@ The Supervisor's Docker API client uses `/var/run/docker.sock` and API version `
 
 ## Non-goals
 
-- Kubernetes or multi-node scheduling.
-- A hosted, multi-tenant control plane.
+- Multi-node Kubernetes scheduling in Docker Compose (covered by the Cluster topology in [Architecture](architecture.md) and [Computer](../specs/computer/design.md)).
 - Remote Local Computers.
 - Provider-backed Hosted Computers.
-- Treating a worker container as a trusted boundary between mutually hostile Users.
-- A per-destination worker egress firewall.
+- Treating a Docker worker container on a shared host kernel as a trusted boundary between mutually hostile Users.
+- A per-destination worker egress firewall on Docker bridge networks.
 
 ## References
 

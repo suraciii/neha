@@ -74,7 +74,7 @@ A code is RFC 6238: HMAC-SHA1 over the thirty-second counter, six digits, accept
 
 Whether an account holds a confirmed seed is read under the write lock that inserts a session, so a seed confirmed while a password was checked earns no password-only session.
 
-A password that checks out for such an account earns a challenge: a random identifier held in memory for five minutes and bound to the account, the client, and the password hash it was checked against. A challenge settles in one step, so two requests with one code earn one session.
+A password that checks out for such an account earns a challenge: a random identifier valid for five minutes and bound to the account, the client, and the password hash it was checked against. A challenge settles in one step, so two requests with one code earn one session.
 
 Only a fresh code settles a challenge. The session is then inserted in one transaction that checks the password hash still matches, the confirmed seed is still the one the code was checked against, and the step is unconsumed. A password change, a reset, or a spent step admits no one.
 
@@ -159,3 +159,16 @@ A Space with a Space Owner issues a ticket for the Space Owner, even with no sig
 A signed-in User MAY request a ticket from the Space, and it stays in the answer.
 
 The ticket's User owns the Computer it pairs. A process that can read the startup ticket MAY pair the machine as the Space Owner, and a signed-in caller MAY pair as itself.
+
+## Cluster deployments
+
+In a Cluster deployment, root-domain requests load-balance across multiple stateless host replicas. Transient authentication state MUST live in PostgreSQL rather than Pod-local memory:
+
+- Passkey registration and sign-in challenges.
+- Authenticator second-step challenges.
+- OAuth sign-in bind nonces and Space handoff codes.
+- Per-account and per-source sign-in and email-code rate-limit counters.
+
+## Gaps
+
+- Passkey challenges, Authenticator challenges, OAuth bind nonces, and sign-in/email-code rate-limit buckets are currently held in process-local memory rather than PostgreSQL tables.

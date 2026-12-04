@@ -17,7 +17,7 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 | Kind | Who provides it | What it has |
 | --- | --- | --- |
 | Local | The User, on a machine they control | The machine's own files, logins, and software |
-| Hosted | Neha, on the Space's own machine | An isolated environment Neha sets up, with files of its own, a terminal, and a browser |
+| Hosted | Neha, on the deployment's infrastructure | An isolated environment Neha sets up, with files of its own, a terminal, and a browser |
 
 A User owns each Hosted Computer they create or receive. The Space Computer is the Hosted Computer every User receives by default: it needs no creation step, it is shared and cannot become exclusive, and the browser client offers no reset or sharing step for it.
 
@@ -27,7 +27,7 @@ A Bot's loop and record live in its Space; its actions run on its Computer.
 
 ## Keeping files
 
-A Computer keeps one Workspace. A Hosted Computer keeps its Workspace in the Space, and a restart of the Space keeps it.
+A Computer keeps one Workspace. A Hosted Computer keeps its Workspace in the deployment's storage, and a restart of the Space keeps it.
 
 Each Bot works in its own directory inside its Computer's Workspace. A Bot on a Hosted Computer starts in that directory; the sandbox mounts the whole Computer Workspace, so Bots on the same Hosted Computer can read and write each other's files.
 

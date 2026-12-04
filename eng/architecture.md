@@ -14,11 +14,20 @@ Neha is one Rust codebase that runs in several forms. The Space is the server: i
 | Android app | A Capacitor shell | Connects to a Space; the same UI runs in the system WebView |
 | CLI, `neha <command>` | A client | The command surface |
 | Local Computer | `neha computer`, a resident process on a machine a User controls | An outbound connection it initiates |
-| Worker | One process in a container on the Space's machine, in the container deployment | An outbound Computer channel it initiates |
-| Hosted Space | The Space on a server, run by its Operator | The same as a server |
-| Supervisor | A container-deployment control process | Internal HTTP from the Space; never public |
+| Worker | One process per Hosted Computer in a Docker container (Standalone) or Kubernetes Pod (Cluster) | An outbound Computer channel it initiates |
+| Hosted Space | The Space on a server (Standalone) or across a Kubernetes cluster (Cluster), run by its Operator | Direct proxy (Standalone) or Space-aware Gateway (Cluster) |
+| Gateway | A stateless HTTP and WebSocket routing proxy in a Cluster deployment (`neha-gateway`) | Routes root traffic to stateless host handlers and Space traffic to each Space's owner Pod |
+| Supervisor | An internal control process for Docker (Standalone) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from the Space; never public |
 
-A Space runs as a Local Space or a Hosted Space; the contract is the same. [Space](../specs/space/product.md) states the deployment behavior, and [Container deployment](container-deployment.md) states the containerized Hosted Space and where its Hosted Computers run.
+A Space runs in one of three deployment topologies: **Local** (personal computer), **Standalone** (single host, native or Docker Compose), or **Cluster** (multi-node Kubernetes high availability). Storage, database, locking, and worker backends compose orthogonally within each topology's safety bounds.
+
+| Topology | Database | File and package store | Single-writer ownership | Worker runtime |
+| --- | --- | --- | --- | --- |
+| Local | SQLite | Local directory (default) or S3 | Local file lock | Process-local (`bubblewrap`) |
+| Standalone | SQLite (default) or PostgreSQL (target) | Local directory or S3 | Local file lock (SQLite) or PostgreSQL lease (PostgreSQL) | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
+| Cluster (target) | PostgreSQL (mandatory) | S3 (mandatory) | PostgreSQL lease with fencing | Kubernetes Supervisor (`kube-rs`) |
+
+[Space](../specs/space/product.md) states deployment behavior, [Space design](../specs/space/design.md) states storage, leasing, and Cluster routing contracts, and [Computer design](../specs/computer/design.md) states Worker lifecycle and isolation contracts. Unimplemented Cluster and PostgreSQL pieces are tracked in each specification's `Gaps` section.
 
 ```text
    CLI, Web, desktop window, Android
@@ -26,13 +35,35 @@ A Space runs as a Local Space or a Hosted Space; the contract is the same. [Spac
                   ▼
     ┌──────────────────────────────────────────┐      Model providers
     │ Space: command surface, record, plugins, │ ──►  one adapter per protocol
-    │ approval gate, MCP client, SQLite        │ ──►  MCP servers: tools
+    │ approval gate, MCP client, SQLite / PG   │ ──►  MCP servers: tools
     └──────────────────────────────────────────┘
          │                     ▲
          │ bytes of Files      │ outbound HTTPS,
          ▼                     │ one WebSocket per screen
     local directory or         a Local Computer, or a Worker
-    one S3 bucket prefix       in the container deployment
+    one S3 bucket prefix       (Docker container or Kubernetes Pod)
+```
+
+In the target Cluster topology, one `neha` binary runs behind a TLS Ingress with role selection specified in [Space design](../specs/space/design.md#cluster-routing). Small and medium clusters run three Deployments (`neha-gateway`, `neha-space`, and `neha-supervisor-k8s`), where `neha-space` also serves stateless root-domain requests; large clusters may split stateless root handling into a separate `neha-host` Deployment.
+
+```text
+Internet (HTTPS / WSS, <domain> and *.<domain>)
+   │
+Ingress (TLS termination)
+   │
+┌──▼─────────────── Namespace: neha-system ──────────────────────────┐
+│  neha-gateway (N stateless replicas; streams HTTP and WebSockets)  │
+│    ├── root domain ────────► neha-host (or neha-space)             │
+│    └── <address>.<domain> ─► owner neha-space Pod (Virtual Actor)  │
+│                                     │ internal HTTP + epoch        │
+│                                     ▼                              │
+│                              neha-supervisor-k8s (kube-rs, RBAC)   │
+└──┬──────────────────────────────────┼──────────────────────────────┘
+   │                                  │ Kubernetes API
+   ▼                                  ▼
+HA PostgreSQL + S3 + KMS      Namespace: neha-workers
+                              Worker Pods (Kata/gVisor + Per-Worker PVC
+                              + NetworkPolicy) ──► outbound WS to gateway
 ```
 
 The built-in Bot loop runs inside the Space and acts as a Bot through the command surface; a Worker reaches it over the same Computer channel as a Local Computer. [Bot](../specs/bot/design.md) states where work runs.
@@ -63,11 +94,11 @@ Calls to an MCP server leave from the Space too, with a credential from the Vaul
 
 ## Record and storage
 
-SQLite is the source of truth. The Record is an append-only log plus projections, and each Space has one local home directory. File bytes live in a store the Operator configures: a directory in that home, or one prefix of an S3-compatible bucket.
+Each Space keeps its Record in one database behind a storage seam: SQLite by default for Local and Standalone, or PostgreSQL (optional for Standalone, mandatory for Cluster). The Record is an append-only log plus projections. File bytes and installed Plugin packages live in the File store the Operator configures: a local directory or one prefix of an S3-compatible bucket.
 
-Each Hosted Computer keeps one Workspace root in the home at `workspaces/<computer-id>`, and each Bot works in its own directory at `workspaces/<computer-id>/<bot-id>`. Several Bots may share one Hosted Computer, each in its own directory.
+Durable auxiliary state (Web Push subscriptions, sealed Provider/MCP/VAPID secrets, and Worker tokens) lives in the database so Cluster Space Pods hold zero persistent local volumes. Each Hosted Computer keeps one Workspace root, either under `workspaces/<computer-id>` in Local and Standalone deployments or on a dedicated Per-Worker PVC in Cluster deployments. Several Bots may share one Hosted Computer, each in its own `<bot-id>` directory.
 
-A containerized Hosted Space mounts that home from the host. Each Worker mounts only the Workspace root it serves, and the Bots that share the Computer share that root. [Space](../specs/space/design.md) states the invariants and [Container deployment](container-deployment.md) states the mount layout.
+[Space](../specs/space/design.md#storage) states storage, secret sealing, leasing, and snapshot invariants. [Computer](../specs/computer/design.md#the-workspace) states Workspace boundaries and [Container deployment](container-deployment.md) states the Standalone Docker mount layout.
 
 ## Plugin kernel
 
@@ -108,6 +139,8 @@ Within `ui/src` the client keeps Feature-Sliced Design's minimal layers, `app/`,
 
 A crate owns one capability. Add one when a capability needs a dependency set, a failure domain, or a build target that an existing crate cannot own. A line count does not justify a crate.
 
+Cluster-only infrastructure follows this rule as it is introduced: the target Kubernetes Supervisor (`kube-rs`) belongs in its own workspace crate (`neha-supervisor-k8s`) so `neha-space` never links Kubernetes API clients or holds Kubernetes RBAC, and the target PostgreSQL backend sits behind an optional `postgres` feature excluded from Local desktop builds.
+
 Each crate inherits `version`, `edition`, `rust-version`, `license`, and `publish` from `[workspace.package]`, and enables the shared lints with `[lints] workspace = true`.
 
 Shared dependency versions are declared once in the root `[workspace.dependencies]` table. A crate then writes `foo.workspace = true`.
@@ -118,17 +151,19 @@ Shared dependency versions are declared once in the root `[workspace.dependencie
 - Every dependency's license must be compatible with GPL-3.0-only.
 - A configuration file or manifest Neha owns is TOML. A file a standard defines keeps that standard's format.
 
-## Container deployment
+## Container and Cluster deployment
 
-A Hosted Space can run in a container instead of directly on its machine. The Space container keeps no bwrap and no Docker socket; a Supervisor creates one Worker per Hosted Computer; each connects out over the Computer channel. [Container deployment](container-deployment.md) states the topology, trust boundaries, storage, and lifecycle. A Local Space and a Local Computer stay outside this shape.
+A Standalone Hosted Space can run in Docker containers on one host. The Space container keeps no bwrap and no Docker socket; a Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
+
+A Cluster Hosted Space runs across a Kubernetes cluster as partitioned single-writer Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Space and a Local Computer stay outside both containerized shapes.
 
 ## Cross-cutting conventions
 
 - Every long-lived connection carries an application-level heartbeat, because proxies drop idle connections.
 - Diagnostics do not leave the Space's machine by default; they are JSON events on stderr whose catalog and privacy rules live in [diagnostics](diagnostics.md).
-- Design scale is one machine, one Space process, and the Workers on it; a Space serves hundreds of Users and Bots.
-- An upgrade runs versioned migrations and promises an upgrade from the previous release only; the Space makes no backup first.
-- A backup copies the Space home, Workspace roots included, and the objects of its File store, starting from a consistent database snapshot. A restore on another machine also takes the Vault's master key.
+- Each individual Space is sized for one authoritative process serving hundreds of Users and Bots; Cluster deployments scale horizontally by sharding Spaces across Pods and scheduling Workers across nodes.
+- Standalone upgrades run versioned in-place migrations and promise an upgrade from the previous release only; Cluster upgrades run expand-and-contract pre-upgrade migrations with rolling Pods and adjacent-version Worker compatibility.
+- A Standalone backup copies the Space home, Workspace roots included, and File store objects from a consistent database snapshot; a Cluster backup uses native PostgreSQL and S3 snapshots alongside the deployment key-encryption key.
 
 ## Where a rule lives
 
