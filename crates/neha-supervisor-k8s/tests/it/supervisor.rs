@@ -1,0 +1,3405 @@
+//! HTTP contract tests against the in-memory Kubernetes API.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt as _;
+use k8s_openapi::ByteString;
+use neha_supervisor_k8s::http::TaskRegistry;
+use neha_supervisor_k8s::supervisor::REQUEST_BUDGET;
+use neha_supervisor_k8s::{AppState, Config, Supervisor, router};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+use tower::ServiceExt as _;
+
+use crate::mock::MockK8s;
+
+const SPACE: &str = "01a22190-0000-7000-8000-000000000000";
+const COMPUTER: &str = "01a22191-0000-7000-8000-000000000000";
+const COMPUTER_2: &str = "01a22192-0000-7000-8000-000000000000";
+const COMPUTER_3: &str = "01a22194-0000-7000-8000-000000000000";
+const COMPUTER_4: &str = "01a22195-0000-7000-8000-000000000000";
+const SPACE_2: &str = "01a22193-0000-7000-8000-000000000000";
+const TOKEN: &str = "supervisor-secret";
+
+#[derive(Clone)]
+struct TestApp {
+    app: Router,
+    mock: MockK8s,
+    config: Config,
+    budget: Duration,
+    capacity: usize,
+    registry: Arc<TaskRegistry>,
+    supervisor: Arc<Supervisor>,
+    clock: Option<Arc<AtomicI64>>,
+}
+
+impl TestApp {
+    fn new() -> Self {
+        Self::with_public_host("neha.test")
+    }
+
+    fn with_public_host(public_host: &str) -> Self {
+        Self::with_budget(public_host, REQUEST_BUDGET)
+    }
+
+    fn with_budget(public_host: &str, budget: Duration) -> Self {
+        Self::with_limits(public_host, budget, 64)
+    }
+
+    fn with_limits(public_host: &str, budget: Duration, capacity: usize) -> Self {
+        let config = Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host(public_host);
+        Self::from_config(config, budget, capacity)
+    }
+
+    fn with_intent_window_seconds(seconds: u64) -> Self {
+        let config = Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host("neha.test")
+            .with_intent_window_seconds(seconds);
+        Self::from_config(config, REQUEST_BUDGET, 64)
+    }
+
+    fn from_config(config: Config, budget: Duration, capacity: usize) -> Self {
+        Self::from_config_and_clock(config, budget, capacity, None)
+    }
+
+    fn with_clock(now: Arc<AtomicI64>) -> Self {
+        let config = Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host("neha.test");
+        Self::from_config_and_clock(config, REQUEST_BUDGET, 64, Some(now))
+    }
+
+    fn with_clock_and_preparation(now: Arc<AtomicI64>, preparation: Duration) -> Self {
+        let config = Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host("neha.test")
+            .with_intent_preparation_budget(preparation);
+        Self::from_config_and_clock(config, REQUEST_BUDGET, 64, Some(now))
+    }
+
+    fn from_config_and_clock(
+        config: Config,
+        budget: Duration,
+        capacity: usize,
+        clock: Option<Arc<AtomicI64>>,
+    ) -> Self {
+        let mock = MockK8s::new();
+        let supervisor = Arc::new(match &clock {
+            Some(clock) => {
+                let clock = Arc::clone(clock);
+                Supervisor::with_unix_clock(
+                    mock.client(),
+                    config.clone(),
+                    Arc::new(move || clock.load(Ordering::SeqCst)),
+                )
+            }
+            None => Supervisor::new(mock.client(), config.clone()),
+        });
+        let registry = Arc::new(TaskRegistry::default());
+        let app = router(Arc::new(AppState::with_limits_and_registry(
+            Arc::clone(&supervisor),
+            TOKEN,
+            budget,
+            capacity,
+            Arc::clone(&registry),
+        )));
+        Self {
+            app,
+            mock,
+            config,
+            budget,
+            capacity,
+            registry,
+            supervisor,
+            clock,
+        }
+    }
+
+    fn restarted(&self) -> Self {
+        let supervisor = Arc::new(match &self.clock {
+            Some(clock) => {
+                let clock = Arc::clone(clock);
+                Supervisor::with_unix_clock(
+                    self.mock.client(),
+                    self.config.clone(),
+                    Arc::new(move || clock.load(Ordering::SeqCst)),
+                )
+            }
+            None => Supervisor::new(self.mock.client(), self.config.clone()),
+        });
+        let registry = Arc::new(TaskRegistry::default());
+        let app = router(Arc::new(AppState::with_limits_and_registry(
+            Arc::clone(&supervisor),
+            TOKEN,
+            self.budget,
+            self.capacity,
+            Arc::clone(&registry),
+        )));
+        Self {
+            app,
+            mock: self.mock.clone(),
+            config: self.config.clone(),
+            budget: self.budget,
+            capacity: self.capacity,
+            registry,
+            supervisor,
+            clock: self.clock.clone(),
+        }
+    }
+
+    fn hard_exit(&self) {
+        self.registry.abort_all();
+    }
+
+    async fn reconcile(&self) {
+        self.supervisor.reconcile_namespace().await.unwrap();
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+        epoch: Option<u64>,
+        authorized: bool,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if authorized {
+            builder = builder.header("authorization", format!("Bearer {TOKEN}"));
+        }
+        if let Some(epoch) = epoch {
+            builder = builder.header("x-neha-epoch", epoch.to_string());
+        }
+        let body = match body {
+            Some(body) => {
+                builder = builder.header("content-type", "application/json");
+                Body::from(serde_json::to_vec(&body).expect("request JSON"))
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .app
+            .clone()
+            .oneshot(builder.body(body).expect("request"))
+            .await
+            .expect("Supervisor response");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("response body")
+            .to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).expect("response JSON")
+        };
+        if status == StatusCode::BAD_GATEWAY {
+            eprintln!("Supervisor backend error: {value}");
+        }
+        (status, value)
+    }
+}
+
+fn worker_body(computer: &str, image: Option<&str>) -> Value {
+    let mut body = json!({
+        "computer": computer,
+        "workspace": format!("spaces/{SPACE}/workspaces/{computer}"),
+        "space_id": SPACE,
+        "public_host": "work.neha.test",
+        "token": "worker-token",
+        "future_field": true,
+    });
+    if let Some(image) = image {
+        body["image"] = json!(image);
+    }
+    body
+}
+
+fn worker_uri(computer: &str, action: &str) -> String {
+    format!("/v1/workers/{computer}/{action}?space_id={SPACE}")
+}
+
+fn pod_name(computer: &str) -> String {
+    format!("neha-worker-{computer}")
+}
+
+fn pvc_name(computer: &str) -> String {
+    format!("neha-ws-{computer}")
+}
+
+fn config_map_name() -> String {
+    format!("neha-space-epoch-{SPACE}")
+}
+
+fn labels(computer: &str) -> Value {
+    json!({ "neha.worker": "1", "neha.computer": computer, "neha.space_id": SPACE })
+}
+
+fn seed_terminating_pod(mock: &MockK8s, computer: &str) {
+    mock.seed(
+        "pods",
+        json!({
+            "metadata": {
+                "name": pod_name(computer),
+                "labels": labels(computer),
+                "deletionTimestamp": "2026-12-05T00:00:00Z",
+            },
+            "spec": {
+                "containers": [{ "name": "worker", "image": "worker:test" }],
+                "restartPolicy": "Never",
+                "volumes": [{
+                    "name": "workspace",
+                    "persistentVolumeClaim": { "claimName": pvc_name(computer) },
+                }],
+            },
+            "status": { "phase": "Running" },
+        }),
+    );
+}
+
+fn seed_job(mock: &MockK8s, computer: &str, name: &str, status: Value) {
+    mock.seed(
+        "jobs",
+        json!({
+            "metadata": { "name": name, "labels": labels(computer) },
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [{ "name": "cleanup", "image": "worker:test" }],
+                        "restartPolicy": "Never",
+                        "volumes": [{
+                            "name": "workspace",
+                            "persistentVolumeClaim": { "claimName": pvc_name(computer) },
+                        }],
+                    },
+                },
+            },
+            "status": status,
+        }),
+    );
+}
+
+fn seed_reset_child(
+    mock: &MockK8s,
+    computer: &str,
+    job: &Value,
+    name: &str,
+    phase: &str,
+    terminating: bool,
+) {
+    let mut metadata = json!({
+        "name": name,
+        "labels": labels(computer),
+        "ownerReferences": [{
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "name": job["metadata"]["name"],
+            "uid": job["metadata"]["uid"],
+            "controller": true,
+        }],
+    });
+    if terminating {
+        metadata["deletionTimestamp"] = json!("2026-12-05T00:00:00Z");
+    }
+    mock.seed(
+        "pods",
+        json!({
+            "metadata": metadata,
+            "spec": {
+                "containers": [{ "name": "cleanup", "image": "worker:test" }],
+                "restartPolicy": "Never",
+                "volumes": [{
+                    "name": "workspace",
+                    "persistentVolumeClaim": { "claimName": pvc_name(computer) },
+                }],
+            },
+            "status": { "phase": phase },
+        }),
+    );
+}
+
+async fn await_reached(reached: &Arc<Notify>) {
+    tokio::time::timeout(Duration::from_secs(1), reached.notified())
+        .await
+        .expect("the mock barrier was reached");
+}
+
+async fn assert_pending<T>(task: &tokio::task::JoinHandle<T>) {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !task.is_finished(),
+        "the per-Space lock did not serialize the call"
+    );
+}
+
+fn spawn_call(
+    app: Arc<TestApp>,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    epoch: Option<u64>,
+) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    tokio::spawn(async move { app.call(method, &uri, body, epoch, true).await })
+}
+
+#[tokio::test]
+async fn health_is_public_and_mutations_require_auth_and_epoch() {
+    let app = TestApp::new();
+    let (status, body) = app.call("GET", "/healthz", None, None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "ok": true }));
+
+    let (status, _) = app
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            false,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = app
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            None,
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = app
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let mut invalid = worker_body("not-a-uuid", None);
+    invalid["computer"] = json!("not-a-uuid");
+    let (status, _) = app
+        .call("POST", "/v1/workers", Some(invalid), Some(2), true)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = app
+        .call("POST", "/v1/workers", Some(json!([])), Some(2), true)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn create_materializes_rwo_storage_and_token_without_starting_a_pod() {
+    let app = TestApp::new();
+    let (status, body) = app
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, Some("worker:v11"))),
+            Some(7),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["container"], json!(pod_name(COMPUTER)));
+
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(pvc["spec"]["accessModes"], json!(["ReadWriteOnce"]));
+    assert_eq!(pvc["metadata"]["labels"]["neha.space_id"], json!(SPACE));
+    assert_eq!(pvc["metadata"]["annotations"]["neha.epoch"], json!("7"));
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.image"],
+        json!("worker:v11")
+    );
+    assert!(app.mock.list("pods").is_empty());
+
+    let secret = app
+        .mock
+        .get("secrets", "neha-tok-01a22191-0000-7000-8000-000000000000")
+        .unwrap();
+    let token: ByteString = serde_json::from_value(secret["data"]["token"].clone()).unwrap();
+    assert_eq!(token.0, b"worker-token");
+    let config_map = app.mock.get("configmaps", &config_map_name()).unwrap();
+    assert_eq!(config_map["data"]["neha.epoch"], json!("7"));
+    let requests = app.mock.requests();
+    for resource in ["configmaps", "persistentvolumeclaims", "secrets"] {
+        assert!(
+            requests.iter().any(|request| request.method == "POST"
+                && request.path.contains(&format!("/{resource}"))),
+            "the absent {resource} must be created with POST"
+        );
+        assert!(
+            !requests.iter().any(|request| request.method == "PATCH"
+                && request.path.contains(&format!("/{resource}/"))),
+            "the absent {resource} must not be patched into existence"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_mutation_rejects_an_epoch_older_than_durable_state() {
+    let app = TestApp::new();
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(10),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    for action in ["start", "stop", "reset"] {
+        let (status, _) = app
+            .call("POST", &worker_uri(COMPUTER, action), None, Some(9), true)
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "{action} accepted an old epoch"
+        );
+    }
+    let (status, _) = app
+        .call(
+            "DELETE",
+            &format!("/v1/workers/{COMPUTER}?space_id={SPACE}"),
+            None,
+            Some(9),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = app
+        .call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(9),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+    assert!(app.mock.list("pods").is_empty());
+}
+
+#[tokio::test]
+async fn a_resource_version_conflict_rereads_and_retries() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let before = app.mock.requests().len();
+    app.mock.conflict_next_patch("configmaps");
+    let (status, _) = app
+        .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let patches = app.mock.requests()[before..]
+        .iter()
+        .filter(|request| request.method == "PATCH" && request.path.contains("/configmaps/"))
+        .count();
+    assert!(patches >= 2, "the conflicting epoch update was not retried");
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.epoch"],
+        json!("2")
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.epoch"],
+        json!("2")
+    );
+    assert_eq!(app.mock.list("pods").len(), 1);
+}
+
+#[tokio::test]
+async fn a_conflict_that_advanced_the_epoch_never_regresses_it() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.conflict_next_patch_with_epoch("configmaps", 3);
+    let (status, _) = app
+        .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.epoch"],
+        json!("3")
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.epoch"],
+        json!("1")
+    );
+    assert!(app.mock.list("pods").is_empty());
+}
+
+#[tokio::test]
+async fn start_builds_a_fenced_pod_adopts_its_image_and_recreates_a_mismatch() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    assert_eq!(pod["spec"]["runtimeClassName"], json!("kata"));
+    assert_eq!(pod["spec"]["restartPolicy"], json!("Never"));
+    assert_eq!(pod["spec"]["automountServiceAccountToken"], json!(false));
+    assert_eq!(pod["spec"]["securityContext"]["runAsNonRoot"], json!(true));
+    assert_eq!(pod["spec"]["securityContext"]["runAsUser"], json!(10001));
+    let container = &pod["spec"]["containers"][0];
+    assert_eq!(container["image"], json!("worker:test"));
+    assert_eq!(container["workingDir"], json!("/workspace"));
+    assert_eq!(
+        container["securityContext"]["readOnlyRootFilesystem"],
+        json!(true)
+    );
+    assert_eq!(
+        container["securityContext"]["allowPrivilegeEscalation"],
+        json!(false)
+    );
+    assert_eq!(container["securityContext"]["runAsUser"], json!(10001));
+    assert_eq!(
+        container["securityContext"]["capabilities"]["drop"],
+        json!(["ALL"])
+    );
+    assert_eq!(
+        pod["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"],
+        json!(pvc_name(COMPUTER))
+    );
+    assert_eq!(
+        pod["spec"]["volumes"][1]["emptyDir"]["medium"],
+        json!("Memory")
+    );
+    let env = container["env"].as_array().unwrap();
+    assert!(
+        env.iter()
+            .any(|entry| entry["name"] == "NEHA_WORKER_SPACE_URL"
+                && entry["value"] == "http://neha-gateway.neha-system.svc.cluster.local")
+    );
+    assert!(env.iter().any(|entry| entry["name"] == "NEHA_SPACE_URL"
+        && entry["value"] == "http://neha-gateway.neha-system.svc.cluster.local"));
+    assert!(
+        env.iter()
+            .any(|entry| entry["name"] == "NEHA_WORKER_HOST" && entry["value"] == "work.neha.test")
+    );
+    assert!(env.iter().any(|entry| entry["name"] == "NEHA_WORKER_TOKEN"
+        && entry["valueFrom"]["secretKeyRef"]["name"] == format!("neha-tok-{COMPUTER}")));
+
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let pod_creates = || {
+        app.mock
+            .requests()
+            .iter()
+            .filter(|request| request.method == "POST" && request.path.ends_with("/pods"))
+            .count()
+    };
+    assert_eq!(pod_creates(), 1, "a matching Pod must be adopted");
+
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, Some("worker:v12"))),
+        Some(4),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(5), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(pod_creates(), 2, "an image mismatch must recreate the Pod");
+    assert_eq!(
+        app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["spec"]["containers"][0]["image"],
+        json!("worker:v12")
+    );
+}
+
+#[tokio::test]
+async fn stop_removes_only_the_pod() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("pods").is_empty());
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &format!("neha-tok-{COMPUTER}"))
+            .is_some()
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.epoch"],
+        json!("3")
+    );
+}
+
+#[tokio::test]
+async fn reset_requires_no_pod_or_active_job_and_creates_a_cleanup_job() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let jobs = app.mock.list("jobs");
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    assert_eq!(job["spec"]["backoffLimit"], json!(0));
+    assert_eq!(job["spec"]["ttlSecondsAfterFinished"], Value::Null);
+    assert_eq!(
+        job["spec"]["template"]["spec"]["restartPolicy"],
+        json!("Never")
+    );
+    assert_eq!(
+        job["spec"]["template"]["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"],
+        json!(pvc_name(COMPUTER))
+    );
+    assert!(
+        job["spec"]["template"]["spec"]["containers"][0]["command"][2]
+            .as_str()
+            .unwrap()
+            .contains("find /workspace -mindepth 1 -maxdepth 1")
+    );
+    app.mock
+        .remove("jobs", job["metadata"]["name"].as_str().unwrap());
+
+    seed_terminating_pod(&app.mock, COMPUTER);
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(app.mock.list("jobs").is_empty());
+    app.mock.remove("pods", &pod_name(COMPUTER));
+
+    seed_job(&app.mock, COMPUTER, "active-reset", json!({ "active": 1 }));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    app.mock.remove("jobs", "active-reset");
+
+    seed_job(
+        &app.mock,
+        COMPUTER,
+        "finished-reset",
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(5), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(app.mock.list("jobs").len(), 1);
+}
+
+#[tokio::test]
+async fn delete_worker_reclaims_its_failed_reset_child_pod() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock.update_status(
+        "jobs",
+        job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    seed_reset_child(&app.mock, COMPUTER, &job, "reset-child", "Failed", false);
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/workers/{COMPUTER}?space_id={SPACE}"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("jobs").is_empty());
+    assert!(app.mock.list("pods").is_empty());
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+    assert!(app.mock.list("secrets").is_empty());
+}
+
+#[tokio::test]
+async fn delete_worker_purges_its_resources_and_missing_is_404() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    let uri = format!("/v1/workers/{COMPUTER}?space_id={SPACE}");
+    assert_eq!(
+        app.call("DELETE", &uri, None, Some(3), true).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("pods").is_empty());
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+    assert!(app.mock.list("secrets").is_empty());
+    assert!(app.mock.list("jobs").is_empty());
+    assert!(app.mock.get("configmaps", &config_map_name()).is_some());
+    assert_eq!(
+        app.call("DELETE", &uri, None, Some(4), true).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn space_soft_delete_retains_pvcs_until_explicit_purge() {
+    let app = TestApp::new();
+    for computer in [COMPUTER, COMPUTER_2] {
+        let (status, body) = app
+            .call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{computer}: {body}");
+    }
+    for computer in [COMPUTER, COMPUTER_2] {
+        let (status, body) = app
+            .call("POST", &worker_uri(computer, "start"), None, Some(2), true)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{computer}: {body}");
+    }
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(5),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("pods").is_empty());
+    assert!(app.mock.list("secrets").is_empty());
+    assert!(app.mock.list("jobs").is_empty());
+    let pvcs = app.mock.list("persistentvolumeclaims");
+    assert_eq!(pvcs.len(), 2);
+    for pvc in pvcs {
+        assert_eq!(pvc["metadata"]["annotations"]["neha.epoch"], json!("5"));
+        assert!(
+            pvc["metadata"]["annotations"]
+                .get("neha.retain-until")
+                .is_none()
+        );
+    }
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.epoch"],
+        json!("5")
+    );
+
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(6),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(7), true)
+        .await;
+    let revived = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(revived["metadata"]["annotations"]["neha.epoch"], json!("7"));
+    assert_eq!(app.mock.list("pods").len(), 1);
+}
+
+#[tokio::test]
+async fn space_purge_removes_pods_jobs_pvcs_secrets_and_epoch_metadata() {
+    let app = TestApp::new();
+    for computer in [COMPUTER, COMPUTER_2] {
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(computer, None)),
+            Some(1),
+            true,
+        )
+        .await;
+    }
+    app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    app.call(
+        "POST",
+        &worker_uri(COMPUTER_2, "reset"),
+        None,
+        Some(2),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    for resource in ["pods", "jobs", "persistentvolumeclaims", "secrets"] {
+        assert!(
+            app.mock.list(resource).is_empty(),
+            "{resource} survived purge"
+        );
+    }
+    let tombstone = app.mock.get("configmaps", &config_map_name()).unwrap();
+    assert_eq!(tombstone["data"]["neha.epoch"], json!("3"));
+    assert_eq!(tombstone["data"]["neha.purged"], json!("true"));
+}
+
+#[tokio::test]
+async fn retained_pvcs_have_no_process_expiry() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call(
+        "DELETE",
+        &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+        None,
+        Some(2),
+        true,
+    )
+    .await;
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+
+    let mut retained = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    retained["metadata"]["annotations"]["neha.retain-until"] = json!("2000-01-01T00:00:00Z");
+    app.mock.seed("persistentvolumeclaims", retained);
+    tokio::task::yield_now().await;
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn space_delete_defaults_to_keeping_data() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+    assert!(app.mock.list("secrets").is_empty());
+    assert!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]
+            .get("neha.purged")
+            .is_none()
+    );
+
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.purged"],
+        json!("true")
+    );
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers"),
+            None,
+            Some(4),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn space_delete_rejects_empty_repeated_or_ambiguous_keep_data() {
+    let app = TestApp::new();
+    for query in [
+        "keep_data=",
+        "keep_data=true&keep_data=false",
+        "keep_data=maybe",
+    ] {
+        assert_eq!(
+            app.call(
+                "DELETE",
+                &format!("/v1/spaces/{SPACE}/workers?{query}"),
+                None,
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[tokio::test]
+async fn reconciliation_preserves_a_noncanonical_zero_padded_job_name() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call(
+        "DELETE",
+        &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+        None,
+        Some(2),
+        true,
+    )
+    .await;
+    let mut job_labels = labels(COMPUTER);
+    job_labels["neha.reset-generation"] = json!("1");
+    let job_name = format!("neha-clean-{COMPUTER}-g01");
+    app.mock.seed(
+        "jobs",
+        json!({
+            "metadata": { "name": job_name, "labels": job_labels },
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [{ "name": "cleanup", "image": "worker:test" }],
+                        "restartPolicy": "Never",
+                        "volumes": [{
+                            "name": "workspace",
+                            "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                        }],
+                    },
+                },
+            },
+        }),
+    );
+    app.reconcile().await;
+    assert!(app.mock.get("jobs", &job_name).is_some());
+}
+
+#[tokio::test]
+async fn reconciliation_skips_a_foreign_worker_labeled_pvc_and_keeps_serving() {
+    let app = TestApp::new();
+    app.mock.seed(
+        "persistentvolumeclaims",
+        json!({
+            "metadata": {
+                "name": "business-pvc",
+                "labels": { "neha.worker": "1", "neha.space_id": SPACE },
+            },
+            "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "1Gi" } } },
+        }),
+    );
+    app.reconcile().await;
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", "business-pvc")
+            .is_some()
+    );
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn intent_preparation_renews_after_a_delayed_patch() {
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let app = Arc::new(TestApp::with_clock_and_preparation(
+        Arc::clone(&clock),
+        Duration::from_millis(20),
+    ));
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app.mock.pause_before_intent_patch(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+    );
+    let start_app = Arc::clone(&app);
+    let start = tokio::spawn(async move {
+        start_app
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(1), true)
+            .await
+    });
+    await_reached(&reached).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    clock.store(1_001, Ordering::SeqCst);
+    release.notify_one();
+    assert_eq!(start.await.unwrap().0, StatusCode::NO_CONTENT);
+    assert_eq!(app.mock.list("pods").len(), 1);
+    let timestamps: Vec<Value> = app
+        .mock
+        .patches()
+        .into_iter()
+        .filter_map(|patch| {
+            patch["metadata"]["annotations"]["neha.start-intent"]
+                .as_str()
+                .map(|value| json!(value))
+        })
+        .collect();
+    assert_eq!(timestamps, vec![json!("1000"), json!("1001")]);
+}
+
+#[tokio::test]
+async fn intent_preparation_failure_does_not_issue_the_post() {
+    let app = TestApp::with_intent_window_seconds(55);
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (status, body) = app
+        .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body["error"],
+        json!("the operation could not be prepared in time; retry")
+    );
+    assert!(app.mock.list("pods").is_empty());
+}
+
+#[tokio::test]
+async fn request_resolution_keeps_an_intent_at_the_exact_window_boundary() {
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let app = TestApp::with_clock(Arc::clone(&clock));
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+        "940",
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+        "939",
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn periodic_cleanup_keeps_an_intent_at_the_exact_window_boundary() {
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let app = TestApp::with_clock(Arc::clone(&clock));
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+        "940",
+    );
+    app.reconcile().await;
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.start-intent"],
+        json!("940")
+    );
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+        "939",
+    );
+    app.reconcile().await;
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]
+            .get("neha.start-intent")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_child_pod_does_not_resolve_a_worker_intent() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock
+        .remove("jobs", job["metadata"]["name"].as_str().unwrap());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .to_string();
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.reset-intent",
+        &format!("{now}:1"),
+    );
+    app.mock.seed(
+        "pods",
+        json!({
+            "metadata": {
+                "name": format!("neha-clean-{COMPUTER}-child"),
+                "labels": labels(COMPUTER),
+                "ownerReferences": [{
+                    "apiVersion": "batch/v1",
+                    "kind": "Job",
+                    "name": job["metadata"]["name"],
+                    "uid": job["metadata"]["uid"],
+                    "controller": true,
+                }],
+            },
+            "spec": {
+                "containers": [{ "name": "cleanup", "image": "worker:test" }],
+                "restartPolicy": "Never",
+                "volumes": [{
+                    "name": "workspace",
+                    "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                }],
+            },
+            "status": { "phase": "Succeeded" },
+        }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
+async fn a_reset_intent_from_an_older_generation_is_cleared() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .to_string();
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.reset-generation",
+        "2",
+    );
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.reset-intent",
+        &format!("{now}:1"),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]
+            .get("neha.reset-intent")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn space_delete_is_strictly_204_even_when_no_worker_exists() {
+    let app = TestApp::new();
+    let (status, body) = app
+        .call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(1),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(body, Value::Null);
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.epoch"],
+        json!("1")
+    );
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_first_create_cannot_regress_the_high_water() {
+    let app = Arc::new(TestApp::new());
+    let (reached, release) = app.mock.pause_after_get("configmaps", &config_map_name());
+    let first_app = Arc::clone(&app);
+    let first = spawn_call(
+        first_app,
+        "POST",
+        "/v1/workers".to_owned(),
+        Some(worker_body(COMPUTER, None)),
+        Some(10),
+    );
+    await_reached(&reached).await;
+
+    let second_app = Arc::clone(&app);
+    let second = spawn_call(
+        second_app,
+        "POST",
+        "/v1/workers".to_owned(),
+        Some(worker_body(COMPUTER, None)),
+        Some(9),
+    );
+    assert_pending(&second).await;
+    release.notify_one();
+    assert_eq!(first.await.unwrap().0, StatusCode::CREATED);
+    assert_eq!(second.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.epoch"],
+        json!("10")
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.epoch"],
+        json!("10")
+    );
+}
+
+#[tokio::test]
+async fn a_replaced_pod_survives_a_stale_stop() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    let (reached, release) = app.mock.pause_after_get("pods", &pod_name(COMPUTER));
+    let stop_app = Arc::clone(&app);
+    let stop = spawn_call(
+        stop_app,
+        "POST",
+        worker_uri(COMPUTER, "stop"),
+        None,
+        Some(3),
+    );
+    await_reached(&reached).await;
+    let mut replacement = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    replacement["metadata"]["labels"]["neha.space_id"] = json!(SPACE_2);
+    app.mock.seed("pods", replacement);
+    release.notify_one();
+    assert_eq!(stop.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(
+        app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["metadata"]["labels"]["neha.space_id"],
+        json!(SPACE_2)
+    );
+}
+
+#[tokio::test]
+async fn a_replaced_pvc_survives_a_stale_purge() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app
+        .mock
+        .pause_after_get("persistentvolumeclaims", &pvc_name(COMPUTER));
+    let purge_app = Arc::clone(&app);
+    let purge = spawn_call(
+        purge_app,
+        "DELETE",
+        format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+        None,
+        Some(2),
+    );
+    await_reached(&reached).await;
+    let replacement = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    app.mock.seed("persistentvolumeclaims", replacement);
+    release.notify_one();
+    assert_eq!(purge.await.unwrap().0, StatusCode::CONFLICT);
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_purge_tombstone_blocks_a_delayed_low_epoch_create() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(10),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let before = app.mock.requests().len();
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/workers/{COMPUTER}?space_id={SPACE}"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+    assert!(app.mock.list("secrets").is_empty());
+    let tombstone = app.mock.get("configmaps", &config_map_name()).unwrap();
+    assert_eq!(tombstone["data"]["neha.epoch"], json!("10"));
+    assert_eq!(tombstone["data"]["neha.purged"], json!("true"));
+    assert!(
+        app.mock.requests()[before..]
+            .iter()
+            .all(|request| request.method != "POST")
+    );
+}
+
+#[tokio::test]
+async fn a_secret_update_rechecks_the_epoch_after_observation() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let secret_name = format!("neha-tok-{COMPUTER}");
+    let (reached, release) = app.mock.pause_after_get("secrets", &secret_name);
+    let create_app = Arc::clone(&app);
+    let create = spawn_call(
+        create_app,
+        "POST",
+        "/v1/workers".to_owned(),
+        Some(worker_body(COMPUTER, None)),
+        Some(2),
+    );
+    await_reached(&reached).await;
+    let mut config_map = app.mock.get("configmaps", &config_map_name()).unwrap();
+    config_map["data"]["neha.epoch"] = json!("3");
+    app.mock.seed("configmaps", config_map);
+    let mut secret = app.mock.get("secrets", &secret_name).unwrap();
+    secret["data"]["token"] = json!("bmV3LXRva2Vu");
+    app.mock.seed("secrets", secret);
+    release.notify_one();
+    assert_eq!(create.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(
+        app.mock.get("secrets", &secret_name).unwrap()["data"]["token"],
+        json!("bmV3LXRva2Vu")
+    );
+}
+
+#[tokio::test]
+async fn same_epoch_start_and_reset_have_one_winner() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app.mock.pause_after_list("jobs");
+    let start_app = Arc::clone(&app);
+    let start = spawn_call(
+        start_app,
+        "POST",
+        worker_uri(COMPUTER, "start"),
+        None,
+        Some(2),
+    );
+    await_reached(&reached).await;
+    let reset_app = Arc::clone(&app);
+    let reset = spawn_call(
+        reset_app,
+        "POST",
+        worker_uri(COMPUTER, "reset"),
+        None,
+        Some(2),
+    );
+    assert_pending(&reset).await;
+    release.notify_one();
+    assert_eq!(start.await.unwrap().0, StatusCode::NO_CONTENT);
+    assert_eq!(reset.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(app.mock.list("pods").len(), 1);
+    assert!(app.mock.list("jobs").is_empty());
+}
+
+#[tokio::test]
+async fn a_double_reset_rejects_the_second_request() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app.mock.pause_after_list("jobs");
+    let first_app = Arc::clone(&app);
+    let first = spawn_call(
+        first_app,
+        "POST",
+        worker_uri(COMPUTER, "reset"),
+        None,
+        Some(2),
+    );
+    await_reached(&reached).await;
+    let second_app = Arc::clone(&app);
+    let second = spawn_call(
+        second_app,
+        "POST",
+        worker_uri(COMPUTER, "reset"),
+        None,
+        Some(2),
+    );
+    assert_pending(&second).await;
+    release.notify_one();
+    assert_eq!(first.await.unwrap().0, StatusCode::NO_CONTENT);
+    assert_eq!(second.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(app.mock.list("jobs").len(), 1);
+}
+
+#[tokio::test]
+async fn an_unlabeled_pod_mounting_the_pvc_blocks_reset() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.seed(
+        "pods",
+        json!({
+            "metadata": { "name": "unlabeled-occupant" },
+            "spec": {
+                "containers": [{ "name": "occupant", "image": "other:test" }],
+                "restartPolicy": "Never",
+                "volumes": [{
+                    "name": "workspace",
+                    "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                }],
+            },
+            "status": { "phase": "Running" },
+        }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(app.mock.list("jobs").is_empty());
+    app.mock.remove("pods", "unlabeled-occupant");
+    app.mock.seed(
+        "jobs",
+        json!({
+            "metadata": { "name": "unlabeled-reset" },
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [{ "name": "cleanup", "image": "worker:test" }],
+                        "restartPolicy": "Never",
+                        "volumes": [{
+                            "name": "workspace",
+                            "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                        }],
+                    },
+                },
+            },
+            "status": { "active": 1 },
+        }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn start_does_not_adopt_a_pod_with_the_wrong_space_owner() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    let mut pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    pod["metadata"]["labels"]["neha.space_id"] = json!(SPACE_2);
+    app.mock.seed("pods", pod);
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn a_failed_same_image_pod_is_recreated() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    let old_uid = app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["metadata"]["uid"].clone();
+    app.mock
+        .update_status("pods", &pod_name(COMPUTER), json!({ "phase": "Failed" }));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let new_uid = app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["metadata"]["uid"].clone();
+    assert_ne!(new_uid, old_uid);
+}
+
+#[tokio::test]
+async fn reset_status_reports_none_running_failed_and_complete() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let status_uri = worker_uri(COMPUTER, "reset");
+    assert_eq!(
+        app.call("GET", &status_uri, None, None, false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.call(
+            "GET",
+            &format!("/v1/workers/{COMPUTER}/reset?space_id={SPACE_2}"),
+            None,
+            None,
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = app.call("GET", &status_uri, None, None, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], json!("none"));
+
+    app.call("POST", &status_uri, None, Some(2), true).await;
+    let (_, body) = app.call("GET", &status_uri, None, None, true).await;
+    assert_eq!(body["state"], json!("running"));
+    let failed_job = app.mock.list("jobs")[0]["metadata"]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.mock.update_status(
+        "jobs",
+        &failed_job,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    let (_, body) = app.call("GET", &status_uri, None, None, true).await;
+    assert_eq!(body["state"], json!("failed"));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+
+    app.call("POST", &status_uri, None, Some(3), true).await;
+    let (_, body) = app.call("GET", &status_uri, None, None, true).await;
+    assert_eq!(body["state"], json!("running"));
+    assert!(app.mock.get("jobs", &failed_job).is_none());
+    assert_eq!(app.mock.list("jobs").len(), 1);
+    let complete_job = app.mock.list("jobs")[0]["metadata"]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.mock.update_status(
+        "jobs",
+        &complete_job,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    let (_, body) = app.call("GET", &status_uri, None, None, true).await;
+    assert_eq!(body["state"], json!("complete"));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("jobs").is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_reset_has_no_ttl_and_requires_an_explicit_retry() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let failed_job = app.mock.list("jobs")[0].clone();
+    assert_eq!(failed_job["spec"]["ttlSecondsAfterFinished"], Value::Null);
+    app.mock.update_status(
+        "jobs",
+        failed_job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    tokio::task::yield_now().await;
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("failed"));
+    let (status, body) = app
+        .call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("reset again"));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock
+            .get("jobs", failed_job["metadata"]["name"].as_str().unwrap())
+            .is_none()
+    );
+    assert_eq!(app.mock.list("jobs").len(), 1);
+}
+
+#[tokio::test]
+async fn a_completed_reset_survives_freeze_without_a_second_reset() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock.update_status(
+        "jobs",
+        job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("complete"));
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.reset-state"],
+        json!("complete")
+    );
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("complete"));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn an_active_reset_frozen_mid_flight_becomes_failed() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("failed"));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn a_failed_reset_survives_freeze_and_restore() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock.update_status(
+        "jobs",
+        job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    app.call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("jobs").is_empty());
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("failed"));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.reset-state"],
+        json!("failed")
+    );
+}
+
+#[tokio::test]
+async fn a_failed_retry_with_no_new_job_remains_fenced() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock.update_status(
+        "jobs",
+        job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    app.call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    app.mock.fail_next_create("jobs");
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(app.mock.list("jobs").is_empty());
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.reset-state"],
+        json!("running")
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("failed"));
+}
+
+#[tokio::test]
+async fn a_running_reset_without_its_job_becomes_failed() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock
+        .remove("jobs", job["metadata"]["name"].as_str().unwrap());
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("failed"));
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.reset-state"],
+        json!("failed")
+    );
+}
+
+#[tokio::test]
+async fn a_completed_reset_with_a_succeeded_child_pod_allows_start() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock.update_status(
+        "jobs",
+        job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    seed_reset_child(&app.mock, COMPUTER, &job, "reset-child", "Succeeded", false);
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.get("pods", "reset-child").is_none());
+    assert!(app.mock.list("jobs").is_empty());
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_some());
+}
+
+#[tokio::test]
+async fn start_waits_for_a_terminal_child_pod_to_release_the_pvc() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock.update_status(
+        "jobs",
+        job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    seed_reset_child(&app.mock, COMPUTER, &job, "reset-child", "Succeeded", false);
+    let (reached, release) = app.mock.defer_next_delete("pods", "reset-child");
+    let start_app = Arc::clone(&app);
+    let start = spawn_call(
+        start_app,
+        "POST",
+        worker_uri(COMPUTER, "start"),
+        None,
+        Some(3),
+    );
+    await_reached(&reached).await;
+    assert_pending(&start).await;
+    app.mock.remove("pods", "reset-child");
+    release.notify_one();
+    assert_eq!(start.await.unwrap().0, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn a_running_reset_child_pod_blocks_start() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock.update_status(
+        "jobs",
+        job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    seed_reset_child(&app.mock, COMPUTER, &job, "reset-child", "Running", false);
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(
+        app.mock
+            .get("jobs", job["metadata"]["name"].as_str().unwrap())
+            .is_some()
+    );
+    assert!(app.mock.get("pods", "reset-child").is_some());
+}
+
+#[tokio::test]
+async fn a_terminating_terminal_child_pod_still_blocks_start() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let job = app.mock.list("jobs")[0].clone();
+    app.mock.update_status(
+        "jobs",
+        job["metadata"]["name"].as_str().unwrap(),
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    seed_reset_child(&app.mock, COMPUTER, &job, "reset-child", "Succeeded", true);
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_terminal_pod_still_blocks_start() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.seed(
+        "pods",
+        json!({
+            "metadata": { "name": "unknown-terminal" },
+            "spec": {
+                "containers": [{ "name": "other", "image": "other:test" }],
+                "restartPolicy": "Never",
+                "volumes": [{
+                    "name": "workspace",
+                    "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                }],
+            },
+            "status": { "phase": "Succeeded" },
+        }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn test_workspace_cannot_leave_the_data_directory() {
+    let app = TestApp::new();
+    for workspace in [
+        "workspaces/../../etc".to_owned(),
+        "/etc".to_owned(),
+        format!("other/{COMPUTER}"),
+    ] {
+        let mut body = worker_body(COMPUTER, None);
+        body["workspace"] = json!(workspace);
+        assert_eq!(
+            app.call("POST", "/v1/workers", Some(body), Some(1), true)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_workspace_must_belong_to_the_computer() {
+    let app = TestApp::new();
+    let mut body = worker_body(COMPUTER, None);
+    body["workspace"] = json!(format!("workspaces/{COMPUTER_2}"));
+    assert_eq!(
+        app.call("POST", "/v1/workers", Some(body), Some(1), true)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn test_a_hosted_workspace_is_namespaced_to_its_space() {
+    let app = TestApp::new();
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let mut wrong_space = worker_body(COMPUTER_2, None);
+    wrong_space["workspace"] = json!(format!("spaces/{SPACE_2}/workspaces/{COMPUTER_2}"));
+    assert_eq!(
+        app.call("POST", "/v1/workers", Some(wrong_space), Some(1), true)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut missing_space = worker_body(COMPUTER_3, None);
+    missing_space["space_id"] = Value::Null;
+    assert_eq!(
+        app.call("POST", "/v1/workers", Some(missing_space), Some(1), true)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn test_a_hosted_public_host_must_belong_to_the_deployment_domain() {
+    let app = TestApp::with_public_host("neha.test:443");
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let mut body = worker_body(COMPUTER_2, None);
+    body["public_host"] = json!("evil.example");
+    assert_eq!(
+        app.call("POST", "/v1/workers", Some(body), Some(1), true)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn test_a_public_host_port_must_be_valid() {
+    let app = TestApp::new();
+    for public_host in ["evil.example", "bad_address.neha.test", "work.neha.test:0"] {
+        let mut body = worker_body(COMPUTER, None);
+        body["public_host"] = json!(public_host);
+        assert_eq!(
+            app.call("POST", "/v1/workers", Some(body), Some(1), true)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for public_host in [
+        "work.neha.test:",
+        ":80",
+        "work.neha.test:65536",
+        "work.neha.test:+80",
+        "work.neha.test:abc",
+        "work.neha.test:80:90",
+        "work.neha.test:８０",
+    ] {
+        let mut body = worker_body(COMPUTER, None);
+        body["public_host"] = json!(public_host);
+        assert_eq!(
+            app.call("POST", "/v1/workers", Some(body), Some(1), true)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{public_host}"
+        );
+    }
+    let mut valid = worker_body(COMPUTER, None);
+    valid["public_host"] = json!("work.neha.test:65535");
+    assert_eq!(
+        app.call("POST", "/v1/workers", Some(valid), Some(1), true)
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn test_a_hosted_public_host_must_be_a_space_address() {
+    let app = TestApp::new();
+    for public_host in [
+        "bad_address.neha.test",
+        ".neha.test",
+        "work..neha.test",
+        "ab.neha.test",
+        "wörk.neha.test",
+    ] {
+        let mut body = worker_body(COMPUTER, None);
+        body["public_host"] = json!(public_host);
+        assert_eq!(
+            app.call("POST", "/v1/workers", Some(body), Some(1), true)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{public_host}"
+        );
+    }
+    let mut valid = worker_body(COMPUTER, None);
+    valid["public_host"] = json!("a-b.neha.test");
+    assert_eq!(
+        app.call("POST", "/v1/workers", Some(valid), Some(1), true)
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn test_an_unhosted_public_host_uses_the_docker_rules() {
+    let app = TestApp::new();
+    for (computer, public_host) in [(COMPUTER_2, "odd_host"), (COMPUTER_3, "odd_host:80")] {
+        let body = json!({
+            "computer": computer,
+            "workspace": format!("workspaces/{computer}"),
+            "public_host": public_host,
+            "token": "worker-token",
+        });
+        assert_eq!(
+            app.call("POST", "/v1/workers", Some(body), Some(1), true)
+                .await
+                .0,
+            StatusCode::CREATED,
+            "{public_host}"
+        );
+    }
+    for public_host in ["bad host", "odd_host:+80"] {
+        let body = json!({
+            "computer": COMPUTER_4,
+            "workspace": format!("workspaces/{COMPUTER_4}"),
+            "public_host": public_host,
+            "token": "worker-token",
+        });
+        assert_eq!(
+            app.call("POST", "/v1/workers", Some(body), Some(1), true)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{public_host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn residual_resource_mismatch_is_rejected_before_any_delete() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    app.mock
+        .remove("persistentvolumeclaims", &pvc_name(COMPUTER));
+    let mut secret = app
+        .mock
+        .get("secrets", &format!("neha-tok-{COMPUTER}"))
+        .unwrap();
+    secret["metadata"]["labels"]["neha.computer"] = json!(COMPUTER_2);
+    app.mock.seed("secrets", secret);
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/workers/{COMPUTER}?space_id={SPACE}"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_some());
+    assert!(
+        app.mock
+            .get("secrets", &format!("neha-tok-{COMPUTER}"))
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn an_old_freeze_checks_the_space_epoch_before_writing_the_pvc() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(2),
+        true,
+    )
+    .await;
+    app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+        .await;
+    let mut config_map = app.mock.get("configmaps", &config_map_name()).unwrap();
+    config_map["data"]["neha.epoch"] = json!("10");
+    app.mock.seed("configmaps", config_map);
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    let before = app.mock.requests().len();
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap(),
+        pvc
+    );
+    assert!(
+        app.mock.requests()[before..]
+            .iter()
+            .all(|request| request.method == "GET")
+    );
+}
+
+#[tokio::test]
+async fn a_purge_ownership_conflict_does_not_write_or_delete() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.seed(
+        "pods",
+        json!({
+            "metadata": {
+                "name": "foreign-occupant",
+                "labels": {
+                    "neha.worker": "1",
+                    "neha.computer": COMPUTER,
+                    "neha.space_id": SPACE_2,
+                },
+            },
+            "spec": {
+                "containers": [{ "name": "other", "image": "other:test" }],
+                "restartPolicy": "Never",
+                "volumes": [{
+                    "name": "workspace",
+                    "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                }],
+            },
+            "status": { "phase": "Running" },
+        }),
+    );
+    let config_map = app.mock.get("configmaps", &config_map_name()).unwrap();
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    let before = app.mock.requests().len();
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap(),
+        config_map
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap(),
+        pvc
+    );
+    assert!(
+        app.mock.requests()[before..]
+            .iter()
+            .all(|request| request.method == "GET")
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_delete_does_not_advance_the_requesters_space_epoch() {
+    let app = TestApp::new();
+    let foreign_body = json!({
+        "computer": COMPUTER,
+        "workspace": format!("spaces/{SPACE_2}/workspaces/{COMPUTER}"),
+        "space_id": SPACE_2,
+        "public_host": "work.neha.test",
+        "token": "worker-token",
+    });
+    assert_eq!(
+        app.call("POST", "/v1/workers", Some(foreign_body), Some(1), true)
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    app.call(
+        "POST",
+        &format!("/v1/workers/{COMPUTER}/start?space_id={SPACE_2}"),
+        None,
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock
+        .remove("persistentvolumeclaims", &pvc_name(COMPUTER));
+    let before = app.mock.requests().len();
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/workers/{COMPUTER}?space_id={SPACE}"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert!(app.mock.get("configmaps", &config_map_name()).is_none());
+    assert_eq!(
+        app.mock
+            .get("configmaps", &format!("neha-space-epoch-{SPACE_2}"))
+            .unwrap()["data"]["neha.epoch"],
+        json!("1")
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_some());
+    assert!(
+        app.mock
+            .get("secrets", &format!("neha-tok-{COMPUTER}"))
+            .is_some()
+    );
+    assert!(
+        app.mock.requests()[before..]
+            .iter()
+            .all(|request| request.method != "DELETE")
+    );
+}
+
+#[tokio::test]
+async fn create_only_already_exists_rereads_the_config_map_epoch() {
+    let app = Arc::new(TestApp::new());
+    let (reached, release) = app.mock.pause_after_get("configmaps", &config_map_name());
+    let create_app = Arc::clone(&app);
+    let create = spawn_call(
+        create_app,
+        "POST",
+        "/v1/workers".to_owned(),
+        Some(worker_body(COMPUTER, None)),
+        Some(5),
+    );
+    await_reached(&reached).await;
+    app.mock.seed(
+        "configmaps",
+        json!({
+            "metadata": { "name": config_map_name(), "labels": { "neha.space_id": SPACE } },
+            "data": { "neha.epoch": "10" },
+        }),
+    );
+    release.notify_one();
+    assert_eq!(create.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.epoch"],
+        json!("10")
+    );
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+}
+
+#[tokio::test]
+async fn create_only_already_exists_rereads_the_pvc_epoch() {
+    let app = Arc::new(TestApp::new());
+    let (reached, release) = app
+        .mock
+        .pause_after_get("persistentvolumeclaims", &pvc_name(COMPUTER));
+    let create_app = Arc::clone(&app);
+    let create = spawn_call(
+        create_app,
+        "POST",
+        "/v1/workers".to_owned(),
+        Some(worker_body(COMPUTER, None)),
+        Some(5),
+    );
+    await_reached(&reached).await;
+    app.mock.seed(
+        "persistentvolumeclaims",
+        json!({
+            "metadata": {
+                "name": pvc_name(COMPUTER),
+                "labels": labels(COMPUTER),
+                "annotations": { "neha.epoch": "10", "neha.image": "worker:test" },
+            },
+            "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "10Gi" } } },
+        }),
+    );
+    release.notify_one();
+    assert_eq!(create.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.epoch"],
+        json!("10")
+    );
+    assert!(app.mock.list("secrets").is_empty());
+}
+
+#[tokio::test]
+async fn a_full_supervisor_rejects_new_work_with_429() {
+    let app = Arc::new(TestApp::with_limits("neha.test", REQUEST_BUDGET, 1));
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app.mock.delay_next_post("pods");
+    let start_app = Arc::clone(&app);
+    let start = tokio::spawn(async move {
+        start_app
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+    });
+    await_reached(&reached).await;
+    let (status, body) = app
+        .call("POST", &worker_uri(COMPUTER, "stop"), None, Some(2), true)
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(body["error"].as_str().unwrap().contains("at capacity"));
+    release.notify_one();
+    assert_eq!(start.await.unwrap().0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_timed_out_start_keeps_its_lock_until_the_pod_commit() {
+    let app = Arc::new(TestApp::with_budget("neha.test", Duration::from_millis(50)));
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app.mock.delay_next_post("pods");
+    let start_app = Arc::clone(&app);
+    let start = tokio::spawn(async move {
+        start_app
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+    });
+    await_reached(&reached).await;
+    let (status, body) = start.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("the operation continues")
+    );
+
+    let reset_app = Arc::clone(&app);
+    let reset = tokio::spawn(async move {
+        reset_app
+            .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+    });
+    assert_pending(&reset).await;
+    release.notify_one();
+    assert_eq!(reset.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(app.mock.list("pods").len(), 1);
+    assert!(app.mock.list("jobs").is_empty());
+
+    let restarted = app.restarted();
+    assert_eq!(
+        restarted
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(app.mock.list("pods").len(), 1);
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("pods").is_empty());
+}
+
+#[tokio::test]
+async fn a_hard_exit_converges_when_the_old_post_commits_later() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app.mock.delay_next_post("pods");
+    let start_app = Arc::clone(&app);
+    let start = tokio::spawn(async move {
+        start_app
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+    });
+    await_reached(&reached).await;
+    app.hard_exit();
+    let restarted = app.restarted();
+    assert_eq!(
+        restarted
+            .call("POST", &worker_uri(COMPUTER, "stop"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        restarted
+            .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if app.mock.get("pods", &pod_name(COMPUTER)).is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the old API POST commits after the client exits");
+    let _ = start.await;
+
+    assert_eq!(
+        restarted
+            .call("POST", &worker_uri(COMPUTER, "stop"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.list("pods").is_empty());
+    assert_eq!(
+        restarted
+            .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(app.mock.list("jobs").len(), 1);
+}
+
+#[tokio::test]
+async fn an_unknown_first_generation_retry_keeps_one_job() {
+    let app = Arc::new(TestApp::with_budget("neha.test", Duration::from_millis(50)));
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app.mock.delay_next_post("jobs");
+    let first_app = Arc::clone(&app);
+    let first = tokio::spawn(async move {
+        first_app
+            .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+    });
+    await_reached(&reached).await;
+    assert_eq!(first.await.unwrap().0, StatusCode::CONFLICT);
+    let retry_app = Arc::clone(&app);
+    let retry = tokio::spawn(async move {
+        retry_app
+            .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+    });
+    assert_pending(&retry).await;
+    release.notify_one();
+    assert_eq!(retry.await.unwrap().0, StatusCode::CONFLICT);
+    let jobs = app.mock.list("jobs");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        jobs[0]["metadata"]["name"],
+        json!(format!("neha-clean-{COMPUTER}-g1"))
+    );
+    assert_eq!(
+        jobs[0]["metadata"]["labels"]["neha.reset-generation"],
+        json!("1")
+    );
+}
+
+#[tokio::test]
+async fn an_old_complete_generation_does_not_mask_the_current_failure() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let mut pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    pvc["metadata"]["annotations"]["neha.reset-generation"] = json!("2");
+    pvc["metadata"]["annotations"]["neha.reset-state"] = json!("failed");
+    app.mock.seed("persistentvolumeclaims", pvc);
+    for (generation, condition) in [(1, "Complete"), (2, "Failed")] {
+        let mut labels = labels(COMPUTER);
+        labels["neha.reset-generation"] = json!(generation.to_string());
+        app.mock.seed(
+            "jobs",
+            json!({
+                "metadata": {
+                    "name": format!("neha-clean-{COMPUTER}-g{generation}"),
+                    "labels": labels,
+                },
+                "spec": {
+                    "template": {
+                        "spec": {
+                            "containers": [{ "name": "cleanup", "image": "worker:test" }],
+                            "restartPolicy": "Never",
+                            "volumes": [{
+                                "name": "workspace",
+                                "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                            }],
+                        },
+                    },
+                },
+                "status": { "active": 0, "conditions": [{ "type": condition, "status": "True" }] },
+            }),
+        );
+    }
+    let before = app.mock.requests().len();
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "reset"), None, None, true)
+        .await;
+    assert_eq!(body["state"], json!("failed"));
+    assert!(
+        app.mock.requests()[before..]
+            .iter()
+            .all(|request| request.method == "GET")
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn a_reset_generation_change_during_cas_is_rejected() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app
+        .mock
+        .pause_before_patch("persistentvolumeclaims", &pvc_name(COMPUTER));
+    let reset_app = Arc::clone(&app);
+    let reset = tokio::spawn(async move {
+        reset_app
+            .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(1), true)
+            .await
+    });
+    await_reached(&reached).await;
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.reset-generation",
+        "99",
+    );
+    release.notify_one();
+    assert_eq!(reset.await.unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.reset-generation"],
+        json!("99")
+    );
+    assert!(app.mock.list("jobs").is_empty());
+}
+
+#[tokio::test]
+async fn an_expired_start_intent_is_cleared_before_stop() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+        "1",
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]
+            .get("neha.start-intent")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn reconciliation_removes_creates_that_landed_after_a_purge() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    app.mock.seed(
+        "persistentvolumeclaims",
+        json!({
+            "metadata": {
+                "name": pvc_name(COMPUTER),
+                "labels": labels(COMPUTER),
+                "annotations": { "neha.epoch": "1", "neha.image": "worker:test" },
+            },
+            "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "10Gi" } } },
+        }),
+    );
+    app.mock.seed(
+        "secrets",
+        json!({
+            "metadata": { "name": format!("neha-tok-{COMPUTER}"), "labels": labels(COMPUTER) },
+            "data": { "token": "d29ya2VyLXRva2Vu" },
+        }),
+    );
+    app.mock.seed(
+        "pods",
+        json!({
+            "metadata": { "name": pod_name(COMPUTER), "labels": labels(COMPUTER) },
+            "spec": {
+                "containers": [{ "name": "worker", "image": "worker:test" }],
+                "restartPolicy": "Never",
+                "volumes": [{
+                    "name": "workspace",
+                    "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                }],
+            },
+        }),
+    );
+    let mut job_labels = labels(COMPUTER);
+    job_labels["neha.reset-generation"] = json!("1");
+    app.mock.seed(
+        "jobs",
+        json!({
+            "metadata": { "name": format!("neha-clean-{COMPUTER}-g1"), "labels": job_labels },
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [{ "name": "cleanup", "image": "worker:test" }],
+                        "restartPolicy": "Never",
+                        "volumes": [{
+                            "name": "workspace",
+                            "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER) },
+                        }],
+                    },
+                },
+            },
+        }),
+    );
+    app.reconcile().await;
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+    assert!(app.mock.list("secrets").is_empty());
+    assert!(app.mock.list("pods").is_empty());
+    assert!(app.mock.list("jobs").is_empty());
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.purged"],
+        json!("true")
+    );
+}
+
+#[tokio::test]
+async fn reconciliation_ignores_a_noncanonical_tombstone() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.seed(
+        "configmaps",
+        json!({
+            "metadata": { "name": "fake-epoch", "labels": { "neha.space_id": SPACE } },
+            "data": { "neha.purged": "true", "neha.epoch": "99" },
+        }),
+    );
+    app.reconcile().await;
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &format!("neha-tok-{COMPUTER}"))
+            .is_some()
+    );
+    assert!(app.mock.get("configmaps", "fake-epoch").is_some());
+}
+
+#[tokio::test]
+async fn reconciliation_preserves_foreign_objects_with_only_a_space_label() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call(
+        "DELETE",
+        &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+        None,
+        Some(2),
+        true,
+    )
+    .await;
+    let foreign_labels = json!({ "neha.space_id": SPACE });
+    app.mock.seed(
+        "secrets",
+        json!({
+            "metadata": { "name": "business-secret", "labels": foreign_labels },
+            "data": { "password": "c2VjcmV0" },
+        }),
+    );
+    app.mock.seed(
+        "persistentvolumeclaims",
+        json!({
+            "metadata": { "name": "business-pvc", "labels": foreign_labels },
+            "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "1Gi" } } },
+        }),
+    );
+    app.reconcile().await;
+    assert!(app.mock.get("secrets", "business-secret").is_some());
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", "business-pvc")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn reconciliation_revalidates_identity_before_delete() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.call(
+        "DELETE",
+        &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+        None,
+        Some(2),
+        true,
+    )
+    .await;
+    app.mock.seed(
+        "persistentvolumeclaims",
+        json!({
+            "metadata": { "name": pvc_name(COMPUTER), "labels": labels(COMPUTER) },
+            "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "1Gi" } } },
+        }),
+    );
+    let (reached, release) = app.mock.pause_after_list("persistentvolumeclaims");
+    let reconcile_app = Arc::clone(&app);
+    let reconcile = tokio::spawn(async move { reconcile_app.reconcile().await });
+    await_reached(&reached).await;
+    app.mock.update_labels(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        json!({ "neha.space_id": SPACE }),
+    );
+    release.notify_one();
+    reconcile.await.unwrap();
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+}

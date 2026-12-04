@@ -6,6 +6,7 @@ members = [
     "crates/neha-computer",
     "crates/neha-loop",
     "crates/neha-space",
+    "crates/neha-supervisor-k8s",
     "crates/neha-wire",
 ]
 

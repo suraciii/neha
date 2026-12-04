@@ -480,6 +480,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     let first_token = body["token"].as_str().unwrap().to_owned();
     assert_eq!(body["computer"], json!(computer));
     assert_eq!(body["workspace"], json!(format!("workspaces/{computer}")));
+    assert!(body.get("image").is_none(), "an unset image is omitted");
     assert!(
         body["token"]
             .as_str()

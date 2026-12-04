@@ -1,7 +1,8 @@
 //! The wire protocol between a Space and a real Computer.
 //!
-//! One frame is one JSON object. Both ends speak [`CHANNEL_VERSION`] and
-//! refuse a frame larger than [`MAX_CHANNEL_FRAME_BYTES`]. A field that
+//! One frame is one JSON object. A Space accepts [`CHANNEL_VERSION`] and the
+//! preceding version, and both ends refuse a frame larger than
+//! [`MAX_CHANNEL_FRAME_BYTES`]. A field that
 //! carries bytes holds them as base64 in the URL-safe alphabet without
 //! padding (RFC 4648 §5), so a frame stays plain JSON text.
 //!
@@ -26,8 +27,10 @@ use neha::folder::PathStyle;
 /// and a screen-input action carries the decision it was chosen from so the
 /// Computer refuses one the screen moved past. Version 10 declares the target
 /// Computer's path style and whether it serves a named working directory.
-/// Version 11 declares screen capability and platform permission observations. The
-/// Space and the Computer ship together, so a mismatch is an upgrade.
+/// Version 11 declares screen capability and platform permission observations.
+/// A Space accepts version 11 and version 10 during a rolling upgrade. It treats
+/// a version 10 greeting as having no screen or application-control capability
+/// and unknown permissions, and it sends no version 11-only frame to it.
 pub const CHANNEL_VERSION: u32 = 11;
 
 /// One platform's observation of a desktop permission.
@@ -511,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn both_ends_are_pinned_to_version_eleven_and_a_64_mib_frame() {
+    fn the_channel_is_pinned_to_version_eleven_and_a_64_mib_frame() {
         assert_eq!(CHANNEL_VERSION, 11);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
     }

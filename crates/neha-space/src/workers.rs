@@ -41,6 +41,7 @@ pub struct WorkerConfig {
     supervisor_token: String,
     space_id: Option<String>,
     public_host: Option<String>,
+    image: Option<String>,
     always_on: bool,
     idle: Duration,
     desktops_per_user: u32,
@@ -77,12 +78,17 @@ impl WorkerConfig {
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(10);
+        let image = std::env::var("NEHA_WORKER_IMAGE")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
 
         Some(Self {
             supervisor_url,
             supervisor_token,
             space_id: None,
             public_host: None,
+            image,
             always_on,
             idle,
             desktops_per_user,
@@ -104,6 +110,7 @@ impl WorkerConfig {
             supervisor_token: supervisor_token.into(),
             space_id: None,
             public_host: None,
+            image: None,
             always_on,
             idle,
             desktops_per_user: 3,
@@ -122,6 +129,13 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_public_host(mut self, host: impl Into<String>) -> Self {
         self.public_host = Some(host.into());
+        self
+    }
+
+    /// Sets the target Worker image tag sent to the Supervisor.
+    #[must_use]
+    pub fn with_image(mut self, image: impl Into<String>) -> Self {
+        self.image = Some(image.into());
         self
     }
 
@@ -153,6 +167,7 @@ struct SupervisorClient {
     token: String,
     space_id: Option<String>,
     public_host: Option<String>,
+    image: Option<String>,
 }
 
 impl SupervisorClient {
@@ -169,20 +184,25 @@ impl SupervisorClient {
             token: config.supervisor_token.clone(),
             space_id: config.space_id.clone(),
             public_host: config.public_host.clone(),
+            image: config.image.clone(),
         })
     }
 
     async fn create(&self, computer: Id, workspace: &str, token: &str) -> Result<(), String> {
+        let mut body = json!({
+            "computer": computer,
+            "workspace": workspace,
+            "space_id": self.space_id,
+            "public_host": self.public_host,
+            "token": token,
+        });
+        if let Some(image) = &self.image {
+            body["image"] = json!(image);
+        }
         self.client
             .post(format!("{}/v1/workers", self.base))
             .bearer_auth(&self.token)
-            .json(&json!({
-                "computer": computer,
-                "workspace": workspace,
-                "space_id": self.space_id,
-                "public_host": self.public_host,
-                "token": token,
-            }))
+            .json(&body)
             .send()
             .await
             .map_err(|error| supervisor_failure("create", &error))?
@@ -680,7 +700,8 @@ mod tests {
             std::time::Duration::from_secs(1),
         )
         .with_space(space)
-        .with_public_host("work.neha.test");
+        .with_public_host("work.neha.test")
+        .with_image("neha-worker:v11");
         let client = SupervisorClient::new(&config).unwrap();
         let computer = Id::new();
         client
@@ -695,6 +716,7 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["space_id"], json!(space));
         assert_eq!(calls[0]["public_host"], json!("work.neha.test"));
+        assert_eq!(calls[0]["image"], json!("neha-worker:v11"));
         assert_eq!(
             calls[0]["workspace"],
             json!(format!("spaces/{space}/workspaces/{computer}"))
