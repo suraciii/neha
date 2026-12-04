@@ -980,6 +980,10 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
     )
     .await
     .expect("the check action starts");
+    // Stop the old pump and wait for it before restarting: the recorded
+    // Watcher action must still be unfinished, not a Computer result the
+    // shutdown wrote as it closed the channel.
+    fixture.running.test_fields().runs.shutdown().await;
     let fixture = fixture.restart_after(Duration::ZERO).await;
     fixture
         .wait_for("the interrupted check to converge", || {

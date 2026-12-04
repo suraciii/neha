@@ -74,6 +74,40 @@ pub(crate) async fn finish_quiet_run(
         .standing_command
         .clone()
         .ok_or_else(|| ApiError::internal("the quiet check has no recorded command"))?;
+    let (approval, existing_action) = {
+        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
+        (
+            state.latest_approval(pending.run).cloned(),
+            state
+                .runs
+                .get(&pending.run)
+                .and_then(|run| run.actions.first().cloned()),
+        )
+    };
+    if let Some(action) = existing_action {
+        if !action.finished {
+            return finish_quiet_cancelled(
+                store,
+                state,
+                &pending,
+                runs,
+                "the Watcher action was interrupted, so it was not run again",
+            )
+            .await;
+        }
+        return finish_quiet_terminal(
+            store,
+            state,
+            &pending,
+            runs,
+            action.shell.is_some(),
+            action
+                .error
+                .as_deref()
+                .unwrap_or("the Watcher command failed"),
+        )
+        .await;
+    }
     let system_env = bot_environment(state, &pending, links.hosted_workers(), links)?;
     let kind = state.lock().ok().and_then(|state| {
         state
@@ -197,40 +231,6 @@ pub(crate) async fn finish_quiet_run(
     // A quiet check has no Model reply, but the ordinary approval gate still
     // needs the call's position in its step.
     recorder.calls.insert(1, vec![call.clone()]);
-    let (approval, existing_action) = {
-        let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-        (
-            state.latest_approval(pending.run).cloned(),
-            state
-                .runs
-                .get(&pending.run)
-                .and_then(|run| run.actions.first().cloned()),
-        )
-    };
-    if let Some(action) = existing_action {
-        if !action.finished {
-            return finish_quiet_cancelled(
-                store,
-                state,
-                &pending,
-                runs,
-                "the Watcher action was interrupted, so it was not run again",
-            )
-            .await;
-        }
-        return finish_quiet_terminal(
-            store,
-            state,
-            &pending,
-            runs,
-            action.shell.is_some(),
-            action
-                .error
-                .as_deref()
-                .unwrap_or("the Watcher command failed"),
-        )
-        .await;
-    }
     // A finished Action is already billed and recorded. Recovery settles that
     // work before considering whether another Action may start.
     let exceeded = {
