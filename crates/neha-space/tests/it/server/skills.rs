@@ -221,6 +221,67 @@ async fn skill_detail_and_update_travel_over_the_command_surface() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_oversized_skill_detail_is_a_recoverable_command_error() {
+    let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let script = "x".repeat(64 * 1024);
+    let mut files = vec![
+        (
+            "reports-plugin/plugin.json".to_owned(),
+            "{\"$schema\":\"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\",\"name\":\"reports\",\"version\":\"1.0.0\"}".to_owned(),
+        ),
+        (
+            "reports-plugin/skills/weekly-report/SKILL.md".to_owned(),
+            "---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect the docs.".to_owned(),
+        ),
+    ];
+    for index in 0..20 {
+        files.push((
+            format!("reports-plugin/skills/weekly-report/scripts/run-{index}.sh"),
+            script.clone(),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let tarball = plugin_tarball(&files);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_dir, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("{archive}/repo@{commit}"),
+        },
+    )
+    .await;
+    let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+
+    let (code, message) = try_command(&mut socket, Id::new(), CommandCall::SkillDetail { skill })
+        .await
+        .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(message.contains("too large"), "{message}");
+
+    // The refused result never became an oversized frame, so the same socket
+    // remains usable for the next command.
+    let listed = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(skill)),
+        "{listed}"
+    );
+    socket.close(None).await.unwrap();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_skill_update_never_runs_a_replacement_under_an_old_approval() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -300,6 +361,7 @@ async fn a_skill_update_never_runs_a_replacement_under_an_old_approval() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_skill_tool_lists_and_reads_exact_references_without_approval() {
     let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let reference = "r".repeat(100 * 1024);
     let tarball = plugin_tarball(&[
         (
             "reports-plugin/plugin.json",
@@ -311,7 +373,7 @@ async fn a_skill_tool_lists_and_reads_exact_references_without_approval() {
         ),
         (
             "reports-plugin/skills/weekly-report/references/guides/runbook.md",
-            "Reference body.",
+            &reference,
         ),
         (
             "reports-plugin/skills/weekly-report/assets/logo.svg",
@@ -396,7 +458,7 @@ async fn a_skill_tool_lists_and_reads_exact_references_without_approval() {
                 .any(|text| text.ends_with("References:\n- guides/runbook.md")),
             "{results:?}"
         );
-        assert!(results.contains(&"Reference body."), "{results:?}");
+        assert!(results.contains(&reference.as_str()), "{results:?}");
         assert!(
             results
                 .iter()

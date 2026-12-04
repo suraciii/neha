@@ -1,3 +1,4 @@
+import type { Accessor } from "solid-js";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type {
   Bot,
@@ -50,6 +51,12 @@ export interface AddedViewProps {
   onUpdateSkill: (input: SkillUpdateInput) => Promise<boolean>;
 }
 
+interface CustomSkillRow {
+  id: string;
+  skill: Accessor<Skill>;
+  setSkill: (skill: Skill) => Skill;
+}
+
 function run(action: () => Promise<void>) {
   void action().catch(() => undefined);
 }
@@ -68,8 +75,34 @@ export default function AddedView(props: AddedViewProps) {
   );
   const [removeArmed, setRemoveArmed] = createSignal(false);
   const [editing, setEditing] = createSignal<string | null>(null);
+  let editTrigger: HTMLElement | null = null;
+  // Solid's For keys by object identity. A stable wrapper per Skill id keeps the
+  // row and its editor mounted while the accessor publishes each fresh summary.
+  const customSkillRows = new Map<string, CustomSkillRow>();
   const directServers = () => props.servers.filter((server) => server.plugin == null);
   const customSkills = () => props.skills.filter((skill) => skill.plugin == null);
+  const skillRows = () =>
+    customSkills().map((skill) => {
+      const held = customSkillRows.get(skill.id);
+      if (held !== undefined) {
+        return held;
+      }
+      const [read, write] = createSignal(skill);
+      const row: CustomSkillRow = { id: skill.id, skill: read, setSkill: write };
+      customSkillRows.set(skill.id, row);
+      return row;
+    });
+
+  createEffect(
+    () => customSkills(),
+    (listed) => {
+      const active = new Set(listed.map((skill) => skill.id));
+      for (const id of customSkillRows.keys()) {
+        if (!active.has(id)) customSkillRows.delete(id);
+      }
+      for (const skill of listed) customSkillRows.get(skill.id)?.setSkill(skill);
+    },
+  );
   const bots = () => ownedBots(props.bots, props.accountId);
   const empty = () =>
     props.packages.length === 0 && directServers().length === 0 && customSkills().length === 0;
@@ -97,9 +130,17 @@ export default function AddedView(props: AddedViewProps) {
     setManaging((current) => (current?.kind === kind && current.id === id ? null : { kind, id }));
   }
 
-  function editSkill(skill: Skill) {
+  function editSkill(skill: Skill, trigger: HTMLElement) {
     if (!removableSkill(skill)) return;
+    editTrigger = trigger;
     setEditing(skill.id);
+  }
+
+  function closeEditor() {
+    const trigger = editTrigger;
+    editTrigger = null;
+    setEditing(null);
+    queueMicrotask(() => trigger?.focus());
   }
 
   function packageServers(pkg: InstalledPackage): McpServer[] {
@@ -219,20 +260,21 @@ export default function AddedView(props: AddedViewProps) {
     );
   }
 
-  function skillRow(skill: Skill) {
-    const open = () => managing()?.kind === "skill" && managing()?.id === skill.id;
+  function skillRow(row: CustomSkillRow) {
+    const skill = row.skill;
+    const open = () => managing()?.kind === "skill" && managing()?.id === skill().id;
     const skillBots = () =>
-      skill.library === "space" ? bots() : bots().filter((bot) => bot.id === skill.bot);
+      skill().library === "space" ? bots() : bots().filter((bot) => bot.id === skill().bot);
     const count = () =>
-      botsUsingPackage({ servers: [], skills: [{ skill: skill.id }] }, props.bots).length;
+      botsUsingPackage({ servers: [], skills: [{ skill: skill().id }] }, props.bots).length;
     return (
       <>
-        <div class="library__row" data-skill={skill.id}>
+        <div class="library__row" data-skill={skill().id}>
           <div class="library__server">
             <div class="library__name">
-              <h3>{skill.name}</h3>
+              <h3>{skill().name}</h3>
             </div>
-            <p class="library__description">{skill.description}</p>
+            <p class="library__description">{skill().description}</p>
             <span class="muted">{botCount(count())}</span>
           </div>
           <div class="library__actions">
@@ -241,56 +283,63 @@ export default function AddedView(props: AddedViewProps) {
               type="button"
               aria-expanded={open() ? "true" : "false"}
               disabled={props.busy}
-              onClick={() => toggle("skill", skill.id)}
+              onClick={() => toggle("skill", skill().id)}
             >
               {t("plugins.manage")}
             </button>
           </div>
         </div>
         <Show when={open()}>
-          <div class="plugin-manage" data-manage-skill={skill.id}>
-            <Show when={removableSkill(skill)}>
-              <button class="link-btn" type="button" onClick={() => editSkill(skill)}>
+          <div class="plugin-manage" data-manage-skill={skill().id}>
+            <Show when={removableSkill(skill())}>
+              <button
+                class="link-btn"
+                type="button"
+                aria-label={t("skills.editNamed", { name: skill().name })}
+                onClick={(event) => editSkill(skill(), event.currentTarget)}
+              >
                 {t("skills.edit")}
               </button>
             </Show>
-            <Show when={skill.scripts.length > 0}>
+            <Show when={skill().scripts.length > 0}>
               <div class="fact">
                 <span class="fact__label">{t("skills.scriptFiles")}</span>
                 <span class="fact__value mono">
-                  {skill.scripts.map((script) => script.name).join(", ")}
+                  {skill()
+                    .scripts.map((script) => script.name)
+                    .join(", ")}
                 </span>
               </div>
             </Show>
-            <Show when={editing() === skill.id}>
+            <Show when={editing() === skill().id}>
               <SkillEditor
-                skill={skill}
-                read={props.skillDetails[skill.id]}
+                skill={skill()}
+                read={props.skillDetails[skill().id]}
                 busy={props.busy}
-                error={props.skillUpdates[skill.id]?.error ?? null}
-                onRetry={() => void props.onLoadSkill(skill.id, true)}
+                error={props.skillUpdates[skill().id]?.error ?? null}
+                onRetry={() => void props.onLoadSkill(skill().id, true)}
                 onUpdate={props.onUpdateSkill}
-                onClose={() => setEditing(null)}
+                onClose={closeEditor}
               />
             </Show>
             <PluginBotControls
-              contents={{ servers: [], skills: [{ skill: skill.id }] }}
+              contents={{ servers: [], skills: [{ skill: skill().id }] }}
               bots={skillBots()}
               busy={props.busy}
-              onSet={(bot, enabled) => props.onBotSkill(bot, skill.id, enabled)}
+              onSet={(bot, enabled) => props.onBotSkill(bot, skill().id, enabled)}
             />
-            <Show when={removableSkill(skill)}>
+            <Show when={removableSkill(skill())}>
               <InlineConfirm
                 armed={removeArmed()}
                 label={t("common.remove")}
-                ariaLabel={t("skills.removeNamed", { name: skill.name })}
+                ariaLabel={t("skills.removeNamed", { name: skill().name })}
                 confirmLabel={t("common.remove")}
-                hint={t("plugins.customSkill.removeHint", { name: skill.name })}
+                hint={t("plugins.customSkill.removeHint", { name: skill().name })}
                 disabled={props.busy}
                 onArm={() => setRemoveArmed(true)}
                 onCancel={() => setRemoveArmed(false)}
                 onConfirm={async () => {
-                  const removed = await props.onSkillRemove(skill.id);
+                  const removed = await props.onSkillRemove(skill().id);
                   if (removed) {
                     setManaging(null);
                     setRemoveArmed(false);
@@ -348,7 +397,7 @@ export default function AddedView(props: AddedViewProps) {
             <div class="library__head">
               <h2>{t("plugins.customSkill.title")}</h2>
             </div>
-            <For each={customSkills()}>{(skill) => skillRow(skill)}</For>
+            <For each={skillRows()}>{(row) => skillRow(row)}</For>
           </section>
         </Show>
       </Show>

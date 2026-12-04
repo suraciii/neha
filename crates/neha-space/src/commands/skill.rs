@@ -18,7 +18,8 @@ use crate::server::ApiError;
 use crate::state::State;
 
 use super::{
-    CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
+    CommandContext, Outcome, append, ensure_result_size, json_error, recorded_outcome,
+    replay_owned, store_error,
 };
 
 /// The largest script a skill carries.
@@ -238,6 +239,10 @@ pub(super) async fn skill_detail(
         "by": view.by,
         "plugin": view.plugin,
     });
+    ensure_result_size(
+        &result,
+        "the skill's scripts are too large to show in one response",
+    )?;
 
     Ok(Outcome {
         committed: None,

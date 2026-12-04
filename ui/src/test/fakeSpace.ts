@@ -1568,7 +1568,7 @@ export const space = {
   holds: {} as Record<string, Promise<void>[]>,
   // A command the Space refuses, with the error it answers. A test sets one to
   // see what the page does when the Space says no.
-  refuse: {} as Record<string, Error | undefined>,
+  refuse: {} as Record<string, unknown>,
   // The client build the Space serves in its hello; null answers no release.
   helloRelease: null as string | null,
   // When set, the page's protocol is refused and every command fails with it.
@@ -3738,7 +3738,7 @@ export class FakeCommands {
           description: asked.description,
           body: asked.body,
           scripts:
-            asked.scripts === undefined
+            asked.scripts == null
               ? known.scripts
               : asked.scripts.map((script, index) => ({
                   name: script.name,
@@ -3760,10 +3760,10 @@ export class FakeCommands {
         }
         emit("neha.skill.updated", { skill: updated.id, by: account.id });
         return {
-          ...updated,
-          scripts: updated.scripts.map((script) => ({ ...script })),
-          references: (updated.references ?? []).map((file) => ({ ...file })),
-          assets: (updated.assets ?? []).map((file) => ({ ...file })),
+          skill: updated.id,
+          name: updated.name,
+          description: updated.description,
+          scripts: updated.scripts.map((script) => script.name),
         } as T;
       }
       case "skill_add": {

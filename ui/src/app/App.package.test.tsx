@@ -324,10 +324,54 @@ describe("installed package details", () => {
 
     await waitFor(() =>
       expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
-        "Connect this server to view its tools.",
+        "This server cannot be reached. Check the address and try again.",
       ),
     );
     expect(view.container.textContent).toContain("Connection failed");
+  });
+
+  it("shows tool and Skill read failures and lets the reader retry", async () => {
+    space.refuse.mcp_tools = "The tool list is too large.";
+    space.refuse.skill_detail = "The Skill is too large.";
+    const view = renderApp();
+    await openDetails(view);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+        "The tool list is too large.",
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-package-skill-detail="k1"]')?.textContent,
+      ).toContain("The Skill is too large."),
+    );
+
+    delete space.refuse.mcp_tools;
+    delete space.refuse.skill_detail;
+    const toolRetry = [
+      ...view.container.querySelectorAll<HTMLButtonElement>('[data-tool-server="s3"] button'),
+    ].find((known) => known.textContent?.trim() === "Try again");
+    if (!toolRetry) throw new Error("no tool retry button");
+    click(toolRetry);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+        "write_report",
+      ),
+    );
+
+    const skillRetry = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(
+        '[data-package-skill-detail="k1"] button',
+      ),
+    ].find((known) => known.textContent?.trim() === "Try again");
+    if (!skillRetry) throw new Error("no Skill retry button");
+    click(skillRetry);
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-package-skill-detail="k1"]')?.textContent,
+      ).toContain("report.py"),
+    );
   });
 
   it("rereads open tools and Skill contents after record events", async () => {

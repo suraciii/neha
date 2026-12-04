@@ -17,10 +17,16 @@ use crate::runs::{discover_server_tools, mcp_tool_fits_run};
 use crate::server::ApiError;
 
 use super::runs::CommandMcp;
-use super::{CommandContext, Outcome};
+use super::{CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, ensure_result_size};
 
 /// How long one successful tool listing stays fresh.
 const CACHE_TTL: Duration = Duration::from_secs(30);
+/// The most reader/server pairs kept before expired or all entries are cleared.
+const MAX_CACHE_ENTRIES: usize = 256;
+/// The most tools one command shows.
+const MAX_TOOLS_SHOWN: usize = 256;
+/// The most description bytes one shown tool carries.
+const MAX_TOOL_DESCRIPTION_BYTES: usize = 4 * 1024;
 
 /// The process-local cache of successful MCP tool listings.
 #[derive(Default)]
@@ -62,6 +68,13 @@ impl McpToolsCache {
         let mut cache = self.inner.lock().expect("MCP tools cache");
         if cache.generation != generation {
             return;
+        }
+        if cache.entries.len() >= MAX_CACHE_ENTRIES {
+            let now = Instant::now();
+            cache.entries.retain(|_, entry| entry.expires > now);
+            if cache.entries.len() >= MAX_CACHE_ENTRIES {
+                cache.entries.clear();
+            }
         }
         cache.entries.insert(
             key,
@@ -138,22 +151,69 @@ pub(super) async fn mcp_tools(
         }
     };
     let mut tools = Vec::new();
+    let mut truncated = false;
+    let mut result = json!({
+        "server": server,
+        "connected": true,
+        "tools": [],
+    });
+    let base_bytes = serde_json::to_vec(&result)
+        .map_err(|_| ApiError::internal("bad command result"))?
+        .len();
+    // Reserve room for the optional `truncated` marker; the final check below
+    // remains authoritative for the complete result.
+    let mut used_bytes = base_bytes;
+    let tool_budget = MAX_COMMAND_RESULT_BYTES.saturating_sub(64);
     for tool in discovered.tools {
+        if tools.len() >= MAX_TOOLS_SHOWN {
+            truncated = true;
+            break;
+        }
         if !mcp_tool_fits_run(&tool, discovered.credential.as_deref())
             || declaration_names_connection(&tool, &view)
         {
             continue;
         }
-        tools.push(json!({"name": tool.name, "description": tool.description}));
+        let (description, description_truncated) = bounded_description(tool.description);
+        truncated |= description_truncated;
+        let shown = json!({"name": tool.name, "description": description});
+        let shown_bytes = serde_json::to_vec(&shown)
+            .map_err(|_| ApiError::internal("bad command result"))?
+            .len();
+        let separator = usize::from(!tools.is_empty());
+        if used_bytes + separator + shown_bytes > tool_budget {
+            truncated = true;
+            break;
+        }
+        used_bytes += separator + shown_bytes;
+        tools.push(shown);
     }
-    let result = json!({
-        "server": server,
-        "connected": true,
-        "tools": tools,
-    });
+    result["tools"] = Value::Array(tools);
+    if truncated {
+        result["truncated"] = json!(true);
+    }
+    ensure_result_size(
+        &result,
+        "the MCP tool list is too large to show in one response",
+    )?;
     context.mcp_tools.put(key, generation, result.clone());
 
     Ok(read_outcome(result))
+}
+
+/// Bounds one description without splitting a UTF-8 character.
+fn bounded_description(description: String) -> (String, bool) {
+    if description.len() <= MAX_TOOL_DESCRIPTION_BYTES {
+        return (description, false);
+    }
+    let mut end = MAX_TOOL_DESCRIPTION_BYTES - 3;
+    while !description.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bounded = description[..end].to_owned();
+    bounded.push_str("...");
+
+    (bounded, true)
 }
 
 /// Whether a declaration would expose the server's address or configured

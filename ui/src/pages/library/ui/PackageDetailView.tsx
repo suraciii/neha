@@ -273,6 +273,15 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             {(server) => {
               const read = () => props.serverTools[server.server];
               const result = () => read()?.result ?? null;
+              function signIn() {
+                void props.onSignIn(server.server, props.scope);
+              }
+              function retry() {
+                void props.onRetry(server.server);
+              }
+              function reload() {
+                void props.onLoadTools(server.server, true);
+              }
               return (
                 <div class="library__row" data-tool-server={server.server}>
                   <div class="library__server">
@@ -283,6 +292,49 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {t("plugins.tools.loading")}
                         </p>
                       </Match>
+                      <Match
+                        when={result()?.connected === false && result()?.reason === "auth_required"}
+                      >
+                        <p class="muted" role="status">
+                          {t("plugins.tools.authRequired")}
+                        </p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.signInNamed", { name: server.name })}
+                          onClick={signIn}
+                        >
+                          {t("integrations.signIn")}
+                        </button>
+                      </Match>
+                      <Match
+                        when={result()?.connected === false && result()?.reason === "unreachable"}
+                      >
+                        <p class="banner banner--error" role="alert">
+                          {t("plugins.tools.unreachable")}
+                        </p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
+                          onClick={retry}
+                        >
+                          {t("common.retry")}
+                        </button>
+                      </Match>
+                      <Match when={result()?.connected === false && result()?.reason === "failed"}>
+                        <p class="banner banner--error" role="alert">
+                          {t("plugins.tools.connectionFailed")}
+                        </p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
+                          onClick={retry}
+                        >
+                          {t("common.retry")}
+                        </button>
+                      </Match>
                       <Match when={read()?.status === "error"}>
                         <p class="banner banner--error" role="alert">
                           {read()?.error ?? t("plugins.tools.failed")}
@@ -290,13 +342,22 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         <button
                           class="btn btn--quiet"
                           type="button"
-                          onClick={() => void props.onLoadTools(server.server, true)}
+                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
+                          onClick={reload}
                         >
                           {t("common.retry")}
                         </button>
                       </Match>
                       <Match when={result()?.connected === false}>
                         <p class="muted">{t("plugins.tools.connect")}</p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.signInNamed", { name: server.name })}
+                          onClick={signIn}
+                        >
+                          {t("integrations.signIn")}
+                        </button>
                       </Match>
                       <Match when={result() !== null && result()?.tools.length === 0}>
                         <p class="muted">{t("plugins.tools.empty")}</p>

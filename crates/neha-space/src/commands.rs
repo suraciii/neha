@@ -262,6 +262,19 @@ use vault::{
 const RESULT_RUNNING: &str = "running";
 pub(crate) const RESULT_QUEUED: &str = "queued";
 const RUN_POLL: Duration = Duration::from_millis(100);
+/// The result budget that leaves room for the WebSocket frame around it.
+pub(crate) const MAX_COMMAND_RESULT_BYTES: usize = neha::surface::MAX_FRAME_BYTES - 4096;
+
+/// Refuses a command result that cannot fit one WebSocket frame.
+pub(crate) fn ensure_result_size(result: &Value, message: &str) -> Result<(), ApiError> {
+    let bytes = serde_json::to_vec(result).map_err(|_| ApiError::internal("bad command result"))?;
+    if bytes.len() > MAX_COMMAND_RESULT_BYTES {
+        return Err(ApiError::invalid_argument(message));
+    }
+
+    Ok(())
+}
+
 /// The answer one MCP call gives when its content hides the credential.
 ///
 /// The same sentence covers every shape that can hide it (an image's bytes, a

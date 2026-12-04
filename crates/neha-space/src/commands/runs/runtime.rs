@@ -351,7 +351,7 @@ impl RedactingRuntime<'_> {
                 .get(&file.sha256)
                 .await
                 .map_err(|_| "the skill's reference cannot be read".to_owned())?;
-            if bytes.len() > neha::record::MAX_SKILL_BODY_BYTES
+            if bytes.len() as u64 > crate::plugins::MAX_PACKAGE_FILE_BYTES
                 || crate::blobs::digest(&bytes) != file.sha256
             {
                 return Err("the skill's reference is not the text the Space recorded".to_owned());

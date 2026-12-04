@@ -181,7 +181,7 @@ describe("PackageDetailView", () => {
   });
 
   it("reads tools on demand and separates connected, disconnected, and empty servers", () => {
-    const { view, onLoadTools } = renderPage({
+    const { view, onLoadTools, onSignIn } = renderPage({
       serverTools: {
         s2: {
           status: "ready",
@@ -199,8 +199,49 @@ describe("PackageDetailView", () => {
     expect(onLoadTools).toHaveBeenCalledWith("s2", false);
     expect(onLoadTools).toHaveBeenCalledWith("s3", false);
     const tools = element(view, '[data-group="tools"]');
-    expect(tools.textContent).toContain("Connect this server to view its tools.");
+    expect(tools.textContent).toContain("Sign in to view this server's tools.");
     expect(tools.textContent).toContain("This server offers no tools.");
+    const signIn = [...tools.querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Sign in",
+    );
+    if (!signIn) throw new Error("no tool Sign in button");
+    flush(() => fireEvent.click(signIn));
+    expect(onSignIn).toHaveBeenCalledWith("s2", "space");
+  });
+
+  it("distinguishes unreachable and failed servers and lets the reader retry", () => {
+    const { view, onRetry } = renderPage({
+      serverTools: {
+        s2: {
+          status: "error",
+          result: { server: "s2", connected: false, tools: [], reason: "unreachable" },
+          error: null,
+        },
+        s3: {
+          status: "error",
+          result: { server: "s3", connected: false, tools: [], reason: "failed" },
+          error: null,
+        },
+      },
+    });
+
+    const unreachable = element(view, '[data-tool-server="s2"]');
+    const failed = element(view, '[data-tool-server="s3"]');
+    expect(unreachable.textContent).toContain(
+      "This server cannot be reached. Check the address and try again.",
+    );
+    expect(failed.textContent).toContain("The server connection failed. Try again.");
+    const retryUnreachable = [...unreachable.querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Try again",
+    );
+    const retryFailed = [...failed.querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Try again",
+    );
+    if (!retryUnreachable || !retryFailed) throw new Error("no tool retry button");
+    flush(() => fireEvent.click(retryUnreachable));
+    flush(() => fireEvent.click(retryFailed));
+    expect(onRetry).toHaveBeenCalledWith("s2");
+    expect(onRetry).toHaveBeenCalledWith("s3");
   });
 
   it("shows a connected server's tool names and descriptions", () => {

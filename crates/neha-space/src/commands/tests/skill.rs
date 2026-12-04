@@ -63,22 +63,25 @@ async fn recorded_skill(
         .record(
             Id::new(),
             "skill",
-            vec![EventDraft::new(
-                EventKind::SkillAdded,
-                Author::User(author),
-                json!({
-                    "skill": skill,
-                    "library": library,
-                    "bot": bot,
-                    "name": "weekly-report",
-                    "description": "Write the weekly report.",
-                    "body": "Collect the docs.",
-                    "scripts": [{"name": script.0, "sha256": sha256}],
-                    "references": [{"name": "guides/runbook.md", "sha256": reference}],
-                    "assets": [{"name": "logo.svg", "sha256": asset}],
-                    "plugin": plugin,
-                }),
-            )],
+            vec![
+                EventDraft::new(
+                    EventKind::SkillAdded,
+                    Author::User(author),
+                    json!({
+                        "skill": skill,
+                        "library": library,
+                        "bot": bot,
+                        "name": "weekly-report",
+                        "description": "Write the weekly report.",
+                        "body": "Collect the docs.",
+                        "scripts": [{"name": script.0, "sha256": sha256}],
+                        "references": [{"name": "guides/runbook.md", "sha256": reference}],
+                        "assets": [{"name": "logo.svg", "sha256": asset}],
+                        "plugin": plugin,
+                    }),
+                )
+                .at_version(2),
+            ],
             json!({}),
         )
         .await;
@@ -180,6 +183,42 @@ async fn skill_detail_refuses_bytes_that_do_not_match_the_record() {
 
     assert_eq!(error.code(), ErrorCode::Internal);
     assert!(!error.to_string().contains("tampered"), "{error}");
+}
+
+#[tokio::test]
+async fn skill_detail_refuses_a_result_larger_than_one_frame() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let skill = Id::new();
+    let content = "x".repeat(neha::record::MAX_SKILL_BODY_BYTES);
+    let sha256 = space.blobs.put(content.as_bytes()).await.unwrap();
+    let scripts: Vec<Value> = (0..20)
+        .map(|index| json!({"name": format!("run-{index}.sh"), "sha256": sha256}))
+        .collect();
+    space
+        .record(
+            Id::new(),
+            "large skill",
+            vec![EventDraft::new(
+                EventKind::SkillAdded,
+                Author::User(owner.id),
+                json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "large",
+                    "description": "Large skill.",
+                    "body": "Body.",
+                    "scripts": scripts,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let error = refused(super::super::skill_detail(&space.context(), &owner, skill).await);
+
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.to_string().contains("too large"), "{error}");
 }
 
 #[tokio::test]

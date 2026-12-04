@@ -15,6 +15,7 @@ export interface SkillEditorProps {
 }
 
 interface ScriptDraft {
+  id: number;
   name: string;
   content: string;
 }
@@ -27,7 +28,16 @@ export default function SkillEditor(props: SkillEditorProps) {
   const [scripts, setScripts] = createSignal<ScriptDraft[]>([]);
   const [editScripts, setEditScripts] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const errorId = `skill-edit-error-${props.skill.id}`;
+  let scriptSequence = 0;
   let initialized = false;
+  let descriptionField: HTMLInputElement | undefined;
+  let alertField: HTMLParagraphElement | undefined;
+
+  function draft(name = "", content = ""): ScriptDraft {
+    scriptSequence += 1;
+    return { id: scriptSequence, name, content };
+  }
 
   createEffect(
     () => props.read?.detail,
@@ -37,8 +47,17 @@ export default function SkillEditor(props: SkillEditorProps) {
       initialized = true;
       setDescription(detail.description);
       setBody(detail.body);
-      setScripts(detail.scripts.map((script) => ({ name: script.name, content: script.content })));
+      setScripts(detail.scripts.map((script) => draft(script.name, script.content)));
       setEditScripts(detail.scripts.length === 0);
+      queueMicrotask(() => descriptionField?.focus());
+    },
+  );
+
+  createEffect(
+    () => [props.read?.status, props.error] as const,
+    ([status, error]) => {
+      if (status !== "error" && error === null) return;
+      queueMicrotask(() => alertField?.focus());
     },
   );
 
@@ -46,12 +65,14 @@ export default function SkillEditor(props: SkillEditorProps) {
     description().trim() !== "" &&
     (!editScripts() || scripts().every((script) => script.name.trim() !== ""));
 
-  function updateScript(index: number, field: keyof ScriptDraft, value: string) {
-    setScripts((current) =>
-      current.map((script, position) =>
-        position === index ? { ...script, [field]: value } : script,
-      ),
-    );
+  function updateScript(id: number, field: "name" | "content", value: string) {
+    const script = scripts().find((candidate) => candidate.id === id);
+    if (script === undefined) return;
+    // Keep the row object's identity so Solid's keyed For keeps the input node
+    // and its focus while the User types. Publishing a new array still renders
+    // the changed value.
+    script[field] = value;
+    setScripts((current) => [...current]);
   }
 
   async function submit(event: SubmitEvent) {
@@ -80,6 +101,8 @@ export default function SkillEditor(props: SkillEditorProps) {
     <form
       class="plugin-skill-editor"
       data-form="skill-edit"
+      aria-label={t("skills.edit")}
+      aria-busy={props.read?.status === "loading" ? "true" : undefined}
       onSubmit={(event) => void submit(event)}
     >
       <Switch>
@@ -89,7 +112,14 @@ export default function SkillEditor(props: SkillEditorProps) {
           </p>
         </Match>
         <Match when={props.read?.status === "error"}>
-          <p class="banner banner--error" role="alert">
+          <p
+            class="banner banner--error"
+            role="alert"
+            tabindex={-1}
+            ref={(field) => {
+              alertField = field;
+            }}
+          >
             {props.read?.error ?? t("plugins.skills.failed")}
           </p>
           <button class="btn btn--quiet" type="button" onClick={props.onRetry}>
@@ -105,6 +135,11 @@ export default function SkillEditor(props: SkillEditorProps) {
               maxlength={1024}
               required
               disabled={props.busy || saving()}
+              aria-invalid={props.error ? "true" : undefined}
+              aria-describedby={props.error ? errorId : undefined}
+              ref={(field) => {
+                descriptionField = field;
+              }}
               value={description()}
               onInput={(event) => setDescription(event.currentTarget.value)}
             />
@@ -116,6 +151,8 @@ export default function SkillEditor(props: SkillEditorProps) {
               name="skill_edit_body"
               rows={6}
               disabled={props.busy || saving()}
+              aria-invalid={props.error ? "true" : undefined}
+              aria-describedby={props.error ? errorId : undefined}
               value={body()}
               onInput={(event) => setBody(event.currentTarget.value)}
             />
@@ -158,9 +195,11 @@ export default function SkillEditor(props: SkillEditorProps) {
                         maxlength={255}
                         required
                         disabled={props.busy || saving()}
+                        aria-invalid={props.error ? "true" : undefined}
+                        aria-describedby={props.error ? errorId : undefined}
                         value={script.name}
                         onInput={(event) =>
-                          updateScript(index(), "name", event.currentTarget.value)
+                          updateScript(script.id, "name", event.currentTarget.value)
                         }
                       />
                     </label>
@@ -171,9 +210,11 @@ export default function SkillEditor(props: SkillEditorProps) {
                         name={`skill_edit_script_content_${index()}`}
                         rows={3}
                         disabled={props.busy || saving()}
+                        aria-invalid={props.error ? "true" : undefined}
+                        aria-describedby={props.error ? errorId : undefined}
                         value={script.content}
                         onInput={(event) =>
-                          updateScript(index(), "content", event.currentTarget.value)
+                          updateScript(script.id, "content", event.currentTarget.value)
                         }
                       />
                     </label>
@@ -184,7 +225,7 @@ export default function SkillEditor(props: SkillEditorProps) {
                       disabled={props.busy || saving()}
                       onClick={() =>
                         setScripts((current) =>
-                          current.filter((_, position) => position !== index()),
+                          current.filter((candidate) => candidate.id !== script.id),
                         )
                       }
                     >
@@ -206,7 +247,7 @@ export default function SkillEditor(props: SkillEditorProps) {
                   class="btn btn--quiet"
                   type="button"
                   disabled={props.busy || saving()}
-                  onClick={() => setScripts((current) => [...current, { name: "", content: "" }])}
+                  onClick={() => setScripts((current) => [...current, draft()])}
                 >
                   <Icon name="plus" size="sm" />
                   {t("skills.addScript")}
@@ -214,8 +255,16 @@ export default function SkillEditor(props: SkillEditorProps) {
               </div>
             </Show>
           </div>
-          <Show when={props.error}>
-            <p class="banner banner--error" role="alert">
+          <Show when={props.error !== null}>
+            <p
+              class="banner banner--error"
+              role="alert"
+              id={errorId}
+              tabindex={-1}
+              ref={(field) => {
+                alertField = field;
+              }}
+            >
               {props.error ?? t("skills.edit.failed")}
             </p>
           </Show>

@@ -161,6 +161,29 @@ describe("Bot page reads and writes", () => {
     expect(settings.manageError).toBeNull();
   });
 
+  it("keeps the newest event refresh when two page reads answer out of order", async () => {
+    const older = deferred<BotPageRead>();
+    const newer = deferred<BotPageRead>();
+    const commands = {
+      read: vi
+        .fn()
+        .mockResolvedValueOnce(read("b1"))
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise),
+    };
+    const { page, state } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const firstRefresh = page.reloadPageBot("b1");
+    const secondRefresh = page.reloadPageBot("b1");
+    newer.resolve(read("b1", 2));
+    await secondRefresh;
+    older.resolve(read("b1", 1));
+    await firstRefresh;
+
+    expect(state.memories.used.note).toBe(2);
+  });
+
   it("rejects a write whose post-write read belongs to an older opening", async () => {
     const written = deferred<unknown>();
     const oldRead = deferred<BotPageRead>();

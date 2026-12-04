@@ -889,6 +889,90 @@ async fn mcp_tools_lists_caches_and_enforces_visibility_over_websocket() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn mcp_tools_truncates_large_lists_without_closing_the_socket() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, server_task) = fake_mcp_server_many_tools().await;
+    let server = add_mcp_server(&mut socket, "many", &url, None).await;
+
+    let shown = command(&mut socket, Id::new(), CommandCall::McpTools { server }).await;
+
+    assert_eq!(shown["connected"], json!(true));
+    assert_eq!(shown["truncated"], json!(true));
+    let tools = shown["tools"].as_array().unwrap();
+    assert!(!tools.is_empty() && tools.len() < 256, "{tools:?}");
+    assert!(
+        serde_json::to_vec(&shown).unwrap().len() <= neha::surface::MAX_FRAME_BYTES,
+        "the truncated result fits one frame"
+    );
+
+    let listed = command(&mut socket, Id::new(), CommandCall::McpList).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["server"] == json!(server)),
+        "the same socket still answers after a truncated result: {listed}"
+    );
+    socket.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+async fn fake_mcp_server_many_tools() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::{HeaderMap, header::CONTENT_TYPE};
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let tools: Vec<Value> = (0..256)
+        .map(|index| {
+            json!({
+                "name": format!("tool-{index}"),
+                "description": "d".repeat(8 * 1024),
+                "inputSchema": {"type": "object"},
+            })
+        })
+        .collect();
+    let listed = std::sync::Arc::new(tools);
+    let answer = listed.clone();
+    let app = Router::new().route(
+        "/",
+        post(move |_headers: HeaderMap, body: Bytes| {
+            let answer = answer.clone();
+            async move {
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                let result = match message["method"].as_str() {
+                    Some("initialize") => json!({
+                        "protocolVersion": neha_space::mcp::PROTOCOL_VERSION,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "many", "version": "1"},
+                    }),
+                    Some("tools/list") => json!({"tools": answer.as_slice()}),
+                    _ => return Response::builder().status(202).body(Body::empty()).unwrap(),
+                };
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+                            .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (url, task)
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_empty_token_connects_when_the_server_accepts_an_anonymous_handshake() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

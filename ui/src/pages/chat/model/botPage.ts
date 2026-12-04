@@ -84,6 +84,10 @@ export function createBotPage(deps: BotPageDeps) {
   // drops what the first opening asked for. Nothing renders from it, so it is a
   // plain count rather than a signal.
   let pageGen = 0;
+  // Several event-driven refreshes may overlap on the same open Bot. Only the
+  // newest full-page read may publish, so a slow older answer cannot replace
+  // newer Skill, MCP, or Bot state.
+  let pageReads = 0;
   // The newest memory read a Bot page asked for, and the newest answer it has
   // shown. Reads overlap — the page-opening read beside an event's read, or a
   // write's read beside either — and the record answers them in any order, so a
@@ -156,13 +160,14 @@ export function createBotPage(deps: BotPageDeps) {
   // opened another Bot is dropped.
   async function reloadPageBot(id: string) {
     const gen = pageGen;
+    const readGen = ++pageReads;
     updateSettings({ managing: true });
     try {
       const read = await readPage(id);
-      if (gen !== pageGen) return;
+      if (gen !== pageGen || readGen !== pageReads) return;
       adopt(read, "owner");
     } catch (reason) {
-      if (gen !== pageGen) return;
+      if (gen !== pageGen || readGen !== pageReads) return;
       updateSettings({ manageError: reason, managing: false });
     }
   }
@@ -181,8 +186,9 @@ export function createBotPage(deps: BotPageDeps) {
       // answer is checked again before the page is written, because the User
       // may have moved on while the second read was on its way.
       if (gen !== pageGen) return false;
+      const readGen = ++pageReads;
       const read = await readPage(id);
-      if (gen !== pageGen) return false;
+      if (gen !== pageGen || readGen !== pageReads) return false;
       // A shared Bot's read carries no Models. The shell keeps the Space's
       // list, so a switch made from another Bot's row cannot empty it.
       adopt(read, "owner");
@@ -218,8 +224,9 @@ export function createBotPage(deps: BotPageDeps) {
     try {
       await commands.write("user_primary_bot_set", { bot });
       if (gen !== pageGen) return false;
+      const readGen = ++pageReads;
       const read = await readPage(known.id);
-      if (gen !== pageGen) return false;
+      if (gen !== pageGen || readGen !== pageReads) return false;
       // A shared Bot's read carries no Models. The shell keeps the Space's
       // list, so a switch made from another Bot's row cannot empty it.
       adopt(read, "owner");
@@ -243,8 +250,9 @@ export function createBotPage(deps: BotPageDeps) {
     try {
       await commands.write("bot_sharing", { bot: id, access });
       if (gen !== pageGen) return false;
+      const readGen = ++pageReads;
       const read = await readPage(id);
-      if (gen !== pageGen) return false;
+      if (gen !== pageGen || readGen !== pageReads) return false;
       adopt(read, "page");
       await refreshBots();
       return true;
@@ -263,8 +271,9 @@ export function createBotPage(deps: BotPageDeps) {
     try {
       await commands.write("bot_move", { bot: id, computer });
       if (gen !== pageGen) return;
+      const readGen = ++pageReads;
       const read = await readPage(id);
-      if (gen !== pageGen) return;
+      if (gen !== pageGen || readGen !== pageReads) return;
       adopt(read, "shell");
       await refreshBots();
     } catch (reason) {
@@ -418,6 +427,7 @@ export function createBotPage(deps: BotPageDeps) {
 
   function invalidateBotReads(): void {
     pageGen += 1;
+    pageReads += 1;
   }
 
   return {

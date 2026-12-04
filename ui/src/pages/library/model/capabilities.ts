@@ -2,7 +2,13 @@
 // The package and Added lists keep summaries; this model owns the slower tool
 // and Skill reads, their request generations, and their failure states.
 import { createSignal } from "solid-js";
-import type { Commands, McpToolsResult, Skill, SkillDetail, SkillUpdateInput } from "@/shared/api";
+import type {
+  Commands,
+  McpToolsResult,
+  SkillDetail,
+  SkillUpdateInput,
+  SkillUpdateSummary,
+} from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
 
 const MCP_TOOLS_TIMEOUT_MS = 15_000;
@@ -48,9 +54,11 @@ export function createCapabilities(commands: Commands) {
         MCP_TOOLS_TIMEOUT_MS,
       );
       if (readGeneration !== generation || toolRequests.get(server) !== request) return;
+      const failed =
+        !result.connected && (result.reason === "unreachable" || result.reason === "failed");
       setServerTools((known) => ({
         ...known,
-        [server]: { status: "ready", result, error: null },
+        [server]: { status: failed ? "error" : "ready", result, error: null },
       }));
     } catch (reason) {
       if (readGeneration !== generation || toolRequests.get(server) !== request) return;
@@ -87,10 +95,10 @@ export function createCapabilities(commands: Commands) {
     }
   }
 
-  async function updateSkill(input: SkillUpdateInput): Promise<Skill | null> {
+  async function updateSkill(input: SkillUpdateInput): Promise<SkillUpdateSummary | null> {
     setSkillUpdates((known) => ({ ...known, [input.skill]: { error: null } }));
     try {
-      return await commands.command<Skill>("skill_update", input);
+      return await commands.command<SkillUpdateSummary>("skill_update", input);
     } catch (reason) {
       setSkillUpdates((known) => ({ ...known, [input.skill]: { error: messageFor(reason) } }));
       return null;

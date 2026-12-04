@@ -21,6 +21,7 @@ import type {
   CardData,
   Caution,
   ComputerSharing,
+  EventKind,
   GroupPrincipal,
   GroupRole,
   Handoff,
@@ -47,7 +48,6 @@ import type {
   VaultKind,
   ApprovalReason as WireApprovalReason,
   Event as WireEvent,
-  EventKind as WireEventKind,
 } from "@/generated/record";
 import type {
   ActionView,
@@ -83,6 +83,7 @@ import type {
   BotPicture,
   BotResponseMode,
   ClientFrame,
+  CommandCall,
   FileSummary,
   IndexEntryView,
   ModelDeclaration,
@@ -105,11 +106,11 @@ import type {
   SearchResult,
   SearchResults,
   ServerFrame,
+  SkillUpdate,
   Thinking,
   ThinkingLevel,
   ThinkingOverride,
   VaultUpdate,
-  CommandCall as WireCommandCall,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
 import type { Usage } from "@/generated/usage";
@@ -130,9 +131,11 @@ export type {
   Caution,
   ChatStatus,
   ClientFrame,
+  CommandCall,
   ComputerSharing,
   ComputerView as Computer,
   ErrorCode,
+  EventKind,
   FileSummary,
   GroupMemberView,
   GroupPrincipal,
@@ -201,22 +204,7 @@ export type {
   VaultUpdate,
 };
 
-// PR4 adds these commands before this branch's generated wire snapshot catches
-// up. Keep the additions beside the generated union, as the record additions
-// below do, so the client still checks every command's argument shape.
-export interface SkillUpdateInput {
-  skill: string;
-  description: string;
-  body: string;
-  // Omitted keeps the recorded scripts; an empty list clears them.
-  scripts?: { name: string; content: string }[];
-}
-
-export type CommandCall =
-  | WireCommandCall
-  | { name: "mcp_tools"; args: { server: string } }
-  | { name: "skill_detail"; args: { skill: string } }
-  | { name: "skill_update"; args: SkillUpdateInput };
+export type SkillUpdateInput = SkillUpdate;
 
 // The read-only answers of `catalog_show` and `provider_preview`. The Space
 // builds these JSON values directly; each Model carries the same resolved
@@ -390,6 +378,15 @@ export interface SkillDetail {
   plugin: string | null;
 }
 
+// The write answer is deliberately only a summary. The client reads the full
+// Skill again when it needs bodies, file metadata, or script contents.
+export interface SkillUpdateSummary {
+  skill: string;
+  name: string;
+  description: string;
+  scripts: string[];
+}
+
 export interface McpTool {
   name: string;
   description: string | null;
@@ -457,10 +454,6 @@ export function computerOffersScreen(computer: ComputerView | null | undefined):
 // receives the bounded audience projection and can never answer it.
 export type GroupApproval = Approval | (ApprovalAudienceView & { expired?: boolean });
 export type GroupSendResult = WireMessageSendResult;
-
-// The record's event kinds, generated from the Rust definitions. The client
-// states PR4's Skill update beside that snapshot until it is regenerated.
-export type EventKind = WireEventKind | "neha.skill.updated";
 
 // One recorded event, with the kinds above. Its `data` is the kind's own
 // record, which the page reads by field rather than by one fixed shape.
