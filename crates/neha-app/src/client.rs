@@ -1205,7 +1205,7 @@ async fn command_on(socket: &mut Socket, command: CommandCall) -> Result<Value> 
             Ok(ServerFrame::Error { code, message, .. }) => {
                 bail!("the Space refused ({code}): {message}");
             }
-            Ok(ServerFrame::ProtocolError { message }) => {
+            Ok(ServerFrame::ProtocolError { message, .. }) => {
                 bail!("the Space could not read the command: {message}");
             }
             Ok(
@@ -1288,6 +1288,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
                 version: PROTOCOL_VERSION,
                 capabilities: vec![STANDING_WORK_CAPABILITY.to_owned()],
                 time_zone: None,
+                release: None,
             })?
             .into(),
         ))
@@ -1302,7 +1303,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
     };
     match serde_json::from_str::<ServerFrame>(text.as_str()) {
         Ok(ServerFrame::Hello { version, .. }) if version == PROTOCOL_VERSION => Ok(socket),
-        Ok(ServerFrame::ProtocolError { message }) => {
+        Ok(ServerFrame::ProtocolError { message, .. }) => {
             bail!("the Space disagreed on the protocol: {message}");
         }
         _ => bail!("the Space did not greet the CLI"),

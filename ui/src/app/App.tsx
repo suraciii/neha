@@ -1,11 +1,21 @@
-import { createEffect, createStore, onCleanup, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createStore,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
 import { createRoute } from "@/app/model/route";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/shell/Boot";
 import Offline from "@/app/shell/Offline";
+import PageExpired from "@/app/shell/PageExpired";
 import Roster from "@/app/shell/Roster";
+import UpdatePrompt from "@/app/shell/UpdatePrompt";
 import AuthView from "@/pages/auth";
 import { type BoardSection, BoardsPage } from "@/pages/boards";
 import {
@@ -14,6 +24,7 @@ import {
   type ChatState,
   createChatRuntime,
   emptyChatState,
+  WorkspaceFailure,
 } from "@/pages/chat";
 import { LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
@@ -33,6 +44,7 @@ import {
   type TaskView,
 } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
+import { shortcutLayerCount } from "@/shared/lib/shortcuts";
 
 export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
@@ -175,6 +187,7 @@ export default function App() {
     view() === "boards" ? "boards" : view() === "all-tasks" ? "all-tasks" : null;
   const { needsSetup, showChat, showManage, chatSurface, shellClass } = createChatShell({
     chat: chatState,
+    workspace: () => shellState.workspace,
     view,
     libraryView,
     boardView,
@@ -324,7 +337,25 @@ export default function App() {
     boot,
     enter,
     leaveSession,
+    update,
+    outdated,
+    dismissUpdate,
+    retryWorkspace,
   } = session;
+
+  // The update prompt waits until no other dialog holds the keyboard. Its own
+  // layer must not hide it again, so the decision is latched in a signal.
+  const [updatePromptOpen, setUpdatePromptOpen] = createSignal(false);
+  createEffect(
+    () => [update(), shortcutLayerCount()] as const,
+    ([release, layers]) => {
+      if (release === null) {
+        setUpdatePromptOpen(false);
+        return;
+      }
+      if (layers === 0) setUpdatePromptOpen(true);
+    },
+  );
 
   // The composer reads the User's sending preference from the first Chat, not
   // only after Settings opened. A reconnect reads it again, so a change made
@@ -469,298 +500,328 @@ export default function App() {
   // Every mark the Chat shows, and its composer, read this one word: a Run the
   // page does not follow still shows in the Chat.
   return (
-    <Show when={ready()} fallback={<Boot />}>
-      <Show when={!offline()} fallback={<Offline onRetry={() => void boot()} />}>
-        <Show
-          when={shellState.account}
-          fallback={
-            <AuthView
-              mode={authMode()}
-              secret={authSecret()}
-              onAuthed={(account) => void enter(account)}
-            />
-          }
-        >
-          {(account) => (
-            <div class={shellClass()}>
-              <Roster
-                account={account()}
-                bots={chatState.bots}
-                users={chatState.users}
-                chats={chatState.chats}
-                groups={chatState.groups}
-                activeChat={chatState.activeChat}
-                activeGroup={chatState.activeGroup}
-                previews={chatState.previews}
-                statuses={chatStates()}
-                progress={chatProgress()}
-                groupStatuses={groupStates()}
-                groupProgress={groupProgress()}
-                groupWaitingOn={groupWaitingOn}
-                unread={chatState.unread}
-                attention={attentionEntries()}
-                libraryOpen={libraryView()}
-                boardsOpen={view() === "boards"}
-                allTasksOpen={view() === "all-tasks"}
-                computers={chatState.computers}
-                canCreateBot={canCreateBot()}
-                onCreateBot={(name, computer, picture) => createBot(name, computer, picture)}
-                onPrimaryBot={(bot) => setPrimaryBot(bot)}
-                onChat={(chat) => {
-                  setView("chats");
-                  // Choosing a Chat is a step of its own: the phone's history gets
-                  // an entry, so its system Back closes the Chat the way the
-                  // page's own Back does.
-                  remember({
-                    chat: chat.id,
-                    view: "chats",
-                    settings: false,
-                    search: false,
-                    section: null,
-                    bot: null,
-                  });
-                  void selectChat(chat);
-                }}
-                onGroup={(group) => {
-                  setView("chats");
-                  remember({
-                    chat: group.id,
-                    view: "chats",
-                    settings: false,
-                    search: false,
-                    section: null,
-                    bot: null,
-                  });
-                  void selectGroup(group);
-                }}
-                onCreateGroup={(name, users, bots, isPublic) =>
-                  createGroup(name, users, bots, isPublic)
-                }
-                onStart={(bot) => void openBotChat(bot)}
-                onNameBot={() => void refreshComputers()}
-                onSearch={() => openSearch()}
-                searchOpen={searchOpen()}
-                newBotRequest={newBotRequest()}
-                onPlugins={() => selectView("integrations")}
-                onBoards={() => selectView("boards")}
-                onAllTasks={() => selectView("all-tasks")}
-                onSettings={() => openSettings()}
-                onSignOut={() => signOut()}
-                notificationMuted={notificationMuted}
-                notificationBusy={notificationBusy}
-                onNotificationMute={setNotificationMuted}
-              />
-              <main class="main">
-                <BoardsPage
-                  section={boardSection}
-                  account={account}
-                  commands={commands}
-                  groups={() => chatState.groups}
-                  bots={() => chatState.bots}
-                  users={() => chatState.users}
-                  events={taskEvents}
-                  openings={boardOpenings}
-                  onNavigate={selectView}
-                  onOpenTask={(task) => void openTask(task)}
+    <Show
+      when={outdated()}
+      fallback={
+        <Show when={ready()} fallback={<Boot />}>
+          <Show when={!offline()} fallback={<Offline onRetry={() => void boot()} />}>
+            <Show
+              when={shellState.account}
+              fallback={
+                <AuthView
+                  mode={authMode()}
+                  secret={authSecret()}
+                  onAuthed={(account) => void enter(account)}
                 />
-                <LibraryPage
-                  commands={commands}
-                  section={librarySection}
-                  account={account}
-                  isAdmin={isAdmin}
-                  bots={() => chatState.bots}
-                  setBots={(listed) => updateChat({ bots: listed })}
-                  events={libraryEvents}
-                  openings={libraryOpenings}
-                  onNavigate={(next) => selectView(next)}
-                />
-                <Show when={showManage()}>
-                  <BotPanel
-                    account={account()}
-                    commands={commands}
-                    pageEvents={pageEvents()}
-                    fileEvents={fileEvents()}
-                    bot={chatState.pageBot}
-                    computer={chatState.pageComputer}
-                    computers={chatState.computers}
-                    models={shellState.models}
-                    providers={shellState.providers}
-                    rules={chatState.rules}
-                    memories={chatState.memories}
-                    users={chatState.pageUsers}
-                    skills={chatState.pageSkills}
-                    mcps={chatState.pageMcps}
-                    status={
-                      chatState.activeChat?.bot === chatState.pageBot?.id ? chatStatus() : "idle"
-                    }
-                    activity={
-                      chatState.activeChat?.bot === chatState.pageBot?.id
-                        ? (activity() ?? null)
-                        : null
-                    }
-                    busy={settingsState.managing}
-                    error={manageErrorText()}
-                    onClose={closeBotPanel}
-                    onRename={(name) => renameBot(name)}
-                    onAccess={(access) => updateBotAccess(access)}
-                    onPrimaryBot={(bot) => setPrimaryBot(bot)}
-                    onManageBots={(on) => setManageBots(on)}
-                    onResponseMode={(mode) => setResponseMode(mode)}
-                    onDelete={() => deleteBot()}
-                    onModel={(model, thinking) => saveBotModel(model, thinking)}
-                    onGrantAdd={(path) => grantFolder(path)}
-                    onGrantRemove={(path) => dropGrant(path)}
-                    onFullAccess={(on) => setFullAccess(on)}
-                    onMove={(computer) => moveBotTo(computer)}
-                    onReset={() => resetWorkspace()}
-                    onRuleAdd={(rule) => addRule(rule)}
-                    onRuleRemove={(rule) => removeRule(rule)}
-                    onMemoryRemove={(memory) => removeMemory(memory)}
-                    standing={chatState.standing}
-                    onStandingLoad={() => {
-                      const bot = chatState.pageBot;
-                      if (bot) void chatRuntime.loadStandingWork(bot.id);
-                    }}
-                    onStandingHistory={(work) => void chatRuntime.loadStandingHistory(work)}
-                    onStandingPause={(work, paused) =>
-                      void chatRuntime.setStandingPaused(work, paused)
-                    }
-                    onStandingRun={(work) => void chatRuntime.runStandingWork(work)}
-                    onStandingRemove={(work) => void chatRuntime.removeStandingWork(work)}
-                    onStandingEdit={(work, field) => void chatRuntime.editStandingWork(work, field)}
-                    notificationMuted={notificationMuted}
-                    notificationBusy={notificationBusy}
-                    onNotificationMute={setNotificationMuted}
-                  />
-                </Show>
-                <ChatPage
-                  account={account}
-                  inFlightMode={settingsState.inFlightMode}
-                  users={chatState.users}
-                  commands={commands}
-                  pageEvents={pageEvents()}
-                  taskEvents={taskEvents()}
-                  threadRequest={threadRequest()}
-                  showManage={showManage}
-                  libraryView={libraryView}
-                  boardView={boardView}
-                  panes={panes}
-                  leavingChat={leavingChat}
-                  chat={chatState}
-                  group={chatState.activeGroup}
-                  groupApprovals={
-                    chatState.activeGroup
-                      ? (chatState.groupApprovals[chatState.activeGroup.id] ?? [])
-                      : []
-                  }
-                  activities={shownActivities()}
-                  groupWaitingOn={
-                    chatState.activeGroup ? groupWaitingOn(chatState.activeGroup) : undefined
-                  }
-                  setChat={setChatState}
-                  chatStatus={chatStatus}
-                  canStop={canStop}
-                  busyChat={busyChat}
-                  activity={activity}
-                  stoppedActivity={stoppedActivity}
-                  shownActivity={shownActivity}
-                  waitingOf={waitingOf}
-                  waitingRunOf={waitingRunOf}
-                  errorText={errorText}
-                  focus={focus}
-                  focusMessage={focusMessage}
-                  setFocus={setFocus}
-                  setFocusMessage={setFocusMessage}
-                  screenOpen={screenOpen}
-                  takeoverClaim={takeoverClaim}
-                  setScreenOpen={setScreenOpen}
-                  setTakeoverClaim={setTakeoverClaim}
-                  isMobile={isMobile}
-                  isWide={isWide}
-                  chatSurface={chatSurface}
-                  showChat={showChat}
-                  needsSetup={needsSetup}
-                  setup={
-                    <SetupPage
+              }
+            >
+              {(account) => (
+                <>
+                  <div class={shellClass()}>
+                    <Roster
                       account={account()}
-                      providers={shellState.providers}
-                      models={shellState.models}
-                      vendors={vendors()}
                       bots={chatState.bots}
-                      busy={shellState.busy}
-                      error={errorText()}
-                      onConnectVendor={(input) => connectVendor(input)}
-                      onProvider={(input) => connectProvider(input)}
-                      onBot={(name, picture) => void createBot(name, undefined, picture)}
+                      users={chatState.users}
+                      chats={chatState.chats}
+                      groups={chatState.groups}
+                      workspaceFailed={shellState.workspace === "failed"}
+                      readFailed={shellState.readFailed}
+                      onRetryWorkspace={() => void retryWorkspace()}
+                      activeChat={chatState.activeChat}
+                      activeGroup={chatState.activeGroup}
+                      previews={chatState.previews}
+                      statuses={chatStates()}
+                      progress={chatProgress()}
+                      groupStatuses={groupStates()}
+                      groupProgress={groupProgress()}
+                      groupWaitingOn={groupWaitingOn}
+                      unread={chatState.unread}
+                      attention={attentionEntries()}
+                      libraryOpen={libraryView()}
+                      boardsOpen={view() === "boards"}
+                      allTasksOpen={view() === "all-tasks"}
+                      computers={chatState.computers}
+                      canCreateBot={canCreateBot()}
+                      onCreateBot={(name, computer, picture) => createBot(name, computer, picture)}
+                      onPrimaryBot={(bot) => setPrimaryBot(bot)}
+                      onChat={(chat) => {
+                        setView("chats");
+                        // Choosing a Chat is a step of its own: the phone's history gets
+                        // an entry, so its system Back closes the Chat the way the
+                        // page's own Back does.
+                        remember({
+                          chat: chat.id,
+                          view: "chats",
+                          settings: false,
+                          search: false,
+                          section: null,
+                          bot: null,
+                        });
+                        void selectChat(chat);
+                      }}
+                      onGroup={(group) => {
+                        setView("chats");
+                        remember({
+                          chat: group.id,
+                          view: "chats",
+                          settings: false,
+                          search: false,
+                          section: null,
+                          bot: null,
+                        });
+                        void selectGroup(group);
+                      }}
+                      onCreateGroup={(name, users, bots, isPublic) =>
+                        createGroup(name, users, bots, isPublic)
+                      }
+                      onStart={(bot) => void openBotChat(bot)}
+                      onNameBot={() => void refreshComputers()}
+                      onSearch={() => openSearch()}
+                      searchOpen={searchOpen()}
+                      newBotRequest={newBotRequest()}
+                      onPlugins={() => selectView("integrations")}
+                      onBoards={() => selectView("boards")}
+                      onAllTasks={() => selectView("all-tasks")}
+                      onSettings={() => openSettings()}
+                      onSignOut={() => signOut()}
+                      notificationMuted={notificationMuted}
+                      notificationBusy={notificationBusy}
+                      onNotificationMute={setNotificationMuted}
                     />
-                  }
-                  sendMessage={sendMessage}
-                  changeGroupMember={changeGroupMember}
-                  changeGroupGrant={changeGroupGrant}
-                  changeGroupSubscription={changeGroupSubscription}
-                  leaveGroup={leaveGroup}
-                  deleteGroup={deleteGroup}
-                  stopRun={stopRun}
-                  decideApproval={decideApproval}
-                  decideQuestion={decideQuestion}
-                  saveCredential={saveCredential}
-                  declineCredential={declineCredential}
-                  allowAllApprovals={allowAllApprovals}
-                  decideTakeover={decideTakeover}
-                  closeChat={closeChat}
-                  openBotPanel={openBotPanel}
-                  finishChatRetire={finishChatRetire}
-                  notificationMuted={notificationMuted}
-                  notificationBusy={notificationBusy}
-                  onNotificationMute={setNotificationMuted}
-                  onOpenBoards={() => selectView("boards")}
-                  onOpenTask={(task) => void openTask(task)}
-                />
-              </main>
-              <SearchPage
-                commands={commands}
-                account={account}
-                bots={() => chatState.bots}
-                groups={() => chatState.groups}
-                users={() => chatState.users}
-                open={searchOpen}
-                onOpen={(kind, result) => openSearchResult(kind, result)}
-                onClose={() => closeSearch()}
-              />
-              <SettingsPage
-                commands={commands}
-                state={settingsState}
-                setState={setSettingsState}
-                account={account}
-                setAccount={(next) => updateShell({ account: next })}
-                chat={{ computers: chatState.computers, bots: chatState.bots }}
-                shell={{ providers: shellState.providers, models: shellState.models }}
-                setComputers={(list) => updateChat({ computers: list })}
-                setProvidersModels={(providers, models) => updateShell({ providers, models })}
-                readComputers={readComputers}
-                refreshVault={refreshVault}
-                peopleEvents={peopleEvents}
-                providerEvents={providerEvents}
-                computerEvents={computerEvents}
-                open={settingsOpen}
-                section={settingsSection}
-                mobile={isMobile}
-                onSection={(next) => chooseSettingsSection(next)}
-                onClose={closeSettings}
-                onOpenDesktop={(bot) => void openDesktop(bot)}
-                onSessionExpired={leaveSession}
-                signOut={signOut}
-                signOutEverywhere={signOutEverywhere}
-                spaceMuted={notificationMuted({ kind: "space" })}
-                onSpaceMuted={(muted) => setNotificationMuted({ kind: "space" }, muted)}
-                loadMutes={loadMutes}
-                readInFlightMode={readInFlightMode}
-                writeInFlightMode={writeInFlightMode}
-              />
-            </div>
-          )}
+                    <main class="main">
+                      <BoardsPage
+                        section={boardSection}
+                        account={account}
+                        commands={commands}
+                        groups={() => chatState.groups}
+                        bots={() => chatState.bots}
+                        users={() => chatState.users}
+                        events={taskEvents}
+                        openings={boardOpenings}
+                        onNavigate={selectView}
+                        onOpenTask={(task) => void openTask(task)}
+                      />
+                      <LibraryPage
+                        commands={commands}
+                        section={librarySection}
+                        account={account}
+                        isAdmin={isAdmin}
+                        bots={() => chatState.bots}
+                        setBots={(listed) => updateChat({ bots: listed })}
+                        events={libraryEvents}
+                        openings={libraryOpenings}
+                        onNavigate={(next) => selectView(next)}
+                      />
+                      <Show when={showManage()}>
+                        <BotPanel
+                          account={account()}
+                          commands={commands}
+                          pageEvents={pageEvents()}
+                          fileEvents={fileEvents()}
+                          bot={chatState.pageBot}
+                          computer={chatState.pageComputer}
+                          computers={chatState.computers}
+                          models={shellState.models}
+                          providers={shellState.providers}
+                          rules={chatState.rules}
+                          memories={chatState.memories}
+                          users={chatState.pageUsers}
+                          skills={chatState.pageSkills}
+                          mcps={chatState.pageMcps}
+                          status={
+                            chatState.activeChat?.bot === chatState.pageBot?.id
+                              ? chatStatus()
+                              : "idle"
+                          }
+                          activity={
+                            chatState.activeChat?.bot === chatState.pageBot?.id
+                              ? (activity() ?? null)
+                              : null
+                          }
+                          busy={settingsState.managing}
+                          error={manageErrorText()}
+                          onClose={closeBotPanel}
+                          onRename={(name) => renameBot(name)}
+                          onAccess={(access) => updateBotAccess(access)}
+                          onPrimaryBot={(bot) => setPrimaryBot(bot)}
+                          onManageBots={(on) => setManageBots(on)}
+                          onResponseMode={(mode) => setResponseMode(mode)}
+                          onDelete={() => deleteBot()}
+                          onModel={(model, thinking) => saveBotModel(model, thinking)}
+                          onGrantAdd={(path) => grantFolder(path)}
+                          onGrantRemove={(path) => dropGrant(path)}
+                          onFullAccess={(on) => setFullAccess(on)}
+                          onMove={(computer) => moveBotTo(computer)}
+                          onReset={() => resetWorkspace()}
+                          onRuleAdd={(rule) => addRule(rule)}
+                          onRuleRemove={(rule) => removeRule(rule)}
+                          onMemoryRemove={(memory) => removeMemory(memory)}
+                          standing={chatState.standing}
+                          onStandingLoad={() => {
+                            const bot = chatState.pageBot;
+                            if (bot) void chatRuntime.loadStandingWork(bot.id);
+                          }}
+                          onStandingHistory={(work) => void chatRuntime.loadStandingHistory(work)}
+                          onStandingPause={(work, paused) =>
+                            void chatRuntime.setStandingPaused(work, paused)
+                          }
+                          onStandingRun={(work) => void chatRuntime.runStandingWork(work)}
+                          onStandingRemove={(work) => void chatRuntime.removeStandingWork(work)}
+                          onStandingEdit={(work, field) =>
+                            void chatRuntime.editStandingWork(work, field)
+                          }
+                          notificationMuted={notificationMuted}
+                          notificationBusy={notificationBusy}
+                          onNotificationMute={setNotificationMuted}
+                        />
+                      </Show>
+                      <ChatPage
+                        account={account}
+                        inFlightMode={settingsState.inFlightMode}
+                        users={chatState.users}
+                        commands={commands}
+                        pageEvents={pageEvents()}
+                        taskEvents={taskEvents()}
+                        threadRequest={threadRequest()}
+                        showManage={showManage}
+                        libraryView={libraryView}
+                        boardView={boardView}
+                        panes={panes}
+                        leavingChat={leavingChat}
+                        chat={chatState}
+                        group={chatState.activeGroup}
+                        groupApprovals={
+                          chatState.activeGroup
+                            ? (chatState.groupApprovals[chatState.activeGroup.id] ?? [])
+                            : []
+                        }
+                        activities={shownActivities()}
+                        groupWaitingOn={
+                          chatState.activeGroup ? groupWaitingOn(chatState.activeGroup) : undefined
+                        }
+                        setChat={setChatState}
+                        chatStatus={chatStatus}
+                        canStop={canStop}
+                        busyChat={busyChat}
+                        activity={activity}
+                        stoppedActivity={stoppedActivity}
+                        shownActivity={shownActivity}
+                        waitingOf={waitingOf}
+                        waitingRunOf={waitingRunOf}
+                        errorText={errorText}
+                        focus={focus}
+                        focusMessage={focusMessage}
+                        setFocus={setFocus}
+                        setFocusMessage={setFocusMessage}
+                        screenOpen={screenOpen}
+                        takeoverClaim={takeoverClaim}
+                        setScreenOpen={setScreenOpen}
+                        setTakeoverClaim={setTakeoverClaim}
+                        isMobile={isMobile}
+                        isWide={isWide}
+                        chatSurface={chatSurface}
+                        showChat={showChat}
+                        needsSetup={needsSetup}
+                        workspace={shellState.workspace}
+                        readFailed={shellState.readFailed}
+                        onRetryWorkspace={() => void retryWorkspace()}
+                        failure={
+                          <WorkspaceFailure
+                            busy={shellState.busy}
+                            onRetry={() => void retryWorkspace()}
+                          />
+                        }
+                        setup={
+                          <SetupPage
+                            account={account()}
+                            providers={shellState.providers}
+                            models={shellState.models}
+                            vendors={vendors()}
+                            bots={chatState.bots}
+                            busy={shellState.busy}
+                            error={errorText()}
+                            readFailed={shellState.readFailed}
+                            onRetryWorkspace={() => void retryWorkspace()}
+                            onConnectVendor={(input) => connectVendor(input)}
+                            onProvider={(input) => connectProvider(input)}
+                            onBot={(name, picture) => void createBot(name, undefined, picture)}
+                          />
+                        }
+                        sendMessage={sendMessage}
+                        changeGroupMember={changeGroupMember}
+                        changeGroupGrant={changeGroupGrant}
+                        changeGroupSubscription={changeGroupSubscription}
+                        leaveGroup={leaveGroup}
+                        deleteGroup={deleteGroup}
+                        stopRun={stopRun}
+                        decideApproval={decideApproval}
+                        decideQuestion={decideQuestion}
+                        saveCredential={saveCredential}
+                        declineCredential={declineCredential}
+                        allowAllApprovals={allowAllApprovals}
+                        decideTakeover={decideTakeover}
+                        closeChat={closeChat}
+                        openBotPanel={openBotPanel}
+                        finishChatRetire={finishChatRetire}
+                        notificationMuted={notificationMuted}
+                        notificationBusy={notificationBusy}
+                        onNotificationMute={setNotificationMuted}
+                        onOpenBoards={() => selectView("boards")}
+                        onOpenTask={(task) => void openTask(task)}
+                      />
+                    </main>
+                    <SearchPage
+                      commands={commands}
+                      account={account}
+                      bots={() => chatState.bots}
+                      groups={() => chatState.groups}
+                      users={() => chatState.users}
+                      open={searchOpen}
+                      onOpen={(kind, result) => openSearchResult(kind, result)}
+                      onClose={() => closeSearch()}
+                    />
+                    <SettingsPage
+                      commands={commands}
+                      state={settingsState}
+                      setState={setSettingsState}
+                      account={account}
+                      setAccount={(next) => updateShell({ account: next })}
+                      chat={{ computers: chatState.computers, bots: chatState.bots }}
+                      shell={{ providers: shellState.providers, models: shellState.models }}
+                      setComputers={(list) => updateChat({ computers: list })}
+                      setProvidersModels={(providers, models) => updateShell({ providers, models })}
+                      readComputers={readComputers}
+                      refreshVault={refreshVault}
+                      peopleEvents={peopleEvents}
+                      providerEvents={providerEvents}
+                      computerEvents={computerEvents}
+                      open={settingsOpen}
+                      section={settingsSection}
+                      mobile={isMobile}
+                      onSection={(next) => chooseSettingsSection(next)}
+                      onClose={closeSettings}
+                      onOpenDesktop={(bot) => void openDesktop(bot)}
+                      onSessionExpired={leaveSession}
+                      signOut={signOut}
+                      signOutEverywhere={signOutEverywhere}
+                      spaceMuted={notificationMuted({ kind: "space" })}
+                      onSpaceMuted={(muted) => setNotificationMuted({ kind: "space" }, muted)}
+                      loadMutes={loadMutes}
+                      readInFlightMode={readInFlightMode}
+                      writeInFlightMode={writeInFlightMode}
+                    />
+                  </div>
+                  <Show when={updatePromptOpen()}>
+                    <UpdatePrompt onDismiss={dismissUpdate} />
+                  </Show>
+                </>
+              )}
+            </Show>
+          </Show>
         </Show>
-      </Show>
+      }
+    >
+      <PageExpired />
     </Show>
   );
 }

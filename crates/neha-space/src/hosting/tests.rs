@@ -23,6 +23,7 @@ use super::{Config, HostAccount, Hosting, Mailer, RunningHosting};
 
 const DOMAIN: &str = "neha.test";
 const ORIGIN: &str = "https://neha.test";
+const CLIENT_RELEASE: &str = "hosting-test";
 
 struct Fixture {
     _directory: TempDir,
@@ -51,8 +52,13 @@ impl Fixture {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
-        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
-            .expect("the client entry point");
+        std::fs::write(
+            ui.join("index.html"),
+            format!(
+                "<!doctype html><title>Neha</title><meta name=\"neha-build\" content=\"{CLIENT_RELEASE}\">"
+            ),
+        )
+        .expect("the client entry point");
         std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -541,16 +547,21 @@ async fn authenticated_space_socket(fixture: &Fixture, host: &str, cookie: &str)
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
                 time_zone: None,
+                release: None,
             })
             .expect("a hello frame")
             .into(),
         ))
         .await
         .expect("the hello");
-    assert!(matches!(
+    assert_eq!(
         next_space_frame(&mut socket).await,
-        ServerFrame::Hello { .. }
-    ));
+        ServerFrame::Hello {
+            version: PROTOCOL_VERSION,
+            capabilities: Vec::new(),
+            release: Some(CLIENT_RELEASE.to_owned()),
+        }
+    );
     socket
 }
 
@@ -1557,6 +1568,7 @@ async fn delegated_spaces_reject_ownership_and_role_commands_over_the_socket() {
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
                 time_zone: None,
+                release: None,
             })
             .expect("a hello frame")
             .into(),
@@ -1565,7 +1577,10 @@ async fn delegated_spaces_reject_ownership_and_role_commands_over_the_socket() {
         .expect("the hello");
     assert!(matches!(
         next_space_frame(&mut socket).await,
-        ServerFrame::Hello { .. }
+        ServerFrame::Hello {
+            release: Some(release),
+            ..
+        } if release == CLIENT_RELEASE
     ));
 
     for command in [

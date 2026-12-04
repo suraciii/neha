@@ -46,6 +46,7 @@ async fn open_socket(url: &str, token: &str) -> Socket {
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
                 time_zone: None,
+                release: None,
             })
             .unwrap()
             .into(),

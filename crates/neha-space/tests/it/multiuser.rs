@@ -90,6 +90,7 @@ async fn open_socket_with_capabilities(
                 version: PROTOCOL_VERSION,
                 capabilities,
                 time_zone: None,
+                release: None,
             })
             .unwrap()
             .into(),
@@ -6514,6 +6515,7 @@ async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilit
                 version: PROTOCOL_VERSION,
                 capabilities: vec!["presence".to_owned(), "notification_mute".to_owned()],
                 time_zone: Some("Asia/Taipei".to_owned()),
+                release: None,
             })
             .unwrap()
             .into(),
@@ -6573,6 +6575,7 @@ async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilit
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
                 time_zone: Some("Not/A_Zone".to_owned()),
+                release: None,
             })
             .unwrap()
             .into(),

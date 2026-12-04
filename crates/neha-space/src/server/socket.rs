@@ -185,28 +185,37 @@ async fn handle_socket(
             },
         }
     };
-    let (hello, capabilities, time_zone) = match serde_json::from_str::<ClientFrame>(text.as_str())
-    {
-        Ok(ClientFrame::Hello {
-            version,
-            capabilities,
-            time_zone,
-        }) => (
-            version,
-            capabilities.into_iter().collect::<HashSet<String>>(),
-            time_zone,
-        ),
-        _ => {
-            let _ = send_raw(
-                &mut socket,
-                ServerFrame::ProtocolError {
-                    message: "the first frame must be hello".to_owned(),
-                },
-            )
-            .await;
-            return;
-        }
-    };
+    let (hello, capabilities, time_zone, client_release) =
+        match serde_json::from_str::<ClientFrame>(text.as_str()) {
+            Ok(ClientFrame::Hello {
+                version,
+                capabilities,
+                time_zone,
+                release,
+            }) => (
+                version,
+                capabilities.into_iter().collect::<HashSet<String>>(),
+                time_zone,
+                release,
+            ),
+            _ => {
+                let _ = send_raw(
+                    &mut socket,
+                    ServerFrame::ProtocolError {
+                        message: "the first frame must be hello".to_owned(),
+                        code: None,
+                        release: None,
+                    },
+                )
+                .await;
+                return;
+            }
+        };
+    let release = server.client_release().await;
+    // A client's own release is untrusted and bounded with the frame; keep the
+    // log line short even when the greeting names a huge string.
+    let client_release =
+        client_release.map(|release| release.chars().take(120).collect::<String>());
     if hello != PROTOCOL_VERSION {
         let _ = send_raw(
             &mut socket,
@@ -214,9 +223,20 @@ async fn handle_socket(
                 message: format!(
                     "protocol version mismatch: client speaks {hello}, Space speaks {PROTOCOL_VERSION}"
                 ),
+                code: Some(ErrorCode::UnsupportedVersion),
+                release: release.clone(),
             },
         )
         .await;
+        tracing::warn!(
+            target: "neha::ws",
+            event = "hello.rejected",
+            client_version = hello,
+            space_version = PROTOCOL_VERSION,
+            client_release = client_release.as_deref(),
+            space_release = release.as_deref(),
+            "the client and Space speak different protocol versions"
+        );
         return;
     }
     server
@@ -227,6 +247,7 @@ async fn handle_socket(
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
             capabilities: Vec::new(),
+            release,
         },
     )
     .await
@@ -263,6 +284,8 @@ async fn handle_socket(
             if text.len() > MAX_FRAME_BYTES {
                 let notice = ServerFrame::ProtocolError {
                     message: "a frame exceeded the 1 MiB limit".to_owned(),
+                    code: None,
+                    release: None,
                 };
                 if let Ok(text) = serde_json::to_string(&notice) {
                     let _ = sink.send(Message::Text(text.into())).await;
@@ -324,7 +347,17 @@ async fn handle_socket(
                 let Message::Text(text) = message else { continue; };
                 match serde_json::from_str::<ClientFrame>(text.as_str()) {
                     Ok(ClientFrame::Hello { .. }) => {
-                        if send(&out, ServerFrame::ProtocolError { message: "hello was already sent".to_owned() }).await.is_err() {
+                        if send(
+                            &out,
+                            ServerFrame::ProtocolError {
+                                message: "hello was already sent".to_owned(),
+                                code: None,
+                                release: None,
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
                             break;
                         }
                     }
@@ -556,7 +589,17 @@ async fn handle_socket(
                         }
                     }
                     Err(_) => {
-                        if send(&out, ServerFrame::ProtocolError { message: "the frame is not valid JSON".to_owned() }).await.is_err() {
+                        if send(
+                            &out,
+                            ServerFrame::ProtocolError {
+                                message: "the frame is not valid JSON".to_owned(),
+                                code: None,
+                                release: None,
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
                             break;
                         }
                     }

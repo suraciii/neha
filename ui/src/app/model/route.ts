@@ -18,6 +18,7 @@ import {
   openShortcutLayer,
   type ShortcutMatch,
   shortcutFor,
+  shortcutLayerCount,
 } from "@/shared/lib/shortcuts";
 import { watchSystemTheme } from "@/shared/lib/theme";
 import { watchViewportHeight } from "@/shared/lib/viewport";
@@ -631,7 +632,7 @@ export function createRoute(deps: RouteDeps) {
       }
       // A dialog holds the keyboard: Escape closes it, and no other shortcut
       // reaches the client behind it.
-      if (searchOpen() || settingsOpen()) return;
+      if (searchOpen() || settingsOpen() || shortcutLayerCount() > 0) return;
       event.preventDefault();
       runShortcut(press);
     };

@@ -3,11 +3,13 @@
 // the signed-in frame carries. The route owns the view; this module owns what
 // that view means for the Chat surface.
 import type { Accessor } from "solid-js";
+import type { WorkspaceRead } from "@/app/model/store";
 import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
 
 export interface ChatShellDeps {
   chat: Pick<ChatState, "bots" | "chats" | "groups" | "activeChat" | "activeGroup">;
+  workspace: Accessor<WorkspaceRead>;
   view: Accessor<ShellView>;
   libraryView: Accessor<boolean>;
   boardView: Accessor<boolean>;
@@ -21,12 +23,21 @@ export interface ChatShell {
   shellClass: Accessor<string>;
 }
 
-export function createChatShell({ chat, view, libraryView, boardView }: ChatShellDeps): ChatShell {
+export function createChatShell({
+  chat,
+  workspace,
+  view,
+  libraryView,
+  boardView,
+}: ChatShellDeps): ChatShell {
   // A Space with a Chat keeps it even when its last Provider goes: the Chat is
   // where the refusal that follows is shown, not a first-run setup. A Group is
   // a conversation in its own right, so a Space with only Groups is not a
   // first-run Space.
-  const needsSetup = () => chat.chats.length === 0 && chat.groups.length === 0;
+  // A Space is new only after its lists were read: an empty answer caused by a
+  // failed read is a read failure, never first-run setup.
+  const needsSetup = () =>
+    workspace() === "ready" && chat.chats.length === 0 && chat.groups.length === 0;
   const showChat = () =>
     !needsSetup() &&
     (chat.activeGroup !== null || (chat.activeChat !== null && chat.bots.length > 0));

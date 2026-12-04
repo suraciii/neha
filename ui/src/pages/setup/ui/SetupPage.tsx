@@ -23,6 +23,9 @@ export interface SetupPageProps {
   bots: Bot[];
   busy: boolean;
   error: string | null;
+  /** The shell's last workspace read failed but kept its lists. */
+  readFailed: boolean;
+  onRetryWorkspace: () => void;
   onConnectVendor: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onBot: (name: string, picture: { shape: BotShape; colour: BotColour; value: number }) => void;
@@ -75,10 +78,15 @@ export default function SetupPage(props: SetupPageProps) {
         </div>
       </header>
 
-      <Show when={props.error}>
+      <Show when={props.error || props.readFailed}>
         <p class="banner banner--error" role="alert">
           <Icon name="alert" size="sm" />
-          {props.error}
+          {props.error ?? t("roster.readFailed")}
+          <Show when={props.readFailed}>
+            <button class="banner__retry" type="button" onClick={props.onRetryWorkspace}>
+              {t("boot.retry")}
+            </button>
+          </Show>
         </p>
       </Show>
 

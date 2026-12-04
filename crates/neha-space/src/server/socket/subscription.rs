@@ -99,6 +99,8 @@ pub(super) fn spawn_forwarder(
                 let _ = out
                     .send(ServerFrame::ProtocolError {
                         message: format!("event {event} is larger than the frame limit"),
+                        code: None,
+                        release: None,
                     })
                     .await;
                 return;
@@ -168,6 +170,8 @@ pub(super) fn spawn_forwarder(
                                         message: format!(
                                             "event {event} is larger than the frame limit"
                                         ),
+                                        code: None,
+                                        release: None,
                                     })
                                     .await;
                                 break;
@@ -192,6 +196,8 @@ pub(super) fn spawn_forwarder(
                         let _ = out
                             .send(ServerFrame::ProtocolError {
                                 message: format!("event {seq} is larger than the frame limit"),
+                                code: None,
+                                release: None,
                             })
                             .await;
                         break;
@@ -222,6 +228,8 @@ pub(super) fn spawn_forwarder(
                                     message: format!(
                                         "event {event} is larger than the frame limit"
                                     ),
+                                    code: None,
+                                    release: None,
                                 })
                                 .await;
                             break;

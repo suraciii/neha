@@ -176,7 +176,11 @@ capabilities?: Array<string>,
 /**
  * The session's IANA time zone; an unknown name is ignored.
  */
-time_zone?: string | null, } | { "type": "command", 
+time_zone?: string | null, 
+/**
+ * The client build identity, for diagnostics only.
+ */
+release?: string | null, } | { "type": "command", 
 /**
  * The client's identifier for the command.
  */
@@ -1728,7 +1732,12 @@ version: number,
 /**
  * Capabilities the Space offers.
  */
-capabilities?: Array<string>, } | { "type": "accepted", 
+capabilities?: Array<string>, 
+/**
+ * The client build identity the Space serves, when its entry point
+ * names one.
+ */
+release?: string | null, } | { "type": "accepted", 
 /**
  * The client's command identifier.
  */
@@ -1780,7 +1789,15 @@ cursor: string, } | { "type": "protocol_error",
 /**
  * What the client should do differently.
  */
-message: string, };
+message: string, 
+/**
+ * The stable error code, when the failure names one.
+ */
+code?: ErrorCode | null, 
+/**
+ * The client build identity the Space serves, when known.
+ */
+release?: string | null, };
 
 /**
  * The parameters of `skill_add`.

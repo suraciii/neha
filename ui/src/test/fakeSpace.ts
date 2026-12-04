@@ -1446,11 +1446,17 @@ export const space = {
   // A command the Space refuses, with the error it answers. A test sets one to
   // see what the page does when the Space says no.
   refuse: {} as Record<string, Error | undefined>,
+  // The client build the Space serves in its hello; null answers no release.
+  helloRelease: null as string | null,
+  // When set, the page's protocol is refused and every command fails with it.
+  outdatedRelease: null as string | null,
   // The seq of the last event the client read.
   seq: 100,
   // Puts the Space back where a test expects to find it.
   reset() {
     space.inFlightMode = "steer";
+    space.helloRelease = null;
+    space.outdatedRelease = null;
     space.releaseSends();
     space.releaseCreates();
     space.releaseDecide();
@@ -2049,6 +2055,8 @@ function checkCommandShape(name: string, args: unknown): void | Promise<void> {
 
 export class FakeCommands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
+  onHello: ((release: string | null) => void) | null = null;
+  onOutdated: ((release: string | null) => void) | null = null;
 
   supportsStandingWork(): boolean {
     return space.standingWorkSupported;
@@ -2056,6 +2064,8 @@ export class FakeCommands {
 
   async subscribe(handlers: SubscriptionHandlers): Promise<void> {
     space.handlers = handlers;
+    if (space.outdatedRelease !== null) this.onOutdated?.(space.outdatedRelease);
+    this.onHello?.(space.helloRelease);
     this.onConnectionChange?.(true);
     // A real Space answers a subscribe with one snapshot frame, which a page
     // that asked for no cursor reads as its first page of the record.
@@ -2069,6 +2079,10 @@ export class FakeCommands {
   }
 
   async command<T>(name: CommandCall["name"], args?: unknown, timeoutMs?: number): Promise<T> {
+    // A refused protocol fails every read the way the real connection does.
+    if (space.outdatedRelease !== null) {
+      throw refuseCommand("unsupported_version", "this page needs another build");
+    }
     // The real decoder refuses a unit command that names `args` and an argument
     // command that names none. Checking with the client's own rule makes a
     // wrong-shaped call site fail here instead of passing only against the fake.

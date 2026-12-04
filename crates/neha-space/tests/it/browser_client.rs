@@ -300,6 +300,9 @@ async fn the_cli_joins_without_a_cookie_and_keeps_its_token() {
 async fn a_same_origin_join_sets_a_host_only_session_cookie() {
     let dir = tempfile::tempdir().unwrap();
     let ui = fresh_ui(&dir);
+    let shell =
+        "<!doctype html><title>Neha</title><meta name=\"neha-build\" content=\"browser-test\">";
+    std::fs::write(ui.join("index.html"), shell).unwrap();
     let home = Home::open(dir.path().join("home")).unwrap();
     let running = start_with_ui(home, 0, Some(ui)).await.unwrap();
     let invite = running.invite.clone().expect("a fresh Space invites");
@@ -368,6 +371,7 @@ async fn a_same_origin_join_sets_a_host_only_session_cookie() {
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
                 time_zone: None,
+                release: None,
             })
             .unwrap()
             .into(),
@@ -376,7 +380,20 @@ async fn a_same_origin_join_sets_a_host_only_session_cookie() {
         .unwrap();
     let frame: ServerFrame =
         serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert!(matches!(frame, ServerFrame::Hello { version, .. } if version == PROTOCOL_VERSION));
+    assert_eq!(
+        frame,
+        ServerFrame::Hello {
+            version: PROTOCOL_VERSION,
+            capabilities: Vec::new(),
+            release: Some("browser-test".to_owned()),
+        }
+    );
+
+    // The recovery route serves the same entry point the hello named, under
+    // /api where the worker never answers a navigation.
+    let recovered = browser_get(&running, "/api/shell").send().await.unwrap();
+    assert_eq!(recovered.status(), reqwest::StatusCode::OK);
+    assert_eq!(recovered.text().await.unwrap(), shell);
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

@@ -1,3 +1,4 @@
+import { pageRelease } from "@/shared/lib/pwa";
 import { uuidv7 } from "@/shared/lib/uuid";
 import type { ClientFrame, CommandCall, RecordEvent } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
@@ -10,12 +11,15 @@ export class ProtocolError extends Error {
    * sent and never heard back about may have been recorded all the same.
    */
   readonly certain: boolean;
+  /** The Space's client release when its rejection named one. */
+  readonly release: string | null;
 
-  constructor(code: string, message: string, certain = true) {
+  constructor(code: string, message: string, certain = true, release: string | null = null) {
     super(message);
     this.name = "ProtocolError";
     this.code = code;
     this.certain = certain;
+    this.release = release;
   }
 }
 
@@ -31,6 +35,7 @@ interface Frame {
   id?: string;
   result?: unknown;
   code?: string;
+  release?: string;
   message?: string;
   event?: RecordEvent;
   events?: RecordEvent[];
@@ -280,6 +285,9 @@ export class Commands {
   // The Space refused this client's session, so the page signs in again rather
   // than reconnecting: a refused session never comes back on its own.
   private authLost = false;
+  // The Space refused this client's protocol. The page cannot talk to it again
+  // until it loads another build, so no reconnect, command, or probe follows.
+  private outdated: ProtocolError | null = null;
 
   /**
    * Runs when the Space refuses this client's session, so the page can leave
@@ -289,6 +297,10 @@ export class Commands {
   // The runtime renews its Active lease after every successful hello and stops
   // reporting while the command connection is gone.
   onConnectionChange: ((connected: boolean) => void) | null = null;
+  // The release of the client build the Space serves, from every hello.
+  onHello: ((release: string | null) => void) | null = null;
+  // The Space refused this build's protocol; the page is done until it reloads.
+  onOutdated: ((release: string | null) => void) | null = null;
 
   private connected = false;
   // The protocol the Space answered with. Standing Work belongs to the current
@@ -348,6 +360,7 @@ export class Commands {
   async command<T>(name: UnitCommandName): Promise<T>;
   async command<T>(name: ArgumentCommandName, args: object, timeoutMs?: number): Promise<T>;
   async command<T>(name: CommandName, args?: unknown, timeoutMs = 20_000): Promise<T> {
+    if (this.outdated) throw this.outdated;
     if (this.authLost) {
       throw new ProtocolError("unauthorized", "The Space ended this session.");
     }
@@ -390,6 +403,7 @@ export class Commands {
   }
 
   private async ensureConnected(): Promise<void> {
+    if (this.outdated) throw this.outdated;
     if (this.authLost) {
       throw new ProtocolError("unauthorized", "The Space ended this session.");
     }
@@ -466,6 +480,8 @@ export class Commands {
             "standing_work",
           ],
         };
+        const release = pageRelease();
+        if (release !== null) hello.release = release;
         const timeZone = browserTimeZone();
         if (timeZone !== null) hello.time_zone = timeZone;
         socket.send(JSON.stringify(hello));
@@ -477,15 +493,18 @@ export class Commands {
               socket.removeEventListener("message", onHello);
               greeted = true;
               this.serverVersion = frame.version ?? null;
+              this.onHello?.(frame.release ?? null);
               helloResolve();
             } else if (frame?.type === "protocol_error") {
               socket.removeEventListener("message", onHello);
-              helloReject(
-                new ProtocolError(
-                  "protocol",
-                  frame.message ?? "The Space rejected the hello frame.",
-                ),
+              const error = new ProtocolError(
+                frame.code ?? "protocol",
+                frame.message ?? "The Space rejected the hello frame.",
+                true,
+                frame.release ?? null,
               );
+              this.markOutdated(error);
+              helloReject(error);
             }
           };
           socket.addEventListener("message", onHello);
@@ -553,9 +572,12 @@ export class Commands {
         }
         if (frame.type === "protocol_error") {
           const error = new ProtocolError(
-            "protocol",
+            frame.code ?? "protocol",
             frame.message ?? "The Space rejected a frame.",
+            true,
+            frame.release ?? null,
           );
+          this.markOutdated(error);
           this.following?.handlers.onError?.(error);
           this.following = null;
           this.rejectAll(error);
@@ -576,6 +598,15 @@ export class Commands {
         this.hello = null;
         this.setConnected(false);
         if (this.following) this.following.frameSent = false;
+        if (this.outdated !== null) {
+          this.rejectAll(this.outdated);
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timer);
+            reject(this.outdated);
+          }
+          return;
+        }
         this.rejectAll(new ProtocolError("closed", "The Space connection closed."));
         if (!greeted) {
           if (!settled) {
@@ -631,6 +662,14 @@ export class Commands {
     }
   }
 
+  // The Space refused this build's protocol: tell the page once. The page stays
+  // on its own build until it reloads; nothing reconnects behind it.
+  private markOutdated(error: ProtocolError): void {
+    if (this.outdated !== null || error.code !== "unsupported_version") return;
+    this.outdated = error;
+    this.onOutdated?.(error.release);
+  }
+
   // The Space refused this session: tell the page once, and let no reconnect
   // race the sign-in the User has not made yet.
   private refuseSession(): void {
@@ -641,10 +680,11 @@ export class Commands {
   }
 
   private scheduleReconnect(): void {
-    if (this.closed || this.authLost || !this.following || this.reconnectTimer !== null) return;
+    if (this.closed || this.authLost || this.outdated || !this.following) return;
+    if (this.reconnectTimer !== null) return;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.closed || this.authLost || !this.following) return;
+      if (this.closed || this.authLost || this.outdated || !this.following) return;
       void this.ensureConnected().catch(() => this.scheduleReconnect());
     }, 1_000);
   }
@@ -654,7 +694,7 @@ export class Commands {
     // so its outcome is uncertain: the Space may have recorded it.
     const lost =
       error instanceof ProtocolError
-        ? new ProtocolError(error.code, error.message, false)
+        ? new ProtocolError(error.code, error.message, false, error.release)
         : new ProtocolError("closed", error.message, false);
     for (const [id, pending] of this.pending) {
       this.pending.delete(id);

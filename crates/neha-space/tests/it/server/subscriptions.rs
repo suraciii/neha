@@ -23,6 +23,7 @@ async fn the_socket_requires_a_token_and_answers_hello() {
                 version: PROTOCOL_VERSION,
                 capabilities: Vec::new(),
                 time_zone: None,
+                release: None,
             })
             .unwrap()
             .into(),
@@ -32,7 +33,14 @@ async fn the_socket_requires_a_token_and_answers_hello() {
     let reply = socket.next().await.unwrap().unwrap();
     let frame: ServerFrame = serde_json::from_str(reply.to_text().unwrap()).unwrap();
 
-    assert!(matches!(frame, ServerFrame::Hello { version, .. } if version == PROTOCOL_VERSION));
+    assert_eq!(
+        frame,
+        ServerFrame::Hello {
+            version: PROTOCOL_VERSION,
+            capabilities: Vec::new(),
+            release: None,
+        }
+    );
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -54,6 +62,7 @@ async fn a_subscription_returns_the_record() {
             version: PROTOCOL_VERSION,
             capabilities: Vec::new(),
             time_zone: None,
+            release: None,
         },
         ClientFrame::Subscribe {
             id: neha::id::Id::new(),
@@ -106,6 +115,7 @@ async fn the_socket_rejects_a_bad_greeting() {
                 version: PROTOCOL_VERSION + 1,
                 capabilities: Vec::new(),
                 time_zone: None,
+                release: None,
             })
             .unwrap()
             .into(),
@@ -114,12 +124,20 @@ async fn the_socket_rejects_a_bad_greeting() {
         .unwrap();
     let error = next_frame(&mut outdated).await;
     match error {
-        ServerFrame::ProtocolError { message } => {
-            assert!(
-                message.contains(&(PROTOCOL_VERSION + 1).to_string()),
-                "{message}"
+        ServerFrame::ProtocolError {
+            message,
+            code,
+            release,
+        } => {
+            assert_eq!(code, Some(ErrorCode::UnsupportedVersion));
+            assert_eq!(release, None);
+            assert_eq!(
+                message,
+                format!(
+                    "protocol version mismatch: client speaks {}, Space speaks {PROTOCOL_VERSION}",
+                    PROTOCOL_VERSION + 1
+                )
             );
-            assert!(message.contains(&PROTOCOL_VERSION.to_string()), "{message}");
         }
         other => panic!("unexpected protocol response: {other:?}"),
     }
@@ -680,7 +698,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
         )
         .await
         .expect("the subscriber is never left waiting silently");
-        if let ServerFrame::ProtocolError { message } = frame {
+        if let ServerFrame::ProtocolError { message, .. } = frame {
             assert!(message.contains("larger than the frame limit"), "{message}");
             reported = true;
             break;

@@ -307,11 +307,15 @@ The client stops reporting when its window is no longer visible and focused, the
 
 The Space decides whether the lease suppresses a push. [Notification](../messaging/notification/product.md#desktop-activity) owns the suppression rules and the lease's boundaries.
 
-A new build of the client takes effect the next time the client opens.
+A new build of the client takes effect the next time the client opens. A page still on an older build than the one the Space serves says so and offers a reload; it never reloads on its own.
 
 ## First run
 
 A new Space has no Provider and no Bot. The main area then shows Provider setup.
+
+The client shows setup only after it read the workspace's Providers, Models, Bots, Chats, Groups, and Users successfully. A failed read is a read failure with Retry; it never looks like a new Space.
+
+The Bot list says the read failed rather than that the Space has no Bots. A failed reread keeps the last successful lists and offers Retry where the User is.
 
 A User who joins a Space that already has a default Model receives Neha. The client opens its Chat on a wide viewport.
 
@@ -326,6 +330,20 @@ When First Bot is on and the Space has a default Model, the Space creates Neha f
 A User who is not an Admin sees that an Admin MUST connect the Provider. The client creates no Bot before the Space has a default Model.
 
 On a wide viewport, the client opens the Chat after the Bot appears. A phone restores its history instead. When the User creates a Bot by hand, the client opens the new Chat on every viewport.
+
+## Updates
+
+The Space serves the built client. Each build carries a release identity in its entry point, and the Space reports the identity of the entry point it serves when it opens a session. A page compares its own identity with the Space's.
+
+When both identities are known and differ, and the Space accepted the page's protocol, the page keeps working.
+
+It says the Space version changed and offers Reload and Not now. Not now keeps this page on its own build for that Space build; a later Space build asks again, and a Space that returns to the page's build withdraws the prompt. Nothing reloads without the User's action.
+
+Reload loads the build the Space serves now. The page reads the entry point from a route the client's worker does not answer, verifies it, and only then leaves the page. A failed read keeps the page and offers Retry.
+
+When the Space refuses the page's protocol, the page cannot talk to it at all. It replaces the client with one state that says the page needs a reload; that reload loads the Space's build. It never shows first-run setup for a Space it could not read, and it does not reconnect on its own.
+
+A page that loaded before this rule existed cannot show it until it next loads. A fixed page that meets a Space without a release identity keeps working and shows no update prompt.
 
 ## The Chat list
 

@@ -684,6 +684,17 @@ code,
   color: var(--danger);
 }
 
+.banner__retry {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .banner--inchat {
   margin: var(--sp-3) auto 0;
   width: min(100% - 40px, 880px);
@@ -1574,6 +1585,16 @@ code,
   color: var(--ink-4);
   font-size: var(--text-sm);
   line-height: 1.5;
+}
+
+.side-empty__retry {
+  margin-top: var(--sp-2);
+  padding: 0;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .main {
@@ -3904,6 +3925,12 @@ textarea.library__script__content {
   box-shadow: var(--dialog-shadow);
 }
 
+/* A confirmation names one decision; it does not need the workspace's size. */
+.dialog.space-update {
+  width: min(100%, 460px);
+  height: auto;
+}
+
 .dialog__head {
   display: flex;
   flex: none;
@@ -4747,6 +4774,22 @@ textarea.library__script__content {
   text-wrap: balance;
 }
 
+.select-chat__text {
+  max-width: 38ch;
+  margin: var(--sp-3) auto 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.select-chat__actions {
+  display: flex;
+  justify-content: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-5);
+}
+
 .boot {
   position: fixed;
   inset: 0;
@@ -5001,6 +5044,12 @@ textarea.library__script__content {
     border: 0;
     border-radius: 20px 20px 0 0;
     box-shadow: none;
+  }
+  /* A short confirmation keeps its content height and sits at the bottom. */
+  .dialog.space-update {
+    width: 100%;
+    height: auto;
+    align-self: end;
   }
   .dialog__head {
     gap: 10px;
