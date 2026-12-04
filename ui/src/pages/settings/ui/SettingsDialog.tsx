@@ -81,109 +81,125 @@ const GROUP_LABEL: Record<SettingsGroup, MessageKey> = {
   personal: "settings.group.personal",
 };
 
-interface SettingsDialogProps {
+export interface SettingsDialogState {
+  /** From SettingsPage's Account accessor. */
   account: Account;
+  /** From SettingsPage's shell Providers. */
   providers: Provider[];
+  /** From SettingsPage's shell Models. */
   models: Model[];
-  // The Computers the signed-in User added or created, listed under Personal.
+  /** From SettingsPage's shared Chat Computers. */
   computers: Computer[];
-  // Every Bot, so a Computer says which Bots work on it.
+  /** From SettingsPage's shared Chat Bots. */
   bots: Bot[];
-  // Every vendor the catalog knows that this Space can connect.
+  /** From SettingsState.vendors. */
   vendors: CatalogVendor[];
+  /** From SettingsState.catalog. */
   catalog: CatalogStatus | null;
+  /** From SettingsState.hosted. */
   hosted: boolean | null;
+  /** From SettingsState.yourSpacesUrl. */
   yourSpacesUrl: string | null;
-  // The Space's Users, in the order they joined, and the invitations that still
-  // admit a User. A Member reads the Users; only the Space Owner and the Admins
-  // read the invitations.
+  /** From SettingsState.users. */
   users: User[];
+  /** From SettingsState.invitations. */
   invitations: Invitation[];
-  // Whether a User receives the initial Bot. Every User reads it; only the
-  // Space Owner and the Admins change it.
+  /** From SettingsState.welcomeBot. */
   welcomeBot: boolean;
-  // A completed policy read supplies actual values, which stay readable while
-  // a reread waits or fails.
+  /** From SettingsState.spaceSettingsLoaded. */
   spaceSettingsLoaded: boolean;
-  // Whether an Admin paused all Standing Work. Every User reads it; only the
-  // Space Owner and the Admins change it.
+  /** From SettingsState.standingWorkPaused. */
   standingWorkPaused?: boolean;
-  // Whether this Space runs managed Desktops and how many the caller may hold.
+  /** From SettingsState.computersCapability. */
   computersCapability: DesktopCapability;
-  // Every Hosted Computer, for the Space Owner or an Admin.
+  /** From SettingsState.adminComputers. */
   adminComputers: AdminComputer[];
+  /** From SettingsState.computersStatus. */
   computersStatus: SettingsReadStatus;
+  /** From SettingsState.adminComputersStatus. */
   adminComputersStatus: SettingsReadStatus;
-  // Each section owns its read state, so a failed list can offer Retry without
-  // replacing the rows the Space already supplied.
+  /** From SettingsState.catalogLoadStatus. */
   catalogLoadStatus: SettingsReadStatus;
+  /** From SettingsState.usersStatus. */
   usersStatus: SettingsReadStatus;
+  /** From SettingsState.providersStatus. */
   providersStatus: SettingsReadStatus;
+  /** From SettingsState.policiesStatus. */
   policiesStatus: SettingsReadStatus;
+  /** From SettingsState.invitationsStatus. */
   invitationsStatus: SettingsReadStatus;
-  vaultStatus: SettingsReadStatus;
-  onRefreshComputers: () => Promise<void>;
-  onRefreshAdminComputers: () => Promise<void>;
-  onRefreshCatalog: () => Promise<void>;
-  onRefreshPeople: () => Promise<void>;
-  onRefreshProviders: () => Promise<void>;
-  onRefreshPolicies: () => Promise<void>;
-  onRefreshInvitations: () => Promise<void>;
-  onRefreshVault: () => Promise<void>;
-  // The clients signed in as this User, which the Account section lists.
+  /** From SettingsState.sessions. */
   sessions: Session[];
+  /** From SettingsState.sessionsStatus. */
   sessionsStatus: SessionsStatus;
-  // The signed-in User's Vault entries. A value is never part of one.
+  /** From SettingsState.vault. */
   vault: VaultEntry[];
-  // The signed-in User's whole-Space notification mute.
+  /** From SettingsState.vaultStatus. */
+  vaultStatus: SettingsReadStatus;
+  /** From SettingsPage's shell-owned whole-Space mute. */
   spaceMuted: boolean;
-  onSpaceMuted: (muted: boolean) => Promise<boolean>;
-  // How the signed-in User's Messages behave while a Bot's Run works.
+  /** From SettingsState.inFlightMode. */
   inFlightMode: InFlightMode;
-  onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
-  // The terminal code the Devices form holds and approves.
+  /** From SettingsState.deviceCode. */
   deviceCode: string;
-  onDeviceCode: (code: string) => void;
-  // The section the dialog shows on the right, or null until the User chooses
-  // one. The dialog remembers the choice while the page lives.
-  section: SettingsSection | null;
-  // A narrow viewport shows one pane at a time: the section list, or the chosen
-  // section with Back returning to the list.
-  mobile: boolean;
-  // A write is on its way to the Space.
+  /** From SettingsState.managing. */
   busy: boolean;
+  /** From SettingsState.manageError, localized by SettingsPage. */
   error: string | null;
-  // Chooses the section beside the list, or null to show the list alone on a
-  // narrow viewport.
-  onSection: (section: SettingsSection | null) => void;
-  // Closes the dialog, returning focus to the account menu that opened it.
+}
+
+export interface SettingsDialogActions {
+  /** From createSettings().refreshComputers. */
+  onRefreshComputers: () => Promise<void>;
+  /** From createSettings().refreshAdminComputers. */
+  onRefreshAdminComputers: () => Promise<void>;
+  /** From SettingsPage's wrapper around createSettings().refreshCatalogRead. */
+  onRefreshCatalog: () => Promise<void>;
+  /** From createSettings().refreshUsers. */
+  onRefreshPeople: () => Promise<void>;
+  /** From createSettings().refreshProviders. */
+  onRefreshProviders: () => Promise<void>;
+  /** From SettingsPage's wrapper around createSettings().refreshGeneral. */
+  onRefreshPolicies: () => Promise<void>;
+  /** From createSettings().refreshInvitations. */
+  onRefreshInvitations: () => Promise<void>;
+  /** From createSettings().refreshVaultRead. */
+  onRefreshVault: () => Promise<void>;
+  /** From SettingsPage's shell-owned mute writer. */
+  onSpaceMuted: (muted: boolean) => Promise<boolean>;
+  /** From createSettings().setInFlightMode. */
+  onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
+  /** From createSettings().setDeviceCode. */
+  onDeviceCode: (code: string) => void;
+  /** From SettingsPage's shell route close callback. */
   onClose: () => void;
-  devicePush: DevicePushSettingController;
-  // Creates a Hosted Computer with the name and sharing the User chooses.
+  /** From createSettings().createComputer. */
   onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
-  // Renames a Desktop.
+  /** From createSettings().renameComputer. */
   onRename: (computer: string, name: string) => Promise<boolean>;
-  // Changes the Space's Desktop quotas; only the Space Owner or an Admin may.
+  /** From createSettings().setDesktopQuotas. */
   onSetDesktopQuotas: (perUser: number, perSpace: number) => Promise<boolean>;
-  // Force-stops any listed Hosted Computer's worker.
+  /** From createSettings().stopAdminComputer. */
   onStopAdminComputer: (computer: string) => Promise<boolean>;
-  // Opens one Bot's Chat and Screen from its Desktop row.
+  /** From SettingsPage's shell-owned Desktop opener. */
   onOpenDesktop: (bot: string) => void;
-  // Wakes or stops a managed Desktop.
+  /** From createSettings().wakeComputer. */
   onWake: (computer: string) => Promise<boolean>;
+  /** From createSettings().stopComputer. */
   onStop: (computer: string) => Promise<boolean>;
-  // Deletes an empty Desktop, once its owner confirms it.
+  /** From createSettings().deleteComputer. */
   onDelete: (computer: string) => Promise<boolean>;
-  // Makes an exclusive Hosted Computer shared, so another Bot may use it.
+  /** From createSettings().shareComputer. */
   onShare: (computer: string) => Promise<boolean>;
-  // Clears a Hosted Computer's Workspace, once the Admin confirms it.
+  /** From createSettings().resetComputer. */
   onReset: (computer: string) => Promise<boolean>;
-  // Adds a Local Computer whose machine printed a pairing code.
+  /** From createSettings().addComputer. */
   onAdd: (code: string) => Promise<boolean>;
-  // Revokes a Local Computer's credential and disconnects its daemon.
+  /** From createSettings().revokeComputer. */
   onRevoke: (computer: string) => Promise<boolean>;
-  // Approves a CLI's device code, signing that terminal in as this account.
+  /** From createSettings().approveDevice. */
   onApproveDevice: (code: string) => Promise<boolean>;
+  /** From createSettings().connectVendor. */
   onConnect: (input: {
     vendor: string;
     apiKey: string;
@@ -191,60 +207,87 @@ interface SettingsDialogProps {
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
   }) => Promise<boolean>;
+  /** From createSettings().connectProvider. */
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
+  /** From createSettings().refreshProviderModels. */
   onRefresh: (provider: string) => Promise<boolean>;
+  /** From createSettings().replaceProviderKey. */
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  /** From createSettings().removeProvider. */
   onRemove: (provider: string) => Promise<boolean>;
+  /** From createSettings().makeDefaultModel. */
   onDefault: (model: string) => Promise<boolean>;
+  /** From createSettings().setModelOverrides. */
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
+  /** From createSettings().resetModelFields. */
   onResetModel: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
+  /** From createSettings().previewCatalog. */
   onPreviewCatalog: (
     vendor: string,
     protocol: ProviderProtocol | null,
   ) => Promise<CatalogPreview | null>;
+  /** From createSettings().previewProvider. */
   onPreviewProvider: (input: {
     baseUrl: string;
     apiKey: string;
     protocol: ProviderProtocol;
     metadataVendor: string | null;
   }) => Promise<ProviderPreviewResult | null>;
+  /** From createSettings().refreshCatalog. */
   onCatalog: () => Promise<boolean>;
-  // Makes an invitation with an optional label and answers it once, so its link
-  // and QR code show in the panel that creates them. The Space never reads the
-  // link back.
+  /** From createSettings().createInvitation. */
   onInvite: (label: string) => Promise<CreatedInvitation | null>;
-  // Revokes one pending invitation.
+  /** From createSettings().revokeInvitation. */
   onRevokeInvitation: (invitation: string) => Promise<boolean>;
-  // Changes another User's role; only the Space Owner may.
+  /** From createSettings().setUserRole. */
   onSetRole: (user: string, role: "admin" | "member") => Promise<boolean>;
-  // Gives the Space to another User; only the Space Owner may.
+  /** From createSettings().transferSpace. */
   onTransfer: (user: string) => Promise<boolean>;
-  // Turns the First Bot setting on or off; only the Space Owner or an Admin may.
+  /** From createSettings().setWelcomeBot. */
   onWelcomeBot: (value: boolean) => Promise<boolean>;
-  // Pauses or resumes all Standing Work; only the Space Owner or an Admin may.
+  /** From createSettings().setStandingWorkPaused. */
   onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
+  /** From createSettings().startAuthenticator. */
   onAuthenticatorStart: () => Promise<AuthenticatorStart | null>;
+  /** From createSettings().confirmAuthenticator. */
   onAuthenticatorConfirm: (code: string) => Promise<boolean>;
+  /** From createSettings().removeAuthenticator. */
   onAuthenticatorRemove: (code: string) => Promise<boolean>;
+  /** From createSettings().resetAuthenticator. */
   onAuthenticatorReset: (user: string) => Promise<boolean>;
-  // Ends one of the User's other sessions.
+  /** From createSettings().revokeSession. */
   onRevokeSession: (session: string) => Promise<boolean>;
-  // Reads the Account section's Sessions again after a failed read.
+  /** From createSettings().refreshSessions. */
   onRefreshSessions: () => Promise<void>;
-  // Signs this client out, or every client of the User out.
+  /** From SettingsPage's shell-owned sign-out callback. */
   onSignOut: () => void;
+  /** From SettingsPage's shell-owned session-expired callback. */
   onSessionExpired: () => void;
+  /** From SettingsPage's shell-owned sign-out-everywhere callback. */
   onSignOutEverywhere: () => Promise<boolean>;
-  // Changes the User's password, which ends the User's other sessions.
+  /** From createSettings().changePassword. */
   onChangePassword: (current: string, next: string) => Promise<boolean>;
-  // Removes one Vault entry the reader owns. The value is never read back.
+  /** From createSettings().removeVaultEntry. */
   onVaultRemove: (entry: string) => Promise<boolean>;
-  // Changes one Vault entry's label, hint, or Bots. Only the named fields
-  // change; the Space keeps the rest.
+  /** From createSettings().updateVaultEntry. */
   onVaultUpdate: (input: VaultUpdate) => Promise<boolean>;
-  // Replaces one Vault entry's value. The value is write-only and never read
-  // back.
+  /** From createSettings().replaceVaultValue. */
   onVaultReplace: (entry: string, value: string) => Promise<boolean>;
+}
+
+export interface SettingsDialogProps {
+  /** Property getters preserve Solid's original per-read reactivity. */
+  state: SettingsDialogState;
+  /** Callbacks keep their original identities and invocation timing. */
+  actions: SettingsDialogActions;
+  /** From SettingsPage's shell-owned section accessor. */
+  section: SettingsSection | null;
+  /** From SettingsPage's shell-owned section writer. */
+  onSection: (section: SettingsSection | null) => void;
+  /** From SettingsPage's narrow-viewport accessor. */
+  mobile: boolean;
+  /** From SettingsPage's device-push controller. */
+  devicePush: DevicePushSettingController;
 }
 
 export default function SettingsDialog(props: SettingsDialogProps) {
@@ -261,15 +304,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // What the signed-in account may do here: the Space Owner and the Admins make
   // and revoke invitations, and only the Space Owner changes a role or
   // transfers the Space.
-  const administers = () => props.account.is_admin;
+  const administers = () => props.state.account.is_admin;
   // The switch shows the value the Admin just chose while the write is on its
   // way: a switch that snapped back would say the press did nothing. When the
   // answer lands, the Space's value is the one it shows again.
   const [standingPauseWanted, setStandingPauseWanted] = createSignal<boolean | null>(null);
-  const standingPaused = () => standingPauseWanted() ?? props.standingWorkPaused ?? false;
+  const standingPaused = () => standingPauseWanted() ?? props.state.standingWorkPaused ?? false;
   async function chooseStandingWorkPaused(value: boolean) {
     setStandingPauseWanted(value);
-    const changed = await props.onStandingWorkPaused?.(value);
+    const changed = await props.actions.onStandingWorkPaused?.(value);
     setStandingPauseWanted(null);
     return changed ?? false;
   }
@@ -287,7 +330,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const reads = (section: SettingsSection) =>
     SETTINGS_GROUPS.some(({ sections }) => sections.includes(section)) &&
     ((section !== "space-computers" && section !== "invitations") || administers()) &&
-    (section !== "invitations" || props.hosted === false);
+    (section !== "invitations" || props.state.hosted === false);
 
   // The same sections under the group that names their context. A group whose
   // only rows this User may not read draws no heading.
@@ -354,7 +397,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         class="dialog settings"
         role="dialog"
         aria-modal="true"
-        aria-busy={props.busy ? "true" : "false"}
+        aria-busy={props.state.busy ? "true" : "false"}
         aria-labelledby="settings-title"
         ref={panel}
       >
@@ -380,17 +423,17 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             class="dialog__close"
             type="button"
             aria-label={t("settings.close")}
-            onClick={props.onClose}
+            onClick={props.actions.onClose}
             ref={closeButton}
           >
             <Icon name="x" size="sm" />
           </button>
         </header>
 
-        <Show when={props.error}>
+        <Show when={props.state.error}>
           <div class="banner banner--error dialog__error" role="alert">
             <Icon name="alert" size="sm" />
-            {props.error}
+            {props.state.error}
           </div>
         </Show>
         <Show when={note()}>
@@ -432,36 +475,36 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <section class="settings__pane" aria-label={titleOf(shown())}>
               <PreferencesSection
                 shown={shown() === "preferences"}
-                inFlightMode={props.inFlightMode}
-                busy={props.busy}
-                onInFlightMode={props.onInFlightMode}
+                inFlightMode={props.state.inFlightMode}
+                busy={props.state.busy}
+                onInFlightMode={props.actions.onInFlightMode}
                 onNote={showNote}
               />
 
               <Show when={shown() === "models"}>
                 <ModelSection
                   state={sections.models}
-                  providers={props.providers}
-                  models={props.models}
-                  catalogLoadStatus={props.catalogLoadStatus}
-                  providersStatus={props.providersStatus}
-                  vendors={props.vendors}
-                  catalog={props.catalog}
-                  admin={props.account.is_admin}
-                  busy={props.busy}
-                  onConnect={props.onConnect}
-                  onProvider={props.onProvider}
-                  onRefresh={props.onRefresh}
-                  onRefreshCatalog={props.onRefreshCatalog}
-                  onRefreshProviders={props.onRefreshProviders}
-                  onReplaceKey={props.onReplaceKey}
-                  onRemove={props.onRemove}
-                  onDefault={props.onDefault}
-                  onSet={props.onSet}
-                  onReset={props.onResetModel}
-                  onPreviewCatalog={props.onPreviewCatalog}
-                  onPreviewProvider={props.onPreviewProvider}
-                  onCatalog={props.onCatalog}
+                  providers={props.state.providers}
+                  models={props.state.models}
+                  catalogLoadStatus={props.state.catalogLoadStatus}
+                  providersStatus={props.state.providersStatus}
+                  vendors={props.state.vendors}
+                  catalog={props.state.catalog}
+                  admin={props.state.account.is_admin}
+                  busy={props.state.busy}
+                  onConnect={props.actions.onConnect}
+                  onProvider={props.actions.onProvider}
+                  onRefresh={props.actions.onRefresh}
+                  onRefreshCatalog={props.actions.onRefreshCatalog}
+                  onRefreshProviders={props.actions.onRefreshProviders}
+                  onReplaceKey={props.actions.onReplaceKey}
+                  onRemove={props.actions.onRemove}
+                  onDefault={props.actions.onDefault}
+                  onSet={props.actions.onSet}
+                  onReset={props.actions.onResetModel}
+                  onPreviewCatalog={props.actions.onPreviewCatalog}
+                  onPreviewProvider={props.actions.onPreviewProvider}
+                  onCatalog={props.actions.onCatalog}
                   onNote={showNote}
                 />
               </Show>
@@ -469,49 +512,49 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <GeneralSection
                 state={sections.members}
                 shown={shown() === "general"}
-                welcomeBot={props.welcomeBot}
+                welcomeBot={props.state.welcomeBot}
                 standingWorkPaused={standingPaused()}
-                loaded={props.spaceSettingsLoaded}
-                status={props.policiesStatus}
-                canManage={administers() && props.hosted !== null}
-                busy={props.busy}
-                onRefresh={props.onRefreshPolicies}
-                onWelcomeBot={props.onWelcomeBot}
+                loaded={props.state.spaceSettingsLoaded}
+                status={props.state.policiesStatus}
+                canManage={administers() && props.state.hosted !== null}
+                busy={props.state.busy}
+                onRefresh={props.actions.onRefreshPolicies}
+                onWelcomeBot={props.actions.onWelcomeBot}
                 onStandingWorkPaused={chooseStandingWorkPaused}
               />
 
               <ComputersSection
                 state={sections.computers}
                 shown={shown() === "computers"}
-                computers={props.computers}
-                bots={props.bots}
-                computersCapability={props.computersCapability}
-                status={props.computersStatus}
-                onRefresh={props.onRefreshComputers}
-                busy={props.busy}
-                onCreate={props.onCreate}
-                onRename={props.onRename}
-                onOpenDesktop={props.onOpenDesktop}
-                onWake={props.onWake}
-                onStop={props.onStop}
-                onDelete={props.onDelete}
-                onShare={props.onShare}
-                onReset={props.onReset}
-                onAdd={props.onAdd}
-                onRevoke={props.onRevoke}
+                computers={props.state.computers}
+                bots={props.state.bots}
+                computersCapability={props.state.computersCapability}
+                status={props.state.computersStatus}
+                onRefresh={props.actions.onRefreshComputers}
+                busy={props.state.busy}
+                onCreate={props.actions.onCreate}
+                onRename={props.actions.onRename}
+                onOpenDesktop={props.actions.onOpenDesktop}
+                onWake={props.actions.onWake}
+                onStop={props.actions.onStop}
+                onDelete={props.actions.onDelete}
+                onShare={props.actions.onShare}
+                onReset={props.actions.onReset}
+                onAdd={props.actions.onAdd}
+                onRevoke={props.actions.onRevoke}
                 onNote={showNote}
               />
 
               <Show when={shown() === "space-computers" && administers()}>
                 <SpaceComputersSection
                   state={sections.spaceComputers}
-                  capability={props.computersCapability}
-                  adminComputers={props.adminComputers}
-                  status={props.adminComputersStatus}
-                  onRefresh={props.onRefreshAdminComputers}
-                  busy={props.busy}
-                  onSetDesktopQuotas={props.onSetDesktopQuotas}
-                  onStopAdminComputer={props.onStopAdminComputer}
+                  capability={props.state.computersCapability}
+                  adminComputers={props.state.adminComputers}
+                  status={props.state.adminComputersStatus}
+                  onRefresh={props.actions.onRefreshAdminComputers}
+                  busy={props.state.busy}
+                  onSetDesktopQuotas={props.actions.onSetDesktopQuotas}
+                  onStopAdminComputer={props.actions.onStopAdminComputer}
                   onNote={showNote}
                 />
               </Show>
@@ -519,39 +562,39 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               <NotificationsSection
                 state={sections.notifications}
                 shown={shown() === "notifications"}
-                spaceMuted={props.spaceMuted}
-                onSpaceMuted={props.onSpaceMuted}
+                spaceMuted={props.state.spaceMuted}
+                onSpaceMuted={props.actions.onSpaceMuted}
                 devicePush={props.devicePush}
               />
 
               <VaultSection
                 state={sections.vault}
                 shown={shown() === "vault"}
-                vault={props.vault}
-                bots={props.bots}
-                status={props.vaultStatus}
-                busy={props.busy}
-                error={props.error}
-                onRefresh={props.onRefreshVault}
-                onVaultRemove={props.onVaultRemove}
-                onVaultUpdate={props.onVaultUpdate}
-                onVaultReplace={props.onVaultReplace}
+                vault={props.state.vault}
+                bots={props.state.bots}
+                status={props.state.vaultStatus}
+                busy={props.state.busy}
+                error={props.state.error}
+                onRefresh={props.actions.onRefreshVault}
+                onVaultRemove={props.actions.onVaultRemove}
+                onVaultUpdate={props.actions.onVaultUpdate}
+                onVaultReplace={props.actions.onVaultReplace}
                 onNote={showNote}
               />
 
               <MembersSection
                 state={sections.members}
                 shown={shown() === "members"}
-                account={props.account}
-                hosted={props.hosted}
-                users={props.users}
-                status={props.usersStatus}
-                canManage={administers() && props.hosted !== null}
-                busy={props.busy}
-                onSetRole={props.onSetRole}
-                onTransfer={props.onTransfer}
-                onAuthenticatorReset={props.onAuthenticatorReset}
-                onRefresh={props.onRefreshPeople}
+                account={props.state.account}
+                hosted={props.state.hosted}
+                users={props.state.users}
+                status={props.state.usersStatus}
+                canManage={administers() && props.state.hosted !== null}
+                busy={props.state.busy}
+                onSetRole={props.actions.onSetRole}
+                onTransfer={props.actions.onTransfer}
+                onAuthenticatorReset={props.actions.onAuthenticatorReset}
+                onRefresh={props.actions.onRefreshPeople}
                 onNote={showNote}
               />
 
@@ -559,39 +602,39 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   so no other User reads this section or its navigation row. */}
               <InvitationsSection
                 state={sections.invitations}
-                shown={shown() === "invitations" && administers() && props.hosted === false}
-                invitations={props.invitations}
-                status={props.invitationsStatus}
-                busy={props.busy}
-                onRefresh={props.onRefreshInvitations}
-                onInvite={props.onInvite}
-                onRevokeInvitation={props.onRevokeInvitation}
+                shown={shown() === "invitations" && administers() && props.state.hosted === false}
+                invitations={props.state.invitations}
+                status={props.state.invitationsStatus}
+                busy={props.state.busy}
+                onRefresh={props.actions.onRefreshInvitations}
+                onInvite={props.actions.onInvite}
+                onRevokeInvitation={props.actions.onRevokeInvitation}
                 onNote={showNote}
               />
 
               <AccountSection
                 state={sections.account}
                 shown={shown() === "account"}
-                account={props.account}
-                hosted={props.hosted}
-                yourSpacesUrl={props.yourSpacesUrl}
-                users={props.users}
-                sessions={props.sessions}
-                sessionsStatus={props.sessionsStatus}
-                deviceCode={props.deviceCode}
-                onDeviceCode={props.onDeviceCode}
-                onApproveDevice={props.onApproveDevice}
-                busy={props.busy}
-                error={props.error}
-                onAuthenticatorStart={props.onAuthenticatorStart}
-                onAuthenticatorConfirm={props.onAuthenticatorConfirm}
-                onAuthenticatorRemove={props.onAuthenticatorRemove}
-                onRevokeSession={props.onRevokeSession}
-                onRefreshSessions={props.onRefreshSessions}
-                onSignOut={props.onSignOut}
-                onSessionExpired={props.onSessionExpired}
-                onSignOutEverywhere={props.onSignOutEverywhere}
-                onChangePassword={props.onChangePassword}
+                account={props.state.account}
+                hosted={props.state.hosted}
+                yourSpacesUrl={props.state.yourSpacesUrl}
+                users={props.state.users}
+                sessions={props.state.sessions}
+                sessionsStatus={props.state.sessionsStatus}
+                deviceCode={props.state.deviceCode}
+                onDeviceCode={props.actions.onDeviceCode}
+                onApproveDevice={props.actions.onApproveDevice}
+                busy={props.state.busy}
+                error={props.state.error}
+                onAuthenticatorStart={props.actions.onAuthenticatorStart}
+                onAuthenticatorConfirm={props.actions.onAuthenticatorConfirm}
+                onAuthenticatorRemove={props.actions.onAuthenticatorRemove}
+                onRevokeSession={props.actions.onRevokeSession}
+                onRefreshSessions={props.actions.onRefreshSessions}
+                onSignOut={props.actions.onSignOut}
+                onSessionExpired={props.actions.onSessionExpired}
+                onSignOutEverywhere={props.actions.onSignOutEverywhere}
+                onChangePassword={props.actions.onChangePassword}
                 onNote={showNote}
               />
             </section>

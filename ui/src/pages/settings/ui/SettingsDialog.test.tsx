@@ -17,10 +17,17 @@ import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import type { SettingsSection } from "../model/settings";
 import type { AdminComputer } from "../model/store";
-import SettingsDialog from "./SettingsDialog";
+import SettingsDialog, {
+  type SettingsDialogActions,
+  type SettingsDialogState,
+} from "./SettingsDialog";
 import { createDevicePushSetting } from "./settings/DevicePushSetting";
 
 type Props = ComponentProps<typeof SettingsDialog>;
+type DialogOverrides = Omit<Partial<Props>, "state" | "actions"> & {
+  state?: Partial<SettingsDialogState>;
+  actions?: Partial<SettingsDialogActions>;
+};
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 const users: User[] = [
@@ -103,120 +110,147 @@ const vault: VaultEntry[] = [
 
 function defaults(): Props {
   return {
-    account,
-    providers: [],
-    models: [],
-    computers: [computer],
-    bots: [bot],
-    vendors: [],
-    catalog: null,
-    hosted: false,
-    yourSpacesUrl: null,
-    users,
-    invitations: [],
-    welcomeBot: true,
-    spaceSettingsLoaded: true,
-    computersCapability: {
-      desktops: true,
-      limit: 2,
-      used: 1,
-      space_limit: 3,
-      space_used: 1,
-      always_on: false,
+    state: {
+      account,
+      providers: [],
+      models: [],
+      computers: [computer],
+      bots: [bot],
+      vendors: [],
+      catalog: null,
+      hosted: false,
+      yourSpacesUrl: null,
+      users,
+      invitations: [],
+      welcomeBot: true,
+      spaceSettingsLoaded: true,
+      computersCapability: {
+        desktops: true,
+        limit: 2,
+        used: 1,
+        space_limit: 3,
+        space_used: 1,
+        always_on: false,
+      },
+      adminComputers: [],
+      computersStatus: "ready",
+      adminComputersStatus: "ready",
+      catalogLoadStatus: "ready",
+      usersStatus: "ready",
+      providersStatus: "ready",
+      policiesStatus: "ready",
+      invitationsStatus: "ready",
+      sessions,
+      sessionsStatus: "ready",
+      vault,
+      vaultStatus: "ready",
+      spaceMuted: false,
+      inFlightMode: "steer",
+      deviceCode: "",
+      busy: false,
+      error: null,
     },
-    adminComputers: [],
-    computersStatus: "ready",
-    adminComputersStatus: "ready",
-    catalogLoadStatus: "ready",
-    usersStatus: "ready",
-    providersStatus: "ready",
-    policiesStatus: "ready",
-    invitationsStatus: "ready",
-    sessions,
-    sessionsStatus: "ready",
-    vault,
-    vaultStatus: "ready",
-    spaceMuted: false,
-    onSpaceMuted: async () => true,
-    inFlightMode: "steer",
-    onInFlightMode: async () => true,
-    deviceCode: "",
-    onDeviceCode: () => {},
+    actions: {
+      onSpaceMuted: async () => true,
+      onInFlightMode: async () => true,
+      onDeviceCode: () => {},
+      onClose: () => {},
+      onCreate: async () => true,
+      onRename: async () => true,
+      onSetDesktopQuotas: async () => true,
+      onStopAdminComputer: async () => true,
+      onRefreshComputers: async () => {},
+      onRefreshAdminComputers: async () => {},
+      onRefreshCatalog: async () => {},
+      onRefreshPeople: async () => {},
+      onRefreshProviders: async () => {},
+      onRefreshPolicies: async () => {},
+      onRefreshInvitations: async () => {},
+      onRefreshVault: async () => {},
+      onOpenDesktop: () => {},
+      onWake: async () => true,
+      onStop: async () => true,
+      onDelete: async () => true,
+      onShare: async () => true,
+      onReset: async () => true,
+      onAdd: async () => true,
+      onRevoke: async () => true,
+      onApproveDevice: async () => true,
+      onConnect: async () => true,
+      onProvider: async () => true,
+      onRefresh: async () => true,
+      onReplaceKey: async () => true,
+      onRemove: async () => true,
+      onDefault: async () => true,
+      onSet: async () => true,
+      onResetModel: async () => true,
+      onPreviewCatalog: async () => null,
+      onPreviewProvider: async () => null,
+      onCatalog: async () => true,
+      onInvite: async () => null,
+      onRevokeInvitation: async () => true,
+      onSetRole: async () => true,
+      onTransfer: async () => true,
+      onWelcomeBot: async () => true,
+      onAuthenticatorStart: async () => null,
+      onAuthenticatorConfirm: async () => true,
+      onAuthenticatorRemove: async () => true,
+      onAuthenticatorReset: async () => true,
+      onRevokeSession: async () => true,
+      onRefreshSessions: async () => {},
+      onSignOut: () => {},
+      onSessionExpired: () => {},
+      onSignOutEverywhere: async () => true,
+      onChangePassword: async () => true,
+      onVaultRemove: async () => true,
+      onVaultUpdate: async () => true,
+      onVaultReplace: async () => true,
+    },
     section: null,
-    mobile: false,
-    busy: false,
-    error: null,
     onSection: () => {},
-    onClose: () => {},
+    mobile: false,
     devicePush: createDevicePushSetting(),
-    onCreate: async () => true,
-    onRename: async () => true,
-    onSetDesktopQuotas: async () => true,
-    onStopAdminComputer: async () => true,
-    onRefreshComputers: async () => {},
-    onRefreshAdminComputers: async () => {},
-    onRefreshCatalog: async () => {},
-    onRefreshPeople: async () => {},
-    onRefreshProviders: async () => {},
-    onRefreshPolicies: async () => {},
-    onRefreshInvitations: async () => {},
-    onRefreshVault: async () => {},
-    onOpenDesktop: () => {},
-    onWake: async () => true,
-    onStop: async () => true,
-    onDelete: async () => true,
-    onShare: async () => true,
-    onReset: async () => true,
-    onAdd: async () => true,
-    onRevoke: async () => true,
-    onApproveDevice: async () => true,
-    onConnect: async () => true,
-    onProvider: async () => true,
-    onRefresh: async () => true,
-    onReplaceKey: async () => true,
-    onRemove: async () => true,
-    onDefault: async () => true,
-    onSet: async () => true,
-    onResetModel: async () => true,
-    onPreviewCatalog: async () => null,
-    onPreviewProvider: async () => null,
-    onCatalog: async () => true,
-    onInvite: async () => null,
-    onRevokeInvitation: async () => true,
-    onSetRole: async () => true,
-    onTransfer: async () => true,
-    onWelcomeBot: async () => true,
-    onAuthenticatorStart: async () => null,
-    onAuthenticatorConfirm: async () => true,
-    onAuthenticatorRemove: async () => true,
-    onAuthenticatorReset: async () => true,
-    onRevokeSession: async () => true,
-    onRefreshSessions: async () => {},
-    onSignOut: () => {},
-    onSessionExpired: () => {},
-    onSignOutEverywhere: async () => true,
-    onChangePassword: async () => true,
-    onVaultRemove: async () => true,
-    onVaultUpdate: async () => true,
-    onVaultReplace: async () => true,
   };
 }
 
-function renderDialog(section: SettingsSection, overrides: Partial<Props> = {}) {
+function mergeState(
+  base: SettingsDialogState,
+  overrides: Partial<SettingsDialogState>,
+): SettingsDialogState {
+  return Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(base),
+      ...Object.getOwnPropertyDescriptors(overrides),
+    },
+  ) as SettingsDialogState;
+}
+
+function renderDialog(section: SettingsSection, overrides: DialogOverrides = {}) {
   const [current, setCurrent] = createSignal<SettingsSection | null>(section);
-  const props = { ...defaults(), ...overrides };
-  const [deviceCode, setDeviceCode] = createSignal(props.deviceCode);
-  const view = render(() => (
-    <SettingsDialog
-      {...props}
-      section={current()}
-      onSection={setCurrent}
-      deviceCode={deviceCode()}
-      onDeviceCode={(code) => {
-        props.onDeviceCode(code);
+  const base = defaults();
+  const state = mergeState(base.state, overrides.state ?? {});
+  const [deviceCode, setDeviceCode] = createSignal(state.deviceCode);
+  Object.defineProperty(state, "deviceCode", {
+    configurable: true,
+    enumerable: true,
+    get: () => deviceCode(),
+  });
+  const actions = { ...base.actions, ...overrides.actions };
+  const props = {
+    ...base,
+    ...overrides,
+    state,
+    actions: {
+      ...actions,
+      onDeviceCode: (code: string) => {
+        actions.onDeviceCode(code);
         setDeviceCode(code);
-      }}
-    />
+      },
+    },
+  };
+  const view = render(() => (
+    <SettingsDialog {...props} section={current()} onSection={setCurrent} />
   ));
   return {
     ...view,
@@ -232,11 +266,14 @@ function renderDialog(section: SettingsSection, overrides: Partial<Props> = {}) 
 }
 
 function renderGeneralPolicies() {
-  const [status, setStatus] = createSignal<Props["policiesStatus"]>("ready");
+  const [status, setStatus] = createSignal<Props["state"]["policiesStatus"]>("ready");
   const props = defaults();
-  const view = render(() => (
-    <SettingsDialog {...props} section="general" policiesStatus={status()} />
-  ));
+  const state = mergeState(props.state, {
+    get policiesStatus() {
+      return status();
+    },
+  });
+  const view = render(() => <SettingsDialog {...props} state={state} section="general" />);
   return { ...view, setStatus };
 }
 
@@ -278,7 +315,7 @@ afterEach(() => {
 
 describe("SettingsDialog section boundaries", () => {
   it("removes Invitations and falls back from its old Hosted route", () => {
-    const view = renderDialog("invitations", { hosted: true });
+    const view = renderDialog("invitations", { state: { hosted: true } });
 
     expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
     expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
@@ -289,8 +326,10 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps Local-only controls hidden while the deployment is unknown", () => {
     const view = renderDialog("members", {
-      hosted: null,
-      users: [users[0] as User, { ...(users[1] as User), authenticator: true }],
+      state: {
+        hosted: null,
+        users: [users[0] as User, { ...(users[1] as User), authenticator: true }],
+      },
     });
 
     expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
@@ -307,9 +346,8 @@ describe("SettingsDialog section boundaries", () => {
     const onWelcomeBot = vi.fn(async () => true);
     const onStandingWorkPaused = vi.fn(async () => true);
     const view = renderDialog("general", {
-      hosted: true,
-      onWelcomeBot,
-      onStandingWorkPaused,
+      state: { hosted: true },
+      actions: { onWelcomeBot, onStandingWorkPaused },
     });
 
     fireEvent.click(field(view.container, "welcome_bot"));
@@ -320,8 +358,7 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps only identity, sign-out, and the Your Spaces guide on a Hosted Account", () => {
     const view = renderDialog("account", {
-      hosted: true,
-      yourSpacesUrl: "https://neha.test",
+      state: { hosted: true, yourSpacesUrl: "https://neha.test" },
     });
 
     expect(view.container.textContent).toContain("Ada · Owner");
@@ -345,7 +382,9 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it("explains when a Hosted Account has no Your Spaces link", () => {
-    const view = renderDialog("account", { hosted: true, yourSpacesUrl: null });
+    const view = renderDialog("account", {
+      state: { hosted: true, yourSpacesUrl: null },
+    });
 
     expect(view.container.textContent).toContain("Your Spaces is unavailable for this Space.");
     expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
@@ -355,8 +394,8 @@ describe("SettingsDialog section boundaries", () => {
   it("keeps General independent of unrelated write errors and retries its own read", async () => {
     const onRefreshPolicies = vi.fn(async () => {});
     const view = renderDialog("general", {
-      error: "An unrelated write failed.",
-      onRefreshPolicies,
+      state: { error: "An unrelated write failed." },
+      actions: { onRefreshPolicies },
     });
 
     expect(field(view.container, "welcome_bot").checked).toBe(true);
@@ -376,10 +415,8 @@ describe("SettingsDialog section boundaries", () => {
     const onRefreshPolicies = vi.fn(async () => {});
     const onRefreshPeople = vi.fn(async () => {});
     const view = renderDialog("general", {
-      policiesStatus: "error",
-      spaceSettingsLoaded: false,
-      onRefreshPolicies,
-      onRefreshPeople,
+      state: { policiesStatus: "error", spaceSettingsLoaded: false },
+      actions: { onRefreshPolicies, onRefreshPeople },
     });
 
     expect(view.container.textContent).toContain("This could not be read.");
@@ -393,8 +430,7 @@ describe("SettingsDialog section boundaries", () => {
 
   it.each(["idle", "loading"] as const)("waits for General's policies in %s", (status) => {
     const view = renderDialog("general", {
-      policiesStatus: status,
-      spaceSettingsLoaded: false,
+      state: { policiesStatus: status, spaceSettingsLoaded: false },
     });
     expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
@@ -409,13 +445,13 @@ describe("SettingsDialog section boundaries", () => {
       const onRefreshInvitations = vi.fn(async () => {});
       const onRefreshVault = vi.fn(async () => {});
       const view = renderDialog(section, {
-        busy: true,
-        policiesStatus: "error",
-        invitationsStatus: "error",
-        vaultStatus: "error",
-        onRefreshPolicies,
-        onRefreshInvitations,
-        onRefreshVault,
+        state: {
+          busy: true,
+          policiesStatus: "error",
+          invitationsStatus: "error",
+          vaultStatus: "error",
+        },
+        actions: { onRefreshPolicies, onRefreshInvitations, onRefreshVault },
       });
 
       const retry = button(view.container, "Try again");
@@ -463,20 +499,20 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it.each(["idle", "loading"] as const)("keeps Invitations waiting in %s", (status) => {
-    const view = renderDialog("invitations", { invitationsStatus: status });
+    const view = renderDialog("invitations", { state: { invitationsStatus: status } });
     expect(view.container.querySelector(".rows__empty")?.textContent).toBe("Loading…");
     expect(view.container.querySelector(".rows")).toBeNull();
     expect(view.container.textContent).not.toContain("No pending invitations.");
   });
 
   it("separates Invitations' failed read from its ready empty state", () => {
-    const failed = renderDialog("invitations", { invitationsStatus: "error" });
+    const failed = renderDialog("invitations", { state: { invitationsStatus: "error" } });
     expect(failed.container.textContent).toContain("This could not be read.");
     expect(failed.container.textContent).not.toContain("No pending invitations.");
     expect(failed.container.querySelector(".rows")).toBeNull();
     failed.unmount();
 
-    const ready = renderDialog("invitations", { invitationsStatus: "ready" });
+    const ready = renderDialog("invitations", { state: { invitationsStatus: "ready" } });
     expect(ready.container.textContent).toContain("No pending invitations.");
     expect(ready.container.textContent).not.toContain("This could not be read.");
   });
@@ -491,10 +527,8 @@ describe("SettingsDialog section boundaries", () => {
       expires_at: "2026-01-08T00:00:00Z",
     };
     const failed = renderDialog("invitations", {
-      invitations: [invitation],
-      invitationsStatus: "error",
-      onRefreshInvitations,
-      onRefreshPeople,
+      state: { invitations: [invitation], invitationsStatus: "error" },
+      actions: { onRefreshInvitations, onRefreshPeople },
     });
     expect(failed.container.querySelector(".rows .row")?.textContent).toContain("For Grace");
     expect(failed.container.textContent).not.toContain("No pending invitations.");
@@ -504,8 +538,7 @@ describe("SettingsDialog section boundaries", () => {
     failed.unmount();
 
     const ready = renderDialog("invitations", {
-      invitations: [invitation],
-      invitationsStatus: "ready",
+      state: { invitations: [invitation], invitationsStatus: "ready" },
     });
     expect(ready.container.querySelector(".rows .row")?.textContent).toContain("For Grace");
     expect(ready.container.querySelectorAll(".rows .row")).toHaveLength(1);
@@ -519,8 +552,8 @@ describe("SettingsDialog section boundaries", () => {
       expires_at: "2026-01-08T00:00:00Z",
     };
     const view = renderDialog("invitations", {
-      invitations: [invitation],
-      onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }),
+      state: { invitations: [invitation] },
+      actions: { onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }) },
     });
 
     const input = view.container.querySelector<HTMLInputElement>(
@@ -541,7 +574,7 @@ describe("SettingsDialog section boundaries", () => {
   it.each(["idle", "loading", "error"] as const)(
     "does not call Vault's initial %s state empty",
     (status) => {
-      const view = renderDialog("vault", { vault: [], vaultStatus: status });
+      const view = renderDialog("vault", { state: { vault: [], vaultStatus: status } });
       expect(view.container.querySelector(".side-empty")).toBeNull();
       expect(view.container.textContent).not.toContain("No Vault entries");
     },
@@ -549,18 +582,21 @@ describe("SettingsDialog section boundaries", () => {
 
   it("shows Vault's ready empty state and retries a failed read", async () => {
     const onRefreshVault = vi.fn(async () => {});
-    const empty = renderDialog("vault", { vault: [], vaultStatus: "ready" });
+    const empty = renderDialog("vault", { state: { vault: [], vaultStatus: "ready" } });
     expect(empty.container.querySelector(".side-empty")?.textContent).toContain("No Vault entries");
     empty.unmount();
 
-    const failed = renderDialog("vault", { vault: [], vaultStatus: "error", onRefreshVault });
+    const failed = renderDialog("vault", {
+      state: { vault: [], vaultStatus: "error" },
+      actions: { onRefreshVault },
+    });
     expect(failed.container.querySelector(".side-empty")).toBeNull();
     fireEvent.click(button(failed.container, "Try again"));
     expect(onRefreshVault).toHaveBeenCalledOnce();
   });
 
   it("keeps Vault's old rows and reports a failed refresh without an empty state", () => {
-    const view = renderDialog("vault", { vaultStatus: "error" });
+    const view = renderDialog("vault", { state: { vaultStatus: "error" } });
     expect(view.container.querySelectorAll(".rows .row--vault")).toHaveLength(1);
     expect(view.container.querySelector(".row__name")?.textContent).toBe("API token");
     expect(view.container.textContent).toContain("This could not be read.");
@@ -644,8 +680,8 @@ describe("SettingsDialog section boundaries", () => {
   it("never approves a prefilled terminal code until the User confirms", async () => {
     const onApproveDevice = vi.fn(async () => true);
     const view = renderDialog("account", {
-      deviceCode: "ABCD-2345",
-      onApproveDevice,
+      state: { deviceCode: "ABCD-2345" },
+      actions: { onApproveDevice },
     });
 
     expect(onApproveDevice).not.toHaveBeenCalled();
@@ -661,7 +697,7 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
-    const view = renderDialog("computers", { adminComputers: [adminComputer] });
+    const view = renderDialog("computers", { state: { adminComputers: [adminComputer] } });
     type(field(view.container, "computer_name"), "Personal Desktop");
     type(field(view.container, "pairing_code"), "ABCD-2345");
     fireEvent.click(button(view.container, "Reset Workspace"));
@@ -698,14 +734,14 @@ describe("SettingsDialog section boundaries", () => {
     const [currentAccount, setCurrentAccount] = createSignal(account);
     const [section, setSection] = createSignal<SettingsSection | null>("space-computers");
     const props = defaults();
+    const state = mergeState(props.state, {
+      get account() {
+        return currentAccount();
+      },
+      adminComputers: [adminComputer],
+    });
     const view = render(() => (
-      <SettingsDialog
-        {...props}
-        account={currentAccount()}
-        section={section()}
-        onSection={setSection}
-        adminComputers={[adminComputer]}
-      />
+      <SettingsDialog {...props} state={state} section={section()} onSection={setSection} />
     ));
 
     fireEvent.click(button(view.container, "Change quotas"));
@@ -733,8 +769,8 @@ describe("SettingsDialog section boundaries", () => {
   it("disarms terminal approval on Escape without sending", () => {
     const onApproveDevice = vi.fn(async () => true);
     const view = renderDialog("account", {
-      deviceCode: "ABCD-2345",
-      onApproveDevice,
+      state: { deviceCode: "ABCD-2345" },
+      actions: { onApproveDevice },
     });
     fireEvent.click(button(view.container, "Approve sign-in"));
     flush();
@@ -789,9 +825,8 @@ describe("SettingsDialog section boundaries", () => {
   it("keeps the shared note through local validation and clears it before a write", async () => {
     const onChangePassword = vi.fn(async () => true);
     const view = renderDialog("models", {
-      error: "The Space refused the request.",
-      onCatalog: async () => true,
-      onChangePassword,
+      state: { error: "The Space refused the request." },
+      actions: { onCatalog: async () => true, onChangePassword },
     });
 
     fireEvent.click(button(view.container, "Model catalog"));
@@ -839,8 +874,8 @@ describe("SettingsDialog section boundaries", () => {
     };
     const view = renderDialog("invitations", {
       mobile: true,
-      invitations: [invitation],
-      onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }),
+      state: { invitations: [invitation] },
+      actions: { onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }) },
     });
 
     fireEvent.click(button(view.container, "Create invitation"));

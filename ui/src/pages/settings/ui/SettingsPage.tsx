@@ -7,7 +7,7 @@ import type { Account, Bot, Commands, Computer, InFlightMode, Model, Provider } 
 import { messageFor } from "@/shared/lib/errors";
 import { createSettings, type SettingsSection } from "../model/settings";
 import type { SettingsState } from "../model/store";
-import SettingsDialog from "./SettingsDialog";
+import SettingsDialog, { type SettingsDialogActions } from "./SettingsDialog";
 import { createDevicePushSetting } from "./settings/DevicePushSetting";
 
 export interface SettingsPageProps {
@@ -72,104 +72,188 @@ export default function SettingsPage(props: SettingsPageProps) {
     section,
   });
 
+  // The parent callbacks stay live getters; everything the model owns is
+  // captured once, so reading one action does not rebuild the whole set.
+  const actions: SettingsDialogActions = {
+    get onSpaceMuted() {
+      return props.onSpaceMuted;
+    },
+    onInFlightMode: settings.setInFlightMode,
+    onDeviceCode: settings.setDeviceCode,
+    get onClose() {
+      return props.onClose;
+    },
+    onCreate: settings.createComputer,
+    onRefreshComputers: settings.refreshComputers,
+    onRefreshAdminComputers: settings.refreshAdminComputers,
+    onRefreshCatalog: async () => {
+      await settings.refreshCatalogRead();
+    },
+    onRefreshPeople: settings.refreshUsers,
+    onRefreshProviders: settings.refreshProviders,
+    onRefreshPolicies: async () => {
+      await settings.refreshGeneral();
+    },
+    onRefreshInvitations: settings.refreshInvitations,
+    onRefreshVault: settings.refreshVaultRead,
+    onRename: settings.renameComputer,
+    onSetDesktopQuotas: settings.setDesktopQuotas,
+    onStopAdminComputer: settings.stopAdminComputer,
+    get onOpenDesktop() {
+      return props.onOpenDesktop;
+    },
+    onWake: settings.wakeComputer,
+    onStop: settings.stopComputer,
+    onDelete: settings.deleteComputer,
+    onShare: settings.shareComputer,
+    onReset: settings.resetComputer,
+    onAdd: settings.addComputer,
+    onRevoke: settings.revokeComputer,
+    onApproveDevice: settings.approveDevice,
+    onConnect: settings.connectVendor,
+    onProvider: settings.connectProvider,
+    onReplaceKey: settings.replaceProviderKey,
+    onRemove: settings.removeProvider,
+    onRefresh: settings.refreshProviderModels,
+    onDefault: settings.makeDefaultModel,
+    onSet: settings.setModelOverrides,
+    onResetModel: settings.resetModelFields,
+    onPreviewCatalog: settings.previewCatalog,
+    onPreviewProvider: settings.previewProvider,
+    onCatalog: settings.refreshCatalog,
+    onInvite: settings.createInvitation,
+    onRevokeInvitation: settings.revokeInvitation,
+    onSetRole: settings.setUserRole,
+    onTransfer: settings.transferSpace,
+    onWelcomeBot: settings.setWelcomeBot,
+    onStandingWorkPaused: settings.setStandingWorkPaused,
+    onAuthenticatorStart: settings.startAuthenticator,
+    onAuthenticatorConfirm: settings.confirmAuthenticator,
+    onAuthenticatorRemove: settings.removeAuthenticator,
+    onAuthenticatorReset: settings.resetAuthenticator,
+    onRevokeSession: settings.revokeSession,
+    onRefreshSessions: settings.refreshSessions,
+    get onSignOut() {
+      return props.signOut;
+    },
+    get onSessionExpired() {
+      return props.onSessionExpired;
+    },
+    get onSignOutEverywhere() {
+      return props.signOutEverywhere;
+    },
+    onChangePassword: settings.changePassword,
+    onVaultRemove: settings.removeVaultEntry,
+    onVaultUpdate: settings.updateVaultEntry,
+    onVaultReplace: settings.replaceVaultValue,
+  };
+
   return (
     <Show when={open()}>
       <SettingsDialog
-        account={account()}
-        providers={props.shell.providers}
-        models={props.shell.models}
-        computers={props.chat.computers}
-        bots={props.chat.bots}
-        vendors={props.state.vendors}
-        catalog={props.state.catalog}
-        hosted={props.state.hosted}
-        yourSpacesUrl={props.state.yourSpacesUrl}
-        users={props.state.users}
-        invitations={props.state.invitations}
-        welcomeBot={props.state.welcomeBot}
-        standingWorkPaused={props.state.standingWorkPaused}
-        spaceSettingsLoaded={props.state.spaceSettingsLoaded}
-        computersCapability={props.state.computersCapability}
-        adminComputers={props.state.adminComputers}
-        computersStatus={props.state.computersStatus}
-        adminComputersStatus={props.state.adminComputersStatus}
-        catalogLoadStatus={props.state.catalogLoadStatus}
-        usersStatus={props.state.usersStatus}
-        providersStatus={props.state.providersStatus}
-        policiesStatus={props.state.policiesStatus}
-        invitationsStatus={props.state.invitationsStatus}
-        sessions={props.state.sessions}
-        sessionsStatus={props.state.sessionsStatus}
-        vault={props.state.vault}
-        vaultStatus={props.state.vaultStatus}
-        spaceMuted={props.spaceMuted}
-        onSpaceMuted={props.onSpaceMuted}
-        inFlightMode={props.state.inFlightMode}
-        onInFlightMode={settings.setInFlightMode}
-        deviceCode={props.state.deviceCode}
-        onDeviceCode={settings.setDeviceCode}
+        state={{
+          get account() {
+            return account();
+          },
+          get providers() {
+            return props.shell.providers;
+          },
+          get models() {
+            return props.shell.models;
+          },
+          get computers() {
+            return props.chat.computers;
+          },
+          get bots() {
+            return props.chat.bots;
+          },
+          get vendors() {
+            return props.state.vendors;
+          },
+          get catalog() {
+            return props.state.catalog;
+          },
+          get hosted() {
+            return props.state.hosted;
+          },
+          get yourSpacesUrl() {
+            return props.state.yourSpacesUrl;
+          },
+          get users() {
+            return props.state.users;
+          },
+          get invitations() {
+            return props.state.invitations;
+          },
+          get welcomeBot() {
+            return props.state.welcomeBot;
+          },
+          get standingWorkPaused() {
+            return props.state.standingWorkPaused;
+          },
+          get spaceSettingsLoaded() {
+            return props.state.spaceSettingsLoaded;
+          },
+          get computersCapability() {
+            return props.state.computersCapability;
+          },
+          get adminComputers() {
+            return props.state.adminComputers;
+          },
+          get computersStatus() {
+            return props.state.computersStatus;
+          },
+          get adminComputersStatus() {
+            return props.state.adminComputersStatus;
+          },
+          get catalogLoadStatus() {
+            return props.state.catalogLoadStatus;
+          },
+          get usersStatus() {
+            return props.state.usersStatus;
+          },
+          get providersStatus() {
+            return props.state.providersStatus;
+          },
+          get policiesStatus() {
+            return props.state.policiesStatus;
+          },
+          get invitationsStatus() {
+            return props.state.invitationsStatus;
+          },
+          get sessions() {
+            return props.state.sessions;
+          },
+          get sessionsStatus() {
+            return props.state.sessionsStatus;
+          },
+          get vault() {
+            return props.state.vault;
+          },
+          get vaultStatus() {
+            return props.state.vaultStatus;
+          },
+          get spaceMuted() {
+            return props.spaceMuted;
+          },
+          get inFlightMode() {
+            return props.state.inFlightMode;
+          },
+          get deviceCode() {
+            return props.state.deviceCode;
+          },
+          get busy() {
+            return props.state.managing;
+          },
+          get error() {
+            return props.state.manageError ? messageFor(props.state.manageError) : null;
+          },
+        }}
+        actions={actions}
         section={section()}
-        mobile={mobile()}
-        busy={props.state.managing}
-        error={props.state.manageError ? messageFor(props.state.manageError) : null}
         onSection={props.onSection}
-        onClose={props.onClose}
+        mobile={mobile()}
         devicePush={devicePush}
-        onCreate={settings.createComputer}
-        onRefreshComputers={settings.refreshComputers}
-        onRefreshAdminComputers={settings.refreshAdminComputers}
-        onRefreshCatalog={async () => {
-          await settings.refreshCatalogRead();
-        }}
-        onRefreshPeople={settings.refreshUsers}
-        onRefreshProviders={settings.refreshProviders}
-        onRefreshPolicies={async () => {
-          await settings.refreshGeneral();
-        }}
-        onRefreshInvitations={settings.refreshInvitations}
-        onRefreshVault={settings.refreshVaultRead}
-        onRename={settings.renameComputer}
-        onSetDesktopQuotas={settings.setDesktopQuotas}
-        onStopAdminComputer={settings.stopAdminComputer}
-        onOpenDesktop={props.onOpenDesktop}
-        onWake={settings.wakeComputer}
-        onStop={settings.stopComputer}
-        onDelete={settings.deleteComputer}
-        onShare={settings.shareComputer}
-        onReset={settings.resetComputer}
-        onAdd={settings.addComputer}
-        onRevoke={settings.revokeComputer}
-        onApproveDevice={settings.approveDevice}
-        onConnect={settings.connectVendor}
-        onProvider={settings.connectProvider}
-        onReplaceKey={settings.replaceProviderKey}
-        onRemove={settings.removeProvider}
-        onRefresh={settings.refreshProviderModels}
-        onDefault={settings.makeDefaultModel}
-        onSet={settings.setModelOverrides}
-        onResetModel={settings.resetModelFields}
-        onPreviewCatalog={settings.previewCatalog}
-        onPreviewProvider={settings.previewProvider}
-        onCatalog={settings.refreshCatalog}
-        onInvite={settings.createInvitation}
-        onRevokeInvitation={settings.revokeInvitation}
-        onSetRole={settings.setUserRole}
-        onTransfer={settings.transferSpace}
-        onWelcomeBot={settings.setWelcomeBot}
-        onStandingWorkPaused={settings.setStandingWorkPaused}
-        onAuthenticatorStart={settings.startAuthenticator}
-        onAuthenticatorConfirm={settings.confirmAuthenticator}
-        onAuthenticatorRemove={settings.removeAuthenticator}
-        onAuthenticatorReset={settings.resetAuthenticator}
-        onRevokeSession={settings.revokeSession}
-        onRefreshSessions={settings.refreshSessions}
-        onSignOut={props.signOut}
-        onSessionExpired={props.onSessionExpired}
-        onSignOutEverywhere={props.signOutEverywhere}
-        onChangePassword={settings.changePassword}
-        onVaultRemove={settings.removeVaultEntry}
-        onVaultUpdate={settings.updateVaultEntry}
-        onVaultReplace={settings.replaceVaultValue}
       />
     </Show>
   );
