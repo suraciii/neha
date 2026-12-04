@@ -24,6 +24,11 @@ pub(super) enum OperatorCommand {
         #[command(subcommand)]
         command: SpaceCommand,
     },
+    /// Release a purged Space's address for a new Space.
+    Address {
+        #[command(subcommand)]
+        command: AddressCommand,
+    },
     /// Create a one-time link that grants an Account its Space quota.
     Invite {
         /// How many Spaces the invitation grants.
@@ -70,6 +75,20 @@ pub(super) enum SpaceCommand {
         /// The Space identifier or address.
         space: String,
     },
+    /// Restore a deleted Space within 7 days; its old credentials stay invalid.
+    Restore {
+        /// The Space identifier or address.
+        space: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum AddressCommand {
+    /// Release a purged Space's reserved address for a new Space.
+    Release {
+        /// The reserved subdomain prefix.
+        address: String,
+    },
 }
 
 pub(super) async fn run(command: OperatorCommand) -> Result<()> {
@@ -78,6 +97,7 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         OperatorCommand::Account { command } => account(command).await,
         OperatorCommand::Spaces => spaces().await,
         OperatorCommand::Space { command } => space(command).await,
+        OperatorCommand::Address { command } => address(command).await,
         OperatorCommand::Invite { quota } => invite(quota).await,
         OperatorCommand::Invitations => invitations().await,
         OperatorCommand::Revoke { id } => revoke(&id).await,
@@ -158,17 +178,19 @@ async fn spaces() -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<40} {:<24} {:<24} {:<30} {:<9}",
-        "ID", "ADDRESS", "NAME", "OWNER EMAIL", "STATUS"
+        "{:<40} {:<24} {:<24} {:<30} {:<9} {:<27}",
+        "ID", "ADDRESS", "NAME", "OWNER EMAIL", "STATUS", "DELETED AT"
     );
     for space in spaces {
+        let deleted_at = space.deleted_at.map(instant).unwrap_or_default();
         println!(
-            "{:<40} {:<24} {:<24} {:<30} {:<9}",
+            "{:<40} {:<24} {:<24} {:<30} {:<9} {:<27}",
             space.id,
             escape_text(&space.address),
             escape_text(&space.name),
             escape_text(&space.owner_email),
-            escape_text(&space.status)
+            escape_text(&space.status),
+            deleted_at
         );
     }
     Ok(())
@@ -176,28 +198,18 @@ async fn spaces() -> Result<()> {
 
 async fn space(command: SpaceCommand) -> Result<()> {
     let credential = load_operator()?;
+    if let SpaceCommand::Restore { space } = command {
+        let id = space_target(&credential, &space).await?;
+        host::restore_deleted_space(&credential, &id).await?;
+        println!("Restored Space {id}. Old credentials remain invalid; open it normally to enter.");
+        return Ok(());
+    }
     let (target, disabled) = match command {
         SpaceCommand::Disable { space } => (space, true),
         SpaceCommand::Resume { space } => (space, false),
+        SpaceCommand::Restore { .. } => unreachable!("a restore was handled above"),
     };
-    let spaces = host::admin_spaces(&credential).await?;
-    let by_address = spaces
-        .iter()
-        .find(|space| space.address == target)
-        .map(|space| space.id.clone());
-    let by_id = spaces
-        .iter()
-        .find(|space| space.id == target)
-        .map(|space| space.id.clone());
-    if let (Some(address), Some(id)) = (&by_address, &by_id)
-        && address != id
-    {
-        bail!("{target} names two different Spaces; pass an unambiguous ID or full address");
-    }
-    let id = by_address
-        .or(by_id)
-        .or_else(|| target.parse::<Id>().ok().map(|id| id.to_string()))
-        .ok_or_else(|| anyhow::anyhow!("no Space with address or identifier {target}"))?;
+    let id = space_target(&credential, &target).await?;
     let space = host::set_space_disabled(&credential, &id, disabled).await?;
     if disabled {
         println!(
@@ -212,6 +224,38 @@ async fn space(command: SpaceCommand) -> Result<()> {
             space.id
         );
     }
+    Ok(())
+}
+
+async fn space_target(credential: &HostCredential, target: &str) -> Result<String> {
+    let spaces = host::admin_spaces(credential).await?;
+    let by_address = spaces
+        .iter()
+        .find(|space| space.address == target)
+        .map(|space| space.id.clone());
+    let by_id = spaces
+        .iter()
+        .find(|space| space.id == target)
+        .map(|space| space.id.clone());
+    if let (Some(address), Some(id)) = (&by_address, &by_id)
+        && address != id
+    {
+        bail!("{target} names two different Spaces; pass an unambiguous ID or full address");
+    }
+    by_address
+        .or(by_id)
+        .or_else(|| target.parse::<Id>().ok().map(|id| id.to_string()))
+        .ok_or_else(|| anyhow::anyhow!("no Space with address or identifier {target}"))
+}
+
+async fn address(command: AddressCommand) -> Result<()> {
+    let AddressCommand::Release { address } = command;
+    let credential = load_operator()?;
+    host::release_sealed_address(&credential, &address).await?;
+    println!(
+        "Released address {}. A new Space may now use it.",
+        escape_text(&address)
+    );
     Ok(())
 }
 
@@ -340,7 +384,8 @@ mod tests {
     use clap::Parser as _;
 
     use super::{
-        AccountCommand, OperatorCommand, SpaceCommand, invitation_status, invitation_token,
+        AccountCommand, AddressCommand, OperatorCommand, SpaceCommand, invitation_status,
+        invitation_token,
     };
     use crate::cli::{Cli, Top};
     use crate::host::HostInvitation;
@@ -407,6 +452,28 @@ mod tests {
                     command: SpaceCommand::Resume { space }
                 }
             } if space == "space-id"
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "operator", "space", "restore", "work"])
+                .unwrap()
+                .command,
+            Top::Operator {
+                command: OperatorCommand::Space {
+                    command: SpaceCommand::Restore { space }
+                }
+            } if space == "work"
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "operator", "address", "release", "work"])
+                .unwrap()
+                .command,
+            Top::Operator {
+                command: OperatorCommand::Address {
+                    command: AddressCommand::Release { address }
+                }
+            } if address == "work"
         ));
 
         let command = Cli::try_parse_from(["neha", "operator", "invite"])

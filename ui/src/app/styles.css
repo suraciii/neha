@@ -6949,6 +6949,31 @@ html.spaces-page body {
   overflow-wrap: anywhere;
 }
 
+.host__delete-time {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.host__space-admin-action {
+  display: grid;
+  justify-items: end;
+  gap: var(--sp-2);
+  max-width: 280px;
+  margin-inline-start: auto;
+}
+
+.host__restore-hint {
+  max-width: 32ch;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  text-align: left;
+}
+
 .host__table .host__address {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -6968,6 +6993,10 @@ html.spaces-page body {
 }
 
 .host__status--disabled {
+  color: var(--danger);
+}
+
+.host__status--deleted {
   color: var(--danger);
 }
 
@@ -7159,6 +7188,15 @@ html.spaces-page body {
 
   .host__table .btn {
     width: 100%;
+  }
+
+  .host__space-admin-action {
+    width: 100%;
+    max-width: none;
+  }
+
+  .host__restore-hint {
+    max-width: none;
   }
 
   .host__protected {

@@ -484,6 +484,8 @@ Every Local Computer MUST pair again. External File-store bytes and Worker conta
 
 `neha operator accounts` and `neha operator spaces` list deployment metadata. `neha operator account disable|resume <id-or-email>` and `neha operator space disable|resume <id-or-address>` freeze or resume one. Only an Operator MAY run these.
 
+`neha operator space restore <id-or-address>` restores a Space deleted within the seven-day retention and ends its old credentials. `neha operator address release <address>` releases a sealed address; a retained Space still holds it until purge. Only an Operator MAY run these.
+
 ## Gaps
 
 - On a multi-Space deployment, the CLI creates a new Account from a Space invitation with `neha space register`. It does not invite a second Member or change a quota outside an invitation.

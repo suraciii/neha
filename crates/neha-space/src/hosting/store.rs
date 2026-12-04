@@ -24,6 +24,9 @@ pub const DATABASE_FILE: &str = "host.db";
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: i64 = 8;
 
+/// How long a logically deleted Space remains restorable on disk.
+pub const DELETED_SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
 /// What can go wrong in the deployment database.
 #[derive(Debug, Error)]
 pub enum HostError {
@@ -2240,7 +2243,7 @@ impl HostStore {
             .map_err(Into::into)
     }
 
-    /// Deletes one Space logically and permanently reserves its address.
+    /// Deletes one Space logically and reserves its address until release.
     pub async fn delete_space(
         &self,
         id: Id,
@@ -2299,6 +2302,96 @@ impl HostStore {
                 Err(error)
             }
         }
+    }
+
+    /// Restores a logically deleted Space inside its seven-day retention
+    /// period and revokes every host credential that could admit someone to it.
+    /// The address reservation remains: the Space row still owns the address.
+    pub async fn restore_deleted_space(&self, id: Id) -> Result<HostSpace, HostError> {
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let connection = &mut *transaction;
+        let result = async {
+            let now = Timestamp::now().as_microseconds();
+            let retention = i64::try_from(DELETED_SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
+            let row = sqlx::query(
+                "SELECT * FROM spaces WHERE id = ? AND status = 'deleted' \
+                 AND deleted_at IS NOT NULL AND deleted_at > ?",
+            )
+            .bind(id.to_string())
+            .bind(now.saturating_sub(retention))
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or(HostError::SpaceNotFound)?;
+            let mut space = HostSpace::from_row(&row)?;
+            let updated = sqlx::query(
+                "UPDATE spaces SET status = 'active', deleted_at = NULL \
+                 WHERE id = ? AND status = 'deleted' AND deleted_at IS NOT NULL \
+                   AND deleted_at > ?",
+            )
+            .bind(id.to_string())
+            .bind(now.saturating_sub(retention))
+            .execute(&mut *connection)
+            .await?;
+            if updated.rows_affected() == 0 {
+                return Err(HostError::SpaceNotFound);
+            }
+            // These credentials belong to the deleted generation. Root Account
+            // Sessions and every other Space's credentials stay untouched.
+            sqlx::query("DELETE FROM space_sessions WHERE space_id = ?")
+                .bind(id.to_string())
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query("DELETE FROM handoffs WHERE space_id = ?")
+                .bind(id.to_string())
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query("DELETE FROM space_invitations WHERE space_id = ?")
+                .bind(id.to_string())
+                .execute(&mut *connection)
+                .await?;
+            space.status = "active".to_owned();
+            space.deleted_at = None;
+            Ok(space)
+        }
+        .await;
+        match result {
+            Ok(space) => {
+                transaction.commit().await?;
+                Ok(space)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Releases only the sealed-address row. A retained Space row still owns
+    /// its address, so removing this row never makes that address reusable.
+    /// Returns false when no reservation exists.
+    pub async fn release_sealed_address(&self, address: &str) -> Result<bool, HostError> {
+        let released = sqlx::query("DELETE FROM sealed_addresses WHERE address = ?")
+            .bind(address)
+            .execute(&self.pool)
+            .await?;
+        Ok(released.rows_affected() > 0)
+    }
+
+    /// Returns retained deleted Spaces, newest deletion first.
+    pub async fn deleted_spaces(&self) -> Result<Vec<HostSpace>, HostError> {
+        let rows = sqlx::query(
+            "SELECT * FROM spaces WHERE status = 'deleted' AND deleted_at IS NOT NULL \
+             ORDER BY deleted_at DESC, rowid DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(HostSpace::from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
     }
 
     /// Returns deleted Spaces whose cold-retention period ended. The caller
@@ -2797,7 +2890,7 @@ impl HostStore {
         Ok(taken.is_none())
     }
 
-    /// Returns whether a deleted Space permanently reserved an address.
+    /// Returns whether a deleted or purged Space reserved an address.
     pub async fn sealed_address(&self, address: &str) -> Result<bool, HostError> {
         let mut connection = self.pool.acquire().await?;
         sealed_address_in(&mut connection, address).await
@@ -4396,6 +4489,110 @@ mod tests {
         assert!(
             matches!(repeated, Err(HostError::SpaceNotFound)),
             "{repeated:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn restoring_a_space_requires_the_retention_window_and_keeps_its_address_sealed() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", false, 2)
+            .await
+            .expect("an account");
+        let fresh_id = neha::id::Id::new();
+        let expired_id = neha::id::Id::new();
+        for (id, address) in [(fresh_id, "fresh"), (expired_id, "expired")] {
+            store
+                .reserve_space(id, address, address, owner.id, 2, None)
+                .await
+                .expect("the Space");
+            store.activate_space(id).await.expect("the active Space");
+            store
+                .delete_space(id, address, neha::time::Timestamp::now().as_microseconds())
+                .await
+                .expect("the deleted Space");
+        }
+        let now = neha::time::Timestamp::now().as_microseconds();
+        let retention =
+            i64::try_from(super::DELETED_SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
+        sqlx::query("UPDATE spaces SET deleted_at = ? WHERE id = ?")
+            .bind(now.saturating_sub(retention).saturating_sub(1))
+            .bind(expired_id.to_string())
+            .execute(&store.pool)
+            .await
+            .expect("the aged deletion");
+
+        assert!(matches!(
+            store.restore_deleted_space(expired_id).await,
+            Err(HostError::SpaceNotFound)
+        ));
+        let restored = store
+            .restore_deleted_space(fresh_id)
+            .await
+            .expect("the retained Space");
+        assert_eq!(restored.status, "active");
+        assert_eq!(restored.deleted_at, None);
+        assert!(
+            store
+                .sealed_address("fresh")
+                .await
+                .expect("the sealed address")
+        );
+        assert!(matches!(
+            store.restore_deleted_space(fresh_id).await,
+            Err(HostError::SpaceNotFound)
+        ));
+        let deleted = store.deleted_spaces().await.expect("the deleted Spaces");
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].id, expired_id);
+    }
+
+    #[tokio::test]
+    async fn releasing_an_address_does_not_free_one_owned_by_a_space_row() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a host store");
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", false, 1)
+            .await
+            .expect("an account");
+        let id = neha::id::Id::new();
+        store
+            .reserve_space(id, "work", "Work", owner.id, 1, None)
+            .await
+            .expect("the Space");
+        store.activate_space(id).await.expect("the active Space");
+        store
+            .delete_space(id, "Work", neha::time::Timestamp::now().as_microseconds())
+            .await
+            .expect("the deleted Space");
+
+        assert!(
+            store
+                .release_sealed_address("work")
+                .await
+                .expect("the release")
+        );
+        assert!(!store.address_free("work").await.expect("the owned address"));
+        assert!(
+            !store
+                .release_sealed_address("work")
+                .await
+                .expect("the repeated release")
+        );
+        store
+            .restore_deleted_space(id)
+            .await
+            .expect("the restored Space");
+        assert!(
+            !store
+                .address_free("work")
+                .await
+                .expect("the restored address")
         );
     }
 

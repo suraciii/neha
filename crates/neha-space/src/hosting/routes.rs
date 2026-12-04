@@ -87,6 +87,11 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/admin/accounts/{id}", patch(set_account_disabled))
         .route("/api/host/admin/spaces", get(admin_spaces))
         .route("/api/host/admin/spaces/{id}", patch(set_space_disabled))
+        .route("/api/host/admin/spaces/{id}/restore", post(restore_space))
+        .route(
+            "/api/host/admin/spaces/release-address",
+            post(release_address),
+        )
         .route("/api/host/admin/invitations", get(list_invitations))
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
@@ -227,6 +232,9 @@ impl From<HostingError> for HostApiError {
                 code: "confirmation_mismatch",
                 message: "the Space name does not match".to_owned(),
             },
+            HostingError::RestoreIncomplete => Self::conflict(
+                "the Space could not be restored; it is still deleted and can be retried",
+            ),
             HostingError::SpaceNameTaken => Self::name_taken(),
             HostingError::CleanupPending => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
@@ -362,6 +370,11 @@ struct SetDisabledRequest {
 }
 
 #[derive(Deserialize)]
+struct ReleaseAddressRequest {
+    address: String,
+}
+
+#[derive(Deserialize)]
 struct CreateInvitationRequest {
     quota: u32,
 }
@@ -466,6 +479,7 @@ fn admin_space_json(space: &super::HostSpace, owner_email: &str) -> Value {
         "owner_email": owner_email,
         "status": space.status,
         "created_at": space.created_at,
+        "deleted_at": space.deleted_at,
     })
 }
 
@@ -696,6 +710,33 @@ async fn set_space_disabled(
         .await?
         .ok_or(HostingError::NotFound("no such Account"))?;
     Ok(Json(admin_space_json(&space, &owner.email)))
+}
+
+async fn restore_space(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.restore_deleted_space(&authed.account, id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn release_address(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<ReleaseAddressRequest>,
+) -> Result<Response, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    hosting
+        .release_sealed_address(&authed.account, &request.address)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn list_invitations(

@@ -45,6 +45,7 @@ interface SpaceMember {
 
 interface AdminSpace extends Space {
   owner_email: string;
+  deleted_at?: number;
 }
 
 interface Config {
@@ -150,6 +151,7 @@ function invitationTime(microseconds: number): string {
 function statusLabel(status: string): string {
   if (status === "active") return t("host.admin.status.active");
   if (status === "disabled") return t("host.admin.status.disabled");
+  if (status === "deleted") return t("host.admin.status.deleted");
   if (status === "creating") return t("host.admin.status.creating");
   return status;
 }
@@ -1273,7 +1275,7 @@ export default function HostApp() {
   }
 
   function toggleSpace(value: AdminSpace) {
-    if (busy()) return;
+    if (busy() || (value.status !== "active" && value.status !== "disabled")) return;
     if (armedSpace() !== value.id) {
       setArmedSpace(value.id);
       return;
@@ -1299,6 +1301,40 @@ export default function HostApp() {
           name: updated.name,
         }),
       );
+    });
+  }
+
+  function restoreSpace(value: AdminSpace) {
+    if (busy() || value.status !== "deleted") return;
+    if (armedSpace() !== value.id) {
+      setArmedSpace(value.id);
+      return;
+    }
+    void withBusy(async () => {
+      setArmedSpace(null);
+      try {
+        await call("POST", `/api/host/admin/spaces/${encodeURIComponent(value.id)}/restore`);
+      } catch (reason) {
+        if (reason instanceof HostError && reason.status === 404) {
+          setError(t("host.admin.spaces.restore_expired"));
+          try {
+            await loadAdminSpaces();
+          } catch {
+            // Keep the expired-retention message actionable if the refresh fails.
+          }
+          return;
+        }
+        throw reason;
+      }
+      setAdminSpaces((current) =>
+        current.map((entry) =>
+          entry.id === value.id ? { ...entry, status: "active", deleted_at: undefined } : entry,
+        ),
+      );
+      setSpaces((current) =>
+        current.map((entry) => (entry.id === value.id ? { ...entry, status: "active" } : entry)),
+      );
+      setNotice(t("host.admin.spaces.restored", { name: value.name }));
     });
   }
 
@@ -3455,6 +3491,7 @@ export default function HostApp() {
                               <For each={adminSpaces()}>
                                 {(entry) => {
                                   const resuming = entry.status === "disabled";
+                                  const restoreHintId = createUniqueId();
                                   return (
                                     <tr>
                                       <td data-label={t("host.admin.spaces.id")}>
@@ -3473,48 +3510,99 @@ export default function HostApp() {
                                         <span class={`host__status host__status--${entry.status}`}>
                                           {statusLabel(entry.status)}
                                         </span>
+                                        <Show
+                                          when={
+                                            entry.status === "deleted" &&
+                                            entry.deleted_at !== undefined
+                                          }
+                                        >
+                                          <span class="host__delete-time">
+                                            {t("host.admin.spaces.delete_time", {
+                                              time: invitationTime(entry.deleted_at ?? 0),
+                                            })}
+                                          </span>
+                                        </Show>
                                       </td>
                                       <td data-label={t("host.admin.spaces.action")}>
                                         <Show
-                                          when={
-                                            entry.status === "active" || entry.status === "disabled"
+                                          when={entry.status === "deleted"}
+                                          fallback={
+                                            <Show
+                                              when={
+                                                entry.status === "active" ||
+                                                entry.status === "disabled"
+                                              }
+                                            >
+                                              <button
+                                                class={`btn ${resuming ? "btn--quiet" : "btn--danger"}`}
+                                                type="button"
+                                                onClick={() => toggleSpace(entry)}
+                                                disabled={busy()}
+                                                aria-busy={busy() ? "true" : "false"}
+                                                aria-label={
+                                                  armedSpace() === entry.id
+                                                    ? t(
+                                                        resuming
+                                                          ? "host.admin.spaces.resume_confirm_aria"
+                                                          : "host.admin.spaces.disable_confirm_aria",
+                                                        { name: entry.name },
+                                                      )
+                                                    : t(
+                                                        resuming
+                                                          ? "host.admin.spaces.resume_aria"
+                                                          : "host.admin.spaces.disable_aria",
+                                                        { name: entry.name },
+                                                      )
+                                                }
+                                              >
+                                                {busy()
+                                                  ? t("host.admin.working")
+                                                  : armedSpace() === entry.id
+                                                    ? t(
+                                                        resuming
+                                                          ? "host.admin.spaces.resume_armed"
+                                                          : "host.admin.spaces.disable_armed",
+                                                      )
+                                                    : t(
+                                                        resuming
+                                                          ? "host.admin.spaces.resume"
+                                                          : "host.admin.spaces.disable",
+                                                      )}
+                                              </button>
+                                            </Show>
                                           }
                                         >
-                                          <button
-                                            class={`btn ${resuming ? "btn--quiet" : "btn--danger"}`}
-                                            type="button"
-                                            onClick={() => toggleSpace(entry)}
-                                            disabled={busy()}
-                                            aria-label={
-                                              armedSpace() === entry.id
-                                                ? t(
-                                                    resuming
-                                                      ? "host.admin.spaces.resume_confirm_aria"
-                                                      : "host.admin.spaces.disable_confirm_aria",
-                                                    { name: entry.name },
-                                                  )
-                                                : t(
-                                                    resuming
-                                                      ? "host.admin.spaces.resume_aria"
-                                                      : "host.admin.spaces.disable_aria",
-                                                    { name: entry.name },
-                                                  )
-                                            }
-                                          >
-                                            {busy()
-                                              ? t("host.admin.working")
-                                              : armedSpace() === entry.id
-                                                ? t(
-                                                    resuming
-                                                      ? "host.admin.spaces.resume_armed"
-                                                      : "host.admin.spaces.disable_armed",
-                                                  )
-                                                : t(
-                                                    resuming
-                                                      ? "host.admin.spaces.resume"
-                                                      : "host.admin.spaces.disable",
-                                                  )}
-                                          </button>
+                                          <div class="host__space-admin-action">
+                                            <button
+                                              class="btn btn--quiet"
+                                              type="button"
+                                              onClick={() => restoreSpace(entry)}
+                                              disabled={busy()}
+                                              aria-busy={busy() ? "true" : "false"}
+                                              aria-label={t(
+                                                armedSpace() === entry.id
+                                                  ? "host.admin.spaces.restore_confirm_aria"
+                                                  : "host.admin.spaces.restore_aria",
+                                                { name: entry.name },
+                                              )}
+                                              aria-describedby={
+                                                armedSpace() === entry.id
+                                                  ? restoreHintId
+                                                  : undefined
+                                              }
+                                            >
+                                              {busy()
+                                                ? t("host.admin.working")
+                                                : armedSpace() === entry.id
+                                                  ? t("host.admin.spaces.restore_armed")
+                                                  : t("host.admin.spaces.restore")}
+                                            </button>
+                                            <Show when={armedSpace() === entry.id}>
+                                              <p class="host__restore-hint" id={restoreHintId}>
+                                                {t("host.admin.spaces.restore_hint")}
+                                              </p>
+                                            </Show>
+                                          </div>
                                         </Show>
                                       </td>
                                     </tr>
