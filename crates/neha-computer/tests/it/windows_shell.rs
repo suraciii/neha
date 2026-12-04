@@ -226,6 +226,7 @@ async fn windows_outputs_utf8_and_preserves_exit_codes() {
         ("cmd.exe /c exit 42", 42),
         ("cmd.exe /c exit 42; Write-Output OK", 0),
         ("$exe = 'cmd.exe'; & $exe /d /c exit 42", 42),
+        ("$exe = 'cmd.exe'; & \"$exe\" /d /c exit 42", 42),
         ("$exe = 'cmd.exe'; & $exe /d /c exit 0; Write-Output OK", 0),
         (
             "$action = 'Get-Item'; cmd.exe /d /c exit 42; & $action does-not-exist -EA SilentlyContinue",
@@ -270,6 +271,39 @@ async fn windows_outputs_utf8_and_preserves_exit_codes() {
             "{command:?} code={code}: {result:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_expandable_environment_path_keeps_its_native_exit_code() {
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        eprintln!("skipping expandable path: SystemRoot is not set");
+        return;
+    };
+    if !std::path::PathBuf::from(root)
+        .join("System32")
+        .join("cmd.exe")
+        .is_file()
+    {
+        eprintln!("skipping expandable path: System32 cmd.exe is not present");
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: "& \"$env:SystemRoot\\System32\\cmd.exe\" /d /c exit 42".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert_eq!(
+        result
+            .output
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.exit_code),
+        Some(42),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]
