@@ -224,6 +224,13 @@ test("a Space sign-in moves through an independent root view and returns without
   assert.deepEqual(saved.roots, [ROOT]);
   assert.equal(saved.remotes.length, 1);
   assert.equal(await ipc.get("desktop:hosted-root")({ sender: rootView.webContents }), null);
+  assert.equal(await ipc.get("desktop:local-computer-id")({ sender: rootView.webContents }), null);
+  const computerDir = path.join(home, "computer");
+  fs.mkdirSync(computerDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(computerDir, "computer.json"),
+    JSON.stringify({ space_url: SPACE, computer: "p1", token: "never expose this" }),
+  );
   const rootList = await ipc.get("desktop:spaces-list")({ sender: rootView.webContents });
   assert.equal(rootList.spaces.length, 0);
   assert.equal(rootList.last, null);
@@ -247,6 +254,7 @@ test("a Space sign-in moves through an independent root view and returns without
   assert.equal(JSON.stringify(saved).includes("one-time"), false);
   assert.equal(fetches.length, 1, "returning from the root syncs the catalog");
   assert.equal(await ipc.get("desktop:hosted-root")({ sender: spaceView.webContents }), ROOT);
+  assert.equal(await ipc.get("desktop:local-computer-id")({ sender: spaceView.webContents }), "p1");
 
   now += 1_000;
   const opened = await ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });

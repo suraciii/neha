@@ -114,9 +114,9 @@ pub(super) async fn computer_add(
         name: machine,
         sharing: ComputerSharing::Shared,
         space: false,
-        // A Local Computer's screen is the machine's own desktop, not a
-        // screen the Space can stream.
+        // The connected daemon declares whether its display can be watched.
         screen: false,
+        screen_viewers: None,
         app_control: false,
         permissions: vec![],
         asleep: false,
@@ -307,6 +307,7 @@ fn new_hosted(
         // A record does not know how this Space runs Hosted Computers; the
         // view projection sets the Chat's screen capability.
         screen: false,
+        screen_viewers: None,
         app_control: false,
         permissions: vec![],
         // The projection does not know a worker's phase; the view overlays it.
@@ -1543,6 +1544,9 @@ pub(super) fn viewed_computer_for(
         view.workspace = String::new();
     }
 
+    if viewer != computer.owner || viewer != owner {
+        view.screen_viewers = None;
+    }
     view
 }
 
@@ -1580,6 +1584,7 @@ pub(super) fn viewed_computer(
     // of this Space process nothing is known, and unknown is shown as no
     // access: a control must not be offered until the machine says it works.
     if computer.kind == "local" {
+        computer.screen_viewers = Some(links.screen_viewers(computer.id));
         let known = links.access_capabilities(computer.id);
         let access = known.unwrap_or(AccessCapabilities::UNSUPPORTED);
         computer.supports_grants = access.grants;

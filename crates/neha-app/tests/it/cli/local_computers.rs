@@ -3,6 +3,87 @@
 use super::*;
 
 #[cfg(target_os = "linux")]
+#[tokio::test]
+async fn local_capture_reads_the_virtual_display_and_stops_when_it_goes_dark() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    if ["Xvnc", "xsetroot"]
+        .iter()
+        .any(|program| Command::new(program).arg("-help").output().is_err())
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut display = tokio::process::Command::new("Xvnc")
+        .args([
+            "-displayfd",
+            "1",
+            "-nolisten",
+            "tcp",
+            "-rfbport",
+            "-1",
+            "-rfbunixpath",
+        ])
+        .arg(dir.path().join("rfb.sock"))
+        .args(["-geometry", "64x48", "-depth", "24", "-noreset"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut n = String::new();
+        tokio::io::BufReader::new(display.stdout.take().unwrap())
+            .read_line(&mut n)
+            .await
+            .unwrap();
+        let name = format!(":{}", n.trim().parse::<u16>().unwrap());
+        let paint = |color| {
+            assert!(
+                Command::new("xsetroot")
+                    .args(["-display", &name, "-solid", color])
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        paint("red");
+        let mut capture = tokio::process::Command::new(BIN)
+            .args(["computer", "capture-screen"])
+            .env("DISPLAY", &name)
+            .env("TOKIO_WORKER_THREADS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut input = capture.stdin.take().unwrap();
+        let mut output = capture.stdout.take().unwrap();
+        input.write_u8(1).await.unwrap();
+        assert_eq!(
+            (
+                output.read_u32().await.unwrap(),
+                output.read_u32().await.unwrap()
+            ),
+            (64, 48)
+        );
+        let size = output.read_u32().await.unwrap() as usize;
+        assert!(size <= neha_computer::picture::MAX_PICTURE_BYTES);
+        let mut jpeg = vec![0; size];
+        output.read_exact(&mut jpeg).await.unwrap();
+        let picture = neha_computer::Picture::from_jpeg(jpeg).unwrap();
+        assert!(!picture.is_black());
+        paint("black");
+        input.write_u8(1).await.unwrap();
+        assert!(!capture.wait().await.unwrap().success());
+        assert_eq!(output.read(&mut [0]).await.unwrap(), 0);
+    })
+    .await
+    .expect("the virtual display answers bounded frame requests");
+    display.kill().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_display_allows_the_computer_to_connect_without_a_screen() {
     if !local_computer_ready() {

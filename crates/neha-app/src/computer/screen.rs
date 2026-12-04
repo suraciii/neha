@@ -19,7 +19,7 @@ use neha_computer::{
     ActionResult, ActionStatus, ControlEvent, Desktops, DeviceFrame, HeldInput,
     MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, ToolOutput, WirePicture,
 };
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -361,7 +361,9 @@ pub(super) fn open_screen(
             // the desktop is acquired, and under the state lock the idle check
             // retires under, so a viewer never attaches to a desktop that is
             // being stopped.
-            touch_desktop(&activities, &bot).await;
+            if worker {
+                touch_desktop(&activities, &bot).await;
+            }
             let outcome = serve_screen(
                 &config,
                 worker,
@@ -392,19 +394,23 @@ pub(super) fn open_screen(
             // the viewer arrived, and it must never see zero viewers beside an
             // old timestamp. A viewer that reloads then reopens the same screen
             // instead of paying a cold start again.
-            touch_desktop(&activities, &bot).await;
+            if worker {
+                touch_desktop(&activities, &bot).await;
+            }
             if let Ok(mut screens) = screens.lock() {
                 screens.remove(&session);
             }
-            schedule_idle_stop(
-                &activities,
-                &desktops,
-                &screens,
-                &controls,
-                &bot,
-                &channel_stop,
-            )
-            .await;
+            if worker {
+                schedule_idle_stop(
+                    &activities,
+                    &desktops,
+                    &screens,
+                    &controls,
+                    &bot,
+                    &channel_stop,
+                )
+                .await;
+            }
             // The frame is small and the Space needs it to tell a viewer why
             // its screen stopped; a full queue drops it rather than blocking.
             if let Ok(text) = serde_json::to_string(&frame) {
@@ -785,10 +791,15 @@ async fn serve_screen(
     mut cancelled: watch::Receiver<bool>,
     channel_stop: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
-    if !worker {
-        return Err("remote viewing of this Local screen is unavailable".to_owned());
-    }
-    let desktop = desktops.watch(bot).await?;
+    let desktop: Box<dyn ScreenStream + Send> = if worker {
+        Box::new(desktops.watch(bot).await?)
+    } else {
+        Box::new(
+            neha_computer::screen_backend::LocalScreen::from_environment()
+                .watch(bot)
+                .await?,
+        )
+    };
     // A viewer that left while the desktop was starting needs no connection.
     if *cancelled.borrow() {
         return Ok(());
@@ -797,7 +808,8 @@ async fn serve_screen(
         .map_err(|error| format!("{error}"))?
         .into_client_request()
         .map_err(|error| format!("the Space URL is not usable: {error}"))?;
-    if let Ok(host) = std::env::var("NEHA_WORKER_HOST")
+    if worker
+        && let Ok(host) = std::env::var("NEHA_WORKER_HOST")
         && !host.trim().is_empty()
     {
         let value = host
@@ -817,12 +829,18 @@ async fn serve_screen(
     let config_socket = WebSocketConfig::default()
         .max_message_size(Some(MAX_SCREEN_FRAME_BYTES))
         .max_frame_size(Some(MAX_SCREEN_FRAME_BYTES));
-    let (socket, _) =
-        tokio_tungstenite::connect_async_with_config(request, Some(config_socket), true)
-            .await
-            .map_err(|error| format!("the Space refused the screen connection: {error}"))?;
+    let connecting =
+        tokio_tungstenite::connect_async_with_config(request, Some(config_socket), true);
+    let (socket, _) = tokio::select! {
+        result = connecting => result.map_err(|error| format!("the Space refused the screen connection: {error}"))?,
+        _ = cancelled.changed() => return Ok(()),
+        _ = channel_stop.changed() => return Ok(()),
+    };
     bridge_screen(socket, desktop, &mut cancelled, channel_stop).await
 }
+
+trait ScreenStream: AsyncRead + AsyncWrite + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Unpin> ScreenStream for T {}
 
 /// Copies the picture one way and the viewer's client messages the other.
 ///
@@ -830,68 +848,47 @@ async fn serve_screen(
 /// view-only, so what comes back from a viewer can only ask for more picture.
 async fn bridge_screen(
     socket: Socket,
-    desktop: TcpStream,
+    desktop: impl ScreenStream,
     cancelled: &mut watch::Receiver<bool>,
     channel_stop: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
     let (mut ws_sink, mut ws_stream) = socket.split();
-    let (mut desktop_read, mut desktop_write) = desktop.into_split();
-    let (finished, mut ended) = watch::channel(false);
-
-    let mut up = tokio::spawn({
-        let finished = finished.clone();
-        async move {
-            let mut buffer = vec![0u8; 64 * 1024];
-            loop {
-                let read = match tokio::io::AsyncReadExt::read(&mut desktop_read, &mut buffer).await
-                {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => read,
-                };
-                if ws_sink
+    let (mut desktop_read, mut desktop_write) = tokio::io::split(desktop);
+    let upstream = async {
+        let mut buffer = vec![0u8; 64 * 1024];
+        while let Ok(read) = tokio::io::AsyncReadExt::read(&mut desktop_read, &mut buffer).await {
+            if read == 0
+                || ws_sink
                     .send(Message::Binary(buffer[..read].to_vec().into()))
                     .await
                     .is_err()
-                {
-                    break;
-                }
+            {
+                break;
             }
-            let _ = finished.send(true);
         }
-    });
-
-    let mut down = tokio::spawn({
-        let finished = finished.clone();
-        async move {
-            while let Some(message) = ws_stream.next().await {
-                match message {
-                    Ok(Message::Binary(bytes)) => {
-                        if tokio::io::AsyncWriteExt::write_all(&mut desktop_write, &bytes)
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
+    };
+    let downstream = async {
+        while let Some(Ok(message)) = ws_stream.next().await {
+            match message {
+                Message::Binary(bytes) => {
+                    if tokio::io::AsyncWriteExt::write_all(&mut desktop_write, &bytes)
+                        .await
+                        .is_err()
+                    {
+                        break;
                     }
-                    Ok(Message::Text(_)) => {}
-                    Ok(Message::Close(_)) | Err(_) => break,
-                    Ok(_) => {}
                 }
+                Message::Close(_) => break,
+                _ => {}
             }
-            let _ = finished.send(true);
         }
-    });
-
+    };
     tokio::select! {
-        biased;
-        _ = cancelled.changed() => {}
-        _ = channel_stop.changed() => {}
-        _ = ended.changed() => {}
+        _ = cancelled.changed() => {},
+        _ = channel_stop.changed() => {},
+        _ = upstream => {},
+        _ = downstream => {},
     }
-    up.abort();
-    down.abort();
-    let _ = (&mut up).await;
-    let _ = (&mut down).await;
     Ok(())
 }
 

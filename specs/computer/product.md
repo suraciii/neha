@@ -106,7 +106,11 @@ A Local Computer reports pixel screen capability, application-control readiness,
 
 Linux reports a pixel screen when its daemon can open the configured X11 display. Windows and macOS report no pixel screen.
 
-Application control can be ready without a pixel screen, and it does not let the User watch or take control of the Local screen.
+The User who owns both the Bot and its Linux X11 Local Computer can choose Watch from another device. The whole Local display is visible.
+
+I'm done ends that watch, and closing the last watch stops capture. The desktop app on the paired machine shows whether the screen is available or being watched.
+
+A Local watch is read-only. Watching does not pause any Bot. Local application control can be ready independently of the pixel screen.
 
 A Desktop's panel states Asleep, Setting up, or Awake. Its screen frame says that the Desktop is asleep or starting until the screen opens.
 
@@ -136,7 +140,7 @@ The column draws the screen in a rounded frame. For a worker-backed Hosted deskt
 
 A Hosted Computer without one says it has no screen and runs commands and files only, and a Local Computer shows its reported screen capability. It states the Computer's name, kind, status, sharing, and Workspace, and the Chat's current work, in quiet hairline rows.
 
-The column itself offers none of the controls above. [client](../client/product.md#the-computer-panel) owns the column's anatomy and copy.
+A remote Local Computer with an available screen offers Watch in the column. [client](../client/product.md#the-computer-panel) owns the column's anatomy and copy.
 
 ## Permissions
 
@@ -244,7 +248,7 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - A process-local Hosted Computer has no on-demand stop; it is always awake.
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
-- Local application control has no completed real-machine acceptance for Windows UIA, macOS AX/TCC, or Linux AT-SPI2. Live watching and taking control of a Local screen remain unavailable.
+- Local application control has no completed real-machine acceptance for Windows UIA, macOS AX/TCC, or Linux AT-SPI2. Windows and macOS display capture and Local remote control remain unavailable.
 - A Hosted Computer has no Vault credential yet.
 - A screen shows one display. Multiple displays are not specified.
 - The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's screen is separate for attention and control, not for security.

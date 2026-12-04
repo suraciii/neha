@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   openScreen,
   type ScreenFrame,
+  type ScreenOptions,
   type ScreenState,
   type ScreenTransport,
   type ScreenViewer,
@@ -58,7 +59,7 @@ class FakeTransport implements ScreenTransport {
   }
 }
 
-function open() {
+function open(options: ScreenOptions = {}) {
   const states: ScreenState[] = [];
   const details: (string | null)[] = [];
   const controls: boolean[] = [];
@@ -77,6 +78,7 @@ function open() {
       onError: (message) => errors.push(message),
     },
     {
+      ...options,
       create: (_target, channel) => {
         viewer = new FakeViewer();
         // The viewer gets the raw channel of the one transport.
@@ -142,6 +144,15 @@ describe("one Bot's screen", () => {
       '{"type":"input","event":{"kind":"key","keysym":65505,"pressed":true}}',
       '{"type":"control","action":"release"}',
     ]);
+  });
+
+  it("never sends control or input through a read-only Local viewer", () => {
+    const { screen, transport, viewer } = open({ readOnly: true });
+    expect(viewer().viewOnly).toBe(true);
+    screen.claim();
+    screen.send({ kind: "pointer", x: 100, y: 50 });
+    screen.release();
+    expect(transport().sent).toEqual([]);
   });
 
   it("takes the Space's word for who holds the screen", () => {

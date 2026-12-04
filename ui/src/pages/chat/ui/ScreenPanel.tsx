@@ -18,6 +18,8 @@ function errorText(message: string, code?: string): string {
       return t("screen.error.notTakingWork");
     case "taken":
       return t("screen.error.taken");
+    case "read_only":
+      return t("screen.error.readOnly");
     case "not_started":
       return t("screen.note.failed");
     default:
@@ -35,6 +37,9 @@ export interface ScreenPanelProps {
   claim?: boolean;
   // The panel holds the screen, so the page may clear its request.
   onClaimed?: () => void;
+  // A Local Computer's remote viewer receives the picture only. It never
+  // attaches input or asks the Space for control.
+  readOnly?: boolean;
 }
 
 // One Bot's screen: a live picture of its desktop, and its keyboard and mouse
@@ -45,6 +50,7 @@ export interface ScreenPanelProps {
 // Space is the authority on who holds it, so the panel shows what the Space
 // says rather than what its own request asked for.
 export default function ScreenPanel(props: ScreenPanelProps) {
+  const readOnly = () => props.readOnly === true;
   const [state, setState] = createSignal<ScreenState>("starting");
   const [attempt, setAttempt] = createSignal(0);
   const [controlled, setControlled] = createSignal(false);
@@ -66,6 +72,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function attach(element: HTMLElement) {
     detachInput?.();
     detachInput = null;
+    if (readOnly()) return;
     const canvas = element.querySelector("canvas");
     if (!canvas) return;
     detachInput = attachInput(canvas, (event) => screen?.send(event), {
@@ -80,14 +87,14 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   }
 
   function claim() {
-    if (untrack(claiming) || untrack(controlled)) return;
+    if (readOnly() || untrack(claiming) || untrack(controlled)) return;
     setError(null);
     setClaiming(true);
     screen?.claim();
   }
 
   function giveBack() {
-    if (untrack(releasing)) return;
+    if (readOnly() || untrack(releasing)) return;
     setError(null);
     setReleasing(true);
     screen?.release();
@@ -99,7 +106,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function closeScreen() {
     detachInput?.();
     detachInput = null;
-    if (untrack(controlled)) screen?.release();
+    if (!readOnly() && untrack(controlled)) screen?.release();
     screen?.close();
     screen = null;
   }
@@ -119,33 +126,38 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       setControlled(false);
       setClaiming(false);
       setError(null);
-      screen = openScreen(element, bot, {
-        onState: (next) => {
-          setState(next);
-          // A screen that is not live carries no keyboard and mouse: the
-          // Space ends the control of a session whose screen stopped.
-          if (next !== "live") {
-            setControlled(false);
+      screen = openScreen(
+        element,
+        bot,
+        {
+          onState: (next) => {
+            setState(next);
+            // A screen that is not live carries no keyboard and mouse: the
+            // Space ends the control of a session whose screen stopped.
+            if (next !== "live") {
+              setControlled(false);
+              setClaiming(false);
+              setReleasing(false);
+            }
+          },
+          onControl: (next) => {
+            setControlled(next);
             setClaiming(false);
             setReleasing(false);
-          }
-        },
-        onControl: (next) => {
-          setControlled(next);
-          setClaiming(false);
-          setReleasing(false);
-          if (next) {
+            if (next) {
+              autoClaim = "done";
+              props.onClaimed?.();
+            }
+          },
+          onError: (message, code) => {
+            setError(errorText(message, code));
+            setClaiming(false);
+            setReleasing(false);
             autoClaim = "done";
-            props.onClaimed?.();
-          }
+          },
         },
-        onError: (message, code) => {
-          setError(errorText(message, code));
-          setClaiming(false);
-          setReleasing(false);
-          autoClaim = "done";
-        },
-      });
+        { readOnly: readOnly() },
+      );
       attach(element);
     },
   );
@@ -156,6 +168,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   createEffect(
     () => ({ asked: props.claim === true, live: state() === "live", held: controlled() }),
     ({ asked, live, held }) => {
+      if (readOnly()) return;
       if (!asked) {
         autoClaim = "idle";
         return;
@@ -175,12 +188,16 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   createEffect(
     () => controlled(),
     (held) => {
-      if (!held) return;
+      if (!held || readOnly()) return;
       host?.querySelector("canvas")?.focus({ preventScroll: true });
     },
   );
 
-  const note = () => (error() ? error() : t(`screen.note.${state()}`));
+  const note = () => {
+    if (error()) return error();
+    if (state() === "starting" && readOnly()) return t("screen.note.startingReadOnly");
+    return t(`screen.note.${state()}`);
+  };
 
   return (
     <section class="screen" aria-label={t("screen.aria")}>
@@ -191,31 +208,48 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         </span>
         <Show when={state() === "live"}>
           <span
-            class={controlled() ? "screen__control screen__control--you" : "screen__control"}
+            class={
+              !readOnly() && controlled()
+                ? "screen__control screen__control--you"
+                : "screen__control"
+            }
             role="status"
           >
-            {controlled() ? t("screen.control.you") : t("screen.control.watch")}
+            {readOnly()
+              ? t("screen.control.readOnly")
+              : controlled()
+                ? t("screen.control.you")
+                : t("screen.control.watch")}
           </span>
           <Show
-            when={controlled()}
+            when={readOnly()}
             fallback={
-              <button
-                class="btn btn--primary screen__action"
-                type="button"
-                disabled={claiming()}
-                onClick={claim}
+              <Show
+                when={controlled()}
+                fallback={
+                  <button
+                    class="btn btn--primary screen__action"
+                    type="button"
+                    disabled={claiming()}
+                    onClick={claim}
+                  >
+                    {claiming() ? t("screen.claiming") : t("screen.takeControl")}
+                  </button>
+                }
               >
-                {claiming() ? t("screen.claiming") : t("screen.takeControl")}
-              </button>
+                <button
+                  class="btn btn--quiet screen__action"
+                  type="button"
+                  disabled={releasing()}
+                  onClick={giveBack}
+                >
+                  {releasing() ? t("screen.releasing") : t("screen.done")}
+                </button>
+              </Show>
             }
           >
-            <button
-              class="btn btn--quiet screen__action"
-              type="button"
-              disabled={releasing()}
-              onClick={giveBack}
-            >
-              {releasing() ? t("screen.releasing") : t("screen.done")}
+            <button class="btn btn--quiet screen__action" type="button" onClick={props.onClose}>
+              {t("screen.done")}
             </button>
           </Show>
         </Show>
@@ -248,7 +282,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           <span>{error()}</span>
         </p>
       </Show>
-      <Show when={controlled()}>
+      <Show when={!readOnly() && controlled()}>
         <p class="screen__note">{t("screen.control.hint")}</p>
       </Show>
     </section>

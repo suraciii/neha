@@ -12,7 +12,7 @@
 //! the old one fails its own requests.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -200,6 +200,7 @@ pub struct ComputerLink {
     /// Screen observations belong to this connection. A replaced channel can
     /// only update its own observations.
     screen: Mutex<ScreenDeclaration>,
+    local_viewers: AtomicU32,
     /// The writer half of the Computer's WebSocket.
     frames: mpsc::Sender<HostFrame>,
     /// The requests whose answers are still owed, by Space-assigned id.
@@ -266,6 +267,7 @@ impl ComputerLink {
         Self {
             computer,
             screen: Mutex::new(screen),
+            local_viewers: AtomicU32::new(0),
             frames,
             pending: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
@@ -624,6 +626,19 @@ pub struct ComputerLinks {
     next_id: Arc<AtomicU64>,
 }
 
+/// A live Local watch belongs to this particular channel. A replacement
+/// channel starts with zero watches, even while the old viewer tears down.
+pub(crate) struct LocalViewer<'a> {
+    link: &'a ComputerLink,
+    changes: &'a tokio::sync::broadcast::Sender<Id>,
+}
+impl Drop for LocalViewer<'_> {
+    fn drop(&mut self) {
+        self.link.local_viewers.fetch_sub(1, Ordering::Relaxed);
+        let _ = self.changes.send(self.link.computer);
+    }
+}
+
 impl Default for ComputerLinks {
     fn default() -> Self {
         Self::new()
@@ -701,6 +716,20 @@ impl ComputerLinks {
         (available, declared.permissions)
     }
 
+    pub(crate) fn local_viewer<'a>(&'a self, link: &'a ComputerLink) -> LocalViewer<'a> {
+        link.local_viewers.fetch_add(1, Ordering::Relaxed);
+        let _ = self.changes.send(link.computer);
+        LocalViewer {
+            link,
+            changes: &self.changes,
+        }
+    }
+
+    pub(crate) fn screen_viewers(&self, computer: Id) -> u32 {
+        self.link(computer)
+            .map_or(0, |link| link.local_viewers.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn changes(&self) -> tokio::sync::broadcast::Receiver<Id> {
         self.changes.subscribe()
     }
@@ -740,7 +769,7 @@ impl ComputerLinks {
         computer.owner == acting && self.app_control(computer.id, &computer.kind)
     }
 
-    /// Only the isolated Hosted desktop serves live viewing and Bot actions.
+    /// Only the isolated Hosted desktop offers screen actions and remote control.
     #[must_use]
     pub fn offers_screen(&self, computer: Id, kind: &str) -> bool {
         kind == "hosted" && self.screen(computer, kind).0

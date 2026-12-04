@@ -4,7 +4,7 @@
 // connection, the route and the effects that decide what it shows.
 import type { JSX } from "@solidjs/web";
 import type { Accessor, Setter } from "solid-js";
-import { For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import type {
   Account,
   Approval,
@@ -28,6 +28,7 @@ import type {
   User,
   VaultRequest,
 } from "@/shared/api";
+import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import type { ChatPane, FrozenChat } from "../model/panes";
 import { type ChatSetter, type ChatState, setDraft } from "../model/store";
@@ -144,6 +145,21 @@ export interface ChatPageProps {
 }
 
 export default function ChatPage(props: ChatPageProps) {
+  const [localComputerId, setLocalComputerId] = createSignal<string | null>();
+  let localComputerRead = 0;
+  // Pairing can finish after this page opens. Re-read the shell's narrow answer
+  // when the Computer arrives or changes state, and keep a known answer if a
+  // later read fails rather than mistaking this machine for a remote browser.
+  createEffect(
+    () =>
+      `${props.chat.activeComputer?.id ?? ""}/${props.chat.activeComputer?.kind ?? ""}/${props.chat.activeComputer?.screen === true}/${props.chat.activeComputer?.online === true}`,
+    () => {
+      const read = ++localComputerRead;
+      void readLocalComputerId().then((id) => {
+        if (read === localComputerRead && id !== undefined) setLocalComputerId(id);
+      });
+    },
+  );
   // A failed status means the workspace was never read in this session: a
   // later failed reread keeps the last successful status. Partial lists another
   // read published do not make the main area's data trustworthy.
@@ -365,6 +381,7 @@ export default function ChatPage(props: ChatPageProps) {
                 activities={activities()}
                 groupWaitingOn={groupWaitingOn()}
                 computer={computer()}
+                localComputerId={localComputerId()}
                 messages={messages()}
                 files={files()}
                 approvals={approvals()}
@@ -478,8 +495,14 @@ export default function ChatPage(props: ChatPageProps) {
         <ComputerPanel
           bot={chat.activeBot}
           computer={chat.activeComputer}
+          accountId={account().id}
+          localComputerId={localComputerId()}
           status={chatStatus()}
           activity={activity()}
+          onWatch={() => {
+            setScreenOpen(true);
+            setTakeoverClaim(false);
+          }}
         />
       </Show>
       <Show when={!showChat()}>

@@ -99,7 +99,6 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
         panic!("a Local X11 screenshot carries pixels");
     };
     assert_eq!((picture.display_width, picture.display_height), (640, 480));
-    assert!(local.watch("bot-1").await.is_err());
     assert!(
         local
             .inject("bot-1", &[ControlEvent::Pointer { x: 0, y: 0 }])

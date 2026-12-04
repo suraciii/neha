@@ -164,7 +164,10 @@ describe("the Chat's Computer panel", () => {
     await waitFor(() =>
       expect(personalRow()?.textContent).toContain("Permissions · Accessibility Granted"),
     );
-    expect(view.container.querySelector(".chat__screen")).toBeNull();
+    expect(element(view, ".chat__screen").textContent).toContain("Watch");
+    expect(element(view, ".chat__screen").getAttribute("aria-label")).toBe(
+      "Watch Scout's screen read-only",
+    );
 
     space.computer.online = false;
     space.computer.screen = false;
@@ -172,6 +175,7 @@ describe("the Chat's Computer panel", () => {
     emitComputerChanged(space.computer.id);
     await waitFor(() => expect(fact(view, "Status")).toBe("Offline"));
     expect(view.container.querySelector(".computer__permissions")).toBeNull();
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
     expect(personalRow()?.textContent).not.toContain("Permissions");
   });
 

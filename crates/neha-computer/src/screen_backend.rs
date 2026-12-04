@@ -105,7 +105,10 @@ impl ScreenBackend for Desktops {
 
 mod cli;
 mod local;
+mod rfb;
+mod watch;
 pub use local::LocalApps;
+pub use watch::LocalWatch;
 
 /// The screen selected by the Local Computer's desktop session.
 pub struct LocalScreen {
@@ -138,7 +141,7 @@ impl LocalScreen {
 }
 
 impl ScreenBackend for LocalScreen {
-    type Stream = tokio::io::DuplexStream;
+    type Stream = LocalWatch;
 
     fn supports_screen(&self) -> bool {
         self.driver().is_ok()
@@ -177,6 +180,11 @@ impl ScreenBackend for LocalScreen {
     }
 
     async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
-        Err("remote viewing of this Local screen is unavailable".into())
+        LocalWatch::open(
+            self.display
+                .as_deref()
+                .ok_or("this Computer has no screen")?,
+        )
+        .map_err(|e| e.to_string())
     }
 }

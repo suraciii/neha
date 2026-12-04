@@ -1945,6 +1945,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         sharing: neha::record::ComputerSharing::Shared,
         space: true,
         screen: false,
+        screen_viewers: None,
         app_control: false,
         permissions: vec![],
         asleep: false,

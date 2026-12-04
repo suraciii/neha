@@ -54,6 +54,9 @@ export interface ChatViewProps {
   activities?: RunActivity[];
   groupWaitingOn?: string | null;
   computer: Computer | null;
+  // The desktop shell's paired Computer, null in a browser, and undefined only
+  // while that one-shot bridge read is pending.
+  localComputerId?: string | null;
   messages: Message[];
   files: Record<string, FileSummary>;
   // The Chat's approval cards: those still waiting and the ones answered here.

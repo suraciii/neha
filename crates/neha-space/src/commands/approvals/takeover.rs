@@ -328,7 +328,7 @@ pub(crate) async fn control_release(
         if !context.links.offers_screen(computer, &computer_view.kind) {
             return Err(ApiError::invalid_argument(
                 if computer_view.kind == "local" {
-                    "remote viewing of this Local screen is unavailable"
+                    "this Local screen is read-only"
                 } else {
                     "the Bot's Computer has no screen"
                 },

@@ -6,7 +6,13 @@ A Local Computer's panel shows whether its daemon can access a screen and lists 
 
 A Hosted Computer the Space runs inside its own process has no screen: it has no container to run a desktop in.
 
-## Watch
+## Watch a Local Computer
+
+On another device, open a Bot you own on your Linux X11 Local Computer and choose **Watch**. You see the machine’s shared display, including windows outside the Bot. The same account must own both the Bot and the Computer. **I’m done** closes your watch. Closing the last viewer stops capture.
+
+The desktop app on the paired machine shows whether its screen is available or being watched. A Local watch is read-only. Keyboard, mouse and clipboard messages are discarded, and watching leaves the Bots running.
+
+## Watch a Hosted desktop
 
 Open the Bot's Chat and open the panel with **Screen**. The panel shows the Bot's desktop live: the page it has open, the windows it leaves, and what it does next. Watching changes nothing for the Bot — it keeps working, and the panel takes no input while you are not in control.
 
@@ -40,7 +46,7 @@ The Bot then sees a JPEG of its desktop, kept with the action that took it. Its 
 
 ## What the panel does not do yet
 
-- A Local Computer can report a screen, but watching, taking control, and asking the Bot to operate applications on it are unavailable.
+- Windows and macOS Local Computers cannot stream their display yet. Remote control of a Local display is unavailable on every platform.
 - A screen shows one display; multiple displays are not specified.
 - Typing Chinese or another composed script into a controlled screen is not available yet: the panel sends the keys a keyboard would send, and an input method's composed text does not reach the desktop. Ask the Bot to type such text with its own screen tool.
 - Nothing carries the clipboard between your machine and a screen.

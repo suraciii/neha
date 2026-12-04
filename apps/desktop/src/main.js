@@ -28,6 +28,7 @@ const selection = require("./selection");
 const { probe, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine } = require("./startup");
+const { localComputerId } = require("./local-computer");
 const logs = require("./logs");
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -1625,6 +1626,16 @@ function registerIpc() {
     const key = keyOf(event.sender);
     if (key === null) return "";
     return labelFor(key);
+  });
+
+  // Only a saved Space view may learn which paired Computer is this machine,
+  // and only when the pairing names that same Space. The id lets its page avoid
+  // mirroring the screen back to itself; the credential stays in the main process.
+  ipcMain.handle("desktop:local-computer-id", (event) => {
+    const key = keyOf(event.sender);
+    if (key === null) return null;
+    const spaceUrl = key === selection.LOCAL_KEY ? localListening : spaces.get(key)?.origin;
+    return localComputerId(computerConfigFile(), spaceUrl);
   });
 }
 

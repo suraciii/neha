@@ -58,6 +58,12 @@ export interface ScreenFactories {
   connect?: ScreenTransportFactory;
 }
 
+// A Local Computer's viewer is picture-only. Keeping the flag on the connection
+// makes every control and input call a no-op, even if a future caller asks.
+export interface ScreenOptions extends ScreenFactories {
+  readOnly?: boolean;
+}
+
 // One screen, as the panel opens, controls, and closes it.
 export interface Screen {
   claim(): void;
@@ -170,10 +176,11 @@ export function openScreen(
   target: HTMLElement,
   bot: string,
   callbacks: ScreenCallbacks,
-  factories: ScreenFactories = {},
+  options: ScreenOptions = {},
 ): Screen {
-  const create = factories.create ?? defaultViewer;
-  const connect = factories.connect ?? connectScreen;
+  const create = options.create ?? defaultViewer;
+  const connect = options.connect ?? connectScreen;
+  const readOnly = options.readOnly === true;
   let viewer: ScreenViewer | null = null;
   let transport: ScreenTransport | null = null;
   let closed = false;
@@ -207,13 +214,13 @@ export function openScreen(
   viewer.addEventListener("securityfailure", () => report("failed", "refused"));
   return {
     claim: () => {
-      if (!closed) transport?.send({ type: "control", action: "claim" });
+      if (!closed && !readOnly) transport?.send({ type: "control", action: "claim" });
     },
     release: () => {
-      if (!closed) transport?.send({ type: "control", action: "release" });
+      if (!closed && !readOnly) transport?.send({ type: "control", action: "release" });
     },
     send: (event) => {
-      if (!closed) transport?.send({ type: "input", event });
+      if (!closed && !readOnly) transport?.send({ type: "input", event });
     },
     close: () => {
       if (closed) return;

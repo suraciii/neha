@@ -439,6 +439,8 @@ pub(super) async fn serve_channel(
                             // queue: a User's click must not wait behind a
                             // long command the Bot is running. A frame that is
                             // not control still runs in the worker.
+                            Ok(HostFrame::ControlMode { .. } | HostFrame::Control { .. })
+                                if !worker => {}
                             Ok(HostFrame::ControlMode {
                                 session,
                                 bot,

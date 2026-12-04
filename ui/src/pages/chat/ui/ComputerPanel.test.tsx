@@ -1,6 +1,6 @@
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -45,15 +45,24 @@ const computer: Computer = {
   path_style: "posix",
 };
 
-function view(overrides: Partial<Computer> = {}) {
-  return render(() => (
+function view(
+  overrides: Partial<Computer> = {},
+  localComputerId?: string | null,
+  shownBot: Bot = bot,
+) {
+  const onWatch = vi.fn();
+  const rendered = render(() => (
     <ComputerPanel
-      bot={bot}
+      bot={shownBot}
       computer={{ ...computer, ...overrides }}
+      accountId="u1"
+      localComputerId={localComputerId}
       status="idle"
       activity={null}
+      onWatch={onWatch}
     />
   ));
+  return { ...rendered, onWatch };
 }
 
 function permissionRows(container: HTMLElement): string[][] {
@@ -83,9 +92,48 @@ describe("ComputerPanel screen capability", () => {
     expect(frame?.className).toContain("computer__screen--compact");
     expect(frame?.textContent).toContain("reports a local screen");
     expect(screen.container.querySelector(".computer__note")?.textContent).toContain(
-      "Screen sharing is not available yet",
+      "Screen viewing is read-only",
     );
     expect(screen.container.textContent).not.toContain("Take control");
+    expect(screen.container.querySelector(".computer__watch")).toBeNull();
+  });
+
+  it("keeps this machine's Local screen status-only and names its viewers", () => {
+    const screen = view({ kind: "local", screen: true, screen_viewers: 2 }, "p1");
+    expect(screen.container.querySelector(".computer__screen")?.textContent).toContain(
+      "This computer's screen stays on this device.",
+    );
+    expect(screen.container.querySelector(".computer__note")?.textContent).toContain(
+      "Screen viewing is read-only.",
+    );
+    expect(screen.container.querySelector(".computer__viewers")?.textContent).toBe(
+      "Being watched by 2 people",
+    );
+    expect(screen.container.querySelector(".computer__watch")).toBeNull();
+    expect(screen.container.querySelector(".screen")).toBeNull();
+  });
+
+  it("offers the owner a remote read-only Watch without opening it in the card", () => {
+    const screen = view({ kind: "local", screen: true, screen_viewers: 1 }, null);
+    const watch = screen.container.querySelector<HTMLButtonElement>(".computer__watch");
+    expect(watch?.textContent).toContain("Watch");
+    expect(screen.container.querySelector(".computer__viewers")?.textContent).toBe(
+      "Being watched by 1 person",
+    );
+    expect(screen.container.querySelector(".screen")).toBeNull();
+    if (!watch) throw new Error("no Watch control");
+    fireEvent.click(watch);
+    expect(screen.onWatch).toHaveBeenCalledTimes(1);
+    expect(screen.container.textContent).not.toContain("Take control");
+  });
+
+  it("offers no Local Watch to another User or while the Computer is offline", () => {
+    const otherOwner = view({ kind: "local", screen: true, owner: "u2" }, null);
+    expect(otherOwner.container.querySelector(".computer__watch")).toBeNull();
+    const otherBotOwner = view({ kind: "local", screen: true }, null, { ...bot, owner: "u2" });
+    expect(otherBotOwner.container.querySelector(".computer__watch")).toBeNull();
+    const offline = view({ kind: "local", screen: true, online: false }, null);
+    expect(offline.container.querySelector(".computer__watch")).toBeNull();
   });
 
   it("says the Local screen is unavailable when the capability is false", () => {

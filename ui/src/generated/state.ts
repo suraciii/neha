@@ -509,6 +509,10 @@ space: boolean,
  */
 screen: boolean, 
 /**
+ * Number of active remote Local screen watches, when the viewer owns the Computer.
+ */
+screen_viewers?: number | null, 
+/**
  * Whether the Local Computer currently offers owner-only application control.
  */
 app_control: boolean, 

@@ -290,7 +290,7 @@ describe("App with a draft for each Chat", () => {
 
   it("takes its text back when the Space refuses the Message", async () => {
     const view = await openChat();
-    space.refuse["message_send"] = new ApiError(500, "internal", "the Space said no");
+    space.refuse.message_send = new ApiError(500, "internal", "the Space said no");
     type(view, "please work");
     submit(view);
     await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
@@ -398,7 +398,7 @@ describe("App with a draft for each Chat", () => {
   it("takes its text back when the connection closes before the Message is sent", async () => {
     // The transport saw the session close before it dispatched the command, so
     // it knows the Message never left: the draft comes back.
-    space.refuse["message_send"] = new ProtocolError(
+    space.refuse.message_send = new ProtocolError(
       "closed",
       "The Space connection closed before the session opened.",
     );

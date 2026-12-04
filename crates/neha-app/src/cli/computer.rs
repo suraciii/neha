@@ -35,6 +35,10 @@ pub(super) enum ComputerCommand {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     ProbeScreen,
+    /// Capture a frame on each request from the Local viewer.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    CaptureScreen,
     /// Start this machine's daemon with its saved pairing.
     Run {
         /// The Workspace root that holds one folder per Bot.
@@ -114,6 +118,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 LocalScreen::from_environment().supports_screen(),
                 "X11 display unavailable"
             );
+        }
+        #[cfg(target_os = "linux")]
+        ComputerCommand::CaptureScreen => {
+            neha_computer::screen_backend::LocalScreen::from_environment()
+                .capture_requested_pictures()?
         }
         ComputerCommand::Add { code } => {
             let credential = Credential::load()?;

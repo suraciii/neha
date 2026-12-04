@@ -175,9 +175,9 @@ async fn a_process_local_hosted_computer_refuses_a_screen_at_once() {
     running.shutdown().await;
 }
 
-// A Local screen is status-only, including when the machine declares it ready.
+// Watching the shared Local display counts viewers, but never grants control.
 #[tokio::test]
-async fn a_local_computer_refuses_remote_viewing_and_control_at_once() {
+async fn a_local_screen_counts_its_viewers_and_refuses_control() {
     let (_dir, running, invite) = running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
@@ -205,34 +205,55 @@ async fn a_local_computer_refuses_remote_viewing_and_control_at_once() {
         .await
         .expect_err("a Local screen cannot be controlled remotely");
     assert_eq!(refused.0, ErrorCode::InvalidArgument);
-    assert_eq!(
-        refused.1,
-        "remote viewing of this Local screen is unavailable"
-    );
-
-    let mut viewer = open_viewer(&running, bot, &owner).await;
-    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
-        .await
-        .expect("a Local screen refusal is immediate");
-    assert_eq!(
-        told,
-        json!({
-            "error": "remote viewing of this Local screen is unavailable",
-            "code": "no_screen",
-        })
-    );
+    assert_eq!(refused.1, "this Local screen is read-only");
+    let mut viewers = Vec::new();
+    for expected in [1, 2] {
+        let mut viewer = open_viewer(&running, bot, &owner).await;
+        let HostFrame::ScreenOpen { session, .. } = next_host_frame(&mut device).await else {
+            panic!("expected ScreenOpen")
+        };
+        for frame in [
+            json!({"type":"control","action":"claim"}),
+            json!({"type":"input","event":{"kind":"pointer","x":3,"y":4}}),
+        ] {
+            viewer
+                .send(Message::Text(frame.to_string().into()))
+                .await
+                .unwrap();
+            assert_eq!(next_viewer_text(&mut viewer).await["code"], "read_only");
+        }
+        let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+        assert_eq!(shown["computer"]["screen_viewers"], expected);
+        viewers.push((viewer, session));
+    }
+    for (expected, (mut viewer, session)) in viewers.into_iter().enumerate() {
+        viewer.close(None).await.unwrap();
+        // Any accidental forwarding of Control or ControlMode is also visible here.
+        assert!(
+            matches!(next_host_frame(&mut device).await, HostFrame::ScreenClose { session: closed } if closed == session)
+        );
+        let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+        assert_eq!(shown["computer"]["screen_viewers"], 1 - expected);
+    }
+    // A Bot alone is not a grant to another owner's whole physical display.
+    running
+        .test_fields()
+        .state
+        .lock()
+        .unwrap()
+        .computers
+        .get_mut(&computer)
+        .unwrap()
+        .owner = Id::new();
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {owner}").parse().unwrap());
     assert!(
-        running.test_fields().screens.watched_bots().is_empty(),
-        "the refusal opens no screen session"
+        matches!(tokio_tungstenite::connect_async(request).await, Err(tokio_tungstenite::tungstenite::Error::Http(reply)) if reply.status() == 404)
     );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(500), next_host_frame(&mut device))
-            .await
-            .is_err(),
-        "the refusal sends no ScreenOpen to the Local Computer"
-    );
-
-    viewer.close(None).await.ok();
     device.close(None).await.ok();
     socket.close(None).await.unwrap();
     running.shutdown().await;
