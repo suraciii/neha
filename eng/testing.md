@@ -4,7 +4,7 @@
 
 `just ci` is the single gate; the [Justfile](../Justfile) lists the recipes it runs.
 
-Pull requests and pushes to `main` run the same Linux Rust gate. CI runs its checks and its test suite as separate jobs, so the checks report while the tests still run. A macOS runner checks all workspace targets and exercises the Local Computer's Seatbelt fence. On Linux, pull requests install only bubblewrap. `main` also runs the Windows and minimum-supported-Rust jobs and installs the X server, window manager, and terminal so the real-desktop tests run after merge. Main queues, and GitHub keeps only the newest pending run.
+Pull requests and pushes to `main` run the same Linux Rust gate. CI runs its checks and its test suite as separate jobs, so the checks report while the tests still run. A macOS runner checks all workspace targets and exercises the Local Computer's Seatbelt fence. On Linux, pull requests install bubblewrap, Xvnc, and xsetroot to exercise the fence and Local display capture. `main` also runs the Windows and minimum-supported-Rust jobs and installs the window manager and terminal for the Hosted desktop tests. Main queues, and GitHub keeps only the newest pending run.
 
 File-tool behavior uses the test-support file runtime, whose bubblewrap path does not exist: a file tool that wrongly starts a sandbox fails the test. Integration tests that construct a fenced runtime still require `NEHA_TEST_BWRAP=1` and a working bubblewrap installation.
 

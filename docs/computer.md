@@ -226,7 +226,7 @@ On Linux, a machine whose `bubblewrap` cannot start a sandbox does not serve as 
 
 ## Local screen viewing
 
-A paired Linux Computer with an accessible X11 display lets its owner watch from a remote browser. The desktop app on that Computer shows its viewing status. See [Watch a Local Computer](screen.md#watch-a-local-computer) for the Chat controls and the scope of the shared picture.
+A paired Linux Computer with an accessible X11 display lets its owner watch from a remote browser. The desktop app checks both its own pairing and the CLI pairing for the open Space and shows the matched Computer’s viewing status. A daemon must advertise read-only viewing before Watch appears. See [Watch a Local Computer](screen.md#watch-a-local-computer) for the Chat controls and the scope of the shared picture.
 
 ## Local application control
 

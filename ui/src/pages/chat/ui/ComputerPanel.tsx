@@ -64,6 +64,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   };
   const screenOffered = () => computerOffersScreen(props.computer);
   const localHere = () => localComputerIsHere(props.computer, props.localComputerId);
+  const localViewing = () => props.computer?.supports_local_viewing === true;
   const localWatchable = () =>
     localComputerCanWatch(props.computer, props.bot, props.accountId, props.localComputerId);
   const viewers = () => Math.max(0, props.computer?.screen_viewers ?? 0);
@@ -142,7 +143,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           {screenOffered()
             ? t("computer.panel.screenNote")
             : props.computer?.kind === "local"
-              ? t("computer.panel.localScreenNote")
+              ? localViewing()
+                ? t("computer.panel.localScreenNote")
+                : t("computer.panel.localViewingUnavailable")
               : t("computer.panel.noScreenNote")}
         </p>
       </Show>

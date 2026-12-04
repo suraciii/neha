@@ -87,7 +87,7 @@ describe("ComputerPanel screen capability", () => {
   });
 
   it("shows a Local screen capability without offering remote screen sharing", () => {
-    const screen = view({ kind: "local", screen: true });
+    const screen = view({ kind: "local", screen: true, supports_local_viewing: true });
     const frame = screen.container.querySelector(".computer__screen");
     expect(frame?.className).toContain("computer__screen--compact");
     expect(frame?.textContent).toContain("reports a local screen");
@@ -99,7 +99,10 @@ describe("ComputerPanel screen capability", () => {
   });
 
   it("keeps this machine's Local screen status-only and names its viewers", () => {
-    const screen = view({ kind: "local", screen: true, screen_viewers: 2 }, "p1");
+    const screen = view(
+      { kind: "local", screen: true, supports_local_viewing: true, screen_viewers: 2 },
+      "p1",
+    );
     expect(screen.container.querySelector(".computer__screen")?.textContent).toContain(
       "This computer's screen stays on this device.",
     );
@@ -114,7 +117,10 @@ describe("ComputerPanel screen capability", () => {
   });
 
   it("offers the owner a remote read-only Watch without opening it in the card", () => {
-    const screen = view({ kind: "local", screen: true, screen_viewers: 1 }, null);
+    const screen = view(
+      { kind: "local", screen: true, supports_local_viewing: true, screen_viewers: 1 },
+      null,
+    );
     const watch = screen.container.querySelector<HTMLButtonElement>(".computer__watch");
     expect(watch?.textContent).toContain("Watch");
     expect(screen.container.querySelector(".computer__viewers")?.textContent).toBe(
@@ -128,11 +134,21 @@ describe("ComputerPanel screen capability", () => {
   });
 
   it("offers no Local Watch to another User or while the Computer is offline", () => {
-    const otherOwner = view({ kind: "local", screen: true, owner: "u2" }, null);
+    const otherOwner = view(
+      { kind: "local", screen: true, supports_local_viewing: true, owner: "u2" },
+      null,
+    );
     expect(otherOwner.container.querySelector(".computer__watch")).toBeNull();
-    const otherBotOwner = view({ kind: "local", screen: true }, null, { ...bot, owner: "u2" });
+    const otherBotOwner = view(
+      { kind: "local", screen: true, supports_local_viewing: true },
+      null,
+      { ...bot, owner: "u2" },
+    );
     expect(otherBotOwner.container.querySelector(".computer__watch")).toBeNull();
-    const offline = view({ kind: "local", screen: true, online: false }, null);
+    const offline = view(
+      { kind: "local", screen: true, supports_local_viewing: true, online: false },
+      null,
+    );
     expect(offline.container.querySelector(".computer__watch")).toBeNull();
   });
 

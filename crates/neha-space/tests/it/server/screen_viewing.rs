@@ -182,14 +182,10 @@ async fn a_local_screen_counts_its_viewers_and_refuses_control() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let mut device = raw_computer(&running, &machine).await;
+    let mut hello = json!({"type":"hello", "version":CHANNEL_VERSION, "computer":computer,
+        "workspace":"/tmp", "sandbox":true, "supports_screen":true});
     device
-        .send(Message::Text(
-            json!({"type":"hello", "version":CHANNEL_VERSION,
-                "computer":computer, "workspace":"/tmp", "sandbox":true, "supports_screen":true
-            })
-            .to_string()
-            .into(),
-        ))
+        .send(Message::Text(hello.to_string().into()))
         .await
         .unwrap();
     wait_online(&mut socket, computer).await;
@@ -201,6 +197,31 @@ async fn a_local_screen_counts_its_viewers_and_refuses_control() {
     )
     .await;
 
+    // A v11 daemon can see the display without knowing how to stream it.
+    let mut legacy = open_viewer(&running, bot, &owner).await;
+    assert_eq!(next_viewer_text(&mut legacy).await["code"], "no_screen");
+    assert!(running.test_fields().screens.watched_bots().is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut device))
+            .await
+            .is_err()
+    );
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["computer"]["screen"], true);
+    assert_ne!(shown["computer"]["supports_local_viewing"], true);
+    drop(legacy);
+    device.close(None).await.ok();
+    device = raw_computer(&running, &machine).await;
+    hello["supports_local_viewing"] = json!(true);
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let greeting = device.next().await.unwrap().unwrap().into_text().unwrap();
+    assert_eq!(
+        serde_json::from_str::<HostFrame>(&greeting).unwrap(),
+        HostFrame::Welcome
+    );
     let refused = try_command(&mut socket, Id::new(), CommandCall::ControlRelease { bot })
         .await
         .expect_err("a Local screen cannot be controlled remotely");

@@ -116,6 +116,7 @@ pub(super) async fn computer_add(
         space: false,
         // The connected daemon declares whether its display can be watched.
         screen: false,
+        supports_local_viewing: false,
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
@@ -307,6 +308,7 @@ fn new_hosted(
         // A record does not know how this Space runs Hosted Computers; the
         // view projection sets the Chat's screen capability.
         screen: false,
+        supports_local_viewing: false,
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
@@ -1584,6 +1586,7 @@ pub(super) fn viewed_computer(
     // of this Space process nothing is known, and unknown is shown as no
     // access: a control must not be offered until the machine says it works.
     if computer.kind == "local" {
+        computer.supports_local_viewing = links.supports_local_viewing(computer.id);
         computer.screen_viewers = Some(links.screen_viewers(computer.id));
         let known = links.access_capabilities(computer.id);
         let access = known.unwrap_or(AccessCapabilities::UNSUPPORTED);

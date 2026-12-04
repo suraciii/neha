@@ -100,6 +100,14 @@ pub(super) async fn screen(
                 // The refusals are decided under the assignment lock, but the
                 // frames are written after it is dropped: a viewer that stopped
                 // reading must not hold a Bot's move or a new watch behind it.
+                let read_only = kind.as_deref() == Some("local");
+                let watchable = if read_only {
+                    server.links.supports_local_viewing(computer)
+                } else {
+                    server
+                        .links
+                        .offers_screen(computer, kind.as_deref().unwrap_or_default())
+                };
                 let refusal = if current != Some(computer) {
                     Some(
                         serde_json::json!({
@@ -108,11 +116,7 @@ pub(super) async fn screen(
                         })
                         .to_string(),
                     )
-                } else if !server
-                    .links
-                    .screen(computer, kind.as_deref().unwrap_or_default())
-                    .0
-                {
+                } else if !watchable {
                     Some(
                         serde_json::json!({
                             "error": if kind.as_deref() == Some("local") {
@@ -133,15 +137,7 @@ pub(super) async fn screen(
                 }
                 let viewer = server.screens.open(computer, bot, account_id);
                 drop(_assignment);
-                serve_viewer(
-                    server,
-                    bot,
-                    viewer,
-                    socket,
-                    login,
-                    kind.as_deref() == Some("local"),
-                )
-                .await;
+                serve_viewer(server, bot, viewer, socket, login, read_only).await;
                 // The stop waits for this handler to end before it returns.
                 drop(live_socket);
             }
@@ -252,9 +248,7 @@ async fn serve_viewer(
         }
         // An asleep worker's screen was a deployment default. The channel
         // that actually woke must offer the screen before it gets this request.
-        if link.declared_screen() == Some(false)
-            || (read_only && link.declared_screen() != Some(true))
-        {
+        if link.declared_screen() == Some(false) || (read_only && !link.supports_local_viewing()) {
             end_session(&server, &session).await;
             refuse_viewer(&mut sink, "this Computer has no screen", Some("no_screen")).await;
             return;

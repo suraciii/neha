@@ -183,7 +183,7 @@ test("a Space sign-in moves through an independent root view and returns without
     },
     __dirname: path.join(__dirname, "../src"),
     process: {
-      env: { NEHA_DESKTOP_HOME: home },
+      env: { NEHA_DESKTOP_HOME: home, NEHA_COMPUTER_HOME: path.join(home, "cli") },
       platform: process.platform,
       stdout: { write: () => {} },
       stderr: { write: () => {} },
@@ -225,7 +225,7 @@ test("a Space sign-in moves through an independent root view and returns without
   assert.equal(saved.remotes.length, 1);
   assert.equal(await ipc.get("desktop:hosted-root")({ sender: rootView.webContents }), null);
   assert.equal(await ipc.get("desktop:local-computer-id")({ sender: rootView.webContents }), null);
-  const computerDir = path.join(home, "computer");
+  const computerDir = path.join(home, "cli");
   fs.mkdirSync(computerDir, { recursive: true });
   fs.writeFileSync(
     path.join(computerDir, "computer.json"),
@@ -254,7 +254,14 @@ test("a Space sign-in moves through an independent root view and returns without
   assert.equal(JSON.stringify(saved).includes("one-time"), false);
   assert.equal(fetches.length, 1, "returning from the root syncs the catalog");
   assert.equal(await ipc.get("desktop:hosted-root")({ sender: spaceView.webContents }), ROOT);
-  assert.equal(await ipc.get("desktop:local-computer-id")({ sender: spaceView.webContents }), "p1");
+  const pairedId = (id) => ipc.get("desktop:local-computer-id")({ sender: spaceView.webContents }, id);
+  assert.equal(await pairedId("p1"), "p1", "the CLI pairing alone identifies this Space's Computer");
+  const desktopComputerDir = path.join(home, "computer");
+  fs.mkdirSync(desktopComputerDir, { recursive: true });
+  fs.writeFileSync(path.join(desktopComputerDir, "computer.json"), JSON.stringify({ space_url: SPACE, computer: "p2" }));
+  assert.equal(await pairedId("p1"), "p1", "a second desktop pairing still recognizes the CLI Computer");
+  assert.equal(await pairedId("p2"), "p2");
+  assert.equal(await pairedId("remote"), null);
 
   now += 1_000;
   const opened = await ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });

@@ -56,6 +56,7 @@ export function localComputerCanWatch(
     bot?.owner === accountId &&
     computer?.kind === "local" &&
     computer.screen === true &&
+    computer.supports_local_viewing === true &&
     computer.online &&
     computer.owner === accountId &&
     localComputerId !== undefined &&

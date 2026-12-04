@@ -39,7 +39,7 @@ if (window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
     openSpaces: (rect) => ipcRenderer.invoke("desktop:space-open-picker", rect),
     getSpaceLabel: () => ipcRenderer.invoke("desktop:space-label"),
-    localComputerId: () => ipcRenderer.invoke("desktop:local-computer-id"),
+    localComputerId: (candidateId) => ipcRenderer.invoke("desktop:local-computer-id", candidateId),
     hostedRoot: () => ipcRenderer.invoke("desktop:hosted-root"),
     openYourSpaces: () => ipcRenderer.invoke("desktop:open-your-spaces"),
     onSpaceAttention: (callback) => {

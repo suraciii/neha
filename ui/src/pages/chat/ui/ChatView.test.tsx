@@ -311,20 +311,20 @@ describe("ChatView", () => {
     expect(local.container.querySelector(".screen")).toBeNull();
 
     const remote = view({
-      computer: { ...computer, kind: "local", screen: true },
+      computer: { ...computer, kind: "local", screen: true, supports_local_viewing: true },
       localComputerId: null,
     });
     expect(element(remote.container, ".chat__screen").textContent).toContain("Watch");
 
     const sameMachine = view({
-      computer: { ...computer, kind: "local", screen: true },
+      computer: { ...computer, kind: "local", screen: true, supports_local_viewing: true },
       localComputerId: computer.id,
     });
     expect(sameMachine.container.querySelector(".chat__screen")).toBeNull();
 
     const sharedBot = view({
       bot: { ...bot, owner: "u2" },
-      computer: { ...computer, kind: "local", screen: true },
+      computer: { ...computer, kind: "local", screen: true, supports_local_viewing: true },
       localComputerId: null,
     });
     expect(sharedBot.container.querySelector(".chat__screen")).toBeNull();

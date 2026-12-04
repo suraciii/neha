@@ -213,6 +213,7 @@ pub(super) async fn connect_and_serve(
             supports_full_access: Some(!worker),
             supports_cwd: Some(!worker),
             supports_screen: Some(supports_screen),
+            supports_local_viewing: !worker && supports_screen,
             supports_app_control: apps,
             permissions,
             path_style: Some(if cfg!(windows) {

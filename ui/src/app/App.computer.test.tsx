@@ -150,6 +150,7 @@ describe("the Chat's Computer panel", () => {
     expect(personalRow()?.textContent).not.toContain("Permissions");
 
     space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
     space.computer.permissions = [{ kind: "accessibility", state: "granted" }];
     emitComputerChanged(space.computer.id);
 

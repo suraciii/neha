@@ -60,6 +60,16 @@ function desktopBridge(localComputerId: string | null) {
   return bridge;
 }
 
+function legacyDesktopBridge() {
+  (window as Window).nehaDesktop = {
+    openSpaces: vi.fn(),
+    getSpaceLabel: vi.fn().mockResolvedValue("Legacy Space"),
+    hostedRoot: vi.fn().mockResolvedValue("https://example.com"),
+    openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
+    onSpaceAttention: vi.fn(() => () => {}),
+  };
+}
+
 beforeEach(() => {
   opened.screens.length = 0;
   opened.callbacks.length = 0;
@@ -73,8 +83,9 @@ afterEach(() => {
 describe("Local Computer screen viewing", () => {
   it("keeps this machine's card status-only and never opens a viewer", async () => {
     space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
     space.computer.screen_viewers = 2;
-    desktopBridge(space.computer.id);
+    const bridge = desktopBridge(space.computer.id);
     desktop();
     const view = await openChat();
 
@@ -84,6 +95,7 @@ describe("Local Computer screen viewing", () => {
       ),
     );
     expect(element(view, ".computer__viewers").textContent).toBe("Being watched by 2 people");
+    expect(bridge.localComputerId).toHaveBeenCalledWith(space.computer.id);
     expect(view.container.querySelector(".computer__watch")).toBeNull();
     expect(view.container.querySelector(".chat__screen")).toBeNull();
     expect(view.container.querySelector(".screen")).toBeNull();
@@ -99,6 +111,7 @@ describe("Local Computer screen viewing", () => {
 
   it("opens a remote Local screen read-only and closes it with I'm done", async () => {
     space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
     desktopBridge(null);
     desktop();
     const view = await openChat();
@@ -119,6 +132,7 @@ describe("Local Computer screen viewing", () => {
     "opens read-only Watch from the %ipx Chat header and closes it",
     async (width) => {
       space.computer.screen = true;
+      space.computer.supports_local_viewing = true;
       desktopBridge(null);
       setViewWidth(width);
       const view = renderApp();
@@ -145,6 +159,7 @@ describe("Local Computer screen viewing", () => {
 
   it("does not offer Watch while the shell's local identity is unknown", async () => {
     space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
     const bridge = desktopBridge(null);
     bridge.localComputerId.mockRejectedValue(new Error("the shell did not answer"));
     desktop();
@@ -152,5 +167,52 @@ describe("Local Computer screen viewing", () => {
     await waitFor(() => expect(bridge.localComputerId).toHaveBeenCalled());
     expect(view.container.querySelector(".computer__watch")).toBeNull();
     expect(opened.screens).toHaveLength(0);
+  });
+
+  it("treats an older Electron bridge without localComputerId as unknown", async () => {
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
+    legacyDesktopBridge();
+    desktop();
+    const view = await openChat();
+    expect(view.container.querySelector(".computer__watch")).toBeNull();
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+    expect(view.container.querySelector(".screen")).toBeNull();
+    expect(opened.screens).toHaveLength(0);
+  });
+
+  it("offers no Watch when the daemon does not support Local viewing", async () => {
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = false;
+    desktopBridge(null);
+    desktop();
+    const view = await openChat();
+    expect(element(view, ".computer__note").textContent).toContain(
+      "Read-only viewing is not available yet.",
+    );
+    expect(view.container.querySelector(".computer__watch")).toBeNull();
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+    expect(opened.screens).toHaveLength(0);
+  });
+
+  it("keeps a CLI-paired Computer in Electron's remote Space on the status card", async () => {
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
+    const bridge = desktopBridge(space.computer.id);
+    bridge.hostedRoot.mockResolvedValue("https://example.com");
+    desktop();
+    const websocket = vi.spyOn(globalThis, "WebSocket");
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, ".computer__screen").textContent).toContain(
+        "This computer's screen stays on this device.",
+      ),
+    );
+    expect(bridge.localComputerId).toHaveBeenCalledWith(space.computer.id);
+    expect(view.container.querySelector(".computer__watch")).toBeNull();
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+    expect(view.container.querySelector(".screen")).toBeNull();
+    expect(opened.screens).toHaveLength(0);
+    expect(websocket).not.toHaveBeenCalled();
   });
 });

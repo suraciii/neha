@@ -278,6 +278,7 @@ const computer: Computer & { sandboxed: boolean | null } = {
   // A Local Computer declares no screen; the fake Space's Hosted Computer
   // below does, because the panel's screen and takeover tests open it.
   screen: false,
+  supports_local_viewing: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -301,6 +302,7 @@ const otherComputer: Computer & { sandboxed: boolean | null } = {
   sharing: "shared" as Computer["sharing"],
   space: false,
   screen: false,
+  supports_local_viewing: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -324,6 +326,7 @@ const hostedComputer: Computer & { sandboxed: boolean | null } = {
   space: true,
   // The screen panel's tests need a Computer the Chat offers a screen for.
   screen: true,
+  supports_local_viewing: false,
   app_control: false,
   permissions: [] as Computer["permissions"],
   asleep: false,
@@ -1484,6 +1487,7 @@ export const space = {
     space.computer.workspace = "/w";
     space.computer.id = "p1";
     space.computer.screen = false;
+    space.computer.supports_local_viewing = false;
     space.computer.screen_viewers = undefined;
     space.computer.app_control = false;
     space.computer.permissions = [];
@@ -1497,6 +1501,7 @@ export const space = {
     space.otherComputer.workspace = "/other";
     space.otherComputer.id = "p9";
     space.otherComputer.screen = false;
+    space.otherComputer.supports_local_viewing = false;
     space.otherComputer.screen_viewers = undefined;
     space.otherComputer.app_control = false;
     space.otherComputer.permissions = [];
@@ -1514,6 +1519,7 @@ export const space = {
     space.hostedComputer.sharing = "shared";
     space.hostedComputer.space = true;
     space.hostedComputer.screen = true;
+    space.hostedComputer.supports_local_viewing = false;
     space.hostedComputer.screen_viewers = undefined;
     space.hostedComputer.app_control = false;
     space.hostedComputer.permissions = [];

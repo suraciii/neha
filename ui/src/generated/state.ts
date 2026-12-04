@@ -509,6 +509,10 @@ space: boolean,
  */
 screen: boolean, 
 /**
+ * Whether this connected Local daemon accepts a read-only watch.
+ */
+supports_local_viewing?: boolean, 
+/**
  * Number of active remote Local screen watches, when the viewer owns the Computer.
  */
 screen_viewers?: number | null, 

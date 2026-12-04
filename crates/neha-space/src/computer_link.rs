@@ -220,6 +220,8 @@ pub struct ComputerLink {
 pub struct ScreenDeclaration {
     /// An omitted field leaves the deployment's screen default in effect.
     pub available: Option<bool>,
+    /// Explicit opt-in to Local viewer sessions.
+    pub local_viewing: bool,
     /// Explicit opt-in to the Local app command family.
     pub apps: bool,
     /// Latest complete observation from the backend.
@@ -279,6 +281,11 @@ impl ComputerLink {
 
     pub(crate) fn declared_screen(&self) -> Option<bool> {
         self.screen.lock().expect("computer screen lock").available
+    }
+
+    pub(crate) fn supports_local_viewing(&self) -> bool {
+        let screen = self.screen.lock().expect("computer screen lock");
+        screen.available == Some(true) && screen.local_viewing
     }
 
     fn update_permissions(
@@ -723,6 +730,11 @@ impl ComputerLinks {
             link,
             changes: &self.changes,
         }
+    }
+
+    pub(crate) fn supports_local_viewing(&self, computer: Id) -> bool {
+        self.link(computer)
+            .is_some_and(|link| link.supports_local_viewing())
     }
 
     pub(crate) fn screen_viewers(&self, computer: Id) -> u32 {

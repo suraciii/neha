@@ -145,7 +145,11 @@ export interface ChatPageProps {
 }
 
 export default function ChatPage(props: ChatPageProps) {
-  const [localComputerId, setLocalComputerId] = createSignal<string | null>();
+  const [pairing, setPairing] = createSignal<{ computer: string; localId: string | null }>();
+  const localComputerId = () => {
+    const answer = pairing();
+    return answer && answer.computer === props.chat.activeComputer?.id ? answer.localId : undefined;
+  };
   let localComputerRead = 0;
   // Pairing can finish after this page opens. Re-read the shell's narrow answer
   // when the Computer arrives or changes state, and keep a known answer if a
@@ -155,8 +159,10 @@ export default function ChatPage(props: ChatPageProps) {
       `${props.chat.activeComputer?.id ?? ""}/${props.chat.activeComputer?.kind ?? ""}/${props.chat.activeComputer?.screen === true}/${props.chat.activeComputer?.online === true}`,
     () => {
       const read = ++localComputerRead;
-      void readLocalComputerId().then((id) => {
-        if (read === localComputerRead && id !== undefined) setLocalComputerId(id);
+      const computer = props.chat.activeComputer?.id;
+      if (!computer) return;
+      void readLocalComputerId(computer).then((id) => {
+        if (read === localComputerRead && id !== undefined) setPairing({ computer, localId: id });
       });
     },
   );
