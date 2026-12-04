@@ -95,9 +95,18 @@ fn machine(
     access: &AccessFrame,
     working_dir: Option<&str>,
 ) -> Result<Arc<LocalRuntime>, String> {
+    #[cfg(windows)]
+    if let Some(current) = &access.current_grants {
+        crate::local::reconcile_grants(&folder_for(workspace, bot)?, current);
+    }
     let base = machine_base(workspace, hidden, denied, runtimes, bot, access.full_access)?;
     let runtime = base
-        .with_machine_access(access.full_access, &access.write_roots, working_dir)
+        .with_request_access(
+            access.full_access,
+            &access.write_roots,
+            working_dir,
+            access.current_grants.as_deref().unwrap_or_default(),
+        )
         .map_err(|error| error.to_string())?;
 
     Ok(Arc::new(runtime))

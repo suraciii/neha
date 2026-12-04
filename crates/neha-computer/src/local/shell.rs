@@ -910,8 +910,35 @@ impl LocalRuntime {
         process.env("TMP", &temporary).env("TEMP", &temporary);
         let root = self.root.clone();
         let hidden = self.hidden.clone();
-        let sandbox = match tokio::task::spawn_blocking(move || {
-            super::windows_sandbox::WindowsSandbox::new(&root, &temporary, &hidden)
+        let mut extra = Vec::new();
+        for (path, file) in &self.write_roots {
+            let file = match file.try_clone() {
+                Ok(file) => file,
+                Err(error) => {
+                    return ActionResult::failed(format!(
+                        "cannot open a fenced write root: {error}"
+                    ));
+                }
+            };
+            extra.push(super::windows_sandbox::ExtraRoot {
+                path: path.clone(),
+                file,
+                standing: self.standing_roots.contains(path),
+            });
+        }
+        // Commands sharing an external directory must finish restoring a one-off
+        // label before the next command reads that directory's descriptor.
+        static EXTERNAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let lease = if extra.is_empty() {
+            None
+        } else {
+            Some(EXTERNAL.lock().await)
+        };
+        // Tuple fields drop in order, including when the future is cancelled
+        // during initialization: restore the descriptor before releasing the lease.
+        let fenced = match tokio::task::spawn_blocking(move || {
+            super::windows_sandbox::WindowsSandbox::new(&root, &temporary, extra, &hidden)
+                .map(|sandbox| (sandbox, lease))
         })
         .await
         {
@@ -923,13 +950,12 @@ impl LocalRuntime {
                 return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
             }
         };
-        let mut prepared = match sandbox.spawn(&process) {
+        let mut prepared = match fenced.0.spawn(&process) {
             Ok(prepared) => prepared,
             Err(error) => {
                 return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
             }
         };
-        drop(sandbox);
         let active = ActiveShell::new(prepared.pid(), prepared.job());
         // The pid, Job, and cancellation flag are visible before resume, so a
         // cancellation in the suspended window still owns this exact child.

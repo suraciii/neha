@@ -443,7 +443,7 @@ async fn handle_computer_socket(
                     biased;
                     _ = closing.changed() => break,
                     frame = outgoing.recv() => {
-                        let Some(frame) = frame else { break; };
+                        let Some(mut frame) = frame else { break; };
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;
@@ -453,6 +453,20 @@ async fn handle_computer_socket(
                         #[cfg(feature = "test-support")]
                         if is_action {
                             crate::computer_link::pause_writer(link.computer).await;
+                        }
+                        if access.path_style == neha::folder::PathStyle::Windows
+                            && let HostFrame::Action { bot, access, .. } = &mut frame
+                        {
+                            let Ok(state) = writer_server.state.lock() else { break; };
+                            if state.computers.get(&computer).is_some_and(|view| view.kind == "local") {
+                                let Ok(bot) = bot.parse::<Id>() else { break; };
+                                // A run may have pinned grants before a revoke or a Bot move.
+                                // Only this Bot's current binding can grant folders here.
+                                access.current_grants = Some(state.bots.get(&bot)
+                                    .filter(|bot| bot.computer == computer)
+                                    .map(|bot| bot.grants.clone())
+                                    .unwrap_or_default());
+                            }
                         }
                         let Ok(text) = serde_json::to_string(&frame) else { break; };
                         let deadline =

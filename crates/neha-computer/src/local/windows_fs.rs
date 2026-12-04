@@ -902,12 +902,25 @@ fn open_relative(
 }
 
 fn reopen_for_write(file: &File) -> std::io::Result<File> {
+    reopen(file, DIRECTORY_WRITE_ACCESS)
+}
+
+/// Opens ACL access to the same directory object the run already verified.
+pub(super) fn reopen_security(file: &File) -> std::io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{WRITE_DAC, WRITE_OWNER};
+    reopen(
+        file,
+        READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC | WRITE_OWNER,
+    )
+}
+
+fn reopen(file: &File, access: u32) -> std::io::Result<File> {
     // SAFETY: the original handle is live. ReOpenFile returns a new handle to
     // the same object with the requested directory write access.
     let handle = unsafe {
         ReOpenFile(
             file.as_raw_handle(),
-            DIRECTORY_WRITE_ACCESS,
+            access,
             SHARE_ALL,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         )

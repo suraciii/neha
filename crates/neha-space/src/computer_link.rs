@@ -1154,6 +1154,7 @@ mod tests {
         let (_links, _computer, link, mut outgoing) = connected();
         let bot = Id::new();
         let access = neha_computer::channel::AccessFrame {
+            current_grants: None,
             full_access: true,
             write_roots: vec!["/data/shared".to_owned()],
         };

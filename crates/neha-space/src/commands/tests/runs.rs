@@ -3304,6 +3304,7 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
     assert_eq!(
         run_access(&access(false, &["/data/shared"]), Some("/data/work")),
         neha_computer::channel::AccessFrame {
+            current_grants: None,
             full_access: false,
             write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
         }
@@ -3312,6 +3313,7 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
     assert_eq!(
         run_access(&access(false, &["/data/shared"]), None),
         neha_computer::channel::AccessFrame {
+            current_grants: None,
             full_access: false,
             write_roots: vec!["/data/shared".to_owned()],
         }
@@ -3321,6 +3323,7 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
     assert_eq!(
         run_access(&access(true, &["/data/shared"]), Some("/data/work")),
         neha_computer::channel::AccessFrame {
+            current_grants: None,
             full_access: true,
             write_roots: vec!["/data/shared".to_owned()],
         }

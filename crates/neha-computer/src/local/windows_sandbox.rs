@@ -70,6 +70,9 @@ use windows_sys::Win32::System::Threading::{
 use super::process::RunningShell;
 use crate::win32::{JobObject, Win32Error, last_error_code};
 
+mod grants;
+pub(super) use grants::{ExtraRoot, reconcile_grants};
+
 /// `GENERIC_WRITE | DELETE | FILE_DELETE_CHILD`, without `WRITE_DAC` or
 /// `WRITE_OWNER`. The confined child cannot rewrite the capability ACL.
 const WRITE_GRANT: u32 = 0x0011_0156;
@@ -124,6 +127,18 @@ pub struct WindowsSandbox {
     warnings: Vec<String>,
     root: PathBuf,
     read_hiding_complete: bool,
+    temporary_access: Vec<grants::CommandAccess>,
+}
+
+impl Drop for WindowsSandbox {
+    fn drop(&mut self) {
+        let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        while let Some(access) = self.temporary_access.pop() {
+            if let Err(error) = access.restore() {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.cwd_restore", %error);
+            }
+        }
+    }
 }
 
 impl WindowsSandbox {
@@ -132,7 +147,12 @@ impl WindowsSandbox {
     /// Write-root failures roll back every descriptor this call changed, in
     /// reverse order. Hidden-label failures are reported without disabling the
     /// write fence; the caller probes and documents the effective read boundary.
-    pub fn new(root: &Path, temporary: &Path, hidden: &[PathBuf]) -> Result<Self, Win32Error> {
+    pub fn new(
+        root: &Path,
+        temporary: &Path,
+        extra: Vec<ExtraRoot>,
+        hidden: &[PathBuf],
+    ) -> Result<Self, Win32Error> {
         let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let expected_root_parent = root.parent().ok_or_else(|| {
             Win32Error::new("verify_path", 0, "the workspace has no parent directory")
@@ -179,6 +199,7 @@ impl WindowsSandbox {
         let temporary_sid = parse_sid(&temp_write_sid(&temporary.path))?;
         let low = well_known_sid(WinLowLabelSid)?;
         let world = well_known_sid(WinWorldSid)?;
+        let extras = grants::select_roots(extra, &root.path, &temporary.path)?;
         let mut rollback = Vec::new();
         let mut warnings = Vec::new();
         let mut read_hiding_complete = true;
@@ -186,6 +207,23 @@ impl WindowsSandbox {
         for (path, sid) in [(&root, &root_sid), (&temporary, &temporary_sid)] {
             match apply_write_root(path, sid, &low, &world) {
                 Ok(Some(snapshot)) => rollback.push(snapshot),
+                Ok(None) => {}
+                Err(error) => {
+                    restore_all(&mut rollback);
+                    return Err(error);
+                }
+            }
+        }
+        let mut command_edits = Vec::new();
+        for extra in &extras {
+            let applied = grants::apply(extra, &low, &world);
+            match applied {
+                Ok(Some(snapshot)) => {
+                    if extra.once {
+                        command_edits.push((rollback.len(), extra.sid_text.clone()));
+                    }
+                    rollback.push(snapshot);
+                }
                 Ok(None) => {}
                 Err(error) => {
                     restore_all(&mut rollback);
@@ -208,12 +246,17 @@ impl WindowsSandbox {
                 "forced token failure for the integration suite",
             ));
         }
-        match RestrictedToken::new(&root_sid, &temporary_sid, &low, &world) {
+        match RestrictedToken::new(&root_sid, &temporary_sid, &extras, &low, &world) {
             Ok(token) => Ok(Self {
                 token,
                 warnings,
                 root: root.path.clone(),
                 read_hiding_complete,
+                temporary_access: command_edits
+                    .into_iter()
+                    .rev()
+                    .map(|(index, sid)| grants::CommandAccess::new(rollback.remove(index), sid))
+                    .collect(),
             }),
             Err(error) => {
                 restore_all(&mut rollback);
@@ -302,7 +345,7 @@ pub fn probe_sandbox(
             )),
         }
     }
-    let sandbox = WindowsSandbox::new(root, temporary, hidden)?;
+    let sandbox = WindowsSandbox::new(root, temporary, Vec::new(), hidden)?;
     warnings.extend(sandbox.warnings().iter().cloned());
     let mut read_hidden = sandbox.read_hiding_complete() && markers.len() == hidden.len();
 
@@ -562,6 +605,7 @@ impl RestrictedToken {
     fn new(
         root_sid: &OwnedSid,
         temporary_sid: &OwnedSid,
+        extras: &[grants::SelectedRoot],
         low: &SidBuffer,
         world: &SidBuffer,
     ) -> Result<Self, Win32Error> {
@@ -581,7 +625,7 @@ impl RestrictedToken {
         let mut restricted = std::ptr::null_mut();
         let result = (|| -> Result<Self, Win32Error> {
             let logon = find_logon_sid(current)?;
-            let restricting = [
+            let mut restricting = vec![
                 SID_AND_ATTRIBUTES {
                     Sid: logon.as_ptr(),
                     Attributes: 0,
@@ -599,6 +643,10 @@ impl RestrictedToken {
                     Attributes: 0,
                 },
             ];
+            restricting.extend(extras.iter().map(|root| SID_AND_ATTRIBUTES {
+                Sid: root.sid.as_ptr(),
+                Attributes: 0,
+            }));
             // SAFETY: `current` is the live daemon token, every restricting SID
             // points to a live SID allocation for the call, and `restricted`
             // receives the new owned token handle.
@@ -983,6 +1031,10 @@ struct SecuritySnapshot {
     descriptor: HLOCAL,
 }
 
+// SAFETY: the snapshot exclusively owns the LocalAlloc descriptor and file.
+// The ACL pointers borrow that allocation. Neither is thread-affine.
+unsafe impl Send for SecuritySnapshot {}
+
 impl Drop for SecuritySnapshot {
     fn drop(&mut self) {
         if !self.descriptor.is_null() {
@@ -1088,22 +1140,22 @@ fn apply_write_root(
 ) -> Result<Option<SecuritySnapshot>, Win32Error> {
     let path = &opened.path;
     let snapshot = read_security(opened)?;
-    if !snapshot.dacl.is_null()
-        && !snapshot.sacl.is_null()
-        && has_exact_entry(
-            snapshot.dacl,
-            ACCESS_ALLOWED_ACE_TYPE,
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-            WRITE_GRANT,
-            sid.as_ptr(),
-        )
-        && has_exact_entry(
-            snapshot.dacl,
-            ACCESS_DENIED_ACE_TYPE,
-            CONTAINER_INHERIT_ACE,
-            FILE_DELETE_CHILD,
-            world.as_ptr(),
-        )
+    let has_allow = has_exact_entry(
+        snapshot.dacl,
+        ACCESS_ALLOWED_ACE_TYPE,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        WRITE_GRANT,
+        sid.as_ptr(),
+    );
+    let has_deny = has_exact_entry(
+        snapshot.dacl,
+        ACCESS_DENIED_ACE_TYPE,
+        CONTAINER_INHERIT_ACE,
+        FILE_DELETE_CHILD,
+        world.as_ptr(),
+    );
+    if has_allow
+        && has_deny
         && has_exact_entry(
             snapshot.sacl,
             SYSTEM_MANDATORY_LABEL_ACE_TYPE,
@@ -1114,20 +1166,23 @@ fn apply_write_root(
     {
         return Ok(None);
     }
-    let entries = [
-        explicit_access(
+    let mut entries = Vec::new();
+    if !has_deny {
+        entries.push(explicit_access(
             world.as_ptr(),
             DENY_ACCESS,
             FILE_DELETE_CHILD,
             CONTAINER_INHERIT_ACE,
-        ),
-        explicit_access(
+        ));
+    }
+    if !has_allow {
+        entries.push(explicit_access(
             sid.as_ptr(),
             GRANT_ACCESS,
             WRITE_GRANT,
             SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-        ),
-    ];
+        ));
+    }
     let mut merged = std::ptr::null_mut();
     // SAFETY: both entries and the old ACL are live for the call; the returned
     // ACL is a separate LocalAlloc allocation freed below.

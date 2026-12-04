@@ -101,7 +101,7 @@ Before connecting, the macOS daemon MUST verify that its policy permits a Bot fo
 
 Linux's fenced PID namespace and Windows' assigned Job Object contain a command's descendants. On macOS the daemon ends the shell's process group and tracks observed descendants by PID and start time. A descendant can survive if it leaves the group and its parent exits before the daemon observes it.
 
-On Windows, a granted Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and a fresh daemon-created temporary directory outside it. Grants and the run's working directory remain file-tool write roots and receive no shell capability.
+On Windows, a granted Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and capability SIDs for the Bot folder, a private temporary directory and accepted external write roots. A standing grant's SID derives from the Bot ID and canonical directory. Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label.
 
 The file tools enforce hidden roots with daemon path checks; the Low label supplies shell read hiding.
 
@@ -113,7 +113,7 @@ Windows machine file tools open the volume root with `FILE_FLAG_BACKUP_SEMANTICS
 
 Hidden or denied paths are compared by the opened handle's final path, and reparse points and hard links are refused.
 
-Windows comparisons ignore ASCII case and require a component boundary. The shell fence covers only the Bot folder and private temporary directory, matching the DSH write boundary.
+Windows comparisons ignore ASCII case and require a component boundary. Before labeling an external root Low, the daemon refuses a DACL granting write access to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order. The Space attaches the current owner grant set to Windows Local actions separately from the run's pinned access. On receipt the daemon compares successive snapshots and attempts to remove a revoked Bot's allow ACE. An absent snapshot carries no revocation.
 
 The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. An extended startup attribute list limits inheritance to the three pipe handles.
 

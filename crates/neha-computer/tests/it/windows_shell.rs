@@ -9,6 +9,206 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
 };
 
+fn icacls(path: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("icacls.exe")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+// Runner temp directories can inherit machine-wide write permissions. Give
+// these disposable fixture directories a private, ordinary user DACL.
+fn private_dir(parent: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = parent.join(name);
+    std::fs::create_dir(&path).unwrap();
+    let user = std::process::Command::new("whoami.exe").output().unwrap();
+    assert!(user.status.success());
+    let grant = format!("{}:(OI)(CI)F", String::from_utf8_lossy(&user.stdout).trim());
+    icacls(&path, &["/grant:r", &grant]);
+    icacls(&path, &["/inheritance:r"]);
+    path
+}
+
+#[tokio::test]
+async fn external_shell_roots_write_and_delete_only_inside_clean_grants_and_cwd() {
+    let parent = tempfile::tempdir().unwrap();
+    let cwd = private_dir(parent.path(), "work");
+    let before = icacls(&cwd, &[]);
+    let outside = private_dir(parent.path(), "sibling");
+    let outside_file = outside.join("keep");
+    std::fs::write(&outside_file, "keep").unwrap();
+    let runtime = LocalRuntime::machine(parent.path().join("bot")).unwrap();
+    let mut grants = Vec::new();
+    let mut clean = Vec::new();
+    for kind in ["hardlink", "junction"] {
+        let outer = private_dir(parent.path(), kind);
+        let inner = private_dir(&outer, "clean");
+        if kind == "hardlink" {
+            std::fs::hard_link(&outside_file, outer.join("linked")).unwrap();
+        } else {
+            create_test_junction(&outer.join("linked"), &outside);
+        }
+        grants.push(outer.to_str().unwrap().into());
+        grants.push(inner.to_str().unwrap().into());
+        clean.push(inner);
+    }
+    let run = runtime
+        .with_machine_access(false, &grants, cwd.to_str())
+        .unwrap();
+    let mut command = String::from("$ErrorActionPreference='Stop'; ");
+    for path in clean.iter().chain([&cwd]) {
+        let kept = ps_quote(&path.join("keep"));
+        let deleted = ps_quote(&path.join("delete"));
+        command += &format!(
+            "[IO.File]::WriteAllText({kept},'one'); [IO.File]::AppendAllText({kept},'two'); [IO.File]::WriteAllText({deleted},'tmp'); [IO.File]::Delete({deleted}); "
+        );
+    }
+    for path in [
+        &outside,
+        &parent.path().join("hardlink"),
+        &parent.path().join("junction"),
+    ] {
+        command += &format!(
+            "try {{ [IO.File]::WriteAllText({},'bad') }} catch {{ }}; ",
+            ps_quote(&path.join("escape"))
+        );
+    }
+    command += &format!(
+        "try {{ [IO.File]::Delete({}) }} catch {{ }}; exit 0",
+        ps_quote(&outside_file)
+    );
+    let result = run.execute(Action::Shell { command }).await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    for path in clean.iter().chain([&cwd]) {
+        assert_eq!(
+            std::fs::read_to_string(path.join("keep")).unwrap(),
+            "onetwo"
+        );
+        assert!(!path.join("delete").exists());
+    }
+    assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "keep");
+    for path in [
+        outside,
+        parent.path().join("hardlink"),
+        parent.path().join("junction"),
+    ] {
+        assert!(!path.join("escape").exists());
+    }
+    assert_eq!(
+        icacls(&cwd, &[]),
+        before,
+        "command restored the cwd descriptor"
+    );
+}
+
+#[tokio::test]
+async fn unsafe_acl_rolls_back_earlier_roots_without_starting_the_shell() {
+    let parent = tempfile::tempdir().unwrap();
+    let first = private_dir(parent.path(), "a");
+    let last = private_dir(parent.path(), "z");
+    icacls(&last, &["/grant", "*S-1-1-0:(OI)(CI)M"]);
+    let hidden = parent.path().join("hidden");
+    std::fs::create_dir(&hidden).unwrap();
+    let runtime =
+        LocalRuntime::machine_with_hidden(parent.path().join("bot"), vec![hidden.clone()]).unwrap();
+    for forbidden in [hidden.as_path(), parent.path()] {
+        assert!(
+            runtime
+                .with_machine_access(false, &[forbidden.to_str().unwrap().into()], None)
+                .is_err()
+        );
+    }
+    assert!(
+        runtime
+            .with_machine_access(false, &[], Some(r"C:\"))
+            .is_err()
+    );
+    let before = icacls(&first, &[]);
+    let run = runtime
+        .with_machine_access(
+            false,
+            &[
+                first.to_str().unwrap().into(),
+                last.to_str().unwrap().into(),
+            ],
+            None,
+        )
+        .unwrap();
+    let result = run
+        .execute(Action::Shell {
+            command: "[IO.File]::WriteAllText('started','x')".into(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(!runtime.workspace().join("started").exists());
+    assert_eq!(icacls(&first, &[]), before);
+}
+
+#[tokio::test]
+async fn owner_snapshot_revokes_only_one_bots_live_capability() {
+    use neha_computer::channel::AccessFrame;
+    use neha_computer::resident::{Runtimes, bot_runtime, open_delivery};
+    let parent = tempfile::tempdir().unwrap();
+    let shared = private_dir(parent.path(), "shared");
+    let bots = parent.path().join("bots");
+    let runtimes = Runtimes::default();
+    let a = neha::id::Id::new().to_string();
+    let b = neha::id::Id::new().to_string();
+    let roots = vec![shared.to_str().unwrap().into()];
+    let granted = AccessFrame {
+        full_access: false,
+        write_roots: roots.clone(),
+        current_grants: Some(roots),
+    };
+    let open = |bot: &str, access: &AccessFrame| {
+        bot_runtime(&bots, &[], &[], &runtimes, bot, access, None, false).unwrap()
+    };
+    let bot_b = open(&b, &granted);
+    let result = bot_b
+        .execute(Action::Shell {
+            command: format!(
+                "[IO.File]::WriteAllText({}, 'b')",
+                ps_quote(&shared.join("b"))
+            ),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    let only_b = icacls(&shared, &[]);
+    let bot_a = open(&a, &granted);
+    let ready = bot_a.workspace().join("ready");
+    let release = bot_a.workspace().join("release");
+    let revoked_file = shared.join("revoked");
+    let command = format!(
+        "[IO.File]::WriteAllText({},'a'); [IO.File]::WriteAllText({},[string]$PID); while (-not [IO.File]::Exists({})) {{ Start-Sleep -Milliseconds 20 }}; try {{ [IO.File]::WriteAllText({},'a'); exit 99 }} catch {{ exit 0 }}",
+        ps_quote(&shared.join("a")),
+        ps_quote(&ready),
+        ps_quote(&release),
+        ps_quote(&revoked_file)
+    );
+    let task = tokio::spawn(async move { bot_a.execute(Action::Shell { command }).await });
+    wait_for_pid_file(&ready).await;
+    let both = icacls(&shared, &[]);
+    assert_ne!(both, only_b);
+    open_delivery(&bots, &[], &[], &runtimes, &a, false, false).unwrap();
+    open(&a, &AccessFrame::default());
+    assert_eq!(icacls(&shared, &[]), both);
+    open(
+        &a,
+        &AccessFrame {
+            current_grants: Some(vec![]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(icacls(&shared, &[]), only_b);
+    std::fs::write(release, "go").unwrap();
+    let result = task.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(!revoked_file.exists());
+}
+
 #[tokio::test]
 async fn the_managed_runtime_runs_powershell_and_keeps_files_in_the_folder() {
     let folder = tempfile::tempdir().unwrap();
