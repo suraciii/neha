@@ -601,6 +601,7 @@ fn index_commands_round_trip() {
         name: "reports".to_owned(),
         expected_digest: "a".repeat(64),
         expected_source: "https://packages.example.com/packages/reports.tar.gz".to_owned(),
+        expected_installed_digest: None,
     };
     let text = serde_json::to_string(&install).unwrap();
     assert!(text.contains("\"name\":\"plugin_install_index\""), "{text}");
@@ -615,6 +616,25 @@ fn index_commands_round_trip() {
         "{text}"
     );
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), install);
+
+    // An update names the installed digest it previewed against. The field is
+    // omitted when absent, so an ordinary install keeps the older shape.
+    let update = CommandCall::PluginInstallIndex {
+        index,
+        name: "reports".to_owned(),
+        expected_digest: "a".repeat(64),
+        expected_source: "https://packages.example.com/packages/reports.tar.gz".to_owned(),
+        expected_installed_digest: Some("b".repeat(64)),
+    };
+    let text = serde_json::to_string(&update).unwrap();
+    assert!(
+        text.contains(&format!(
+            "\"expected_installed_digest\":\"{}\"",
+            "b".repeat(64)
+        )),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
 }
 
 #[test]
