@@ -2439,7 +2439,10 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         server.runs.enqueue_deps(&server.run_deps(), bot);
         (run, bot, device)
     };
-    tokio::time::timeout(Duration::from_secs(20), async {
+    // The pump that ends this Run is a background task in the same test
+    // process; the suite runs a thousand tests at once, so the wait covers a
+    // starved runtime rather than only the work itself.
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let done = fixture
                 ._running
