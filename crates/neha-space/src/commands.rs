@@ -69,6 +69,7 @@ pub(crate) use board::{schedule_group, task_transition_for_run};
 use neha_computer::LocalRuntime;
 
 mod accounts;
+mod admission;
 mod approvals;
 mod board;
 mod bots;
@@ -82,6 +83,12 @@ mod oauth_sign_in;
 pub mod plane;
 pub(crate) mod space_management;
 pub use plane::CommandPlane;
+// The tests drive the delegated check and the unkeyed fingerprint on their
+// own, so the module keeps both reachable without exporting them to callers.
+#[cfg(test)]
+pub(crate) use admission::changes_local_identity;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use admission::fingerprint;
 mod page;
 mod plugins;
 mod preferences;
@@ -450,26 +457,6 @@ impl GroupLocks {
     }
 }
 
-/// Returns whether a command changes a credential a delegated Account owns.
-fn changes_local_identity(command: &CommandCall) -> bool {
-    matches!(
-        command,
-        CommandCall::AuthenticatorStart
-            | CommandCall::AuthenticatorConfirm { .. }
-            | CommandCall::AuthenticatorRemove { .. }
-            | CommandCall::AuthenticatorReset { .. }
-            | CommandCall::PasswordChange { .. }
-            | CommandCall::SessionList
-            | CommandCall::SessionRevoke { .. }
-            | CommandCall::SessionRevokeAll
-            | CommandCall::InvitationCreate
-            | CommandCall::InvitationCreateLabeled { .. }
-            | CommandCall::InvitationList
-            | CommandCall::InvitationRevoke { .. }
-            | CommandCall::DeviceApprove { .. }
-    )
-}
-
 /// Runs one command for an account.
 pub async fn execute(
     context: &CommandContext<'_>,
@@ -478,50 +465,7 @@ pub async fn execute(
     command_id: Id,
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {
-    if !context.delegated_member_active(account.id).await? {
-        return Err(ApiError::forbidden(
-            "the acting User is no longer a Member of this Space",
-        ));
-    }
-    // A delegated Space has no local credential authority. The command
-    // surface must refuse these even though their HTTP routes are absent:
-    // a client can send any command over its socket.
-    if context.auth_mode.is_delegated() && changes_local_identity(&command) {
-        return Err(ApiError::forbidden(
-            "this Space signs in through its Account; manage credentials there",
-        ));
-    }
-    // A password command's fingerprint is keyed by the Space's own secret, so
-    // a retry with the same payload matches while the command table holds
-    // nothing a password guess could confirm.
-    let fingerprint = match &command {
-        CommandCall::PasswordChange { .. } => {
-            // The caller and command id are part of what is keyed, so another
-            // account's command id cannot match this caller's request.
-            bound_fingerprint(
-                context.secrets,
-                "password-change",
-                command_id,
-                account.id,
-                &command,
-            )?
-        }
-        // A Vault command carries a value the record never keeps. Its
-        // fingerprint is keyed with the Space's master key, and the caller and
-        // command id are part of what is keyed: a stolen command table cannot
-        // confirm a guessed short value offline, and another account reusing a
-        // recorded command id can neither match nor learn from the mismatch.
-        CommandCall::VaultSet(_)
-        | CommandCall::VaultSubmit { .. }
-        | CommandCall::VaultReplace { .. } => {
-            bound_fingerprint(context.secrets, "vault", command_id, account.id, &command)?
-        }
-        _ => fingerprint(&command)?,
-    };
-    // The record decides a role; the account row is what authenticates the
-    // call. A change that reached the record but not the row must not make a
-    // demoted Admin keep acting or refuse the new Owner.
-    let account = account_with_recorded_role(context.state, account)?;
+    let (account, fingerprint) = admission::admit(context, account, command_id, &command).await?;
     let account = &account;
 
     match command {
@@ -1309,28 +1253,6 @@ pub async fn execute(
             .await
         }
     }
-}
-
-/// Returns the account with the role the record gives it.
-///
-/// The account row authenticates who is calling; the record decides what the
-/// caller may do. A role change writes both, but a crash between the two
-/// leaves the row behind, and this closes that gap for every command.
-fn account_with_recorded_role(
-    state: &Mutex<State>,
-    account: &Account,
-) -> Result<Account, ApiError> {
-    let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
-    let Some(user) = state.users.get(&account.id) else {
-        return Err(ApiError::forbidden(
-            "this account is not a User of the Space",
-        ));
-    };
-    let mut account = account.clone();
-    account.role = user.role;
-    account.is_admin = user.role.administers();
-
-    Ok(account)
 }
 
 /// Returns whether the account still administers the Space now.
@@ -2210,35 +2132,6 @@ fn is_unsettled(result: &Value) -> bool {
         result["status"].as_str(),
         Some(RESULT_RUNNING | RESULT_QUEUED)
     )
-}
-
-/// Keys a sensitive command's fingerprint to its caller and command id.
-///
-/// The stored command table must never confirm a guessed password or Vault
-/// value offline. The exact bytes are part of the replay contract: command
-/// id, caller id, then the serialized command, separated by colons.
-fn bound_fingerprint(
-    secrets: &Secrets,
-    domain: &str,
-    command_id: Id,
-    caller: Id,
-    command: &CommandCall,
-) -> Result<String, ApiError> {
-    let mut payload = command_id.to_string().into_bytes();
-    payload.push(b':');
-    payload.extend_from_slice(caller.to_string().as_bytes());
-    payload.push(b':');
-    payload.extend_from_slice(
-        &serde_json::to_vec(command).map_err(|_| ApiError::internal("bad command"))?,
-    );
-    Ok(secrets.command_fingerprint(domain, &payload))
-}
-
-fn fingerprint(command: &CommandCall) -> Result<String, ApiError> {
-    let bytes = serde_json::to_vec(command).map_err(|_| ApiError::internal("bad command"))?;
-    let digest = Sha256::digest(&bytes);
-
-    Ok(format!("v1:{}", BASE64_URL_SAFE_NO_PAD.encode(digest)))
 }
 
 pub(crate) fn json_error(error: serde_json::Error) -> ApiError {
