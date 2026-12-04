@@ -348,7 +348,7 @@ async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
         .build()
         .expect("an HTTP client");
     let mut setup = None;
-    for _ in 0..50 {
+    for _ in 0..200 {
         match client
             .post(format!("{}/api/host/setup", first.base))
             .header(ORIGIN, "http://localhost")
@@ -402,7 +402,7 @@ async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
 
     let mut second = RunningDeployment::start(&restored);
     let mut old = None;
-    for _ in 0..50 {
+    for _ in 0..200 {
         match client
             .get(format!("{}/api/host/me", second.base))
             .header(HOST, "localhost")

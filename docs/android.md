@@ -28,9 +28,10 @@ cookie. Press the system Back action on the Space's first page: the Spaces
 screen lists every Space saved on this device, marks the active one, and offers
 Switch and Add another. Back there leaves the app.
 
-Remove on that list forgets the Space on this device only. It does not leave
-its Membership or delete the Space; use Leave Space in Your Spaces to leave, or
-Delete Space as the Owner to end it.
+Remove on that list signs this device out of the Space and forgets it locally.
+It does not leave your Membership or delete the Space; use Leave Space in Your
+Spaces to leave, or Delete Space as the Owner to end it. Back on the Add another
+form or a Remove confirmation returns to the list first.
 
 ## What the app does
 

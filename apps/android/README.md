@@ -16,6 +16,7 @@ Space's session and a provider sign-in still work.
 - **The Space chooser** on first launch and when Back reaches a Space's first
   page. It lists saved Spaces by hostname, shows a non-default port when one is
   present, marks the active Space, and offers Switch, Remove, and Add another.
+  Add another is disabled when all 20 slots are occupied.
   The address form accepts `https://`, an invitation link, or loopback `http://`
   for development. The exact page is loaded, so an invitation's fragment
   reaches the Space's own join screen.
@@ -25,11 +26,15 @@ Space's session and a provider sign-in still work.
 - **Saved Spaces**, up to 20, with one active Space at a time. Android's cookie
   jar is scoped by hostname rather than port or scheme, so another address for
   the same hostname replaces that saved entry. Only the origin is saved; an
-  invitation page is used once. Removing the active Space returns to the
-  chooser, and removing the last saved Space leaves its empty address form.
+  invitation page is used once. Remove signs this device out with a best-effort
+  `POST /api/logout` and clears that origin's cookies before forgetting the
+  entry. It never leaves or deletes the Space. Removing the active Space returns
+  to the chooser, and removing the last saved Space leaves its empty address
+  form.
 - **Back** steps the client's own route history, so an open Chat, library, or
   other surface closes first. On the Space's first page it opens the chooser,
-  and on the chooser it leaves the app.
+  where it closes an open Add another form or Remove confirmation before leaving
+  the app.
 - **External links** open in the system browser. The Space's pages stay in
   their WebView; a provider sign-in page gets a temporary window of its own.
 - **A provider sign-in** opened by the Space runs in an in-app window that

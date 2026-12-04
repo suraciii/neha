@@ -57,6 +57,10 @@ public class MainActivity extends BridgeActivity {
         "return s===null||(s.chat==null&&s.bot==null&&s.section==null&&!s.settings&&!s.search" +
         "&&(s.view==null||s.view==='chats'));}catch(e){return true;}})()";
 
+    private static final String CHOOSER_BACK_JS =
+        "(function(){try{return typeof window.nehaChooserBack==='function'" +
+        "&&window.nehaChooserBack()===true;}catch(e){return false;}})()";
+
     private WebView local;
     private WebView space;
     private FrameLayout authLayer;
@@ -219,7 +223,7 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    /** Shows the bundled address screen; the Space stays loaded but hidden. */
+    /** Shows the bundled chooser; the Space stays loaded but hidden. */
     void showChooser() {
         runOnUiThread(() -> {
             closeAuth();
@@ -231,7 +235,7 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
             local.setVisibility(View.VISIBLE);
-            local.loadUrl(localUrl() + "/index.html?choose=1");
+            local.loadUrl(localUrl() + "/index.html");
         });
     }
 
@@ -500,7 +504,12 @@ public class MainActivity extends BridgeActivity {
                         if (isLocalPage(shown, localUrl(), "/error.html")) {
                             showChooser();
                         } else {
-                            finish();
+                            local.evaluateJavascript(
+                                CHOOSER_BACK_JS,
+                                value -> {
+                                    if (!"true".equals(value)) finish();
+                                }
+                            );
                         }
                         return;
                     }

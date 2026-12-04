@@ -17,6 +17,7 @@
   let savedSpaces = [];
   let activeOrigin = null;
   let confirmation = null;
+  let spaceLimit = 20;
 
   const nativePlugin = () =>
     (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NehaSpace) || null;
@@ -55,6 +56,7 @@
     error.textContent = text;
     error.hidden = false;
     if (invalid) input.setAttribute("aria-invalid", "true");
+    error.scrollIntoView({ block: "nearest" });
   }
 
   function clearError() {
@@ -66,10 +68,17 @@
   function setFormBusy(busy) {
     submit.disabled = busy;
     cancel.disabled = busy;
-    add.disabled = busy;
     input.disabled = busy;
     submit.textContent = busy ? "Connecting…" : "Continue";
     form.setAttribute("aria-busy", String(busy));
+    updateAddButton();
+  }
+
+  function updateAddButton() {
+    const full = savedSpaces.length >= spaceLimit;
+    add.disabled = full || submit.disabled;
+    add.textContent = full ? "Space limit reached" : "Add another";
+    add.title = full ? `You can save up to ${spaceLimit} Spaces.` : "";
   }
 
   function control(label, className, onClick) {
@@ -99,6 +108,7 @@
   }
 
   function applyState(state) {
+    spaceLimit = Number.isInteger(state.limit) && state.limit > 0 ? state.limit : 20;
     savedSpaces = normalizeState(state);
     const active = savedSpaces.find((space) => space.active);
     activeOrigin = active ? active.origin : null;
@@ -144,13 +154,14 @@
       const remove = control("Remove", "quiet row-action remove-action", () => {
         armRemove(space, row, remove);
       });
-      remove.setAttribute("aria-label", `Remove ${space.label}`);
+      remove.setAttribute("aria-label", `Remove and sign out ${space.label}`);
       actions.append(open, remove);
 
       row.append(copy, actions);
       spaces.append(row);
       rows.set(space.origin, row);
     }
+    updateAddButton();
   }
 
   function showForm(focus = true) {
@@ -220,15 +231,16 @@
     const panel = document.createElement("div");
     panel.className = "confirm";
     panel.setAttribute("role", "group");
-    panel.setAttribute("aria-label", `Confirm removing ${space.label}`);
+    panel.setAttribute("aria-label", `Confirm removing and signing out ${space.label}`);
     const text = document.createElement("p");
-    text.textContent = `Remove ${space.label} from Neha?`;
+    text.textContent = `Remove ${space.label} from Neha? This signs this device out. It does not leave or delete the Space.`;
     const buttons = document.createElement("div");
     buttons.className = "confirm-actions";
     const cancelButton = control("Cancel", "quiet row-action", () => cancelConfirmation());
     const confirmButton = control("Remove", "quiet row-action danger", () => {
       void forgetSpace(space, row);
     });
+    confirmButton.setAttribute("aria-label", `Remove and sign out ${space.label}`);
     buttons.append(cancelButton, confirmButton);
     panel.append(text, buttons);
     row.append(panel);
@@ -257,21 +269,37 @@
     if (confirmButton) confirmButton.textContent = "Removing…";
     try {
       await bridge.forget({ origin: space.origin });
-      // Forgetting the active Space makes the native shell reload this page.
-      if (space.origin === activeOrigin) return;
-      await refresh();
-      add.focus();
     } catch (reason) {
       renderSpaces();
       showError(message(reason, "That Space could not be removed."));
       focusAction(space.origin, ".remove-action");
+      return;
     }
+    // Forgetting the active Space makes the native shell reload this page.
+    if (space.origin === activeOrigin) return;
+    try {
+      await refresh();
+    } catch {
+      savedSpaces = savedSpaces.filter((saved) => saved.origin !== space.origin);
+      renderSpaces();
+      showError("Space removed, but the saved list could not be refreshed.");
+    }
+    add.focus();
+  }
+
+  function cleanChooserQuery() {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("choose")) return;
+    url.searchParams.delete("choose");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
   }
 
   async function start() {
+    cleanChooserQuery();
     const bridge = plugin();
     if (!bridge) {
       showForm(false);
+      empty.hidden = true;
       note.hidden = false;
       note.textContent = "This screen runs inside the Neha app.";
       document.body.classList.remove("booting");
@@ -281,6 +309,7 @@
       await refresh();
     } catch {
       showForm(false);
+      empty.hidden = true;
       showError("Saved Spaces could not be loaded. You can still add a Space.");
     }
     document.body.classList.remove("booting");
@@ -324,18 +353,22 @@
 
   input.addEventListener("input", clearError);
 
-  document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+  window.nehaChooserBack = () => {
     if (confirmation) {
-      event.preventDefault();
       cancelConfirmation();
-      return;
+      return true;
     }
     if (!form.hidden && savedSpaces.length && !submit.disabled) {
-      event.preventDefault();
       hideForm();
       add.focus();
+      return true;
     }
+    return false;
+  };
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (window.nehaChooserBack()) event.preventDefault();
   });
 
   void start();

@@ -139,6 +139,10 @@ final class SpaceList {
         return Collections.unmodifiableList(new ArrayList<>(origins));
     }
 
+    boolean contains(String address) {
+        return indexOfHost(normalize(address)) >= 0;
+    }
+
     String activeOrigin() {
         return active;
     }

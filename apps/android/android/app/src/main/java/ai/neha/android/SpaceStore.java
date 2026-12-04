@@ -31,6 +31,12 @@ final class SpaceStore {
         }
     }
 
+    boolean contains(String address) {
+        synchronized (LOCK) {
+            return read().contains(address);
+        }
+    }
+
     boolean add(String address) {
         synchronized (LOCK) {
             SpaceList list = read();
