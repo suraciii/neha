@@ -513,6 +513,10 @@ screen: boolean,
  */
 supports_local_viewing?: boolean, 
 /**
+ * Whether the connected Local daemon accepts verified viewer input.
+ */
+supports_local_control?: boolean, 
+/**
  * Number of active remote Local screen watches, when the viewer owns the Computer.
  */
 screen_viewers?: number | null, 

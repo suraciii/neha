@@ -63,3 +63,18 @@ export function localComputerCanWatch(
     localComputerId !== computer.id
   );
 }
+
+// A remote browser may claim its owner's Local Computer only when the daemon
+// also advertises control. Watching and ownership remain prerequisites, and a
+// same-machine client still keeps the status-only rule above.
+export function localComputerCanControl(
+  computer: Computer | null | undefined,
+  bot: Bot | null | undefined,
+  accountId: string,
+  localComputerId: string | null | undefined,
+): boolean {
+  return (
+    computer?.supports_local_control === true &&
+    localComputerCanWatch(computer, bot, accountId, localComputerId)
+  );
+}

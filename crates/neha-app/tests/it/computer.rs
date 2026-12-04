@@ -1418,6 +1418,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         // granted folders nor a run directory nor full access.
         supports_screen: None,
         supports_local_viewing: false,
+        supports_local_control: false,
         supports_app_control: false,
         permissions: vec![],
         supports_grants: Some(!cfg!(windows)),
@@ -1562,6 +1563,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         sandbox: true,
         supports_screen: None,
         supports_local_viewing: false,
+        supports_local_control: false,
         supports_app_control: false,
         permissions: vec![],
         supports_grants: Some(true),

@@ -916,9 +916,12 @@ mod tests {
         let partial = path.with_extension("writing");
         std::fs::write(&partial, format!("#!/bin/sh\n{body}\n")).expect("the script is written");
         std::fs::rename(&partial, &path).expect("the script is placed");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("the script is executable");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("the script is executable");
+        }
         path.to_string_lossy().into_owned()
     }
 

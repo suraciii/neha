@@ -117,6 +117,7 @@ pub(super) async fn computer_add(
         // The connected daemon declares whether its display can be watched.
         screen: false,
         supports_local_viewing: false,
+        supports_local_control: false,
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
@@ -309,6 +310,7 @@ fn new_hosted(
         // view projection sets the Chat's screen capability.
         screen: false,
         supports_local_viewing: false,
+        supports_local_control: false,
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
@@ -1587,6 +1589,7 @@ pub(super) fn viewed_computer(
     // access: a control must not be offered until the machine says it works.
     if computer.kind == "local" {
         computer.supports_local_viewing = links.supports_local_viewing(computer.id);
+        computer.supports_local_control = links.supports_local_control(computer.id);
         computer.screen_viewers = Some(links.screen_viewers(computer.id));
         let known = links.access_capabilities(computer.id);
         let access = known.unwrap_or(AccessCapabilities::UNSUPPORTED);

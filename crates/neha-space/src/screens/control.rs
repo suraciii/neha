@@ -35,6 +35,7 @@ pub const CONTROL_GRACE: Duration = Duration::from_secs(120);
 /// One screen's keyboard and mouse, while an account holds them or may
 /// reconnect to them.
 pub(super) struct Control {
+    shared: bool,
     /// The account holding control.
     pub(super) account: Id,
     /// The session whose input the Space forwards, while its connection lives.
@@ -371,11 +372,13 @@ impl Screens {
             return Err(ControlRefusal::Taken);
         };
         let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
+        let shared = entry.shared;
         match Self::claim_state_locked(&inner, session) {
             ClaimState::Free | ClaimState::Expired => {
                 inner.controls.insert(
                     (computer, bot),
                     Control {
+                        shared,
                         account,
                         session: Some(session.to_owned()),
                         last_session: session.to_owned(),
@@ -416,6 +419,14 @@ impl Screens {
             return ClaimState::OtherSession;
         };
         let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
+        if entry.shared
+            && inner
+                .controls
+                .keys()
+                .any(|(machine, other)| *machine == computer && *other != bot)
+        {
+            return ClaimState::OtherSession;
+        }
         match inner.controls.get(&(computer, bot)) {
             None => ClaimState::Free,
             Some(control) if control.account == account => {
@@ -491,12 +502,12 @@ impl Screens {
 
     /// Returns the guard ordering every control change of one screen.
     #[must_use]
-    pub fn control_guard(&self, computer: Id, bot: Id) -> Arc<AsyncMutex<()>> {
+    pub fn control_guard(&self, computer: Id, _bot: Id) -> Arc<AsyncMutex<()>> {
         let mut inner = self.inner.lock().expect("the screen state is not poisoned");
         Arc::clone(
             inner
                 .guards
-                .entry((computer, bot))
+                .entry(computer)
                 .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
         )
     }
@@ -555,7 +566,11 @@ impl Screens {
     pub fn controlled(&self, computer: Id, bot: Id) -> bool {
         self.inner
             .lock()
-            .map(|inner| inner.controls.contains_key(&(computer, bot)))
+            .map(|inner| {
+                inner.controls.iter().any(|(&(machine, owner_bot), lease)| {
+                    machine == computer && (lease.shared || owner_bot == bot)
+                })
+            })
             .unwrap_or(false)
     }
 
@@ -915,6 +930,19 @@ pub(crate) fn control_resume_drafts(
         .collect()
 }
 
+pub(crate) fn resumed_bots(drafts: &[EventDraft]) -> Vec<Id> {
+    let mut bots = drafts
+        .iter()
+        .filter_map(|draft| match (draft.kind, draft.author) {
+            (EventKind::RunResumed, Author::Bot(bot)) => Some(bot),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    bots.sort_unstable();
+    bots.dedup();
+    bots
+}
+
 /// What the pump's free-screen resume needs from the Space.
 ///
 /// The run's pump builds this after the run stands aside: the projection
@@ -942,7 +970,7 @@ pub(crate) struct ControlResume<'a> {
 /// wait. A projection that refuses an event is reported and the broadcast
 /// still goes out, as every screen record does; an append that fails wakes
 /// nothing.
-pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option<Id> {
+pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option<Vec<Id>> {
     let (bot, computer) = {
         let state = resume.state.lock().ok()?;
         let view = state.runs.get(&run)?;
@@ -961,6 +989,7 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
     if drafts.is_empty() {
         return None;
     }
+    let bots = resumed_bots(&drafts);
     let appended = match resume
         .store
         .append(AppendRequest::new(
@@ -987,7 +1016,7 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
         let _ = resume.events.send(event.clone());
     }
     drop(ordering);
-    Some(bot)
+    Some(bots)
 }
 
 /// Ends one screen session, and starts the grace over the control it held.
@@ -1117,8 +1146,8 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
                     );
                     notify_control_change(&active.links, &active.state, &change);
                     drop(ordering);
-                    if resumed {
-                        active.runs.enqueue_deps(&active.run_deps(), change.bot());
+                    for bot in resumed {
+                        active.runs.enqueue_deps(&active.run_deps(), bot);
                     }
                     return;
                 }
@@ -1295,8 +1324,8 @@ pub(crate) async fn end_lost_input(
     );
     notify_control_change(&server.links, &server.state, &change);
     drop(ordering);
-    if resumed {
-        server.runs.enqueue_deps(&server.run_deps(), change.bot());
+    for bot in resumed {
+        server.runs.enqueue_deps(&server.run_deps(), bot);
     }
 
     LostInputEnd::Ended
@@ -1348,8 +1377,8 @@ pub(crate) async fn record_control_change(
     server: &Arc<SpaceServer>,
     change: &crate::screens::ControlChange,
     settled: Vec<EventDraft>,
-) -> Result<bool, StoreError> {
-    let resumed = !settled.is_empty();
+) -> Result<Vec<Id>, StoreError> {
+    let resumed = resumed_bots(&settled);
     let mut drafts = vec![control_change_draft(change)];
     drafts.extend(settled);
     record_events(
@@ -1565,8 +1594,8 @@ pub(crate) async fn release_control(server: &Arc<SpaceServer>, session: &str) ->
             );
             notify_control_change(&server.links, &server.state, &change);
             drop(ordering);
-            if resumed {
-                server.runs.enqueue_deps(&server.run_deps(), change.bot());
+            for bot in resumed {
+                server.runs.enqueue_deps(&server.run_deps(), bot);
             }
             ReleaseOutcome::Released
         }

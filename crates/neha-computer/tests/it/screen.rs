@@ -139,6 +139,206 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
 }
 
 #[tokio::test]
+async fn local_control_verifies_the_receiving_x11_application() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(programs) = desktop_programs(root.path()) else {
+        eprintln!("skipped: this machine has no Xvnc and window manager");
+        return;
+    };
+    if !present("xterm") {
+        eprintln!("skipped: this machine has no xterm");
+        return;
+    }
+    let desktops = Desktops::new(root.path(), settings(88, &programs));
+    let address = desktops.ensure("bot-1").await.expect("the desktop starts");
+    let display = format!(":{}", address.display);
+    let local = LocalScreen::new(Some(display.clone()));
+    assert!(
+        !local.control_available(),
+        "only Neha's own windows are not a controllable target"
+    );
+    assert!(!LocalScreen::new(Some("invalid-display".into())).control_available());
+
+    let (connection, screen) = x11rb::connect(Some(&display)).expect("the display opens");
+    let root_window = connection.setup().roots[screen].root;
+    let pid_atom = connection
+        .intern_atom(false, b"_NET_WM_PID")
+        .expect("the PID atom is interned")
+        .reply()
+        .expect("the PID atom is read")
+        .atom;
+
+    // A real client outside this test's process tree is a valid target. The
+    // launching shell exits, so xterm is reparented before it is used.
+    let pid_file = root.path().join("external-xterm.pid");
+    let launcher = script(
+        &root.path().join("external-xterm.sh"),
+        &format!(
+            "#!/bin/sh\nxterm -geometry 40x10+400+300 -e sleep 600 >/dev/null 2>&1 &\nprintf '%s' $! > '{}'\n",
+            pid_file.display()
+        ),
+    );
+    std::process::Command::new(&launcher)
+        .env("DISPLAY", &display)
+        .status()
+        .expect("the external xterm launches");
+    let external_pid = std::fs::read_to_string(&pid_file)
+        .expect("the external xterm PID is written")
+        .parse::<u32>()
+        .expect("the external xterm PID is a number");
+    let external = tokio::task::spawn_blocking(move || {
+        let mut connection = connection;
+        for _ in 0..400 {
+            if let Some(window) =
+                window_with_pid(&mut connection, root_window, pid_atom, external_pid)
+            {
+                let geometry = connection
+                    .get_geometry(window)
+                    .expect("the external geometry is asked for")
+                    .reply()
+                    .expect("the external geometry is read");
+                let origin = connection
+                    .translate_coordinates(window, root_window, 0, 0)
+                    .expect("the external origin is asked for")
+                    .reply()
+                    .expect("the external origin is read");
+                return (
+                    connection,
+                    window,
+                    (
+                        origin.dst_x.unsigned_abs() + geometry.width / 2,
+                        origin.dst_y.unsigned_abs() + geometry.height / 2,
+                    ),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the external xterm window never appeared");
+    })
+    .await
+    .expect("the external xterm waiter finishes");
+    let (connection, external, point) = external;
+    assert!(
+        local.control_available(),
+        "a viewable window with verifiable ownership enables control"
+    );
+
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Pointer {
+                x: point.0,
+                y: point.1,
+            }],
+        )
+        .expect("an external application accepts the pointer");
+    let driver = ScreenDriver::open(&display).expect("the display opens");
+    assert_eq!(
+        driver.pointer_position().expect("the pointer is read"),
+        point
+    );
+    for event in [
+        ControlEvent::Button {
+            button: 1,
+            pressed: true,
+        },
+        ControlEvent::Button {
+            button: 1,
+            pressed: false,
+        },
+        ControlEvent::Wheel { delta: -1 },
+    ] {
+        local
+            .inject("bot-1", &[event])
+            .expect("an external application accepts button and wheel input");
+    }
+    connection
+        .set_input_focus(InputFocus::PARENT, external, x11rb::CURRENT_TIME)
+        .expect("the external focus is asked for")
+        .check()
+        .expect("the external focus is set");
+    for pressed in [true, false] {
+        local
+            .inject(
+                "bot-1",
+                &[ControlEvent::Key {
+                    keysym: keysym_of('a'),
+                    pressed,
+                }],
+            )
+            .expect("an external application accepts key down and key up");
+    }
+
+    // This window belongs to the test process itself. Every input path,
+    // including releases owed by HeldInput, must refuse it before XTest runs.
+    let own = test_window(
+        &connection,
+        root_window,
+        pid_atom,
+        20,
+        20,
+        Some(std::process::id()),
+    );
+    let own_point = (70, 70);
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Pointer {
+                x: own_point.0,
+                y: own_point.1,
+            }],
+        )
+        .expect_err("Neha's own window is protected");
+    assert!(error.contains("Neha"), "{error}");
+    connection
+        .set_input_focus(InputFocus::PARENT, own, x11rb::CURRENT_TIME)
+        .expect("the own-window focus is asked for")
+        .check()
+        .expect("the own-window focus is set");
+    for pressed in [true, false] {
+        let error = local
+            .inject(
+                "bot-1",
+                &[ControlEvent::Key {
+                    keysym: keysym_of('a'),
+                    pressed,
+                }],
+            )
+            .expect_err("Neha's own window refuses key down and key up");
+        assert!(error.contains("Neha"), "{error}");
+    }
+    driver
+        .pointer(Pointer::Move {
+            x: u32::from(own_point.0),
+            y: u32::from(own_point.1),
+        })
+        .expect("the test places the pointer over its own window");
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Button {
+                button: 1,
+                pressed: false,
+            }],
+        )
+        .expect_err("a release into Neha's own window is also refused");
+    assert!(error.contains("Neha"), "{error}");
+
+    // A window without ownership cannot be distinguished from Neha and fails
+    // closed with the unsupported error class.
+    let _unknown = test_window(&connection, root_window, pid_atom, 150, 20, None);
+    let error = local
+        .inject("bot-1", &[ControlEvent::Pointer { x: 200, y: 70 }])
+        .expect_err("an unowned window is not a verified target");
+    assert!(error.starts_with("unsupported:"), "{error}");
+
+    desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
 async fn a_screenshot_waits_for_its_browser_window() {
     let root = tempfile::tempdir().expect("a temporary workspace");
     let Some(programs) = desktop_programs(root.path()) else {
@@ -349,6 +549,106 @@ fn client_window(connection: &x11rb::rust_connection::RustConnection, root: u32)
     }
 
     None
+}
+
+/// Finds a mapped client window by its EWMH process id.
+fn window_with_pid(
+    connection: &mut x11rb::rust_connection::RustConnection,
+    root: u32,
+    pid_atom: u32,
+    pid: u32,
+) -> Option<u32> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState};
+
+    let mut queue = vec![root];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for window in queue {
+            let tree = connection.query_tree(window).ok()?.reply().ok()?;
+            for child in tree.children {
+                if let Some(attributes) = connection
+                    .get_window_attributes(child)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    && attributes.map_state == MapState::VIEWABLE
+                    && let Some(reply) = connection
+                        .get_property(false, child, pid_atom, AtomEnum::CARDINAL, 0, 1)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                    && reply.value32().and_then(|mut values| values.next()) == Some(pid)
+                {
+                    return Some(child);
+                }
+                next.push(child);
+            }
+        }
+        queue = next;
+    }
+    None
+}
+
+/// Creates a small override-redirect window, optionally claiming a process id.
+fn test_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: u32,
+    pid_atom: u32,
+    x: i16,
+    y: i16,
+    pid: Option<u32>,
+) -> u32 {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{
+        AtomEnum, ConnectionExt as _, CreateWindowAux, MapState, PropMode, WindowClass,
+    };
+
+    let window = connection.generate_id().expect("a window id is allocated");
+    let auxiliary = CreateWindowAux::default()
+        .override_redirect(1u32)
+        .background_pixel(0xffff_ffffu32);
+    connection
+        .create_window(
+            0,
+            window,
+            root,
+            x,
+            y,
+            100,
+            100,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &auxiliary,
+        )
+        .expect("the test window is created")
+        .check()
+        .expect("the test window creation is checked");
+    if let Some(pid) = pid {
+        connection
+            .change_property(
+                PropMode::REPLACE,
+                window,
+                pid_atom,
+                AtomEnum::CARDINAL,
+                32,
+                1,
+                &pid.to_ne_bytes(),
+            )
+            .expect("the test window PID is written")
+            .check()
+            .expect("the test window PID is checked");
+    }
+    connection
+        .map_window(window)
+        .expect("the test window is mapped")
+        .check()
+        .expect("the test window mapping is checked");
+    let attributes = connection
+        .get_window_attributes(window)
+        .expect("the test window attributes are asked for")
+        .reply()
+        .expect("the test window attributes are read");
+    assert_eq!(attributes.map_state, MapState::VIEWABLE);
+    window
 }
 
 /// Focuses the desktop's client, so the keys the driver sends reach its shell.

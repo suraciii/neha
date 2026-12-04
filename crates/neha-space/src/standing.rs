@@ -2340,6 +2340,7 @@ mod tests {
                     space: true,
                     screen: false,
                     supports_local_viewing: false,
+                    supports_local_control: false,
                     screen_viewers: None,
                     app_control: false,
                     permissions: vec![],

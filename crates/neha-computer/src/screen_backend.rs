@@ -104,6 +104,8 @@ impl ScreenBackend for Desktops {
 }
 
 mod cli;
+#[cfg(target_os = "linux")]
+mod linux;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -113,6 +115,18 @@ mod watch;
 mod windows;
 pub use local::LocalApps;
 pub use watch::LocalWatch;
+
+/// The Local RFB framebuffer uses the dimensions of the bounded capture JPEG.
+fn frame_point(x: u16, y: u16, width: u32, height: u32) -> Result<(u32, u32), String> {
+    let display = (width, height);
+    let frame = crate::picture::fit(width, height);
+    let point = (u32::from(x), u32::from(y));
+    if point.0 >= frame.0 || point.1 >= frame.1 || width.max(height) > u32::from(u16::MAX) {
+        return Err("pointer is outside the captured screen".into());
+    }
+    let (x, y) = crate::picture::map_to_display(point, frame, display);
+    Ok((u32::from(x), u32::from(y)))
+}
 
 /// The screen selected by the Local Computer's desktop session.
 pub struct LocalScreen {
@@ -172,6 +186,33 @@ impl LocalScreen {
     fn watch_picture(&self) -> std::io::Result<Picture> {
         watch::visible_picture(self.raw_picture()?)
     }
+
+    /// Checks input targeting and injection on the selected desktop without sending input.
+    #[must_use]
+    pub fn control_available(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self
+            .display
+            .as_deref()
+            .is_some_and(linux::control_available);
+        #[cfg(windows)]
+        return windows::control_available();
+        #[cfg(target_os = "macos")]
+        return macos::control_available();
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        false
+    }
+
+    fn inject_event(&self, event: ControlEvent) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        return linux::inject(self.display.as_deref().ok_or("no X11 display")?, event);
+        #[cfg(windows)]
+        return windows::inject(event);
+        #[cfg(target_os = "macos")]
+        return macos::inject(event);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        Err("Local input is unavailable".into())
+    }
 }
 
 impl ScreenBackend for LocalScreen {
@@ -198,7 +239,7 @@ impl ScreenBackend for LocalScreen {
                     if *kind == "screen_recording" {
                         macos::permission()
                     } else {
-                        "unknown"
+                        macos::accessibility_permission()
                     }
                     #[cfg(not(target_os = "macos"))]
                     "unknown"
@@ -223,8 +264,13 @@ impl ScreenBackend for LocalScreen {
         }
     }
 
-    fn inject(&self, _: &str, _: &[ControlEvent]) -> Result<(), String> {
-        Err("Local input requires a verified application target".into())
+    fn inject(&self, _: &str, events: &[ControlEvent]) -> Result<(), String> {
+        // Try every owed release even if a prior one failed its target check.
+        let mut result = Ok(());
+        for event in events {
+            result = self.inject_event(*event).and(result);
+        }
+        result
     }
 
     async fn watch(&self, _: &str) -> Result<Self::Stream, String> {

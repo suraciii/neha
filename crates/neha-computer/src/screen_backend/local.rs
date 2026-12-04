@@ -302,6 +302,8 @@ fn permissions(report: &Value) -> Vec<PlatformPermission> {
             state: match (kind, report[key]["state"].as_str()) {
                 #[cfg(target_os = "macos")]
                 ("screen_recording", _) => super::macos::permission(),
+                #[cfg(target_os = "macos")]
+                ("accessibility", _) => super::macos::accessibility_permission(),
                 (_, Some("granted")) => "granted",
                 (_, Some("denied")) => "denied",
                 _ => "unknown",
@@ -327,10 +329,19 @@ fn targetable(window: &Window, system: &System) -> bool {
     {
         return false;
     }
+    pid_is_targetable(window.pid, system)
+}
+
+pub(super) fn verify_input_pid(pid: u32) -> Result<(), String> {
+    pid_is_targetable(pid, &processes())
+        .then_some(())
+        .ok_or_else(|| SELF.into())
+}
+
+fn pid_is_targetable(mut pid: u32, system: &System) -> bool {
     let desktop = std::env::var("NEHA_DESKTOP_PID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok());
-    let mut pid = window.pid;
     let mut seen = HashSet::new();
     while seen.insert(pid) {
         if pid == std::process::id() || Some(pid) == desktop {
@@ -371,3 +382,29 @@ impl LocalApps {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(test)]
+mod protected_input {
+    use super::verify_input_pid;
+
+    #[test]
+    fn the_daemon_and_its_live_child_are_protected() {
+        assert!(verify_input_pid(std::process::id()).is_err());
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/d", "/q"]);
+            command
+        } else {
+            std::process::Command::new("cat")
+        };
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let result = verify_input_pid(child.id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(result.is_err());
+    }
+}

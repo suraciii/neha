@@ -1127,7 +1127,7 @@ where
                     }
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
-                let screenshot = call.recorded.tool == tools::SCREENSHOT;
+                let observation = tools::observes_screen(&call.recorded.tool, picture.is_some());
                 recorder
                     .action_finished(
                         step,
@@ -1144,16 +1144,14 @@ where
                 // picture the record keeps, is the observation the handoff
                 // resume asked for. It clears the guard for the next Model
                 // decision, not for this reply's remaining calls.
-                let recorded_picture = picture.is_some();
                 messages.push(Message::tool_result_with_picture(
                     call.recorded.call,
                     tool_result_text(&result),
                     picture,
                 ));
-                if screenshot
+                if observation
                     && call.recorded.server.is_none()
                     && result.status == ActionStatus::Succeeded
-                    && recorded_picture
                 {
                     observed = true;
                 }

@@ -192,7 +192,11 @@ pub(super) async fn connect_and_serve(
     } else {
         local_apps.probe().await
     };
-    let supports_screen = worker || local_screen_available().await;
+    let (supports_screen, local_control) = if worker {
+        (true, false)
+    } else {
+        local_screen_available().await
+    };
     let (mut socket, _) =
         tokio_tungstenite::connect_async_with_config(request, Some(frame_limit), true)
             .await
@@ -214,6 +218,7 @@ pub(super) async fn connect_and_serve(
             supports_cwd: Some(!worker),
             supports_screen: Some(supports_screen),
             supports_local_viewing: !worker && supports_screen,
+            supports_local_control: local_control,
             supports_app_control: apps,
             permissions,
             path_style: Some(if cfg!(windows) {
@@ -235,7 +240,17 @@ pub(super) async fn connect_and_serve(
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.space_url);
 
-    serve_channel(config, hidden, denied, worker, socket, runtimes, local_apps).await
+    serve_channel(
+        config,
+        hidden,
+        denied,
+        worker,
+        socket,
+        runtimes,
+        local_apps,
+        local_control,
+    )
+    .await
 }
 
 /// Waits for the Space's acknowledgement, ignoring heartbeats.
@@ -277,6 +292,7 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<()> {
 /// queue or a budget fills, the channel is treated as broken and dropped, and
 /// the worker's action dies with it. Socket writes have a deadline for the
 /// same reason.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn serve_channel(
     config: &Config,
     hidden: &[PathBuf],
@@ -285,6 +301,7 @@ pub(super) async fn serve_channel(
     socket: Socket,
     runtimes: Runtimes,
     local_apps: Arc<LocalApps>,
+    local_control: bool,
 ) -> Result<()> {
     let (sink, stream) = socket.split();
     let (stop, _) = watch::channel(false);
@@ -320,7 +337,7 @@ pub(super) async fn serve_channel(
         DesktopSettings::from_environment(),
     ));
     let screens: Screens = Arc::new(Mutex::new(HashMap::new()));
-    let controls: Controls = Arc::new(Mutex::new(ControlState::default()));
+    let controls: Controls = Arc::new(Mutex::new(ControlState::new(!worker)));
     let draining: Draining = Arc::new(Mutex::new(Vec::new()));
     let activities: Activities = Arc::new(Mutex::new(HashMap::new()));
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
@@ -441,7 +458,7 @@ pub(super) async fn serve_channel(
                             // long command the Bot is running. A frame that is
                             // not control still runs in the worker.
                             Ok(HostFrame::ControlMode { .. } | HostFrame::Control { .. })
-                                if !worker => {}
+                                if !worker && !local_control => {}
                             Ok(HostFrame::ControlMode {
                                 session,
                                 bot,
@@ -449,6 +466,7 @@ pub(super) async fn serve_channel(
                                 held,
                                 generation,
                             }) => {
+                                let _ordering = ControlState::order_local_action(&controls).await;
                                 apply_control_mode(
                                     &desktops, &controls, &session, &bot, controlled, held,
                                     generation,
@@ -458,7 +476,21 @@ pub(super) async fn serve_channel(
                                 session,
                                 bot,
                                 event,
-                            }) => inject_control(&desktops, &controls, &session, &bot, event),
+                            }) => {
+                                if let Err(reason) =
+                                    inject_control(&desktops, &controls, &session, &bot, event)
+                                {
+                                    tracing::warn!(%reason, "Local input refused");
+                                    if let Err(error) = observe(DeviceFrame::ScreenFailed {
+                                        session: session.clone(),
+                                        reason,
+                                    }) {
+                                        break Err(error);
+                                    }
+                                    viewer_departed(&desktops, &controls, &session);
+                                    close_screen(&screens, &session);
+                                }
+                            }
                             Ok(frame) => {
                                 let size = text.len();
                                 if !within_byte_budget(&inbound_bytes, INBOUND_QUEUE_BYTES, size) {
@@ -909,42 +941,24 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
 }
 
 /// A process boundary lets the daemon cancel a stalled native display probe.
-async fn local_screen_available() -> bool {
+async fn local_screen_available() -> (bool, bool) {
     use std::process::Stdio;
     #[cfg(target_os = "linux")]
     if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
-        return false;
+        return (false, false);
     }
     let Ok(exe) = std::env::current_exe() else {
-        return false;
+        return (false, false);
     };
-    let probe = tokio::process::Command::new(exe)
+    let mut command = tokio::process::Command::new(exe);
+    command
         .args(["computer", "probe-screen"])
-        .env("TOKIO_WORKER_THREADS", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn();
-    let mut child = match probe {
-        Ok(child) => child,
-        Err(error) => {
-            tracing::warn!(%error, "could not start the Local screen probe");
-            return false;
-        }
-    };
-    match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
-        Ok(Ok(status)) => status.success(),
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "could not read the Local screen probe result");
-            false
-        }
-        Err(_) => {
-            // kill() also waits for the child, releasing its native resources.
-            let _ = child.kill().await;
-            tracing::warn!("the Local screen probe timed out; connecting without a screen");
-            false
-        }
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(2), command.output()).await {
+        Ok(Ok(output)) if output.status.success() => (true, output.stdout.trim_ascii() == b"true"),
+        _ => (false, false),
     }
 }
 

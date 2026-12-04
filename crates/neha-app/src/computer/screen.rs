@@ -72,6 +72,9 @@ pub(super) type Screens = Arc<Mutex<HashMap<String, ScreenSession>>>;
 /// screen actions are refused and the desktop serving it stays up.
 #[derive(Default)]
 pub(super) struct ControlState {
+    local: bool,
+    action_guard: Arc<tokio::sync::Mutex<()>>,
+    local_generation: Option<u64>,
     /// The sessions the Space named as controlled.
     sessions: HashSet<String>,
     /// The session controlling each Bot's screen.
@@ -98,6 +101,36 @@ pub(super) struct ControlState {
 }
 
 impl ControlState {
+    pub(super) fn new(local: bool) -> Self {
+        Self {
+            local,
+            ..Self::default()
+        }
+    }
+
+    pub(super) async fn order_local_action(
+        controls: &Controls,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let guard = {
+            let state = controls.lock().expect("control state");
+            state.local.then(|| state.action_guard.clone())
+        }?;
+        Some(guard.lock_owned().await)
+    }
+
+    fn inject(
+        &self,
+        desktops: &Desktops,
+        bot: &str,
+        events: &[ControlEvent],
+    ) -> Result<(), String> {
+        if self.local {
+            neha_computer::screen_backend::LocalScreen::from_environment().inject(bot, events)
+        } else {
+            desktops.inject(bot, events)
+        }
+    }
+
     /// Records what the Space said about one session's screen.
     ///
     /// Returns the session whose routed input this change ends: the session
@@ -115,7 +148,11 @@ impl ControlState {
     ) -> Option<String> {
         // Every notice states the current generation, whatever it says about
         // control: a newer one is the truth input is judged against.
-        self.generations.insert(bot.to_owned(), generation);
+        if self.local {
+            self.local_generation = Some(generation);
+        } else {
+            self.generations.insert(bot.to_owned(), generation);
+        }
         if controlled {
             // A newer session that takes the Bot over replaces the old one,
             // which stops routing input: nothing else ever names it again.
@@ -163,12 +200,15 @@ impl ControlState {
     /// Whether a User holds one Bot's screen, or will reconnect to it inside
     /// the grace.
     pub(super) fn is_held(&self, bot: &str) -> bool {
-        self.leases.contains(bot) || self.bots.contains_key(bot)
+        (self.local && !self.leases.is_empty())
+            || self.leases.contains(bot)
+            || self.bots.contains_key(bot)
     }
 
     /// The handoff generation the Space last stated for one Bot's screen.
     fn generation(&self, bot: &str) -> Option<u64> {
-        self.generations.get(bot).copied()
+        self.local_generation
+            .or_else(|| self.generations.get(bot).copied())
     }
 
     /// Records one key or button this Computer injected for one session's
@@ -269,6 +309,7 @@ pub(super) async fn execute_screen_action(
     command: &neha_computer::screen_driver::ScreenCommand,
     screen_generation: Option<u64>,
 ) -> DeviceFrame {
+    let _ordering = ControlState::order_local_action(context.controls).await;
     // A User holding the screen pauses the Bot: its input would race the
     // User's, and the picture it acts on is out of date. The action is
     // refused before it touches the desktop.
@@ -617,20 +658,22 @@ pub(super) fn inject_control(
     session: &str,
     bot: &str,
     event: ControlEvent,
-) {
-    let routed = controls
-        .lock()
-        .map(|controls| controls.routes(session, bot))
-        .unwrap_or(false);
-    if !routed {
-        return;
+) -> Result<(), String> {
+    let mut state = controls.lock().map_err(|_| "control state unavailable")?;
+    if !state.routes(session, bot) {
+        return Ok(());
     }
-    if desktops.inject(bot, &[event]).is_err() {
-        return;
+    match state.inject(desktops, bot, &[event]) {
+        Ok(()) => state.record_input(session, bot, event),
+        Err(reason) if state.local => {
+            // A refused motion must never turn the next button into a click
+            // at the previous position. End this route immediately.
+            state.sessions.remove(session);
+            return Err(reason);
+        }
+        Err(_) => (),
     }
-    if let Ok(mut controls) = controls.lock() {
-        controls.record_input(session, bot, event);
-    }
+    Ok(())
 }
 
 /// Applies one control notice from the Space to the state input is injected
@@ -685,24 +728,20 @@ fn screen_input_is_stale(controls: &Controls, bot: &str, screen_generation: Opti
 /// Returns the releases it put up, so a caller — and a test — can see what was
 /// still down.
 fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> Vec<ControlEvent> {
-    let Some((bot, mut held)) = controls
-        .lock()
-        .ok()
-        .and_then(|mut controls| controls.release_input(session))
-    else {
+    let Ok(mut state) = controls.lock() else {
+        return Vec::new();
+    };
+    state.sessions.remove(session);
+    let Some((bot, mut held)) = state.release_input(session) else {
         return Vec::new();
     };
     let releases = held.releases();
-    send_releases(desktops, &bot, &releases);
-    releases
-}
-
-/// Sends one screen's owed releases to its desktop, when it is running.
-fn send_releases(desktops: &Desktops, bot: &str, releases: &[ControlEvent]) {
-    if releases.is_empty() {
-        return;
+    if !releases.is_empty()
+        && let Err(reason) = state.inject(desktops, &bot, &releases)
+    {
+        tracing::warn!(%reason, "screen releases refused");
     }
-    let _ = desktops.inject(bot, releases);
+    releases
 }
 
 /// Releases what every screen of one channel holds down, for a channel that is
@@ -712,13 +751,12 @@ fn send_releases(desktops: &Desktops, bot: &str, releases: &[ControlEvent]) {
 /// that was aborted before it could, so no desktop outlives the channel still
 /// holding a key or button.
 fn release_all_control(desktops: &Desktops, controls: &Controls) {
-    let held: Vec<(String, HeldInput)> = controls
-        .lock()
-        .map(|mut controls| controls.release_all_input())
-        .unwrap_or_default();
-    for (bot, mut held) in held {
-        let releases = held.releases();
-        send_releases(desktops, &bot, &releases);
+    if let Ok(mut state) = controls.lock() {
+        for (bot, mut held) in state.release_all_input() {
+            if let Err(reason) = state.inject(desktops, &bot, &held.releases()) {
+                tracing::warn!(%reason, "screen releases refused");
+            }
+        }
     }
 }
 

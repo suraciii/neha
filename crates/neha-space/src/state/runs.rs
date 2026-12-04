@@ -335,7 +335,7 @@ pub(super) fn apply_action_started(
             .mcp_calls
             .insert((run.bot, acting, server, data.tool.clone()));
     }
-    let screenshot = data.server.is_none() && data.tool == tools::SCREENSHOT;
+    let screenshot = data.server.is_none() && tools::observes_screen(&data.tool, true);
     run.actions.push(ActionView {
         id: data.action,
         step: data.step,
@@ -364,7 +364,7 @@ pub(super) fn apply_action_started(
     if screenshot {
         let pair = run.computer.map(|computer| (computer, run.bot));
         if let Some(pair) = pair {
-            let generation = state.screen_generations.get(&pair).copied().unwrap_or(0);
+            let generation = state.screen_generation(pair.0, pair.1);
             state.screenshot_generations.insert(data.action, generation);
         }
     }
@@ -402,9 +402,8 @@ pub(super) fn apply_action_finished(
     // screenshot, and a server's tool that merely shares the name,
     // leave the guard on.
     let screenshot = data.server.is_none()
-        && data.tool == tools::SCREENSHOT
-        && data.status == neha::record::ActionStatus::Succeeded
-        && recorded_image;
+        && tools::observes_screen(&data.tool, recorded_image)
+        && data.status == neha::record::ActionStatus::Succeeded;
     if screenshot && state.handoff_runs.contains(&data.run) {
         // The observation is recorded, but the reply that asked
         // the input without it is still running: the guard clears
@@ -417,9 +416,7 @@ pub(super) fn apply_action_finished(
     // it stale.
     let started_at = state.screenshot_generations.remove(&data.action);
     if screenshot && let Some(pair) = pair {
-        let generation = started_at
-            .or_else(|| state.screen_generations.get(&pair).copied())
-            .unwrap_or(0);
+        let generation = started_at.unwrap_or_else(|| state.screen_generation(pair.0, pair.1));
         state.run_observations.insert(data.run, generation);
     }
     // The record says whether this action's refusal left the run
@@ -731,7 +728,8 @@ pub(super) fn apply_screen_control(
         }
     };
     if let Some(pair) = pair {
-        *state.screen_generations.entry(pair).or_default() += 1;
+        let key = state.screen_key(pair.0, pair.1);
+        *state.screen_generations.entry(key).or_default() += 1;
     }
     Ok(())
 }
@@ -1065,7 +1063,7 @@ impl State {
             .runs
             .values()
             .filter(|run| {
-                run.bot == bot
+                self.screen_key(computer, run.bot) == self.screen_key(computer, bot)
                     && run.computer == Some(computer)
                     && run
                         .waiting
@@ -1127,11 +1125,19 @@ impl State {
         self.handoff_observed.contains(&run)
     }
 
+    fn screen_key(&self, computer: Id, bot: Id) -> (Id, Option<Id>) {
+        let shared = self
+            .computers
+            .get(&computer)
+            .is_some_and(|view| view.kind == "local");
+        (computer, (!shared).then_some(bot))
+    }
+
     /// Returns how many control transitions one screen has had.
     #[must_use]
     pub fn screen_generation(&self, computer: Id, bot: Id) -> u64 {
         self.screen_generations
-            .get(&(computer, bot))
+            .get(&self.screen_key(computer, bot))
             .copied()
             .unwrap_or(0)
     }

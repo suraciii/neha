@@ -718,6 +718,7 @@ async fn group_fixture_with_presence(
                 sandbox: true,
                 supports_screen: None,
                 supports_local_viewing: false,
+                supports_local_control: false,
                 supports_app_control: false,
                 permissions: vec![],
                 supports_grants: Some(true),

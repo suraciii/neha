@@ -1356,7 +1356,7 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
         run,
     )
     .await;
-    if let Some(bot) = settled {
+    for bot in settled.into_iter().flatten() {
         deps.runs.enqueue_deps(deps, bot);
     }
 }

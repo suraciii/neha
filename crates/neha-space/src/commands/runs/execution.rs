@@ -472,13 +472,7 @@ pub(crate) async fn finish_run(
         pending.bot.id,
         pending.acting,
         instructions_only,
-        screens_offered(
-            state,
-            &pending.model,
-            pending.computer,
-            pending.acting,
-            links,
-        ),
+        screens_offered(state, &pending, links),
         Some(pending.chat.id()),
     )
     .await;

@@ -123,6 +123,7 @@ struct Session {
     computer: Id,
     /// The Bot whose screen it shows.
     bot: Id,
+    shared: bool,
     /// The account watching; only it may take control through this session.
     account: Id,
     /// The viewer's frames, until the Computer's connection takes them.
@@ -145,7 +146,7 @@ struct Inner {
     /// a reconnect's restatement reach the Computer in the order the Space
     /// applied them. A guard is never removed: a caller that read one cannot
     /// race a newer guard for the same pair.
-    guards: HashMap<(Id, Id), Arc<AsyncMutex<()>>>,
+    guards: HashMap<Id, Arc<AsyncMutex<()>>>,
 }
 
 /// The screens this Space relays, by session.
@@ -208,6 +209,10 @@ impl Screens {
     /// takes control back as it opens: the account keeps what it had, and the
     /// new connection becomes the one the Space forwards input from.
     pub fn open(&self, computer: Id, bot: Id, account: Id) -> Viewer {
+        self.open_scoped(computer, bot, account, false)
+    }
+
+    pub(crate) fn open_scoped(&self, computer: Id, bot: Id, account: Id, shared: bool) -> Viewer {
         let session = Id::new().to_string();
         let (to_computer, from_viewer) = mpsc::channel(SCREEN_QUEUE);
         let (to_viewer, viewer_events) = mpsc::channel(SCREEN_QUEUE);
@@ -228,6 +233,7 @@ impl Screens {
                     computer,
                     bot,
                     account,
+                    shared,
                     from_viewer: Some(from_viewer),
                     to_viewer,
                     cancel,

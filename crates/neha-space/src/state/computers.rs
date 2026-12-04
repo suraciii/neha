@@ -51,6 +51,7 @@ pub(super) fn apply_created(state: &mut State, data: ComputerCreated) -> Result<
             // the view overlays the capability.
             screen: false,
             supports_local_viewing: false,
+            supports_local_control: false,
             screen_viewers: None,
             app_control: false,
             permissions: vec![],

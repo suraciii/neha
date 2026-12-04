@@ -222,6 +222,8 @@ pub struct ScreenDeclaration {
     pub available: Option<bool>,
     /// Explicit opt-in to Local viewer sessions.
     pub local_viewing: bool,
+    /// Explicit opt-in to verified viewer input on the shared desktop.
+    pub local_control: bool,
     /// Explicit opt-in to the Local app command family.
     pub apps: bool,
     /// Latest complete observation from the backend.
@@ -286,6 +288,11 @@ impl ComputerLink {
     pub(crate) fn supports_local_viewing(&self) -> bool {
         let screen = self.screen.lock().expect("computer screen lock");
         screen.available == Some(true) && screen.local_viewing
+    }
+
+    pub(crate) fn supports_local_control(&self) -> bool {
+        let screen = self.screen.lock().expect("computer screen lock");
+        screen.available == Some(true) && screen.local_viewing && screen.local_control
     }
 
     fn update_permissions(
@@ -730,6 +737,11 @@ impl ComputerLinks {
             link,
             changes: &self.changes,
         }
+    }
+
+    pub(crate) fn supports_local_control(&self, computer: Id) -> bool {
+        self.link(computer)
+            .is_some_and(|link| link.supports_local_control())
     }
 
     pub(crate) fn supports_local_viewing(&self, computer: Id) -> bool {
