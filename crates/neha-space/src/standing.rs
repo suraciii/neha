@@ -2339,6 +2339,7 @@ mod tests {
                     sharing: neha::record::ComputerSharing::Exclusive,
                     space: true,
                     screen: false,
+                    app_control: false,
                     permissions: vec![],
                     asleep: false,
                     starting: false,

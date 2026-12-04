@@ -331,6 +331,9 @@ pub enum DeviceFrame {
         /// leaves the Space's deployment default in effect.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supports_screen: Option<bool>,
+        /// Whether this channel accepts Local application-targeted actions.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_app_control: bool,
         /// Desktop permissions observed at connection time.
         #[serde(default)]
         permissions: Vec<PlatformPermission>,
@@ -928,6 +931,7 @@ mod tests {
                     supports_cwd: None,
                     path_style: None,
                     supports_screen: Some(false),
+                    supports_app_control: false,
                     permissions: vec![],
                     origin: None,
                 },

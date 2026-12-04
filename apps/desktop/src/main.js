@@ -1195,7 +1195,7 @@ async function startLocalComputer(spaceUrl, origin, cookie, signal) {
     "--workspace",
     computerWorkspace(),
   ], {
-    env: computerEnv(),
+    env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid) },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });

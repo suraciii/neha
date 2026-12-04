@@ -58,6 +58,7 @@ const CAUTIONS: Record<Caution, MessageKey> = {
 // tool is called; the built-in tools are judged by their own names.
 function headlineOf(approval: Approval): MessageKey {
   if (approval.server) return "approval.headline.callTool";
+  if (approval.reason === "first_app_control") return "approval.headline.controlApps";
   if (COMMAND_TOOLS.has(approval.tool)) {
     return approval.reason === "first_use_local"
       ? "approval.headline.runCommandOnComputer"
@@ -91,6 +92,7 @@ function scopeText(scope: ApprovalScope | string): string {
   if ("server" in scope)
     return t("approval.scope.server", { server: escapeControls(scope.server.server) });
   if ("screen" in scope) return t("approval.scope.screen");
+  if ("app_control" in scope) return t("approval.scope.appControl");
   return t("approval.scope.grant", { folder: escapeControls(scope.grant.folder) });
 }
 
@@ -146,17 +148,19 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       ? t("chat.approval.reason.firstUse", { name: props.botName })
       : props.approval.reason === "first_screen_use"
         ? t("chat.approval.reason.firstScreen", { name: props.botName })
-        : props.approval.reason === "first_script_run"
-          ? t("chat.approval.reason.firstScript")
-          : props.approval.reason === "first_mcp_call"
-            ? t("chat.approval.reason.firstMcp")
-            : props.approval.reason === "grant"
-              ? t("chat.approval.reason.grant")
-              : props.approval.reason === "space_management"
-                ? t("chat.approval.reason.spaceManagement")
-                : props.approval.ambiguous
-                  ? t("chat.approval.reason.ambiguous")
-                  : t("chat.approval.reason.rule");
+        : props.approval.reason === "first_app_control"
+          ? t("chat.approval.reason.firstAppControl")
+          : props.approval.reason === "first_script_run"
+            ? t("chat.approval.reason.firstScript")
+            : props.approval.reason === "first_mcp_call"
+              ? t("chat.approval.reason.firstMcp")
+              : props.approval.reason === "grant"
+                ? t("chat.approval.reason.grant")
+                : props.approval.reason === "space_management"
+                  ? t("chat.approval.reason.spaceManagement")
+                  : props.approval.ambiguous
+                    ? t("chat.approval.reason.ambiguous")
+                    : t("chat.approval.reason.rule");
 
   // What an Always allow would cover. A null scope is the Space saying that
   // no lasting rule can come from this action; a missing one is a Space that
@@ -173,6 +177,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         approval.reason !== "first_script_run" &&
         approval.reason !== "first_mcp_call" &&
         approval.reason !== "first_screen_use" &&
+        approval.reason !== "first_app_control" &&
         approval.reason !== "space_management") ||
       shownScope === null
     )

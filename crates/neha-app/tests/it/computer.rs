@@ -1411,6 +1411,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         // A Windows managed runtime has no OS fence, so it serves neither
         // granted folders nor a run directory nor full access.
         supports_screen: None,
+        supports_app_control: false,
         permissions: vec![],
         supports_grants: Some(!cfg!(windows)),
         supports_full_access: Some(!cfg!(windows)),
@@ -1552,6 +1553,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         workspace: workspace.to_string_lossy().into_owned(),
         sandbox: true,
         supports_screen: None,
+        supports_app_control: false,
         permissions: vec![],
         supports_grants: Some(true),
         supports_full_access: Some(true),

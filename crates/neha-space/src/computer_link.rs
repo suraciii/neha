@@ -219,6 +219,8 @@ pub struct ComputerLink {
 pub struct ScreenDeclaration {
     /// An omitted field leaves the deployment's screen default in effect.
     pub available: Option<bool>,
+    /// Explicit opt-in to the Local app command family.
+    pub apps: bool,
     /// Latest complete observation from the backend.
     pub permissions: Vec<neha_computer::channel::PlatformPermission>,
 }
@@ -715,6 +717,27 @@ impl ComputerLinks {
         {
             let _ = self.changes.send(link.computer);
         }
+    }
+
+    /// Whether the connected Local Computer currently offers application control.
+    pub fn app_control(&self, computer: Id, kind: &str) -> bool {
+        kind == "local"
+            && self.link(computer).is_some_and(|link| {
+                link.screen.lock().is_ok_and(|screen| {
+                    let mut required = screen
+                        .permissions
+                        .iter()
+                        .filter(|p| matches!(p.kind.as_str(), "accessibility" | "atspi"));
+                    screen.apps
+                        && required.next().is_some_and(|p| p.state == "granted")
+                        && required.next().is_none()
+                })
+            })
+    }
+
+    /// Whether the acting account may operate this Computer's applications.
+    pub(crate) fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+        computer.owner == acting && self.app_control(computer.id, &computer.kind)
     }
 
     /// Only the isolated Hosted desktop serves live viewing and Bot actions.

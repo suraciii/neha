@@ -117,6 +117,7 @@ pub(super) async fn computer_add(
         // A Local Computer's screen is the machine's own desktop, not a
         // screen the Space can stream.
         screen: false,
+        app_control: false,
         permissions: vec![],
         asleep: false,
         starting: false,
@@ -306,6 +307,7 @@ fn new_hosted(
         // A record does not know how this Space runs Hosted Computers; the
         // view projection sets the Chat's screen capability.
         screen: false,
+        app_control: false,
         permissions: vec![],
         // The projection does not know a worker's phase; the view overlays it.
         asleep: false,
@@ -1560,6 +1562,7 @@ pub(super) fn viewed_computer(
     let remote = computer.kind == "local" || (computer.kind == "hosted" && links.hosted_workers());
     computer.online = !remote || links.online(computer.id);
     (computer.screen, computer.permissions) = links.screen(computer.id, &computer.kind);
+    computer.app_control = links.app_control(computer.id, &computer.kind);
     // A worker-backed Desktop's list entry says what its runtime is doing:
     // asleep until a start is asked for, starting while the channel is on its
     // way, and awake once the channel is up. A process-local Hosted Computer

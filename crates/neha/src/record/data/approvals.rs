@@ -42,6 +42,8 @@ pub enum ApprovalReason {
     FirstUseLocal,
     /// The first use of a screen by this Bot for this User.
     FirstScreenUse,
+    /// The owner permits this Bot to operate apps on one Local Computer.
+    FirstAppControl,
     /// A lasting rule asks first.
     Rule,
     /// The action writes outside the folders the owner granted.
@@ -106,6 +108,8 @@ pub enum ApprovalScope {
     },
     /// Every action on one Bot's screen.
     Screen {},
+    /// All app-control tools on the named Local Computer.
+    AppControl { computer: Id },
     /// The folder a grant answer writes in.
     Grant {
         /// The folder, as the Space recorded it.

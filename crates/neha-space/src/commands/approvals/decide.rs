@@ -291,16 +291,24 @@ pub(crate) async fn approval_decide(
     // family, so it writes one Allow rule per screen tool it does not already
     // cover. Every other lasting answer writes one rule, and the decision
     // names it.
-    let screen_rules: Option<Vec<(Id, Option<&'static str>)>> =
-        if lasting && view.reason == ApprovalReason::FirstScreenUse {
-            let state = context
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            Some(screen_answer_rules(&state, view.bot, view.acting))
-        } else {
-            None
-        };
+    let screen_rules: Option<Vec<(Id, Option<&'static str>)>> = if lasting
+        && matches!(
+            view.reason,
+            ApprovalReason::FirstScreenUse | ApprovalReason::FirstAppControl
+        ) {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        Some(screen_answer_rules(
+            &state,
+            view.bot,
+            view.acting,
+            (view.reason == ApprovalReason::FirstAppControl).then_some(view.computer),
+        ))
+    } else {
+        None
+    };
     let lasting_rule = if lasting && view.reason != ApprovalReason::Grant && screen_rules.is_none()
     {
         Some(Id::new())
@@ -355,7 +363,8 @@ pub(crate) async fn approval_decide(
                         // Only a rule this consent wrote covers a screen
                         // action; a rule that merely shares a tool name is
                         // no consent.
-                        "screen": true,
+                        "screen": view.reason == ApprovalReason::FirstScreenUse,
+                        "app_computer": (view.reason == ApprovalReason::FirstAppControl).then_some(view.computer),
                     }),
                 )
                 .acting(view.acting),

@@ -51,6 +51,9 @@ impl ScreenBackend for Desktops {
     }
 
     async fn perform(&self, bot: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
+        if command.is_app() {
+            return Err("application refs require a Local Computer".into());
+        }
         let display = format!(":{}", self.display(bot).await.map_err(|e| e.to_string())?);
         let driver = || ScreenDriver::open(&display).map_err(|_| "the screen did not open");
         let text = match command {
@@ -73,6 +76,7 @@ impl ScreenBackend for Desktops {
                 tokio::time::sleep(Duration::from_millis((*ms).min(60_000))).await;
                 Ok("done".into())
             }
+            _ => return Err("unsupported Hosted screen action".into()),
         };
         text.map(ScreenOutput::Text).map_err(|e| e.to_string())
     }
@@ -98,6 +102,10 @@ impl ScreenBackend for Desktops {
             .map_err(|e| e.to_string())
     }
 }
+
+mod cli;
+mod local;
+pub use local::LocalApps;
 
 /// The screen selected by the Local Computer's desktop session.
 pub struct LocalScreen {

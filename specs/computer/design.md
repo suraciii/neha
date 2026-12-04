@@ -242,15 +242,25 @@ A tool of an MCP server never runs on the Computer. A `streamable-http` server r
 
 A worker-backed Hosted Computer keeps one screen for each Bot that has one, with a browser on it. The browser's profile is in that Bot's directory inside the Workspace, so a sign-in survives a run and a restart. A Local Computer has one screen, the machine's.
 
-The v11 greeting reports `supports_screen` and a `permissions` list of `{kind, state}` observations. When the capability is absent, only a worker-backed Hosted Computer defaults to a screen. Missing permissions default to an empty list.
+The v11 greeting reports `supports_screen`, optional `supports_app_control`, and a `permissions` list of `{kind, state}` observations.
 
-The Space projects the current connection's observations as `ComputerView.screen` and `permissions`. A `query_permissions` frame requests a complete `permissions` frame to replace the observations on that connection. Disconnecting clears them.
+When the screen capability is absent, only a worker-backed Hosted Computer defaults to a screen. Missing permissions default to an empty list.
+
+`supports_app_control` defaults to false. The screen and application-control capabilities are independent.
+
+The Space projects the current connection's observations as `ComputerView.screen`, `ComputerView.app_control`, and `permissions`. A `query_permissions` frame requests a complete `permissions` frame to replace the observations on that connection. Disconnecting clears them.
 
 A client that advertises `computer_changes` receives `computer_changed` with the Computer ID when its channel connects, disconnects, or reports different permissions. Only a client authorized to read that Computer directly or through a Bot receives the notice. Open panels reload their views through the same authorized queries.
 
-An asleep Hosted worker offers a screen so that watching can wake it. The Local backend captures the Linux X11 display when it opens successfully. The Space refuses a Local watch before opening a viewer session.
+An asleep Hosted worker offers a screen so that watching can wake it. The Local backend reports a pixel screen only when the Linux daemon opens the configured X11 display. A Local Computer on Windows or macOS reports no pixel screen.
 
-The Local daemon bounds X11 discovery before opening its channel. If the display misses the deadline, the daemon connects with `supports_screen` false and reports its platform permissions.
+This pixel capability does not provide a Local picture stream. The Space refuses a Local watch before opening a viewer session.
+
+The Local daemon bounds X11 discovery and native driver readiness independently before opening its channel. A failed X11 probe sets `supports_screen` false.
+
+A missing or unready native driver sets `supports_app_control` false. Neither result changes the other.
+
+A newly granted operating-system permission takes effect only after the Local Computer reconnects and negotiates a new greeting. A permission refresh alone MUST NOT be treated as a new `supports_app_control` declaration.
 
 A screen's picture and its input take separate paths. The Computer serves the picture as a frame stream that accepts no input, so a client cannot move the pointer through it. A viewer's keyboard and mouse arrive separately, and the Computer injects them only while that viewer's User holds control.
 
@@ -290,7 +300,39 @@ A Bot asks for control with a Takeover request. The User takes control or declin
 
 The record keeps each change of control as `neha.computer.control` (a move of the Bot away from its screen ends the control with the action `moved`), each wait of a run as `neha.run.waiting`, and the end of a wait as `neha.run.resumed`.
 
-Local application targeting that excludes Neha’s own process tree, remote viewing, and control handoff are unimplemented.
+### Local application control
+
+A Local Computer MAY offer the `App*` action family through the native `agent-desktop` CLI. The daemon MUST execute only version 1.4.0 from `<config_directory>/agent-desktop/1.4.0/`. The installer MUST verify the selected archive against the pinned SHA-256 manifest before it installs the executable.
+
+The installer MUST keep each helper beside the executable. The Apache-2.0 distribution uses neither FFI archives nor the crates.io `agent-desktop` 0.1.3 package. [Distribution](../../eng/agent-desktop/README.md) owns the source URLs and hashes.
+
+The desktop shell supplies `<Electron userData>/computer` as this configuration directory. The CLI daemon's default directory is different.
+
+The Local application tool family is `app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_set_value`, and `app_scroll`. The Space MUST offer that family only when the acting User owns the Local Computer and the live connection declares `supports_app_control: true`. A pixel screen is not required.
+
+The permission list MUST contain exactly one `accessibility` or `atspi` entry whose state is `granted`. An empty relevant permission list MUST NOT enable these tools.
+
+A Hosted Computer MUST NOT offer or dispatch these tools. The first version has no `app_key` tool or `AppKey` command.
+
+The first App* action for a Bot, acting User, and Local Computer MUST ask with approval reason `first_app_control`. An Allow answer MUST cover the rest of that run.
+
+An Always allow answer MUST create Allow rules only for the six App* tools, scoped to the same Bot, acting User, and Local Computer. Those rules MUST NOT authorize shell commands or any other tool.
+
+The daemon MUST run the driver as an ordinary-integrity child process. On macOS it MUST use the Accessibility state reported by the driver.
+
+TCC attribution to a responsible process is operating-system state; the daemon MUST NOT infer a grant from its parent, its bundle identity, or an earlier process. A launch whose responsible process has not been checked remains unverified.
+
+The daemon MUST bind each qualified accessibility ref to the current channel, the Bot's latest snapshot id (its generation), and the refmap entry's window id, PID, and process instance. Before it accepts a snapshot, it MUST compare those values with the operating system's window inventory.
+
+Before each input action, it MUST read that inventory again and require the same window id, PID, and process instance. A new snapshot attempt replaces the Bot's previous snapshot; a failed attempt leaves no usable snapshot.
+
+Dropping the channel invalidates every snapshot. A missing, duplicate, changed, inaccessible, or unverifiable target MUST fail closed and require a fresh snapshot.
+
+Window enumeration MUST exclude the daemon process, the desktop process named by `NEHA_DESKTOP_PID`, processes whose names start with `neha` or `electron`, and their descendants. This includes driver and helper children.
+
+A window whose ancestry cannot be verified MUST be refused. Local application control provides no live viewing and no control handoff.
+
+No platform is verified until the real-machine checks in the [Computer guide](../../docs/computer.md#local-application-control) pass. Those checks cover Windows UIA, macOS AX with both signed-app and Terminal responsible processes, Linux AT-SPI2, unfocused background operation, self-target refusal, permission denial, stale refs after process replacement, owner-only dispatch, and Hosted refusal.
 
 A screen's actions and its picture share the Computer's control connection only as commands; the picture never travels on it.
 
@@ -302,7 +344,9 @@ A screen's actions and its picture share the Computer's control connection only 
 | --- | --- |
 | macOS | `accessibility`, `screen_recording` |
 | Linux | `atspi`, `portal_screencast` |
-| Windows | None |
+| Windows | `accessibility` |
+
+On Windows, the daemon emits an `accessibility` entry only for a ready, granted UIA backend; otherwise the list stays empty. Other platforms report `unknown` when they cannot observe a state.
 
 A Computer whose screen actions require no operating-system permission reports an empty list. An `unknown` state means the Computer could not observe the permission, or has not answered yet, and it is never a report of denial.
 

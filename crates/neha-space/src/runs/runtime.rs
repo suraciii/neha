@@ -1081,22 +1081,30 @@ pub(crate) fn screens_offered_in(
     links.offers_screen(computer.id, &computer.kind) && model.reads_images
 }
 
-/// Whether one run offers the screen tools, reading the Computer behind the lock.
+/// The model tool family permitted on the run's Computer.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ScreenOffer {
+    #[default]
+    None,
+    Hosted,
+    Local,
+}
+
 pub(crate) fn screens_offered(
     state: &Mutex<State>,
     model: &ModelView,
     computer: Id,
+    acting: Id,
     links: &ComputerLinks,
-) -> bool {
-    state
-        .lock()
-        .map(|state| {
-            state
-                .computers
-                .get(&computer)
-                .is_some_and(|view| screens_offered_in(model, view, links))
-        })
-        .unwrap_or(false)
+) -> ScreenOffer {
+    let Ok(state) = state.lock() else {
+        return ScreenOffer::None;
+    };
+    match state.computers.get(&computer) {
+        Some(view) if links.offers_apps(view, acting) => ScreenOffer::Local,
+        Some(view) if screens_offered_in(model, view, links) => ScreenOffer::Hosted,
+        _ => ScreenOffer::None,
+    }
 }
 
 /// The tools a run offers: the built-in ones, a skill's, and a server's.
@@ -1127,7 +1135,7 @@ pub(crate) async fn discover_tools(
     bot: Id,
     acting: Id,
     instructions_only: bool,
-    screens: bool,
+    screens: ScreenOffer,
     mcp: &dyn RunMcpCapabilities,
 ) -> OfferedTools {
     let (mut tools, skills) = run_tools_and_skills(state, bot, acting, instructions_only, screens);

@@ -31,6 +31,7 @@ mod prompt;
 mod recorder;
 mod recovery;
 mod runtime;
+pub(crate) use runtime::ScreenOffer;
 
 pub(crate) use lifecycle::start_run;
 pub use lifecycle::{

@@ -128,6 +128,15 @@ pub const STANDING_WORK_REMOVE: &str = "standing_work_remove";
 /// Runs Standing Work once now.
 pub const STANDING_WORK_RUN: &str = "standing_work_run";
 
+mod apps;
+pub use apps::NAMES as APP_NAMES;
+
+/// The semantic tools for an owner acting on their Local Computer.
+#[must_use]
+pub fn app_specs() -> Vec<ToolSpec> {
+    apps::specs()
+}
+
 /// The screen tools, in the order they are offered.
 pub const SCREEN_NAMES: [&str; 14] = [
     SCREENSHOT,
@@ -152,7 +161,7 @@ pub const SCREEN_NAMES: [&str; 14] = [
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 52] = [
+pub const NAMES: [&str; 58] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -205,6 +214,12 @@ pub const NAMES: [&str; 52] = [
     SCROLL,
     CURSOR_POSITION,
     WAIT,
+    APP_NAMES[0],
+    APP_NAMES[1],
+    APP_NAMES[2],
+    APP_NAMES[3],
+    APP_NAMES[4],
+    APP_NAMES[5],
 ];
 
 /// Whether a built-in name is a Board Task operation.
@@ -284,7 +299,7 @@ pub fn is_computer(name: &str) -> bool {
 /// Returns whether a tool works a Computer's screen.
 #[must_use]
 pub fn is_screen(name: &str) -> bool {
-    SCREEN_NAMES.contains(&name)
+    SCREEN_NAMES.contains(&name) || APP_NAMES.contains(&name)
 }
 
 /// Returns the tools every Bot has.
@@ -1432,6 +1447,9 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
 
 /// Turns one raw tool call into a Computer action.
 pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
+    if APP_NAMES.contains(&name) {
+        return apps::action(name, arguments);
+    }
     match name {
         SHELL => {
             let arguments: ShellArguments =
@@ -1829,6 +1847,7 @@ mod tests {
         let mut declared: Vec<String> = specs().into_iter().map(|spec| spec.name).collect();
         declared.extend(space_management_specs().into_iter().map(|spec| spec.name));
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
+        declared.extend(super::app_specs().into_iter().map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
 
         for name in NAMES {

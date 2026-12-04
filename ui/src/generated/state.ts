@@ -509,6 +509,10 @@ space: boolean,
  */
 screen: boolean, 
 /**
+ * Whether the Local Computer currently offers owner-only application control.
+ */
+app_control: boolean, 
+/**
  * The connected machine's latest platform permission observations.
  */
 permissions: Array<PlatformPermission>, 
@@ -1051,6 +1055,10 @@ script?: string | null,
  * every start, so a rule from before the tag asks again.
  */
 screen: boolean, 
+/**
+ * The specific Local Computer an app-control consent covers.
+ */
+app_computer?: string, 
 /**
  * The cursor of `rule.added`.
  */

@@ -2675,6 +2675,10 @@ pub struct RuleAdded {
     /// screen tool's name, such as an MCP server's tool, is not one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub screen: bool,
+    /// The Local Computer whose owner granted this app-control rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app_computer: Option<Id>,
 }
 
 /// The data of `neha.rule.removed`.

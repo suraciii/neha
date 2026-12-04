@@ -224,6 +224,89 @@ In granted mode the daemon checks a Bot's folder before it serves it. A hard lin
 
 On Linux, a machine whose `bubblewrap` cannot start a sandbox does not serve as a Computer.
 
+## Local application control
+
+A ready Local Computer lets its owner operate native application windows through the operating system's accessibility tree. The Bot uses refs from a snapshot instead of screen coordinates. Neha and its desktop, driver, and helper processes are not targets. Application control is independent of the Computer's pixel screen capability.
+
+### Install the pinned driver
+
+The daemon runs only the native `agent-desktop` 1.4.0 CLI from the Local Computer's configuration directory:
+
+| Platform | CLI daemon default installation path |
+| --- | --- |
+| Linux and macOS | `<absolute XDG_CONFIG_HOME>/neha/agent-desktop/1.4.0/`, or `~/.config/neha/agent-desktop/1.4.0/` when `XDG_CONFIG_HOME` is unset or relative |
+| Windows | `%LOCALAPPDATA%\Neha\computer\agent-desktop\1.4.0\` |
+
+An absolute `NEHA_COMPUTER_HOME` replaces the CLI daemon's configuration directory. The target is then `$NEHA_COMPUTER_HOME/agent-desktop/1.4.0/`.
+
+The desktop app uses a different directory for the Local Computer it starts. It sets `NEHA_COMPUTER_HOME` to `<Electron userData>/computer`, even when the environment already names another value. For the packaged app named Neha, the usual paths are:
+
+| Platform | Desktop app installation path |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/Neha/computer/agent-desktop/1.4.0/`, or `~/.config/Neha/computer/agent-desktop/1.4.0/` when `XDG_CONFIG_HOME` is unset or relative |
+| macOS | `~/Library/Application Support/Neha/computer/agent-desktop/1.4.0/` |
+| Windows | `%APPDATA%\Neha\computer\agent-desktop\1.4.0\` |
+
+From this repository, install the host's native archive with:
+
+```bash
+eng/agent-desktop/install.sh "${NEHA_COMPUTER_HOME:?set NEHA_COMPUTER_HOME}/agent-desktop/1.4.0"
+```
+
+Set `NEHA_COMPUTER_HOME` to the CLI or desktop path in the tables when it is not already set. Use the desktop table for a Local Computer started by the desktop app. On Windows, run the installer from Git Bash, MSYS, or Cygwin with a POSIX-form path. The installer downloads the native v1.4.0 tarball from `vercel-labs/agent-desktop`, verifies its SHA-256 against [the pinned manifest](../eng/agent-desktop/checksums-v1.4.0.txt), and installs the executable with its helper where the platform archive supplies one. The upstream license is Apache-2.0. Do not substitute an FFI archive or the crates.io `agent-desktop` 0.1.3 package. [Distribution details](../eng/agent-desktop/README.md) record the release and checksum sources.
+
+The installer writes a `SHA256SUMS` receipt beside the native files and sets the installation directory and files to mode `0700`. Windows filesystems may not enforce POSIX mode bits. A missing driver, a checksum mismatch, or an unready backend leaves application control unavailable; Neha does not fall back to another driver.
+
+### Permissions and launch path
+
+The owner grants the operating-system permission in the machine's own settings. Windows uses UI Automation, macOS uses Accessibility, and Linux uses AT-SPI2. The Computer reports the driver's actual permission state and offers application tools only when the required permission is granted. An empty relevant permission list does not enable application control.
+
+Windows emits an `accessibility` permission only for a ready, granted UIA backend; otherwise its permission list stays empty. Other platforms report `unknown` when they cannot observe a state. The Computer panel projects `app_control` separately from `screen`, so a Local Computer can offer application tools while `screen` is false.
+
+On macOS, TCC attribution follows the responsible process that macOS identifies. The signed desktop app and a Terminal launch can name different responsible processes. Check the launch path you use, grant the process macOS names, and refresh the Computer's permissions. Neha does not promise that a grant for one process or launch path covers another.
+
+After you grant a newly missing operating-system permission, reconnect the Local Computer. Restart `neha computer run`, or restart the Local Computer from the desktop app, so the daemon probes the driver again and renegotiates `supports_app_control`. Refreshing the permission list alone does not update the greeting capability.
+
+### What the Bot can use
+
+When the driver is ready, the owner's Bot gets six tools:
+
+| Tool | What it does |
+| --- | --- |
+| `app_windows` | Lists targetable application windows. |
+| `app_snapshot` | Reads one window's accessibility tree and returns qualified refs. |
+| `app_click` | Clicks a control from the latest snapshot. |
+| `app_type` | Types text into a control from the latest snapshot. |
+| `app_set_value` | Replaces a control value from the latest snapshot. |
+| `app_scroll` | Scrolls a control from the latest snapshot by 1 to 10 units. |
+
+There is no `app_key` tool in the first version. A Hosted Computer never offers these tools, and a User who does not own the Local Computer cannot use them.
+
+The first application-control action asks for approval with the reason `first_app_control`. Allow covers the rest of that run. Always allow creates rules for the six application tools only, limited to the same Bot, acting User, and Local Computer. Those rules do not authorize shell commands; shell approvals and rules remain separate.
+
+A ref is valid only for the Bot's latest snapshot generation of the same window process. Taking another snapshot replaces the old refs. If the window closes, restarts, changes process, or no longer matches the snapshot, the action fails as stale. List the windows and take a fresh snapshot before trying again.
+
+### Real-machine checks
+
+No real-machine acceptance is recorded yet. Before you rely on a platform or on background operation, record the OS version, Neha launch path, signing state, driver status, and the result of each check.
+
+| Platform | Accessibility backend | Launch-specific check |
+| --- | --- | --- |
+| Windows | UI Automation | Test the signed desktop app and each proposed Terminal or service launch path. |
+| macOS | Accessibility and TCC | Test the signed desktop app and Terminal separately; record the responsible process macOS names for each. |
+| Linux | AT-SPI2 | Test the desktop session and any proposed headless or service launch path separately; an untested path is not supported. |
+
+For each platform, verify all of the following:
+
+1. List windows, take a snapshot, and use each of `app_click`, `app_type`, `app_set_value`, and `app_scroll` on a disposable application.
+2. Repeat the actions while the target window is unfocused and another application has focus. Record any backend that refuses background input; do not describe that platform as verified for background use.
+3. Confirm that Neha, Electron, the driver, and helper windows do not appear as targets and that a direct self-target action is refused.
+4. Deny the required operating-system permission. The Computer must refuse application actions. It reports the denial where the platform exposes that state; Windows can keep the permission list empty.
+5. Close and restart the target window or process. Refs from the old snapshot must fail as stale.
+6. Confirm that a non-owner cannot use the tools and that a Hosted Computer never offers them.
+7. Confirm that `app_control` can be true while `screen` is false when the native accessibility backend is ready but no pixel screen is available.
+8. Grant a permission after an initial denial, reconnect, and confirm that `supports_app_control` is renegotiated. Confirm that `first_app_control` covers only the six app tools for the same Bot, acting User, and Local Computer.
+
 ## Moving a Bot
 
 Move a Bot between any Computers you own: Local to Local, Hosted to Hosted, and between the two kinds. The target is another Computer, so its id is not the `COMPUTER_ID` you created the Bot with:
@@ -290,6 +373,8 @@ The machine ends the command it was running when the channel drops. macOS cleans
 | `computer reset` reports a run in progress | A queued, running, or waiting run blocks the reset. Wait for the run to end, then run `neha computer reset <computer-id>` again. |
 | A Computer shows offline | The daemon is not running, or it lost the Space. Start it with `neha computer run` and check its terminal; a reconnect prints a `computer.connect.failed` event on stderr. A daemon that speaks a different channel version is closed the same way: restart it with the matching `neha computer run`. |
 | A write is refused | The path is outside the Bot's Workspace, the folders its owner granted, and the run's `--cwd` directory. Write inside those, grant the folder, or answer the approval card that asks for it. Full access removes the fence. |
+| Application tools are missing | Install the pinned native driver at the Local Computer's `agent-desktop/1.4.0/` path and grant the required operating-system permission. Reconnect the Local Computer so it renegotiates `supports_app_control`; refreshing permissions alone is not enough. A Hosted Computer does not offer these tools. |
+| An application ref is stale | The window or process changed, or a newer snapshot replaced it. Run `app_windows` again and take a fresh `app_snapshot`. |
 
 [Building and verification](building.md#a-computer-sandbox) shows how to install `bubblewrap`.
 
@@ -304,6 +389,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - An independent reviewer of approvals is not available.
 - The screen and process streams are not shown or carried by this channel yet.
 - The desktop app starts the Local Computer when you select **This computer** with the Local Computer checkbox and sign in to the Local Space. Startup requires a working [platform write fence](#the-local-computers-workspace-and-the-write-fence).
+- Local application control has no completed real-machine acceptance. Background operation and macOS TCC responsible-process behavior must be checked for each supported launch path.
 
 ## File access and a run's directory
 

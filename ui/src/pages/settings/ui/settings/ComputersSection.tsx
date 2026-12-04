@@ -331,6 +331,15 @@ export default function ComputersSection(
                       {kindOf(computer)} · {sharingOf(computer)} · {stateOf(computer)}
                     </span>
                     <span class="row__meta mono">{computer.workspace}</span>
+                    <Show when={computer.kind === "local"}>
+                      <span class="row__meta">
+                        {t("computer.appControl.title")} ·{" "}
+                        {computer.app_control === true
+                          ? t("computer.appControl.available")
+                          : t("computer.appControl.unavailable")}{" "}
+                        · {t("computer.appControl.ownerOnly")}
+                      </span>
+                    </Show>
                     <Show
                       when={computer.kind === "local" && (computer.permissions?.length ?? 0) > 0}
                     >

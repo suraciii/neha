@@ -1945,6 +1945,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         sharing: neha::record::ComputerSharing::Shared,
         space: true,
         screen: false,
+        app_control: false,
         permissions: vec![],
         asleep: false,
         starting: false,
@@ -1973,6 +1974,121 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         !screens_offered_in(&model(true), &computer("local"), &workers),
         "a Local Computer has no screen"
     );
+}
+
+#[tokio::test]
+async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch() {
+    use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+    use neha_computer::ComputerRuntime as _;
+    use neha_loop::Recorder as _;
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    let call = LoopCall {
+        call: "read-windows".into(),
+        tool: "app_windows".into(),
+        arguments: json!({}),
+        ..LoopCall::default()
+    };
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
+    let describe = |kind: &str, computer_owner| {
+        let mut state = space.state.lock().unwrap();
+        let view = state.computers.get_mut(&runtime.computer).unwrap();
+        view.kind = kind.into();
+        view.owner = computer_owner;
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    space.links.connect_with_origin(
+        runtime.computer,
+        tx,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        ScreenDeclaration {
+            available: Some(false),
+            apps: true,
+            permissions: vec![neha_computer::channel::PlatformPermission {
+                kind: "atspi".into(),
+                state: "granted".into(),
+            }],
+        },
+    );
+    for (kind, computer_owner) in [("hosted", owner), ("local", Id::new())] {
+        describe(kind, computer_owner);
+        assert!(matches!(
+            recorder
+                .approve(1, &call, Id::new(), &[], false)
+                .await
+                .unwrap(),
+            neha_loop::Authorization::Refuse(_)
+        ));
+    }
+    describe("local", owner);
+    assert!(matches!(
+        recorder
+            .approve(1, &call, Id::new(), &[], false)
+            .await
+            .unwrap(),
+        neha_loop::Authorization::Wait(_)
+    ));
+    let approval = space.state.lock().unwrap().runs[&run].approval.unwrap();
+    let card = space
+        .state
+        .lock()
+        .unwrap()
+        .approval(approval)
+        .unwrap()
+        .clone();
+    assert_eq!(card.reason, neha::record::ApprovalReason::FirstAppControl);
+    assert_eq!(
+        card.lasting_scope,
+        Some(neha::record::ApprovalScope::AppControl {
+            computer: runtime.computer
+        })
+    );
+    let mut user = account(false);
+    user.id = owner;
+    super::super::approvals::approval_decide(
+        &space.context(),
+        &user,
+        Id::new(),
+        "app-control-answer".into(),
+        approval,
+        true,
+        true,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.state.lock().unwrap();
+        let rules = state.rules_of(bot);
+        assert_eq!(rules.len(), neha_loop::tools::APP_NAMES.len());
+        assert!(
+            rules
+                .iter()
+                .all(|r| r.app_computer == Some(runtime.computer)
+                    && !r.screen
+                    && r.user == owner
+                    && neha_loop::tools::APP_NAMES.contains(&r.tool.as_str()))
+        );
+        assert!(!state.first_use_allowed(bot, owner, runtime.computer));
+        assert!(!state.screen_run_allowed(run));
+        assert!(
+            crate::approvals::screen_answer_rules(&state, bot, owner, Some(Id::new()))
+                .iter()
+                .all(|(_, tool)| tool.is_some())
+        );
+    }
+    // Replay dispatch directly, as after a prior approval. Changing ownership
+    // or moving to Hosted must still stop the action before the inner runtime.
+    for (kind, computer_owner) in [("local", Id::new()), ("hosted", owner)] {
+        describe(kind, computer_owner);
+        let result = runtime
+            .execute(neha_loop::tools::action("app_windows", "{}").unwrap())
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+        assert!(result.output.text.contains("Computer owner"));
+    }
 }
 
 /// One real JPEG, as a Computer sends it.

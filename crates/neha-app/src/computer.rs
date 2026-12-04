@@ -452,6 +452,7 @@ pub mod test_support {
             runtimes: &runtimes.0,
             current,
             desktops: &desktops,
+            local_apps: &neha_computer::screen_backend::LocalApps::default(),
             screens: &screens,
             controls: &controls.0,
             activities: &activities,
@@ -470,7 +471,16 @@ pub mod test_support {
         socket: TestSocket,
         runtimes: TestRuntimes,
     ) -> anyhow::Result<()> {
-        super::channel::serve_channel(&config.0, hidden, denied, false, socket, runtimes.0).await
+        super::channel::serve_channel(
+            &config.0,
+            hidden,
+            denied,
+            false,
+            socket,
+            runtimes.0,
+            Arc::default(),
+        )
+        .await
     }
 
     /// Returns a Bot's folder, refusing a name that is not an identifier.

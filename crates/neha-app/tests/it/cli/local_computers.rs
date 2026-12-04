@@ -1046,3 +1046,355 @@ async fn a_bot_moves_to_another_local_computer() {
     drop(server);
     provider_task.abort();
 }
+
+#[cfg(target_os = "linux")]
+mod slow_driver_disconnect {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use neha_computer::channel::AccessFrame;
+    use neha_computer::screen_driver::ScreenCommand;
+    use neha_computer::{DeviceFrame, HostFrame, WireAction};
+    use sha2::{Digest, Sha256};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::*;
+
+    const BOT: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
+    const DRIVER: &str = r##"#!/bin/sh
+set -eu
+here=${0%/*}
+command=$1
+printf '%s %s\n' "$command" "$$" >> "$here/calls"
+case $command in
+    status)
+        if [ -f "$here/slow" ]; then exec sleep 8; fi
+        ( trap '' HUP; exec sleep 8 ) </dev/null >/dev/null 2>&1 &
+        printf '%s %s\n' group-child "$!" >> "$here/calls"
+        data='{"version":"1.4.0","platform":"linux","permissions":{"accessibility":{"state":"granted"}},"supported_surfaces":["window"]}' ;;
+    permissions)
+        if [ -f "$here/slow" ]; then exec sleep 8; fi
+        data='{"accessibility":{"state":"granted"}}' ;;
+    list-windows)
+        if [ -f "$here/slow" ]; then exec sleep 8; fi
+        data='[]' ;;
+    *) exit 2 ;;
+esac
+printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$data"
+"##;
+
+    struct SlowDriver {
+        install: PathBuf,
+    }
+
+    impl SlowDriver {
+        /// Installs the pinned driver shape without a desktop or a real binary.
+        fn install(config: &Path) -> Self {
+            let install = config.join("agent-desktop/1.4.0");
+            std::fs::create_dir_all(&install).unwrap();
+            let mut receipt = String::new();
+            for (name, bytes) in [
+                ("agent-desktop", DRIVER),
+                ("agent-desktop-linux-clipboard-owner", "unused helper"),
+            ] {
+                let path = install.join(name);
+                std::fs::write(&path, bytes).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let hash: String = Sha256::digest(bytes)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                receipt.push_str(&format!("{hash}  {name}\n"));
+            }
+            std::fs::write(install.join("SHA256SUMS"), receipt).unwrap();
+            Self { install }
+        }
+
+        /// Makes every later driver invocation block in one replaceable PID.
+        fn slow(&self) {
+            std::fs::write(self.install.join("slow"), b"").unwrap();
+        }
+
+        fn calls(&self) -> Vec<(String, u32)> {
+            std::fs::read_to_string(self.install.join("calls"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    Some((fields.next()?.to_owned(), fields.next()?.parse().ok()?))
+                })
+                .collect()
+        }
+
+        fn status_calls(&self) -> usize {
+            self.calls()
+                .iter()
+                .filter(|(command, _)| command == "status")
+                .count()
+        }
+
+        async fn wait_for_reaping(&self) {
+            let calls = self.calls();
+            assert!(!calls.is_empty(), "the fake driver must have run");
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if calls
+                        .iter()
+                        .all(|(_, pid)| !Path::new(&format!("/proc/{pid}")).exists())
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "the channel left desktop driver processes behind: {}",
+                    calls
+                        .iter()
+                        .filter(|(_, pid)| Path::new(&format!("/proc/{pid}")).exists())
+                        .map(|(command, pid)| format!("{command} {pid}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            });
+        }
+    }
+
+    impl ComputerDaemon {
+        /// Stops the daemon through its signal path so a reconnect probe cannot
+        /// outlive the fixture. The assertions already proved that the ended
+        /// channel cancelled its own drivers before this teardown.
+        fn stop_cleanly(&mut self) {
+            let Some(child) = self.child.as_mut() else {
+                return;
+            };
+            let pid = child.id();
+            let status = Command::new("/bin/kill")
+                .args(["-TERM", &pid.to_string()])
+                .status()
+                .unwrap();
+            assert!(status.success(), "the daemon accepts SIGTERM");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    self.child = None;
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the daemon stops after its channel ends"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    struct Fixture {
+        daemon: ComputerDaemon,
+        socket: WebSocketStream<TcpStream>,
+        _listener: TcpListener,
+        driver: SlowDriver,
+        _directory: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        /// Pairs through the real CLI, then lets the real daemon connect to a
+        /// WebSocket fixture that can issue observations at precise moments.
+        async fn start() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let home = directory.path().join("home");
+            let credential = directory.path().join("session/credential.json");
+            let (server, url) = space_with_admin(directory.path(), None);
+            let machine = MachineEnv::under(&home, &directory.path().join("machine"));
+            let paired = computer_command(
+                &machine,
+                &credential,
+                &["computer", "pair", "--space", &url, "--yes"],
+            );
+            assert!(
+                paired.status.success(),
+                "pairing failed: {}",
+                String::from_utf8_lossy(&paired.stderr)
+            );
+            let computer = first_word(&field(
+                &String::from_utf8_lossy(&paired.stdout),
+                "Paired Computer ",
+            ));
+            let driver = SlowDriver::install(&machine.computer_home);
+            let port = space_port(&url);
+            drop(server);
+            let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            let daemon = ComputerDaemon::spawn(&machine, &credential, &["computer", "run"]);
+            let mut socket = tokio::time::timeout(Duration::from_secs(10), async {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio_tungstenite::accept_async(stream).await.unwrap()
+            })
+            .await
+            .expect("the daemon connects to the fixture");
+            let hello = next_frame(&mut socket).await;
+            let DeviceFrame::Hello {
+                computer: connected,
+                supports_app_control,
+                permissions,
+                ..
+            } = hello
+            else {
+                panic!("the daemon must greet the fixture");
+            };
+            assert_eq!(connected, computer);
+            assert!(
+                supports_app_control,
+                "the fake driver must enable app control: {permissions:?}"
+            );
+            assert_eq!(permissions.len(), 2, "{permissions:?}");
+            assert_eq!(permissions[0].kind, "atspi");
+            assert_eq!(permissions[0].state, "granted");
+            assert_eq!(permissions[1].kind, "portal_screencast");
+            assert_eq!(permissions[1].state, "unknown");
+            assert_eq!(driver.status_calls(), 1, "Hello reads status once");
+            // A successful driver may leave a helper in its process group. The
+            // normal return path must clean that group up as well.
+            driver.wait_for_reaping().await;
+            socket
+                .send(Message::Text(
+                    serde_json::to_string(&HostFrame::Welcome).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+
+            Self {
+                daemon,
+                socket,
+                _listener: listener,
+                driver,
+                _directory: directory,
+            }
+        }
+
+        async fn send(&mut self, frame: HostFrame) {
+            self.socket
+                .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+                .await
+                .unwrap();
+        }
+
+        async fn pong(&mut self) {
+            self.send(HostFrame::Ping).await;
+            let answer = next_frame(&mut self.socket).await;
+            assert_eq!(answer, DeviceFrame::Pong, "{answer:?}");
+        }
+    }
+
+    async fn next_frame(socket: &mut WebSocketStream<TcpStream>) -> DeviceFrame {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let message = socket
+                    .next()
+                    .await
+                    .expect("the channel stays open")
+                    .expect("the channel frame is valid");
+                match message {
+                    Message::Text(text) => {
+                        return serde_json::from_str(text.as_str()).unwrap();
+                    }
+                    Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+                    other => panic!("expected a channel frame, got {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("the reader answers while a driver is slow")
+    }
+
+    async fn wait_for_status_calls(driver: &SlowDriver, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if driver.status_calls() >= count {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the slow status commands start");
+    }
+
+    async fn close_cleanly(socket: &mut WebSocketStream<TcpStream>) {
+        socket.send(Message::Close(None)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                    Some(other) => panic!("the daemon did not close cleanly: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("the daemon closes the channel while its driver is slow");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_permission_probe_does_not_delay_disconnect_or_leave_an_app_action() {
+        if !local_computer_ready() {
+            return;
+        }
+        let mut fixture = Fixture::start().await;
+        fixture.driver.slow();
+        fixture.send(HostFrame::QueryPermissions).await;
+        fixture
+            .send(HostFrame::Action {
+                id: 7,
+                bot: BOT.to_owned(),
+                action: WireAction::Screen {
+                    command: ScreenCommand::AppWindows,
+                },
+                working_dir: None,
+                access: AccessFrame::default(),
+                env: Vec::new(),
+                traceparent: None,
+                screen_generation: None,
+            })
+            .await;
+        // Hello's status plus one probe and one App action are all in flight.
+        wait_for_status_calls(&fixture.driver, 3).await;
+
+        // The reader must still service the channel instead of awaiting the
+        // permission probe inline.
+        fixture.pong().await;
+        close_cleanly(&mut fixture.socket).await;
+        fixture.driver.wait_for_reaping().await;
+        assert!(
+            fixture
+                .driver
+                .calls()
+                .iter()
+                .all(|(command, _)| command != "list-windows"),
+            "the cancelled App action must not touch the desktop: {:?}",
+            fixture.driver.calls()
+        );
+        fixture.daemon.stop_cleanly();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_status_probe_is_cancelled_when_the_channel_disappears() {
+        if !local_computer_ready() {
+            return;
+        }
+        let mut fixture = Fixture::start().await;
+        fixture.driver.slow();
+        fixture.send(HostFrame::QueryPermissions).await;
+        wait_for_status_calls(&fixture.driver, 2).await;
+        fixture.pong().await;
+
+        // No close handshake: channel teardown still cancels the pending
+        // permission future and reaps its driver.
+        drop(fixture.socket);
+        fixture.driver.wait_for_reaping().await;
+        fixture.daemon.stop_cleanly();
+    }
+}

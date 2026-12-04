@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Approval } from "@/shared/api";
-import { cautionsOf, escapeControls, localScope, parentOf } from "./approvals";
+import type { Approval, RecordEvent } from "@/shared/api";
+import { approvalRequested, cautionsOf, escapeControls, localScope, parentOf } from "./approvals";
 
 // An approval whose summary is prose for the User, not a tool-prefixed action.
 const shell: Approval = {
@@ -21,6 +21,31 @@ const scopeFiles = (path: string) => ({ key: "approval.scope.files", params: { p
 const scopeRoot = { key: "approval.scope.root", params: {} };
 
 describe("approvals", () => {
+  it("accepts a live first app-control approval and its Local scope", () => {
+    const event: RecordEvent = {
+      seq: "1",
+      kind: "neha.approval.requested",
+      version: 1,
+      at: "2026-01-01T00:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        approval: "a1",
+        run: "r1",
+        bot: "b1",
+        chat: "h1",
+        action: "act1",
+        tool: "app_click",
+        summary: "Click Save",
+        reason: "first_app_control",
+        lasting_scope: { app_control: { computer: "p1" } },
+      },
+    };
+    expect(approvalRequested(event)).toMatchObject({
+      reason: "first_app_control",
+      lasting_scope: { app_control: { computer: "p1" } },
+    });
+  });
+
   it("shows the cautions the Space names, and invents none", () => {
     expect(cautionsOf({ ...shell, cautions: ["not_undoable", "shares_data"] })).toEqual([
       "not_undoable",

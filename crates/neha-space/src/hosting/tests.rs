@@ -5142,6 +5142,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 sharing: neha::record::ComputerSharing::Exclusive,
                 space: true,
                 screen: false,
+                app_control: false,
                 permissions: vec![],
                 asleep: true,
                 starting: false,
@@ -9066,6 +9067,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         workspace: "/tmp/channel-leave".to_owned(),
         sandbox: true,
         supports_screen: None,
+        supports_app_control: false,
         permissions: vec![],
         supports_grants: Some(crate::computer_link::AccessCapabilities::SUPPORTED.grants),
         supports_full_access: Some(crate::computer_link::AccessCapabilities::SUPPORTED.full_access),
@@ -9206,6 +9208,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             workspace: "/tmp/queue-leave".to_owned(),
             sandbox: true,
             supports_screen: None,
+            supports_app_control: false,
             permissions: vec![],
             supports_grants: Some(crate::computer_link::AccessCapabilities::SUPPORTED.grants),
             supports_full_access: Some(
