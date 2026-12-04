@@ -62,11 +62,19 @@ const skillDetail: SkillDetail = {
   name: "Weekly report",
   description: "Writes the week's report.",
   body: "Write the week's report.",
-  scripts: [{ name: "report.py", sha256: "sha256:report", content: 'print("Weekly report")' }],
+  scripts: [
+    {
+      name: "report.py",
+      sha256: "sha256:report",
+      has_content: true,
+      content: 'print("Weekly report")',
+    },
+  ],
   references: [{ name: "schema.json", sha256: "sha256:schema" }],
   assets: [{ name: "template.md", sha256: "sha256:template" }],
   by: "u1",
   plugin: "g1",
+  truncated: false,
 };
 
 const localTools: McpToolsResult = {
@@ -85,6 +93,7 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   const onBot = vi.fn(async () => true);
   const onLoadTools = vi.fn(async () => {});
   const onLoadSkill = vi.fn(async () => {});
+  const onLoadScript = vi.fn(async () => 'print("loaded")');
   const props: PackageDetailViewProps = {
     package: page,
     servers: [server, stdioServer],
@@ -118,6 +127,7 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     capabilityRevision: 0,
     onLoadTools,
     onLoadSkill,
+    onLoadScript,
     ...overrides,
   };
   const view = render(() => <PackageDetailView {...props} />);
@@ -132,6 +142,7 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     onBot,
     onLoadTools,
     onLoadSkill,
+    onLoadScript,
   };
 }
 

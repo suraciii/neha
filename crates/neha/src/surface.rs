@@ -760,6 +760,9 @@ pub enum CommandCall {
     SkillDetail {
         /// The skill to read.
         skill: Id,
+        /// One exact script name to read instead of the skill summary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<String>,
     },
     /// Updates a custom skill's description, body, and optionally its scripts.
     SkillUpdate(SkillUpdate),

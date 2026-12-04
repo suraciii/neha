@@ -13,6 +13,7 @@ function renderView(overrides: Partial<AddedViewProps> = {}) {
   const onPackageOpen = vi.fn(async () => {});
   const onBotServer = vi.fn(async () => true);
   const onLoadSkill = vi.fn(async () => {});
+  const onLoadScript = vi.fn(async () => 'print("loaded")');
   const onUpdateSkill = vi.fn(async () => true);
   const props: AddedViewProps = {
     accountId: "u1",
@@ -39,6 +40,7 @@ function renderView(overrides: Partial<AddedViewProps> = {}) {
     skillUpdates: {},
     capabilityRevision: 0,
     onLoadSkill,
+    onLoadScript,
     onUpdateSkill,
     ...overrides,
   };

@@ -433,6 +433,9 @@ export function createLibrary(deps: LibraryDeps) {
     try {
       const summary = await capabilities.updateSkill(input);
       if (summary !== null) {
+        capabilities.invalidateSkill(summary.skill);
+        await capabilities.loadSkillDetail(summary.skill, true);
+        const detail = capabilities.skillDetails()[summary.skill]?.detail;
         setSkills((known) =>
           known.map((skill) =>
             skill.id === summary.skill
@@ -440,17 +443,16 @@ export function createLibrary(deps: LibraryDeps) {
                   ...skill,
                   name: summary.name,
                   description: summary.description,
-                  body: input.body,
-                  scripts: summary.scripts.map((name) => ({
-                    name,
-                    sha256: skill.scripts.find((script) => script.name === name)?.sha256 ?? "",
-                  })),
+                  body: detail?.body ?? input.body,
+                  scripts:
+                    detail?.scripts.map((script) => ({
+                      name: script.name,
+                      sha256: script.sha256,
+                    })) ?? skill.scripts,
                 }
               : skill,
           ),
         );
-        capabilities.invalidateSkill(summary.skill);
-        await capabilities.loadSkillDetail(summary.skill, true);
         saved = true;
       }
     } finally {
@@ -976,6 +978,7 @@ export function createLibrary(deps: LibraryDeps) {
       updateSkill,
       loadServerTools: capabilities.loadServerTools,
       loadSkillDetail: capabilities.loadSkillDetail,
+      loadSkillScript: capabilities.loadSkillScript,
       setBotSkill,
       startSignIn,
       startServerSignIn,

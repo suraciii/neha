@@ -18,10 +18,11 @@ const detail: SkillDetail = {
   assets: [],
   by: "u1",
   plugin: null,
+  truncated: false,
 };
 
 describe("capability reads", () => {
-  it("does not cache unreachable or failed tool reads as ready", async () => {
+  it("refreshes tool reads on every open, including after a ready answer", async () => {
     const command = vi
       .fn()
       .mockResolvedValueOnce({
@@ -51,7 +52,7 @@ describe("capability reads", () => {
     expect(capabilities.serverTools().s1?.status).toBe("ready");
     await capabilities.loadServerTools("s1");
 
-    expect(command).toHaveBeenCalledTimes(3);
+    expect(command).toHaveBeenCalledTimes(4);
   });
 
   it("allows network and Skill detail failures to be retried", async () => {

@@ -3690,34 +3690,57 @@ export class FakeCommands {
         return snapshot as T;
       }
       case "skill_detail": {
-        const asked = args as { skill: string };
+        const asked = args as { skill: string; script?: string | null };
         const known = space.skills.find((skill) => skill.id === asked.skill);
         if (!known) throw refuseCommand("not_found", "no such Skill");
         const held = space.skillDetails[known.id];
-        if (held) {
+        const detail: SkillDetail = held
+          ? {
+              ...held,
+              scripts: held.scripts.map((script) => ({ ...script })),
+              references: held.references.map((file) => ({ ...file })),
+              assets: held.assets.map((file) => ({ ...file })),
+            }
+          : {
+              skill: known.id,
+              library: known.library,
+              bot: known.bot,
+              name: known.name,
+              description: known.description,
+              body: known.body,
+              scripts: known.scripts.map((script) => ({
+                ...script,
+                has_content: true,
+                content: `print(${JSON.stringify(known.name)})`,
+              })),
+              references: (known.references ?? []).map((file) => ({ ...file })),
+              assets: (known.assets ?? []).map((file) => ({ ...file })),
+              by: known.library === "space" ? account.id : botFor(known.bot ?? "").owner,
+              plugin: known.plugin ?? null,
+              truncated: false,
+            };
+        if (asked.script !== undefined && asked.script !== null) {
+          const script = detail.scripts.find((candidate) => candidate.name === asked.script);
+          if (!script) throw refuseCommand("not_found", "no such script");
           return {
-            ...held,
-            scripts: held.scripts.map((script) => ({ ...script })),
-            references: held.references.map((file) => ({ ...file })),
-            assets: held.assets.map((file) => ({ ...file })),
+            ...detail,
+            scripts: [
+              {
+                ...script,
+                has_content: true,
+                content: script.content ?? `print(${JSON.stringify(known.name)})`,
+              },
+            ],
+            truncated: false,
           } as T;
         }
-        return {
-          skill: known.id,
-          library: known.library,
-          bot: known.bot,
-          name: known.name,
-          description: known.description,
-          body: known.body,
-          scripts: known.scripts.map((script) => ({
-            ...script,
-            content: `print(${JSON.stringify(known.name)})`,
-          })),
-          references: (known.references ?? []).map((file) => ({ ...file })),
-          assets: (known.assets ?? []).map((file) => ({ ...file })),
-          by: known.library === "space" ? account.id : botFor(known.bot ?? "").owner,
-          plugin: known.plugin ?? null,
-        } as T;
+        if (!held && detail.scripts.length > 10) {
+          detail.truncated = true;
+          detail.scripts = detail.scripts.map((script, index) =>
+            index < 10 ? script : { name: script.name, sha256: script.sha256, has_content: false },
+          );
+        }
+        return detail as T;
       }
       case "skill_update": {
         const asked = args as SkillUpdateInput;
@@ -3752,10 +3775,16 @@ export class FakeCommands {
             ...held,
             description: updated.description,
             body: updated.body,
-            scripts: updated.scripts.map((script, index) => ({
-              ...script,
-              content: asked.scripts?.[index]?.content ?? held.scripts[index]?.content ?? "",
-            })),
+            scripts: updated.scripts.map((script, index) => {
+              const content = asked.scripts?.[index]?.content ?? held.scripts[index]?.content;
+              return content === undefined
+                ? { name: script.name, sha256: script.sha256, has_content: false }
+                : { name: script.name, sha256: script.sha256, has_content: true, content };
+            }),
+            truncated: updated.scripts.some(
+              (_, index) =>
+                (asked.scripts?.[index]?.content ?? held.scripts[index]?.content) === undefined,
+            ),
           };
         }
         emit("neha.skill.updated", { skill: updated.id, by: account.id });

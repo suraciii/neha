@@ -116,11 +116,26 @@ async fn skill_detail_and_update_travel_over_the_command_surface() {
     .await;
 
     // Every Member may read a Space skill, including its verified script text.
-    let shown = command(&mut grace, Id::new(), CommandCall::SkillDetail { skill }).await;
+    let shown = command(
+        &mut grace,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
     assert_eq!(shown["skill"], json!(skill));
     assert_eq!(shown["scripts"][0]["content"], json!("printf collected"));
     assert_eq!(
-        refused_command(&mut grace, CommandCall::SkillDetail { skill: Id::new() }).await,
+        refused_command(
+            &mut grace,
+            CommandCall::SkillDetail {
+                skill: Id::new(),
+                script: None,
+            },
+        )
+        .await,
         ErrorCode::NotFound
     );
 
@@ -148,7 +163,15 @@ async fn skill_detail_and_update_travel_over_the_command_surface() {
         .await
         .unwrap();
     assert_eq!(replayed, updated, "the command replays its recorded answer");
-    let shown = command(&mut admin, Id::new(), CommandCall::SkillDetail { skill }).await;
+    let shown = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
     assert_eq!(shown["description"], json!("Updated description."));
     assert_eq!(shown["body"], json!("Updated body."));
     assert_eq!(shown["scripts"][0]["content"], json!("printf collected"));
@@ -166,7 +189,15 @@ async fn skill_detail_and_update_travel_over_the_command_surface() {
         }),
     )
     .await;
-    let shown = command(&mut admin, Id::new(), CommandCall::SkillDetail { skill }).await;
+    let shown = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
     assert_eq!(shown["scripts"], json!([]));
     command(
         &mut admin,
@@ -182,7 +213,15 @@ async fn skill_detail_and_update_travel_over_the_command_surface() {
         }),
     )
     .await;
-    let shown = command(&mut admin, Id::new(), CommandCall::SkillDetail { skill }).await;
+    let shown = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
     assert_eq!(shown["scripts"][0]["content"], json!("printf replacement"));
 
     // A Bot's own library stays private to its owner.
@@ -198,7 +237,14 @@ async fn skill_detail_and_update_travel_over_the_command_surface() {
     .await;
     let private: Id = serde_json::from_value(private["skill"].clone()).unwrap();
     assert_eq!(
-        refused_command(&mut grace, CommandCall::SkillDetail { skill: private }).await,
+        refused_command(
+            &mut grace,
+            CommandCall::SkillDetail {
+                skill: private,
+                script: None,
+            },
+        )
+        .await,
         ErrorCode::NotFound
     );
     assert_eq!(
@@ -221,7 +267,7 @@ async fn skill_detail_and_update_travel_over_the_command_surface() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_oversized_skill_detail_is_a_recoverable_command_error() {
+async fn a_large_skill_detail_keeps_metadata_and_reads_scripts_on_demand() {
     let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
     let script = "x".repeat(64 * 1024);
     let mut files = vec![
@@ -259,14 +305,66 @@ async fn an_oversized_skill_detail_is_a_recoverable_command_error() {
     .await;
     let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
 
-    let (code, message) = try_command(&mut socket, Id::new(), CommandCall::SkillDetail { skill })
-        .await
-        .unwrap_err();
-    assert_eq!(code, ErrorCode::InvalidArgument);
-    assert!(message.contains("too large"), "{message}");
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["body"], json!("Collect the docs."));
+    assert_eq!(shown["truncated"], json!(true));
+    let scripts = shown["scripts"].as_array().unwrap();
+    assert_eq!(scripts.len(), 20);
+    let names: std::collections::HashSet<String> = scripts
+        .iter()
+        .map(|script| script["name"].as_str().unwrap().to_owned())
+        .collect();
+    for script in scripts {
+        assert!(script["sha256"].is_string());
+    }
+    for index in 0..20 {
+        assert!(names.contains(&format!("run-{index}.sh")), "{names:?}");
+    }
+    assert!(scripts.iter().any(|script| script.get("content").is_none()));
+    assert!(scripts.iter().any(|script| script.get("content").is_some()));
+    assert!(
+        serde_json::to_vec(&shown).unwrap().len() <= neha::surface::MAX_FRAME_BYTES,
+        "the summary fits one frame"
+    );
 
-    // The refused result never became an oversized frame, so the same socket
-    // remains usable for the next command.
+    let last = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: Some("run-19.sh".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(last["body"], json!("Collect the docs."));
+    assert_eq!(last["truncated"], json!(false));
+    assert_eq!(last["scripts"].as_array().unwrap().len(), 1);
+    assert_eq!(last["scripts"][0]["name"], json!("run-19.sh"));
+    assert_eq!(last["scripts"][0]["content"], json!(script));
+    assert_eq!(
+        try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::SkillDetail {
+                skill,
+                script: Some("../run-19.sh".to_owned()),
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+
+    // The same socket remains usable after summaries and single-script reads.
     let listed = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;
     assert!(
         listed
@@ -393,7 +491,15 @@ async fn a_skill_tool_lists_and_reads_exact_references_without_approval() {
     )
     .await;
     let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
-    let detail = command(&mut socket, Id::new(), CommandCall::SkillDetail { skill }).await;
+    let detail = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
     assert_eq!(detail["references"][0]["name"], json!("guides/runbook.md"));
     assert_eq!(detail["assets"][0]["name"], json!("logo.svg"));
     assert_eq!(

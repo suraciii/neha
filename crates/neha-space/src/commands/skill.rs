@@ -18,14 +18,16 @@ use crate::server::ApiError;
 use crate::state::State;
 
 use super::{
-    CommandContext, Outcome, append, ensure_result_size, json_error, recorded_outcome,
-    replay_owned, store_error,
+    CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, append, ensure_result_size, json_error,
+    recorded_outcome, replay_owned, store_error,
 };
 
 /// The largest script a skill carries.
 const MAX_SKILL_SCRIPT_BYTES: usize = 64 * 1024;
 /// The most scripts a skill carries.
 const MAX_SKILL_SCRIPTS: usize = 16;
+/// The most one script's detail response may carry from the File store.
+const MAX_SKILL_SCRIPT_DETAIL_BYTES: usize = crate::plugins::MAX_PACKAGE_FILE_BYTES as usize;
 
 /// Adds a skill to the Space's library or to a Bot's.
 ///
@@ -198,6 +200,7 @@ pub(super) async fn skill_detail(
     context: &CommandContext<'_>,
     account: &Account,
     skill: Id,
+    script: Option<String>,
 ) -> Result<Outcome, ApiError> {
     let view = {
         let state = context
@@ -217,32 +220,82 @@ pub(super) async fn skill_detail(
         }
         view
     };
-    let mut scripts = Vec::with_capacity(view.scripts.len());
-    for script in &view.scripts {
-        let content = read_skill_text(context, &script.sha256, MAX_SKILL_SCRIPT_BYTES).await?;
-        scripts.push(json!({
-            "name": script.name,
-            "sha256": script.sha256,
-            "content": content,
-        }));
-    }
-    let result = json!({
+    let mut scripts: Vec<Value> = view
+        .scripts
+        .iter()
+        .map(|script| json!({"name": script.name, "sha256": script.sha256}))
+        .collect();
+    let mut result = json!({
         "skill": view.id,
         "library": view.library,
         "bot": view.bot,
         "name": view.name,
         "description": view.description,
         "body": view.body,
-        "scripts": scripts,
+        "scripts": scripts.clone(),
         "references": view.references,
         "assets": view.assets,
         "by": view.by,
         "plugin": view.plugin,
     });
-    ensure_result_size(
-        &result,
-        "the skill's scripts are too large to show in one response",
-    )?;
+    if let Some(script) = script {
+        let found = view
+            .scripts
+            .iter()
+            .find(|candidate| candidate.name == script)
+            .ok_or_else(|| ApiError::not_found("no such script"))?;
+        let content =
+            read_skill_text(context, &found.sha256, MAX_SKILL_SCRIPT_DETAIL_BYTES).await?;
+        result["scripts"] = json!([{
+            "name": found.name,
+            "sha256": found.sha256,
+            "content": content,
+        }]);
+        result["truncated"] = json!(false);
+        ensure_result_size(
+            &result,
+            "the skill's script is too large to show in one response",
+        )?;
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let mut used_bytes = serde_json::to_vec(&result)
+        .map_err(|_| ApiError::internal("bad command result"))?
+        .len();
+    let content_budget = MAX_COMMAND_RESULT_BYTES.saturating_sub(64);
+    let mut truncated = false;
+    for (index, script) in view.scripts.iter().enumerate() {
+        let content =
+            read_skill_text(context, &script.sha256, MAX_SKILL_SCRIPT_DETAIL_BYTES).await?;
+        let shown = json!({
+            "name": script.name,
+            "sha256": script.sha256,
+            "content": content,
+        });
+        let extra = serde_json::to_vec(&shown)
+            .map_err(|_| ApiError::internal("bad command result"))?
+            .len()
+            .saturating_sub(
+                serde_json::to_vec(&scripts[index])
+                    .map_err(|_| ApiError::internal("bad command result"))?
+                    .len(),
+            );
+        if used_bytes + extra > content_budget {
+            truncated = true;
+            continue;
+        }
+        used_bytes += extra;
+        scripts[index] = shown;
+    }
+    result["scripts"] = Value::Array(scripts);
+    if truncated {
+        result["truncated"] = json!(true);
+    }
+    ensure_result_size(&result, "the skill is too large to show in one response")?;
 
     Ok(Outcome {
         committed: None,

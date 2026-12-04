@@ -48,6 +48,7 @@ export interface AddedViewProps {
   skillUpdates: Record<string, SkillUpdateRead>;
   capabilityRevision: number;
   onLoadSkill: (skill: string, refresh?: boolean) => Promise<void>;
+  onLoadScript: (skill: string, script: string) => Promise<string>;
   onUpdateSkill: (input: SkillUpdateInput) => Promise<boolean>;
 }
 
@@ -318,6 +319,7 @@ export default function AddedView(props: AddedViewProps) {
                 busy={props.busy}
                 error={props.skillUpdates[skill().id]?.error ?? null}
                 onRetry={() => void props.onLoadSkill(skill().id, true)}
+                onLoadScript={props.onLoadScript}
                 onUpdate={props.onUpdateSkill}
                 onClose={closeEditor}
               />

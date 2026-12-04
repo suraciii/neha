@@ -689,7 +689,11 @@ bot?: string | null, } } | { "name": "skill_detail", "args": {
 /**
  * The skill to read.
  */
-skill: string, } } | { "name": "skill_update", "args": SkillUpdate } | { "name": "skill_remove", "args": { 
+skill: string, 
+/**
+ * One exact script name to read instead of the skill summary.
+ */
+script?: string | null, } } | { "name": "skill_update", "args": SkillUpdate } | { "name": "skill_remove", "args": { 
 /**
  * The skill.
  */

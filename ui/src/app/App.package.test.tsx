@@ -330,6 +330,78 @@ describe("installed package details", () => {
     expect(view.container.textContent).toContain("Connection failed");
   });
 
+  it("rereads tools when details reopen after the server recovers", async () => {
+    space.mcpTools.s2 = [{ name: "recovered_report", description: "Build a recovered report." }];
+    const view = renderApp();
+    await openDetails(view);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
+        "Sign in to view this server's tools.",
+      ),
+    );
+    const reads = space.frames.filter(
+      (frame) => frame.name === "mcp_tools" && (frame.args as { server?: string })?.server === "s2",
+    ).length;
+
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
+    );
+    click(button(view, "Back to Plugins"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
+    const manage = [...element(view, '[data-package="g1"]').querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Manage",
+    );
+    if (!manage) throw new Error("no package Manage button");
+    click(manage);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
+        "recovered_report",
+      ),
+    );
+    expect(
+      space.frames.filter(
+        (frame) =>
+          frame.name === "mcp_tools" && (frame.args as { server?: string })?.server === "s2",
+      ).length,
+    ).toBeGreaterThan(reads);
+  });
+
+  it("loads one omitted script from a truncated Skill detail", async () => {
+    const base = space.skills[0];
+    if (!base) throw new Error("the fake Space has no package Skill");
+    space.skills = [
+      {
+        ...base,
+        scripts: Array.from({ length: 20 }, (_, index) => ({
+          name: `script-${index + 1}.py`,
+          sha256: `sha256:script-${index + 1}`,
+        })),
+      },
+    ];
+    const view = renderApp();
+    await openDetails(view);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+        "Some script contents are not loaded.",
+      ),
+    );
+    const row = element(view, '[data-package-skill-detail="k1"] [data-script-name="script-20.py"]');
+    const load = [...row.querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Load",
+    );
+    if (!load) throw new Error("no Load button for the omitted script");
+    click(load);
+
+    await waitFor(() => expect(row.querySelector("pre")?.textContent).toContain("print("));
+    expect(space.frames).toContainEqual({
+      name: "skill_detail",
+      args: { skill: "k1", script: "script-20.py" },
+    });
+    expect(document.activeElement).toBe(row.querySelector("pre"));
+  });
+
   it("shows tool and Skill read failures and lets the reader retry", async () => {
     space.refuse.mcp_tools = "The tool list is too large.";
     space.refuse.skill_detail = "The Skill is too large.";

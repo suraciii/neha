@@ -1116,7 +1116,9 @@ pub async fn execute(
         CommandCall::SkillList { bot } => {
             read(context.state, |state| skills_list(state, account.id, bot))
         }
-        CommandCall::SkillDetail { skill } => skill_detail(context, account, skill).await,
+        CommandCall::SkillDetail { skill, script } => {
+            skill_detail(context, account, skill, script).await
+        }
         CommandCall::SkillUpdate(arguments) => {
             skill_update(context, account, command_id, fingerprint, arguments).await
         }

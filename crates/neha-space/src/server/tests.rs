@@ -916,9 +916,24 @@ fn browser_command_frames_decode_exactly_where_the_socket_decodes_them() {
             r#"{{"name":"skill_detail","args":{{"skill":"{skill}"}}}}"#
         )),
         Ok(ClientFrame::Command {
-            command: CommandCall::SkillDetail { skill: found },
+            command: CommandCall::SkillDetail {
+                skill: found,
+                script: None,
+            },
             ..
         }) if found == skill
+    ));
+    assert!(matches!(
+        decode_command_frame(&format!(
+            r#"{{"name":"skill_detail","args":{{"skill":"{skill}","script":"run.sh"}}}}"#
+        )),
+        Ok(ClientFrame::Command {
+            command: CommandCall::SkillDetail {
+                skill: found,
+                script: Some(script),
+            },
+            ..
+        }) if found == skill && script == "run.sh"
     ));
     assert!(matches!(
         decode_command_frame(&format!(

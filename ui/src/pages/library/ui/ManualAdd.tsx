@@ -29,6 +29,7 @@ export interface ManualAddProps {
 type ManualKind = "mcp" | "skill" | "source";
 
 interface ScriptDraft {
+  id: number;
   name: string;
   content: string;
 }
@@ -163,6 +164,7 @@ function CustomSkill(props: {
   const [body, setBody] = createSignal("");
   const [library, setLibrary] = createSignal(props.isAdmin ? "space" : (owned()[0]?.id ?? ""));
   const [scripts, setScripts] = createSignal<ScriptDraft[]>([]);
+  let scriptSequence = 0;
   const chosenLibrary = () => {
     const chosen = library();
     if (chosen === "space") return props.isAdmin ? "space" : (owned()[0]?.id ?? "");
@@ -171,12 +173,18 @@ function CustomSkill(props: {
   const canAdd = () => props.isAdmin || owned().length > 0;
   const ready = () => name().trim() !== "" && description().trim() !== "" && chosenLibrary() !== "";
 
-  function updateScript(index: number, field: keyof ScriptDraft, value: string) {
-    setScripts((current) =>
-      current.map((script, position) =>
-        position === index ? { ...script, [field]: value } : script,
-      ),
-    );
+  function draft(): ScriptDraft {
+    scriptSequence += 1;
+    return { id: scriptSequence, name: "", content: "" };
+  }
+
+  function updateScript(id: number, field: "name" | "content", value: string) {
+    const script = scripts().find((candidate) => candidate.id === id);
+    if (script === undefined) return;
+    // Keep the keyed row's object identity so typing in one field never
+    // rebuilds the other field or moves focus away from it.
+    script[field] = value;
+    setScripts((current) => [...current]);
   }
 
   function submit(event: SubmitEvent) {
@@ -252,7 +260,7 @@ function CustomSkill(props: {
           <span class="field__label">{t("skills.scripts")}</span>
           <For each={scripts()}>
             {(script, index) => (
-              <div class="library__script">
+              <div class="library__script" data-script-id={script.id}>
                 <label class="field">
                   <span class="field__label">{t("skills.script.name")}</span>
                   <input
@@ -260,7 +268,7 @@ function CustomSkill(props: {
                     name={`script_name_${index()}`}
                     maxlength={255}
                     value={script.name}
-                    onInput={(event) => updateScript(index(), "name", event.currentTarget.value)}
+                    onInput={(event) => updateScript(script.id, "name", event.currentTarget.value)}
                   />
                 </label>
                 <label class="field">
@@ -270,7 +278,9 @@ function CustomSkill(props: {
                     name={`script_content_${index()}`}
                     rows={3}
                     value={script.content}
-                    onInput={(event) => updateScript(index(), "content", event.currentTarget.value)}
+                    onInput={(event) =>
+                      updateScript(script.id, "content", event.currentTarget.value)
+                    }
                   />
                 </label>
                 <button
@@ -278,7 +288,9 @@ function CustomSkill(props: {
                   type="button"
                   aria-label={t("skills.script.remove")}
                   onClick={() =>
-                    setScripts((current) => current.filter((_, position) => position !== index()))
+                    setScripts((current) =>
+                      current.filter((candidate) => candidate.id !== script.id),
+                    )
                   }
                 >
                   <Icon name="minus" size="sm" />
@@ -289,7 +301,7 @@ function CustomSkill(props: {
           <button
             class="link-btn"
             type="button"
-            onClick={() => setScripts((current) => [...current, { name: "", content: "" }])}
+            onClick={() => setScripts((current) => [...current, draft()])}
           >
             <Icon name="plus" size="sm" />
             {t("skills.addScript")}

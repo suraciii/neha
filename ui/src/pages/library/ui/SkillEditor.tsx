@@ -1,3 +1,4 @@
+import type { Accessor } from "solid-js";
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { Skill, SkillUpdateInput } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -10,14 +11,21 @@ export interface SkillEditorProps {
   busy: boolean;
   error: string | null;
   onRetry: () => void;
+  onLoadScript: (skill: string, script: string) => Promise<string>;
   onUpdate: (input: SkillUpdateInput) => Promise<boolean>;
   onClose: () => void;
 }
 
 interface ScriptDraft {
   id: number;
+  sourceName: string;
   name: string;
-  content: string;
+  content: Accessor<string | undefined>;
+  writeContent: (content: string | undefined) => void;
+  loading: Accessor<boolean>;
+  writeLoading: (loading: boolean) => void;
+  error: Accessor<string | null>;
+  writeError: (error: string | null) => void;
 }
 
 // The editor opens only for a custom Skill its reader may change. It starts
@@ -33,10 +41,25 @@ export default function SkillEditor(props: SkillEditorProps) {
   let initialized = false;
   let descriptionField: HTMLInputElement | undefined;
   let alertField: HTMLParagraphElement | undefined;
+  const scriptFields = new Map<number, HTMLTextAreaElement>();
+  const scriptAlerts = new Map<number, HTMLParagraphElement>();
 
-  function draft(name = "", content = ""): ScriptDraft {
+  function draft(name = "", content?: string): ScriptDraft {
     scriptSequence += 1;
-    return { id: scriptSequence, name, content };
+    const [readContent, writeContent] = createSignal(content);
+    const [loading, writeLoading] = createSignal(false);
+    const [error, writeError] = createSignal<string | null>(null);
+    return {
+      id: scriptSequence,
+      sourceName: name,
+      name,
+      content: readContent,
+      writeContent,
+      loading,
+      writeLoading,
+      error,
+      writeError,
+    };
   }
 
   createEffect(
@@ -47,7 +70,11 @@ export default function SkillEditor(props: SkillEditorProps) {
       initialized = true;
       setDescription(detail.description);
       setBody(detail.body);
-      setScripts(detail.scripts.map((script) => draft(script.name, script.content)));
+      setScripts(
+        detail.scripts.map((script) =>
+          draft(script.name, script.has_content ? script.content : undefined),
+        ),
+      );
       setEditScripts(detail.scripts.length === 0);
       queueMicrotask(() => descriptionField?.focus());
     },
@@ -63,7 +90,8 @@ export default function SkillEditor(props: SkillEditorProps) {
 
   const ready = () =>
     description().trim() !== "" &&
-    (!editScripts() || scripts().every((script) => script.name.trim() !== ""));
+    (!editScripts() ||
+      scripts().every((script) => script.name.trim() !== "" && script.content() !== undefined));
 
   function updateScript(id: number, field: "name" | "content", value: string) {
     const script = scripts().find((candidate) => candidate.id === id);
@@ -71,8 +99,24 @@ export default function SkillEditor(props: SkillEditorProps) {
     // Keep the row object's identity so Solid's keyed For keeps the input node
     // and its focus while the User types. Publishing a new array still renders
     // the changed value.
-    script[field] = value;
+    if (field === "name") script.name = value;
+    else script.writeContent(value);
     setScripts((current) => [...current]);
+  }
+
+  async function loadScript(script: ScriptDraft) {
+    if (script.loading()) return;
+    script.writeLoading(true);
+    script.writeError(null);
+    try {
+      script.writeContent(await props.onLoadScript(props.skill.id, script.sourceName));
+      queueMicrotask(() => scriptFields.get(script.id)?.focus());
+    } catch {
+      script.writeError(t("plugins.skills.scriptLoadFailed"));
+      queueMicrotask(() => scriptAlerts.get(script.id)?.focus());
+    } finally {
+      script.writeLoading(false);
+    }
   }
 
   async function submit(event: SubmitEvent) {
@@ -86,7 +130,7 @@ export default function SkillEditor(props: SkillEditorProps) {
     if (editScripts()) {
       input.scripts = scripts().map((script) => ({
         name: script.name.trim(),
-        content: script.content,
+        content: script.content() ?? "",
       }));
     }
     setSaving(true);
@@ -158,6 +202,9 @@ export default function SkillEditor(props: SkillEditorProps) {
             />
           </label>
           <div class="library__scripts">
+            <Show when={props.read?.detail?.truncated}>
+              <p class="muted">{t("plugins.skills.truncated")}</p>
+            </Show>
             <fieldset class="plugin-skill-editor__script-modes">
               <legend class="field__label">{t("skills.scripts")}</legend>
               <div class="chips">
@@ -186,7 +233,11 @@ export default function SkillEditor(props: SkillEditorProps) {
             <Show when={editScripts()}>
               <For each={scripts()}>
                 {(script, index) => (
-                  <div class="library__script">
+                  <div
+                    class="library__script"
+                    data-script-id={script.id}
+                    data-script-name={script.sourceName}
+                  >
                     <label class="field">
                       <span class="field__label">{t("skills.script.name")}</span>
                       <input
@@ -203,21 +254,60 @@ export default function SkillEditor(props: SkillEditorProps) {
                         }
                       />
                     </label>
-                    <label class="field">
-                      <span class="field__label">{t("skills.script.content")}</span>
-                      <textarea
-                        class="input mono library__script__content"
-                        name={`skill_edit_script_content_${index()}`}
-                        rows={3}
-                        disabled={props.busy || saving()}
-                        aria-invalid={props.error ? "true" : undefined}
-                        aria-describedby={props.error ? errorId : undefined}
-                        value={script.content}
-                        onInput={(event) =>
-                          updateScript(script.id, "content", event.currentTarget.value)
-                        }
-                      />
-                    </label>
+                    <Show
+                      when={script.content() !== undefined}
+                      fallback={
+                        <div class="field">
+                          <span class="field__label">{t("skills.script.content")}</span>
+                          <button
+                            class="btn btn--quiet"
+                            type="button"
+                            aria-label={t("plugins.skills.loadScriptNamed", {
+                              name: script.sourceName,
+                            })}
+                            disabled={props.busy || saving() || script.loading()}
+                            onClick={() => void loadScript(script)}
+                          >
+                            {script.loading()
+                              ? t("plugins.skills.loadingScript")
+                              : t("plugins.skills.loadScript")}
+                          </button>
+                          <Show when={script.error()}>
+                            {(error) => (
+                              <p
+                                class="banner banner--error"
+                                role="alert"
+                                tabindex={-1}
+                                ref={(field) => {
+                                  scriptAlerts.set(script.id, field);
+                                }}
+                              >
+                                {error()}
+                              </p>
+                            )}
+                          </Show>
+                        </div>
+                      }
+                    >
+                      <label class="field">
+                        <span class="field__label">{t("skills.script.content")}</span>
+                        <textarea
+                          class="input mono library__script__content"
+                          name={`skill_edit_script_content_${index()}`}
+                          rows={3}
+                          disabled={props.busy || saving()}
+                          aria-invalid={props.error ? "true" : undefined}
+                          aria-describedby={props.error ? errorId : undefined}
+                          ref={(field) => {
+                            scriptFields.set(script.id, field);
+                          }}
+                          value={script.content() ?? ""}
+                          onInput={(event) =>
+                            updateScript(script.id, "content", event.currentTarget.value)
+                          }
+                        />
+                      </label>
+                    </Show>
                     <button
                       class="btn btn--quiet"
                       type="button"
@@ -234,6 +324,11 @@ export default function SkillEditor(props: SkillEditorProps) {
                   </div>
                 )}
               </For>
+              <Show
+                when={editScripts() && scripts().some((script) => script.content() === undefined)}
+              >
+                <p class="muted">{t("skills.edit.loadAll")}</p>
+              </Show>
               <div class="plugin-manual__actions">
                 <button
                   class="btn btn--quiet"
@@ -247,7 +342,7 @@ export default function SkillEditor(props: SkillEditorProps) {
                   class="btn btn--quiet"
                   type="button"
                   disabled={props.busy || saving()}
-                  onClick={() => setScripts((current) => [...current, draft()])}
+                  onClick={() => setScripts((current) => [...current, draft("", "")])}
                 >
                   <Icon name="plus" size="sm" />
                   {t("skills.addScript")}

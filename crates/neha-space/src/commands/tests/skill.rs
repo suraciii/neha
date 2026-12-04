@@ -113,7 +113,7 @@ async fn skill_detail_reads_scripts_and_keeps_bot_skills_private() {
     .await;
     let context = space.context();
 
-    let shown = super::super::skill_detail(&context, &owner, skill)
+    let shown = super::super::skill_detail(&context, &owner, skill, None)
         .await
         .unwrap();
     assert_eq!(shown.result["skill"], json!(skill));
@@ -143,7 +143,7 @@ async fn skill_detail_reads_scripts_and_keeps_bot_skills_private() {
         }])
     );
     assert_eq!(
-        refused(super::super::skill_detail(&context, &stranger, skill).await).code(),
+        refused(super::super::skill_detail(&context, &stranger, skill, None).await).code(),
         ErrorCode::NotFound
     );
 }
@@ -179,14 +179,14 @@ async fn skill_detail_refuses_bytes_that_do_not_match_the_record() {
         )
         .await;
 
-    let error = refused(super::super::skill_detail(&space.context(), &owner, skill).await);
+    let error = refused(super::super::skill_detail(&space.context(), &owner, skill, None).await);
 
     assert_eq!(error.code(), ErrorCode::Internal);
     assert!(!error.to_string().contains("tampered"), "{error}");
 }
 
 #[tokio::test]
-async fn skill_detail_refuses_a_result_larger_than_one_frame() {
+async fn skill_detail_keeps_metadata_and_reads_large_scripts_on_demand() {
     let space = TestSpace::open().await;
     let owner = account(true);
     let skill = Id::new();
@@ -215,10 +215,47 @@ async fn skill_detail_refuses_a_result_larger_than_one_frame() {
         )
         .await;
 
-    let error = refused(super::super::skill_detail(&space.context(), &owner, skill).await);
+    let shown = super::super::skill_detail(&space.context(), &owner, skill, None)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["body"], json!("Body."));
+    assert_eq!(shown.result["truncated"], json!(true));
+    let scripts = shown.result["scripts"].as_array().unwrap();
+    assert_eq!(scripts.len(), 20);
+    assert!(scripts.iter().all(|script| script["name"].is_string()));
+    assert!(scripts.iter().all(|script| script["sha256"].is_string()));
+    assert!(scripts.iter().any(|script| script.get("content").is_none()));
+    assert!(scripts.iter().any(|script| script.get("content").is_some()));
+    assert!(
+        serde_json::to_vec(&shown.result).unwrap().len() <= super::super::MAX_COMMAND_RESULT_BYTES
+    );
 
-    assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(error.to_string().contains("too large"), "{error}");
+    let last = super::super::skill_detail(
+        &space.context(),
+        &owner,
+        skill,
+        Some("run-19.sh".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(last.result["body"], json!("Body."));
+    assert_eq!(last.result["truncated"], json!(false));
+    assert_eq!(last.result["scripts"].as_array().unwrap().len(), 1);
+    assert_eq!(last.result["scripts"][0]["name"], json!("run-19.sh"));
+    assert_eq!(last.result["scripts"][0]["content"], json!(content));
+    assert_eq!(
+        refused(
+            super::super::skill_detail(
+                &space.context(),
+                &owner,
+                skill,
+                Some("../run-19.sh".to_owned()),
+            )
+            .await
+        )
+        .code(),
+        ErrorCode::NotFound
+    );
 }
 
 #[tokio::test]
@@ -269,7 +306,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     .await
     .unwrap();
     assert_eq!(kept.result["description"], json!("Updated description."));
-    let shown = super::super::skill_detail(&context, &owner, skill)
+    let shown = super::super::skill_detail(&context, &owner, skill, None)
         .await
         .unwrap();
     assert_eq!(shown.result["scripts"][0]["content"], json!("printf old"));
@@ -296,7 +333,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     .await
     .unwrap();
     assert_eq!(cleared.result["scripts"], json!([]));
-    let shown = super::super::skill_detail(&context, &owner, skill)
+    let shown = super::super::skill_detail(&context, &owner, skill, None)
         .await
         .unwrap();
     assert_eq!(shown.result["scripts"], json!([]));
@@ -315,7 +352,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     )
     .await
     .unwrap();
-    let shown = super::super::skill_detail(&context, &owner, skill)
+    let shown = super::super::skill_detail(&context, &owner, skill, None)
         .await
         .unwrap();
     assert_eq!(shown.result["scripts"][0]["content"], json!("printf new"));

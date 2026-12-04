@@ -364,6 +364,13 @@ export interface Skill {
 // The authorized contents of one Skill. References and assets stay names only;
 // the Bot runtime reads their text by name. Scripts are readable here because
 // the owner reviews them before enabling the Skill.
+export interface SkillDetailScript {
+  name: string;
+  sha256: string;
+  has_content: boolean;
+  content?: string;
+}
+
 export interface SkillDetail {
   skill: string;
   library: "space" | "bot";
@@ -371,11 +378,12 @@ export interface SkillDetail {
   name: string;
   description: string;
   body: string;
-  scripts: { name: string; sha256: string; content: string }[];
+  scripts: SkillDetailScript[];
   references: { name: string; sha256: string }[];
   assets: { name: string; sha256: string }[];
   by: string;
   plugin: string | null;
+  truncated: boolean;
 }
 
 // The write answer is deliberately only a summary. The client reads the full
@@ -397,6 +405,7 @@ export interface McpToolsResult {
   connected: boolean;
   tools: McpTool[];
   reason?: "auth_required" | "unreachable" | "failed";
+  truncated?: boolean;
 }
 
 // What became of one MCP browser sign-in, as the client polls it.

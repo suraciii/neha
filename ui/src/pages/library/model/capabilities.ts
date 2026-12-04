@@ -37,9 +37,8 @@ export function createCapabilities(commands: Commands) {
   const skillRequests = new Map<string, number>();
   let generation = 0;
 
-  async function loadServerTools(server: string, refresh = false): Promise<void> {
+  async function loadServerTools(server: string, _refresh = false): Promise<void> {
     const held = serverTools()[server];
-    if (!refresh && (held?.status === "loading" || held?.status === "ready")) return;
     const request = (toolRequests.get(server) ?? 0) + 1;
     const readGeneration = generation;
     toolRequests.set(server, request);
@@ -67,6 +66,15 @@ export function createCapabilities(commands: Commands) {
         [server]: { status: "error", result: null, error: messageFor(reason) },
       }));
     }
+  }
+
+  // A bounded Skill detail may omit script bodies. Reading one script returns
+  // the same SkillDetail shape with only that script and its verified content.
+  async function loadSkillScript(skill: string, script: string): Promise<string> {
+    const detail = await commands.command<SkillDetail>("skill_detail", { skill, script });
+    const shown = detail.scripts.find((candidate) => candidate.name === script);
+    if (shown?.content === undefined) throw new Error("the script content was not returned");
+    return shown.content;
   }
 
   async function loadSkillDetail(skill: string, refresh = false): Promise<void> {
@@ -128,6 +136,7 @@ export function createCapabilities(commands: Commands) {
     skillUpdates,
     loadServerTools,
     loadSkillDetail,
+    loadSkillScript,
     updateSkill,
     invalidateSkill,
     invalidate,

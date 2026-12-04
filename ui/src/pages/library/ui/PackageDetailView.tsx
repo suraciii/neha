@@ -7,6 +7,7 @@ import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
 import { ownedBots } from "../model/selectors";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
+import SkillScriptView from "./SkillScriptView";
 
 export interface PackageDetailViewProps {
   package: PackageView;
@@ -36,6 +37,7 @@ export interface PackageDetailViewProps {
   capabilityRevision: number;
   onLoadTools: (server: string, refresh?: boolean) => Promise<void>;
   onLoadSkill: (skill: string, refresh?: boolean) => Promise<void>;
+  onLoadScript: (skill: string, script: string) => Promise<string>;
 }
 
 function homepage(homepage: string | null): string | null {
@@ -375,6 +377,9 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         </For>
                       </Match>
                     </Switch>
+                    <Show when={result()?.truncated}>
+                      <p class="muted">{t("plugins.tools.truncated")}</p>
+                    </Show>
                   </div>
                 </div>
               );
@@ -448,12 +453,16 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                               <Show when={current.scripts.length > 0}>
                                 <div class="package-detail__scripts">
                                   <span class="field__label">{t("plugins.skills.scripts")}</span>
+                                  <Show when={current.truncated}>
+                                    <p class="muted">{t("plugins.skills.truncated")}</p>
+                                  </Show>
                                   <For each={current.scripts}>
                                     {(script) => (
-                                      <div class="package-detail__script">
-                                        <h4 class="mono">{script.name}</h4>
-                                        <pre class="mono">{script.content}</pre>
-                                      </div>
+                                      <SkillScriptView
+                                        skill={current.skill}
+                                        script={script}
+                                        onLoad={props.onLoadScript}
+                                      />
                                     )}
                                   </For>
                                 </div>
