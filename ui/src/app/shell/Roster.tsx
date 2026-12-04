@@ -4,7 +4,6 @@ import {
   createSignal,
   createTrackedEffect,
   For,
-  onCleanup,
   onSettled,
   Show,
 } from "solid-js";
@@ -198,17 +197,26 @@ function NewBotForm(props: {
   const [refused, setRefused] = createSignal<string | null>(null);
 
   // The sheet holds the keyboard the way the New Group sheet does: Escape and
-  // a focus that strays come back to it. The wide card stays in the roster's
-  // own tab order and takes no trap.
-  onSettled(() => {
-    nameInput?.focus();
-    if (!props.mobile) return;
-    const remove = openShortcutLayer({ id: "new-bot", close: () => props.onCancel() });
-    return () => remove();
+  // a focus that strays come back to it, and a create on its way cannot be
+  // left. The wide card stays in the roster's own tab order and takes no trap.
+  // The viewport may cross the breakpoint while the form is open, so the trap
+  // follows the sheet rather than the form's first render.
+  createTrackedEffect(() => {
+    const mobile = props.mobile;
+    queueMicrotask(() => nameInput?.focus());
+    if (!mobile) return;
+    const remove = openShortcutLayer({
+      id: "new-bot",
+      close: () => {
+        if (!sending()) props.onCancel();
+      },
+    });
+    const release = holdFocusIn({ panel: () => panel, fallback: () => nameInput });
+    return () => {
+      remove();
+      release();
+    };
   });
-  if (props.mobile) {
-    onCleanup(holdFocusIn({ panel: () => panel, fallback: () => nameInput }));
-  }
 
   // The form opens on a fresh d20 roll. Once a name is typed, an untouched
   // colour follows the trimmed name exactly as the roster and create payload
