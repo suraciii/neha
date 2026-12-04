@@ -66,7 +66,6 @@ const skillDetail: SkillDetail = {
     {
       name: "report.py",
       sha256: "sha256:report",
-      has_content: true,
       content: 'print("Weekly report")',
     },
   ],

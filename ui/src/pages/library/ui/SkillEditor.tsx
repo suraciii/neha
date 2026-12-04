@@ -70,11 +70,7 @@ export default function SkillEditor(props: SkillEditorProps) {
       initialized = true;
       setDescription(detail.description);
       setBody(detail.body);
-      setScripts(
-        detail.scripts.map((script) =>
-          draft(script.name, script.has_content ? script.content : undefined),
-        ),
-      );
+      setScripts(detail.scripts.map((script) => draft(script.name, script.content)));
       setEditScripts(detail.scripts.length === 0);
       queueMicrotask(() => descriptionField?.focus());
     },

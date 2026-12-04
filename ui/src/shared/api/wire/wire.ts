@@ -367,7 +367,6 @@ export interface Skill {
 export interface SkillDetailScript {
   name: string;
   sha256: string;
-  has_content: boolean;
   content?: string;
 }
 

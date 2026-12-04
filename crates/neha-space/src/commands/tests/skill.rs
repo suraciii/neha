@@ -186,6 +186,45 @@ async fn skill_detail_refuses_bytes_that_do_not_match_the_record() {
 }
 
 #[tokio::test]
+async fn skill_detail_rejects_an_oversized_script_in_summary_and_by_name() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let skill = Id::new();
+    let content = "x".repeat(neha::record::MAX_SKILL_BODY_BYTES + 1);
+    assert_eq!(content.len(), 65_537);
+    assert!(std::str::from_utf8(content.as_bytes()).is_ok());
+    let sha256 = space.blobs.put(content.as_bytes()).await.unwrap();
+    assert_eq!(sha256, crate::blobs::digest(content.as_bytes()));
+    space
+        .record(
+            Id::new(),
+            "oversized script",
+            vec![EventDraft::new(
+                EventKind::SkillAdded,
+                Author::User(owner.id),
+                json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "oversized",
+                    "description": "Oversized script.",
+                    "body": "Body.",
+                    "scripts": [{"name": "run.sh", "sha256": sha256}],
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    // The digest and UTF-8 are valid, so only the 64 KiB script bound refuses
+    // these reads.
+    for script in [None, Some("run.sh".to_owned())] {
+        let error =
+            refused(super::super::skill_detail(&space.context(), &owner, skill, script).await);
+        assert_eq!(error.code(), ErrorCode::Internal);
+    }
+}
+
+#[tokio::test]
 async fn skill_detail_keeps_metadata_and_reads_large_scripts_on_demand() {
     let space = TestSpace::open().await;
     let owner = account(true);

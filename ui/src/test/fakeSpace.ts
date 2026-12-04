@@ -3710,7 +3710,6 @@ export class FakeCommands {
               body: known.body,
               scripts: known.scripts.map((script) => ({
                 ...script,
-                has_content: true,
                 content: `print(${JSON.stringify(known.name)})`,
               })),
               references: (known.references ?? []).map((file) => ({ ...file })),
@@ -3727,7 +3726,6 @@ export class FakeCommands {
             scripts: [
               {
                 ...script,
-                has_content: true,
                 content: script.content ?? `print(${JSON.stringify(known.name)})`,
               },
             ],
@@ -3737,7 +3735,7 @@ export class FakeCommands {
         if (!held && detail.scripts.length > 10) {
           detail.truncated = true;
           detail.scripts = detail.scripts.map((script, index) =>
-            index < 10 ? script : { name: script.name, sha256: script.sha256, has_content: false },
+            index < 10 ? script : { name: script.name, sha256: script.sha256 },
           );
         }
         return detail as T;
@@ -3778,8 +3776,8 @@ export class FakeCommands {
             scripts: updated.scripts.map((script, index) => {
               const content = asked.scripts?.[index]?.content ?? held.scripts[index]?.content;
               return content === undefined
-                ? { name: script.name, sha256: script.sha256, has_content: false }
-                : { name: script.name, sha256: script.sha256, has_content: true, content };
+                ? { name: script.name, sha256: script.sha256 }
+                : { name: script.name, sha256: script.sha256, content };
             }),
             truncated: updated.scripts.some(
               (_, index) =>

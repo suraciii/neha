@@ -26,8 +26,6 @@ use super::{
 const MAX_SKILL_SCRIPT_BYTES: usize = 64 * 1024;
 /// The most scripts a skill carries.
 const MAX_SKILL_SCRIPTS: usize = 16;
-/// The most one script's detail response may carry from the File store.
-const MAX_SKILL_SCRIPT_DETAIL_BYTES: usize = crate::plugins::MAX_PACKAGE_FILE_BYTES as usize;
 
 /// Adds a skill to the Space's library or to a Bot's.
 ///
@@ -244,8 +242,7 @@ pub(super) async fn skill_detail(
             .iter()
             .find(|candidate| candidate.name == script)
             .ok_or_else(|| ApiError::not_found("no such script"))?;
-        let content =
-            read_skill_text(context, &found.sha256, MAX_SKILL_SCRIPT_DETAIL_BYTES).await?;
+        let content = read_skill_text(context, &found.sha256, MAX_SKILL_SCRIPT_BYTES).await?;
         result["scripts"] = json!([{
             "name": found.name,
             "sha256": found.sha256,
@@ -269,8 +266,7 @@ pub(super) async fn skill_detail(
     let content_budget = MAX_COMMAND_RESULT_BYTES.saturating_sub(64);
     let mut truncated = false;
     for (index, script) in view.scripts.iter().enumerate() {
-        let content =
-            read_skill_text(context, &script.sha256, MAX_SKILL_SCRIPT_DETAIL_BYTES).await?;
+        let content = read_skill_text(context, &script.sha256, MAX_SKILL_SCRIPT_BYTES).await?;
         let shown = json!({
             "name": script.name,
             "sha256": script.sha256,

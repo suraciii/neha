@@ -332,6 +332,51 @@ describe("Plugins Added and Manual add", () => {
     expect(document.activeElement).toBe(row.querySelector("textarea"));
   });
 
+  it("initializes an empty script body without asking to Load it", async () => {
+    space.skills = [
+      {
+        id: "k2",
+        name: "Empty script",
+        description: "Carries an empty script.",
+        body: "Use the script.",
+        scripts: [{ name: "empty.sh", sha256: "sha256:empty" }],
+        library: "bot",
+        bot: "b1",
+        plugin: null,
+      },
+    ];
+    space.skillDetails.k2 = {
+      skill: "k2",
+      library: "bot",
+      bot: "b1",
+      name: "Empty script",
+      description: "Carries an empty script.",
+      body: "Use the script.",
+      scripts: [{ name: "empty.sh", sha256: "sha256:empty", content: "" }],
+      references: [],
+      assets: [],
+      by: "u1",
+      plugin: null,
+      truncated: false,
+    };
+    const view = renderApp();
+    await openAdded(view);
+    const manage = [...element(view, '[data-skill="k2"]').querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Manage",
+    );
+    if (!manage) throw new Error("no custom Skill Manage button");
+    click(manage);
+    click(button(view, "Edit Skill"));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+    );
+    click(button(view, "Edit scripts"));
+
+    const row = element(view, '[data-form="skill-edit"] [data-script-name="empty.sh"]');
+    expect(row.querySelector("textarea")?.value).toBe("");
+    expect(row.textContent).not.toContain("Load");
+  });
+
   it("keeps a refused Skill edit open with its Bot switch unchanged", async () => {
     space.skills = [
       {
