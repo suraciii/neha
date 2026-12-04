@@ -3885,60 +3885,6 @@ async fn add_bot_to_fixture_computer(space: &TestSpace, owner: Id) -> (Id, Id, I
 }
 
 /// Builds the recorder one Vault call of the fixture run writes through.
-fn vault_recorder<'a>(
-    space: &'a TestSpace,
-    model: &'a crate::model::ModelClient,
-    (owner, bot, chat, run): (Id, Id, Id, Id),
-    calls: Vec<LoopCall>,
-) -> super::super::RunRecorder<'a> {
-    let request = {
-        let state = space.state.lock().unwrap();
-        pending(&state, bot, chat, owner)
-    };
-    let log = super::super::RunLog {
-        plane: None,
-        store: &space.store,
-        state: &space.state,
-        events: &space.events,
-        runs: &space.runs,
-        links: &space.links,
-        blobs: &space.blobs,
-        approvals: &space.approvals,
-        expiry: space.expiry.clone(),
-        standing: &space.standing,
-        bot,
-        acting: owner,
-        run,
-        chat,
-        cwd: None,
-        access: request.access.clone(),
-        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
-        attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        parts: super::super::PromptParts {
-            bot_name: request.bot.name.clone(),
-            bot,
-            chat,
-            run,
-            acting: owner,
-            skills: String::new(),
-        },
-    };
-    let mut calls_by_step = HashMap::new();
-    calls_by_step.insert(1, calls);
-    super::super::RunRecorder {
-        log,
-        calls: calls_by_step,
-        mcp: McpCatalog::default(),
-        identities: HashMap::new(),
-        pending_takeover: None,
-        recorded_takeover_wait: false,
-        compactor: super::super::Compactor::new(
-            model,
-            &request,
-            super::super::provider_protocol(&request.provider).unwrap(),
-        ),
-    }
-}
 
 #[tokio::test]
 async fn a_credential_request_waits_and_answers_after_the_user_saves() {

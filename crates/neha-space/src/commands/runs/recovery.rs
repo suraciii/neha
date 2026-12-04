@@ -142,7 +142,13 @@ pub(crate) async fn resume_run(
                 return Ok(Finished::Completed(events));
             }
         };
-        let screens_for_run = screens_offered(state, &pending.model, pending.computer, links);
+        let screens_for_run = screens_offered(
+            state,
+            &pending.model,
+            pending.computer,
+            pending.acting,
+            links,
+        );
         let offered = offered_tools(
             state,
             home,
@@ -221,7 +227,15 @@ pub(crate) async fn resume_run(
     };
     let screens_for_run = pending
         .as_ref()
-        .is_ok_and(|pending| screens_offered(state, &pending.model, pending.computer, links));
+        .map_or(crate::runs::ScreenOffer::None, |pending| {
+            screens_offered(
+                state,
+                &pending.model,
+                pending.computer,
+                pending.acting,
+                links,
+            )
+        });
     let recovered_offered = offered_tools(
         state,
         home,

@@ -2761,6 +2761,7 @@ async fn send_hello_with_origin(
         supports_cwd: Some(access.supports_cwd),
         path_style: Some(access.path_style),
         supports_screen: None,
+        supports_app_control: false,
         permissions: vec![],
         origin,
     };
@@ -3899,6 +3900,7 @@ async fn connect_worker_with_screen(
             supports_cwd: Some(false),
             path_style: Some(Default::default()),
             supports_screen,
+            supports_app_control: false,
             permissions: vec![],
             origin: None,
         },

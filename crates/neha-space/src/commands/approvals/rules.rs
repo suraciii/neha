@@ -162,7 +162,7 @@ pub(crate) async fn rule_add(
                         bot,
                         account.id,
                         false,
-                        false,
+                        crate::runs::ScreenOffer::None,
                         None,
                     )
                     .await,
@@ -234,7 +234,7 @@ pub(crate) async fn rule_add(
             bot,
             account.id,
             false,
-            false,
+            crate::runs::ScreenOffer::None,
             None,
         )
         .await;

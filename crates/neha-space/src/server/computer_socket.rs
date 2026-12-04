@@ -304,6 +304,7 @@ async fn handle_computer_socket(
                             supports_cwd,
                             path_style,
                             supports_screen,
+                            supports_app_control,
                             permissions,
                             origin,
                         }) => Some((
@@ -318,7 +319,7 @@ async fn handle_computer_socket(
                                 path_style,
                             ),
                             origin,
-                            computer_link::ScreenDeclaration { available: supports_screen, permissions },
+                            computer_link::ScreenDeclaration { available: supports_screen, apps: supports_app_control, permissions },
                         )),
                         _ => None,
                     }

@@ -472,7 +472,13 @@ pub(crate) async fn finish_run(
         pending.bot.id,
         pending.acting,
         instructions_only,
-        screens_offered(state, &pending.model, pending.computer, links),
+        screens_offered(
+            state,
+            &pending.model,
+            pending.computer,
+            pending.acting,
+            links,
+        ),
         Some(pending.chat.id()),
     )
     .await;
@@ -746,7 +752,7 @@ pub(crate) async fn offered_tools(
     bot: Id,
     acting: Id,
     instructions_only: bool,
-    screens: bool,
+    screens: crate::runs::ScreenOffer,
     chat: Option<Id>,
 ) -> OfferedTools {
     let mut offered = discover_tools(

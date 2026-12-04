@@ -30,8 +30,14 @@ pub(crate) fn screen_answer_rules(
     state: &State,
     bot: Id,
     acting: Id,
+    tool: &str,
 ) -> Vec<(Id, Option<&'static str>)> {
-    SCREEN_NAMES
+    let family: &[&str] = if neha_loop::tools::APP_NAMES.contains(&tool) {
+        &neha_loop::tools::APP_NAMES
+    } else {
+        &SCREEN_NAMES
+    };
+    family
         .iter()
         .map(|tool| {
             let active = state.rules.iter().find(|rule| {

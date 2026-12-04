@@ -9,8 +9,6 @@ use std::time::Duration;
 
 use neha_computer::channel::ControlEvent;
 use neha_computer::screen::{DesktopSettings, Desktops, ScreenAddress};
-use neha_computer::screen_backend::{LocalScreen, ScreenBackend, ScreenOutput};
-use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::screen_driver::keysym_of;
 use neha_computer::{Pointer, ScreenDriver};
 
@@ -84,27 +82,6 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
     let desktops = Desktops::new(root.path(), settings(93, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
     assert_eq!(address, ScreenAddress::of(93));
-
-    // Use this disposable display as the Local daemon's session. No process
-    // environment is changed, and no input reaches the developer's desktop.
-    assert!(!LocalScreen::new(None).supports_screen());
-    assert!(!LocalScreen::new(Some("invalid-display".into())).supports_screen());
-    let local = LocalScreen::new(Some(format!(":{}", address.display)));
-    assert!(local.supports_screen());
-    let ScreenOutput::Picture(picture) = local
-        .perform("bot-1", &ScreenCommand::Screenshot)
-        .await
-        .unwrap()
-    else {
-        panic!("a Local X11 screenshot carries pixels");
-    };
-    assert_eq!((picture.display_width, picture.display_height), (640, 480));
-    assert!(local.watch("bot-1").await.is_err());
-    assert!(
-        local
-            .inject("bot-1", &[ControlEvent::Pointer { x: 0, y: 0 }])
-            .is_err()
-    );
 
     // The VNC server speaks first: a screen that hovers is a screen a viewer
     // can watch.

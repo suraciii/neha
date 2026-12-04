@@ -84,6 +84,22 @@ pub enum Pointer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScreenCommand {
+    /// Lists targetable application windows on the Local Computer.
+    AppWindows,
+    /// Reads the accessibility tree of one window from the inventory.
+    AppSnapshot { window: String },
+    /// Invokes one control from the Bot's latest window snapshot.
+    AppClick { target: String },
+    /// Types into one control from the Bot's latest snapshot.
+    AppType { target: String, text: String },
+    /// Replaces the value of a target control.
+    AppSetValue { target: String, value: String },
+    /// Scrolls a target control in its own window.
+    AppScroll {
+        target: String,
+        direction: ScrollDirection,
+        amount: u8,
+    },
     /// Reads the screen as the JPEG a Model reads.
     Screenshot,
     /// Moves the pointer, clicks it, drags it, or scrolls.
@@ -110,7 +126,30 @@ pub enum ScreenCommand {
     },
 }
 
+/// The accessibility scroll direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 impl ScreenCommand {
+    /// Whether this operation uses Local application targeting.
+    #[must_use]
+    pub fn is_app(&self) -> bool {
+        matches!(
+            self,
+            Self::AppWindows
+                | Self::AppSnapshot { .. }
+                | Self::AppClick { .. }
+                | Self::AppType { .. }
+                | Self::AppSetValue { .. }
+                | Self::AppScroll { .. }
+        )
+    }
     /// Whether this action changes the screen's keyboard or mouse.
     ///
     /// Only such an action depends on the picture the Model decided from, so
@@ -121,7 +160,13 @@ impl ScreenCommand {
     pub fn is_input(&self) -> bool {
         matches!(
             self,
-            Self::Pointer { .. } | Self::Type { .. } | Self::Key { .. }
+            Self::Pointer { .. }
+                | Self::Type { .. }
+                | Self::Key { .. }
+                | Self::AppClick { .. }
+                | Self::AppType { .. }
+                | Self::AppSetValue { .. }
+                | Self::AppScroll { .. }
         )
     }
 }

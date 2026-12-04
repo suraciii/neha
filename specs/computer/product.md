@@ -102,7 +102,7 @@ A Computer declares whether it has a screen. On a worker-backed Hosted Computer 
 
 A Chat offers the Screen panel for a worker-backed Hosted desktop. The panel shows the screen live, what the Bot is doing, and who has control.
 
-A Local Computer reports its screen capability and platform permissions in the Computer panel. Linux reports a screen when its daemon can open the configured X11 display. Windows and macOS report no screen.
+A Local Computer reports application-control readiness and platform permissions in the Computer panel. The capability appears only when the pinned native driver reports a ready accessibility backend and the required permission. It does not mean that the User can watch or take control of the Local screen.
 
 A Desktop's panel states Asleep, Setting up, or Awake. Its screen frame says that the Desktop is asleep or starting until the screen opens.
 
@@ -144,9 +144,27 @@ The machine's owner grants a permission in the machine's own system settings; Ne
 
 The Space refreshes a connected Computer’s permission observations.
 
+## Local application control
+
+Only the owner of a Local Computer can use application control. The Bot gets `app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_set_value`, and `app_scroll` when the Computer's pinned native driver is ready and the required operating-system permission is granted. Windows reports that permission as `accessibility`.
+
+A Hosted Computer never offers these tools. The first version has no `app_key` tool.
+
+The Bot lists windows, takes a snapshot of one window, and uses the qualified refs in that snapshot. A ref belongs to the Bot's latest snapshot and window process.
+
+A new snapshot replaces the old one. A changed or missing window, process, or ref makes the action fail as stale, and the Bot MUST list windows and take a fresh snapshot.
+
+Neha, its desktop app, and their driver or helper children are not targets. The Computer refuses a target whose process ownership it cannot verify.
+
+The machine's owner grants the operating-system permission in the machine's own settings. On macOS, the Accessibility grant belongs to the responsible process that macOS identifies. The signed desktop app and a Terminal launch can require separate checks; Neha does not promise that one launch's grant covers another.
+
+Application control is not live viewing or control handoff. Background operation without focus depends on the platform backend and remains unverified until the real-machine checks pass.
+
 ## What a Bot can do
 
-A Bot runs commands and reads and writes files. On a worker-backed Hosted Computer it also operates its own desktop and browser. The Local Computer panel shows screen capability and permissions.
+A Bot runs commands and reads and writes files. On a worker-backed Hosted Computer it also operates its own desktop and browser.
+
+On a ready Local Computer it can operate application windows through accessibility refs. The Local Computer panel shows screen capability and permissions.
 
 A Bot on a Hosted Computer starts in its own directory inside its Computer's Workspace, and its shell can reach the rest of that Workspace.
 
@@ -214,7 +232,7 @@ The Computer record stays. It is shown offline, its Bots stay assigned and wait,
 - A process-local Hosted Computer has no on-demand stop; it is always awake.
 - Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
-- Operating applications, watching, and taking control of a Local screen are unavailable. Local permission probes report `unknown`.
+- Local application control has no completed real-machine acceptance for Windows UIA, macOS AX/TCC, or Linux AT-SPI2. Live watching and taking control of a Local screen remain unavailable.
 - A Hosted Computer has no Vault credential yet.
 - A screen shows one display. Multiple displays are not specified.
 - The Computer is the security boundary. Bots on one Computer share its machine user, files, processes, and display access; a Bot's screen is separate for attention and control, not for security.

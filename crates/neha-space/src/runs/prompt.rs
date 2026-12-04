@@ -566,7 +566,7 @@ pub(crate) fn run_tools_and_skills(
     bot: Id,
     acting: Id,
     instructions_only: bool,
-    screens: bool,
+    screens: super::ScreenOffer,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
     let manages_space = state
         .lock()
@@ -592,11 +592,13 @@ pub(crate) fn run_tools_and_skills(
     if manages_space {
         tools.extend(neha_loop::tools::space_management_specs());
     }
-    if screens {
-        tools.extend(neha_loop::tools::screen_specs());
-        // A screen a User may take is also a screen the Bot may ask them to
-        // take: the request is offered wherever the screen tools are.
-        tools.push(neha_loop::tools::takeover_spec());
+    match screens {
+        super::ScreenOffer::Hosted => {
+            tools.extend(neha_loop::tools::screen_specs());
+            tools.push(neha_loop::tools::takeover_spec());
+        }
+        super::ScreenOffer::Local => tools.extend(neha_loop::tools::app_specs()),
+        super::ScreenOffer::None => {}
     }
     let has_scripts = skills.iter().any(|(_, _, scripts)| *scripts);
     tools.retain(|tool| match tool.name.as_str() {

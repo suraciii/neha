@@ -229,13 +229,12 @@ async fn screen_action(
     bot: &str,
     command: &neha_computer::screen_driver::ScreenCommand,
 ) -> (ActionResult, Option<WirePicture>) {
-    if !context.worker {
-        return (
-            ActionResult::failed("Local screen actions are unavailable"),
-            None,
-        );
-    }
-    match context.desktops.perform(bot, command).await {
+    let output = if context.worker {
+        context.desktops.perform(bot, command).await
+    } else {
+        context.local_screen.perform(bot, command).await
+    };
+    match output {
         Ok(ScreenOutput::Picture(picture)) => screenshot_result(picture),
         Ok(ScreenOutput::Text(text)) => (ActionResult::succeeded(ToolOutput::full(text)), None),
         Err(reason) => (ActionResult::failed(reason), None),

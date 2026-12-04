@@ -297,7 +297,12 @@ pub(crate) async fn approval_decide(
                 .state
                 .lock()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            Some(screen_answer_rules(&state, view.bot, view.acting))
+            Some(screen_answer_rules(
+                &state,
+                view.bot,
+                view.acting,
+                &view.tool,
+            ))
         } else {
             None
         };

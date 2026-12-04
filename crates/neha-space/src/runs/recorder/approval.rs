@@ -91,15 +91,14 @@ pub(super) fn plan_approval(
         .filter(|rule| rule_matches_at_for(rule, call, log.cwd.as_deref(), script.as_ref(), style))
         .cloned()
         .collect();
-    // A screen action is a Hosted Computer's own desktop: the tools are offered
-    // there only, and only to a Model that reads images. It asks until this run's
-    // consent or a lasting screen rule covers it, and it is the one Hosted action
-    // that asks.
-    let screen = state
-        .computers
-        .get(&computer)
-        .is_some_and(|view| view.kind == "hosted")
-        && neha_loop::tools::is_screen(&call.tool);
+    let app_tool = neha_loop::tools::APP_NAMES.contains(&call.tool.as_str());
+    if app_tool && !log.links.offers_apps(&computer_view, log.acting) {
+        return Ok(ApprovalPlan::Refuse(
+            "Local app control requires the Computer owner and a ready driver".into(),
+        ));
+    }
+    let screen =
+        app_tool || (computer_view.kind == "hosted" && neha_loop::tools::is_screen(&call.tool));
     // A screen action runs only on the consent this run recorded, or on a lasting
     // rule the answer to that consent wrote. A rule that merely shares a screen
     // tool's name is no consent.

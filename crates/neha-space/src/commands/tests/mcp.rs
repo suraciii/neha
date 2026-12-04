@@ -882,7 +882,7 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
         bot,
         owner,
         false,
-        false,
+        crate::runs::ScreenOffer::None,
         None,
     )
     .await;
@@ -1867,7 +1867,7 @@ async fn discovery_sends_the_configured_headers_without_a_credential() {
         bot,
         owner,
         false,
-        false,
+        crate::runs::ScreenOffer::None,
         None,
     )
     .await;
@@ -2072,7 +2072,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         bot,
         owner,
         false,
-        false,
+        crate::runs::ScreenOffer::None,
         None,
     )
     .await;
@@ -2179,7 +2179,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         bot,
         owner,
         false,
-        false,
+        crate::runs::ScreenOffer::None,
         None,
     )
     .await;

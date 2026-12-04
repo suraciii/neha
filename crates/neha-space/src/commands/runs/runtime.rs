@@ -486,6 +486,20 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
             // Computer with an old decision. The refusal leaves the run owing a
             // fresh screenshot: asking the Model again is not a look at the
             // screen. An action that never runs records no Vault use.
+            if matches!(&action, neha_computer::Action::Screen { command } if command.is_app())
+                && !self.log.as_ref().is_some_and(|log| {
+                    self.state.lock().is_ok_and(|state| {
+                        state
+                            .computers
+                            .get(&self.computer)
+                            .is_some_and(|view| log.links.offers_apps(view, self.acting))
+                    })
+                })
+            {
+                return neha_computer::ActionResult::failed(
+                    "Local app control requires the Computer owner and a ready driver",
+                );
+            }
             let screen_generation = self.screen_input_generation(&action);
             let screen_input = matches!(
                 &action,

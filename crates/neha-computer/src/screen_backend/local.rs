@@ -1,0 +1,368 @@
+//! Application snapshots and their short-lived, Bot-scoped action targets.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use tempfile::TempDir;
+use tokio::sync::Mutex;
+
+use super::{PlatformPermission, ScreenBackend, ScreenCommand, ScreenOutput, cli};
+use crate::channel::ControlEvent;
+
+const STALE: &str = "stale target: list windows and take a fresh snapshot";
+const SELF: &str = "refused: target belongs to Neha or its ownership cannot be verified";
+
+#[derive(Deserialize, Serialize, Clone)]
+struct Window {
+    id: String,
+    title: String,
+    app_name: String,
+    pid: u32,
+    process_instance: Option<String>,
+    accessible: bool,
+}
+impl Window {
+    fn same(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.pid == other.pid
+            && self.process_instance == other.process_instance
+    }
+}
+
+struct Snapshot {
+    home: TempDir,
+    window: Window,
+    targets: HashSet<String>,
+}
+
+/// One Local channel owns private ref stores. Dropping the channel invalidates its refs.
+#[derive(Default)]
+pub struct LocalScreen {
+    installation: Option<(PathBuf, TempDir)>,
+    snapshots: Mutex<HashMap<String, Snapshot>>,
+}
+
+impl LocalScreen {
+    /// Opens the fixed installation under the daemon's hidden configuration directory.
+    #[must_use]
+    pub fn new(config: &Path) -> Self {
+        let binary = config
+            .join("agent-desktop")
+            .join(cli::VERSION)
+            .join(format!("agent-desktop{}", std::env::consts::EXE_SUFFIX));
+        let installation = binary
+            .is_absolute()
+            .then_some(binary)
+            .filter(|p| p.is_file())
+            .and_then(|binary| private_home(config).ok().map(|home| (binary, home)));
+        Self {
+            installation,
+            ..Self::default()
+        }
+    }
+
+    fn paths(&self) -> Result<(&Path, &Path), String> {
+        self.installation
+            .as_ref()
+            .map(|(binary, home)| (binary.as_path(), home.path()))
+            .ok_or_else(|| "unsupported: verified agent-desktop 1.4.0 is unavailable".into())
+    }
+
+    async fn status(&self) -> Result<Value, String> {
+        let (binary, home) = self.paths()?;
+        cli::verify_installation(binary).await?;
+        let status = cli::call(binary, home, &["status"], None).await?;
+        if status["version"] != cli::VERSION || status["platform"] != std::env::consts::OS {
+            return Err("unsupported: desktop driver version or platform mismatch".into());
+        }
+        Ok(status)
+    }
+
+    /// Reads the platform's readiness and permission observations from the same status command.
+    pub async fn probe(&self) -> (bool, Vec<PlatformPermission>) {
+        let status = self.status().await.unwrap_or_default();
+        (ready(&status), permissions(&status["permissions"]))
+    }
+
+    async fn windows(&self) -> Result<Vec<Window>, String> {
+        let (binary, home) = self.paths()?;
+        let data = cli::call(binary, home, &["list-windows"], None).await?;
+        serde_json::from_value(data).map_err(|_| "invalid window inventory".into())
+    }
+
+    async fn window(&self, id: &str) -> Result<Window, String> {
+        let windows = self.windows().await?;
+        let mut matching = windows.into_iter().filter(|w| w.id == id);
+        let window = matching.next().ok_or(STALE)?;
+        if matching.next().is_some() || !targetable(&window, &processes()) {
+            return Err(SELF.into());
+        }
+        Ok(window)
+    }
+
+    async fn perform_app(&self, bot: &str, command: &ScreenCommand) -> Result<Value, String> {
+        if !command.is_app() {
+            return Err("unsupported: Local input requires a snapshot target".into());
+        }
+        let (binary, home) = self.paths()?;
+        if !ready(&self.status().await?) {
+            return Err("permission denied or accessibility service unavailable".into());
+        }
+        match command {
+            ScreenCommand::AppWindows => {
+                let mut windows = self.windows().await?;
+                let processes = processes();
+                windows.retain(|w| targetable(w, &processes));
+                serde_json::to_value(windows).map_err(|e| e.to_string())
+            }
+            ScreenCommand::AppSnapshot { window } => {
+                let mut snapshots = self.snapshots.lock().await;
+                snapshots.remove(bot);
+                let owner = self.window(window).await?;
+                let private = private_home(home).map_err(|e| e.to_string())?;
+                let data = cli::call(
+                    binary,
+                    private.path(),
+                    &["snapshot", "--window-id", window, "-i"],
+                    None,
+                )
+                .await?;
+                if data.pointer("/window/id").and_then(Value::as_str) != Some(window)
+                    || !owner.same(&self.window(window).await?)
+                {
+                    return Err(STALE.into());
+                }
+                let id = data["snapshot_id"]
+                    .as_str()
+                    .filter(|s| {
+                        (3..=64).contains(&s.len())
+                            && s.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    })
+                    .ok_or(STALE)?;
+                // The public tree names refs but omits their process identities. Read the
+                // pinned driver's own map in this fresh private namespace before issuing any.
+                let map: RefMap = serde_json::from_slice(
+                    &tokio::fs::read(
+                        private
+                            .path()
+                            .join("snapshots")
+                            .join(id)
+                            .join("refmap.json"),
+                    )
+                    .await
+                    .map_err(|_| STALE)?,
+                )
+                .map_err(|_| STALE)?;
+                let mut targets = HashSet::new();
+                for (key, entry) in map.inner {
+                    if entry.pid != owner.pid
+                        || Some(entry.process_instance) != owner.process_instance
+                        || entry.source_window_id != owner.id
+                    {
+                        return Err(STALE.into());
+                    }
+                    let n = key
+                        .strip_prefix("@e")
+                        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                        .ok_or(STALE)?;
+                    targets.insert(format!("@{id}:e{n}"));
+                }
+                snapshots.insert(
+                    bot.into(),
+                    Snapshot {
+                        home: private,
+                        window: owner,
+                        targets,
+                    },
+                );
+                Ok(data)
+            }
+            command => {
+                let amount_string;
+                let (target, args, text) = match command {
+                    ScreenCommand::AppClick { target } => {
+                        (target, vec!["click", target.as_str()], None)
+                    }
+                    ScreenCommand::AppType { target, text } => {
+                        (target, vec!["type", target, "--stdin"], Some(text.as_str()))
+                    }
+                    ScreenCommand::AppSetValue { target, value } => (
+                        target,
+                        vec!["set-value", target, "--stdin"],
+                        Some(value.as_str()),
+                    ),
+                    ScreenCommand::AppScroll {
+                        target,
+                        direction,
+                        amount,
+                    } if (1..=10).contains(amount) => {
+                        use crate::screen_driver::ScrollDirection::*;
+                        amount_string = amount.to_string();
+                        let direction = match direction {
+                            Up => "up",
+                            Down => "down",
+                            Left => "left",
+                            Right => "right",
+                        };
+                        (
+                            target,
+                            vec![
+                                "scroll",
+                                target,
+                                "--direction",
+                                direction,
+                                "--amount",
+                                &amount_string,
+                            ],
+                            None,
+                        )
+                    }
+                    _ => return Err("unsupported Local action".into()),
+                };
+                let snapshots = self.snapshots.lock().await;
+                let snap = snapshots
+                    .get(bot)
+                    .filter(|s| s.targets.contains(target))
+                    .ok_or(STALE)?;
+                if !snap.window.same(&self.window(&snap.window.id).await?) {
+                    return Err(STALE.into());
+                }
+                cli::call(binary, snap.home.path(), &args, text).await
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RefMap {
+    inner: HashMap<String, Entry>,
+}
+
+fn private_home(parent: &Path) -> std::io::Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.prefix("app-control-").tempdir_in(parent)
+}
+#[derive(Deserialize)]
+struct Entry {
+    pid: u32,
+    process_instance: String,
+    source_window_id: String,
+}
+
+fn ready(status: &Value) -> bool {
+    status
+        .pointer("/permissions/accessibility/state")
+        .and_then(Value::as_str)
+        == Some("granted")
+        && status["supported_surfaces"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|v| v == "window"))
+}
+fn permissions(report: &Value) -> Vec<PlatformPermission> {
+    let kinds: &[(&str, &str)] = if cfg!(target_os = "macos") {
+        &[
+            ("accessibility", "accessibility"),
+            ("screen_recording", "screen_recording"),
+        ]
+    } else if cfg!(target_os = "linux") {
+        &[("atspi", "accessibility"), ("portal_screencast", "")]
+    } else if cfg!(windows) {
+        &[("accessibility", "accessibility")]
+    } else {
+        &[]
+    };
+    kinds
+        .iter()
+        .map(|&(kind, key)| PlatformPermission {
+            kind: kind.into(),
+            state: match report[key]["state"].as_str() {
+                Some("granted") => "granted",
+                Some("denied") => "denied",
+                _ => "unknown",
+            }
+            .into(),
+        })
+        .collect()
+}
+fn processes() -> System {
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    system
+}
+fn targetable(window: &Window, system: &System) -> bool {
+    if !window.accessible
+        || window.process_instance.as_deref().is_none_or(str::is_empty)
+        || window.id.is_empty()
+        || window.id.starts_with('-')
+    {
+        return false;
+    }
+    let desktop = std::env::var("NEHA_DESKTOP_PID")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok());
+    let mut pid = window.pid;
+    let mut seen = HashSet::new();
+    while seen.insert(pid) {
+        if pid == std::process::id() || Some(pid) == desktop {
+            return false;
+        }
+        let Some(process) = system.process(Pid::from_u32(pid)) else {
+            return false;
+        };
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        if name.is_empty() || name.starts_with("neha") || name.starts_with("electron") {
+            return false;
+        }
+        match process.parent().map(Pid::as_u32) {
+            _ if pid == 1 || (cfg!(windows) && pid == 4) => return true,
+            Some(parent) if parent != 0 => pid = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+impl ScreenBackend for LocalScreen {
+    type Stream = tokio::io::DuplexStream;
+    async fn supports_screen(&self) -> bool {
+        self.probe().await.0
+    }
+    async fn permissions(&self) -> Vec<PlatformPermission> {
+        let Ok((binary, home)) = self.paths() else {
+            return permissions(&Value::Null);
+        };
+        if self.status().await.is_err() {
+            return permissions(&Value::Null);
+        }
+        permissions(
+            &cli::call(binary, home, &["permissions"], None)
+                .await
+                .unwrap_or_default(),
+        )
+    }
+    async fn perform(&self, bot: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
+        self.perform_app(bot, command)
+            .await
+            .map(|v| ScreenOutput::Text(v.to_string()))
+    }
+    fn inject(&self, _: &str, _: &[ControlEvent]) -> Result<(), String> {
+        Err("unsupported: Local viewer input".into())
+    }
+    async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
+        Err("remote viewing of this Local screen is unavailable".into())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
