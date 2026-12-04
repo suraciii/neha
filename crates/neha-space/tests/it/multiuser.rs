@@ -19,8 +19,8 @@ use neha_space::{Home, Running};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-mod invitations;
 mod groups;
+mod invitations;
 
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
