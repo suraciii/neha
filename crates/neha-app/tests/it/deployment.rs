@@ -347,19 +347,29 @@ async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
         .no_proxy()
         .build()
         .expect("an HTTP client");
-    let setup = client
-        .post(format!("{}/api/host/setup", first.base))
-        .header(ORIGIN, "http://localhost")
-        .header(HOST, "localhost")
-        .json(&json!({
-            "token": operator_token,
-            "email": "owner@example.com",
-            "display_name": "Owner",
-            "password": "correct horse battery",
-        }))
-        .send()
-        .await
-        .expect("set up the Operator");
+    let mut setup = None;
+    for _ in 0..50 {
+        match client
+            .post(format!("{}/api/host/setup", first.base))
+            .header(ORIGIN, "http://localhost")
+            .header(HOST, "localhost")
+            .json(&json!({
+                "token": operator_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }))
+            .send()
+            .await
+        {
+            Ok(response) => {
+                setup = Some(response);
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+    let setup = setup.expect("the deployment accepts setup");
     assert!(setup.status().is_success(), "setup: {}", setup.status());
     let old_cookie = response_cookie(&setup);
     let created = client
