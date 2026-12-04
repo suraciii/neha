@@ -642,15 +642,6 @@ impl Hosting {
                 "a deleted Space could not stop every worker; their cleanup will be retried"
             );
         }
-        if let Err(error) = self.store.complete_pending_space_member_cleanups(id).await {
-            tracing::warn!(
-                target: "neha::hosting",
-                event = "hosting.space.delete_member_cleanup_failed",
-                space = %id,
-                error = %error,
-                "a deleted Space could not mark its pending Member cleanups complete"
-            );
-        }
         Ok(deleted)
     }
 

@@ -14,6 +14,8 @@ use crate::{Home, Store, StoreError};
 /// migration.
 pub async fn invalidate_restored_credentials(root: &Path) -> Result<(), StoreError> {
     let home = Home::resolve(root)?;
+    ensure_real_directory(&home.root().join("db"))?;
+    ensure_real_directory(&home.root().join("state"))?;
     crate::home::rename_legacy_database(home.root())?;
     match std::fs::symlink_metadata(home.db_path()) {
         Ok(metadata) if metadata.is_file() => {}
@@ -32,4 +34,15 @@ pub async fn invalidate_restored_credentials(root: &Path) -> Result<(), StoreErr
     invalidated?;
     closed?;
     Ok(())
+}
+
+fn ensure_real_directory(path: &Path) -> Result<(), StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
+        Ok(_) => Err(StoreError::Corrupt(
+            "a restored Space directory is not a real directory".to_owned(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(StoreError::Database(sqlx::Error::Io(error))),
+    }
 }

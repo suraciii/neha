@@ -1631,23 +1631,6 @@ impl HostStore {
             .collect()
     }
 
-    /// Marks every pending Member cleanup complete when the whole Space is
-    /// being deleted and no runtime should be opened just to dispose of them.
-    pub async fn complete_pending_space_member_cleanups(
-        &self,
-        space_id: Id,
-    ) -> Result<(), HostError> {
-        sqlx::query(
-            "UPDATE space_members SET cleanup_completed_at = ? \
-             WHERE space_id = ? AND left_at IS NOT NULL AND cleanup_completed_at IS NULL",
-        )
-        .bind(Timestamp::now().as_microseconds())
-        .bind(space_id.to_string())
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
     /// Returns the Spaces one account owns, newest first.
     pub async fn spaces_for_owner(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
