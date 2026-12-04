@@ -832,7 +832,7 @@ pub async fn browse(
 }
 
 /// Whether both versions parse as SemVer and the offered one is newer.
-fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
+pub(crate) fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
     match (
         offered.and_then(|version| semver::Version::parse(version).ok()),
         current.and_then(|version| semver::Version::parse(version).ok()),

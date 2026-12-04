@@ -4,7 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { space } from "@/test/fakeSpace";
+import { indexEntry, indexPreview, space } from "@/test/fakeSpace";
 import {
   button,
   element,
@@ -482,14 +482,187 @@ describe("installed package details", () => {
     );
   });
 
-  it("shows update availability without an Admin update action", async () => {
+  it("updates the open package and rereads its detail", async () => {
+    space.servers = space.servers.map((server) =>
+      server.server === "s2"
+        ? { ...server, connected: true, credential: "space", reason: undefined }
+        : server,
+    );
+    space.bot.mcps = ["s2"];
+    space.bot.skills = ["k1"];
+    const view = renderApp();
+    await openDetails(view);
+    const start = space.frames.length;
+
+    click(button(view, "Update"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.3.0"),
+    );
+    const names = space.frames.slice(start).map((frame) => frame.name);
+    expect(names.indexOf("plugin_preview_index")).toBeLessThan(
+      names.indexOf("plugin_install_index"),
+    );
+    expect(names.indexOf("plugin_install_index")).toBeLessThan(names.lastIndexOf("plugin_detail"));
+    expect(space.packages.find((pkg) => pkg.plugin === "g1")?.version).toBe("1.3.0");
+    expect(space.servers.find((server) => server.server === "s2")).toMatchObject({
+      connected: true,
+      credential: "space",
+    });
+    expect(space.bot.mcps).toContain("s2");
+    expect(space.bot.skills).toContain("k1");
+  });
+
+  it("rejects an index update whose manifest is not newer than the installed version", async () => {
+    space.indexPreviews["https://index.example.com reports"] = indexPreview(
+      indexEntry({ name: "reports", version: "1.3.0" }),
+      { version: "1.1.0" },
+    );
     const view = renderApp();
     await openDetails(view);
 
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
-      "Update available",
+    click(button(view, "Update"));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "The index does not declare a newer package version.",
+      ),
     );
-    expect(maybeButton(view, "Update")).toBeNull();
     expect(space.asked).not.toContain("plugin_install_index");
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.2.0");
+  });
+
+  it("gives a changed server URL a new id and clears its credential and Bot binding", async () => {
+    const preview = indexPreview(indexEntry({ name: "reports", version: "1.3.0" }));
+    space.indexPreviews["https://index.example.com reports"] = {
+      ...preview,
+      servers: preview.servers.map((server) =>
+        server.name === "Reports"
+          ? { ...server, url: "https://mcp.example.com/new-reports" }
+          : server,
+      ),
+    };
+    space.servers = space.servers.map((server) =>
+      server.server === "s2"
+        ? { ...server, connected: true, credential: "space", reason: undefined }
+        : server,
+    );
+    space.bot.mcps = ["s2"];
+    const view = renderApp();
+    await openDetails(view);
+
+    click(button(view, "Update"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.3.0"),
+    );
+    const installed = space.packages.find((pkg) => pkg.plugin === "g1");
+    const reports = installed?.servers.find((server) => server.name === "Reports");
+    expect(reports?.server).not.toBe("s2");
+    expect(space.servers.find((server) => server.server === reports?.server)?.credential).toBe(
+      "none",
+    );
+    expect(space.bot.mcps).not.toContain("s2");
+  });
+
+  it("keeps the server id and credential when only its headers change", async () => {
+    const preview = indexPreview(indexEntry({ name: "reports", version: "1.3.0" }));
+    space.indexPreviews["https://index.example.com reports"] = {
+      ...preview,
+      servers: preview.servers.map(
+        (server) =>
+          ({
+            ...server,
+            headers: { "X-Test": "changed" },
+          }) as (typeof preview.servers)[number],
+      ),
+    };
+    space.servers = space.servers.map((server) =>
+      server.server === "s2"
+        ? { ...server, connected: true, credential: "space", reason: undefined }
+        : server,
+    );
+    space.bot.mcps = ["s2"];
+    const view = renderApp();
+    await openDetails(view);
+
+    click(button(view, "Update"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.3.0"),
+    );
+    expect(space.packages.find((pkg) => pkg.plugin === "g1")?.servers[0]?.server).toBe("s2");
+    expect(space.servers.find((server) => server.server === "s2")?.credential).toBe("space");
+    expect(space.bot.mcps).toContain("s2");
+  });
+
+  it("rejects a cross-source update and keeps the version, credential, and Bot binding", async () => {
+    space.packageOrigins.g1 = "https://other.example.com";
+    space.packages = space.packages.map((pkg) =>
+      pkg.plugin === "g1" ? { ...pkg, enabled: false } : pkg,
+    );
+    space.servers = space.servers.map((server) =>
+      server.server === "s2"
+        ? { ...server, connected: true, credential: "space", reason: undefined }
+        : server,
+    );
+    space.bot.mcps = ["s2"];
+    const view = renderApp();
+    await openDetails(view);
+    const release = space.holdCommand("plugin_install_index");
+
+    try {
+      click(button(view, "Update"));
+      await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
+      release();
+      await waitFor(() =>
+        expect(view.container.textContent).toContain(
+          "The installed plugin changed before the update could finish.",
+        ),
+      );
+      const installed = space.packages.find((pkg) => pkg.plugin === "g1");
+      expect(installed?.version).toBe("1.2.0");
+      expect(installed?.enabled).toBe(false);
+      expect(installed?.servers[0]?.server).toBe("s2");
+      expect(space.servers.find((server) => server.server === "s2")).toMatchObject({
+        connected: true,
+        credential: "space",
+      });
+      expect(space.bot.mcps).toContain("s2");
+      expect(button(view, "Update")).toBeTruthy();
+    } finally {
+      release();
+    }
+  });
+
+  it("keeps the current package page and shows an update refusal", async () => {
+    space.refuse.plugin_install_index = "update refused";
+    const view = renderApp();
+    await openDetails(view);
+
+    click(button(view, "Update"));
+    await waitFor(() => expect(view.container.textContent).toContain("update refused"));
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.2.0");
+    expect(button(view, "Update")).toBeTruthy();
+  });
+
+  it("runs only one update while its first detail read is in flight", async () => {
+    const view = renderApp();
+    await openDetails(view);
+    const release = space.holdCommand("plugin_detail");
+    try {
+      const update = button(view, "Update");
+      fireEvent.click(update);
+      fireEvent.click(update);
+      await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
+      expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
+      expect(element(view, "[data-package-detail]").getAttribute("aria-busy")).toBe("true");
+
+      release();
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+          "1.3.0",
+        ),
+      );
+      expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
+    } finally {
+      release();
+    }
   });
 });

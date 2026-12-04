@@ -13,6 +13,7 @@ export interface PluginBrowseViewProps {
   onRefresh: () => Promise<void>;
   onDetails: (entry: IndexEntryView) => Promise<void>;
   onInstall: (entry: IndexEntryView) => Promise<void>;
+  onUpdate: (entry: IndexEntryView) => Promise<void>;
 }
 
 interface CategoryGroup {
@@ -122,7 +123,17 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             when={props.isAdmin}
             fallback={<span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>}
           >
-            <Show when={entry.update_available}>
+            <Show when={entry.update_available && entry.installed}>
+              <button
+                class="btn btn--primary"
+                type="button"
+                disabled={props.busy}
+                onClick={() => run(() => props.onUpdate(entry))}
+              >
+                {t("plugins.update")}
+              </button>
+            </Show>
+            <Show when={entry.update_available && !entry.installed}>
               <span class="plugin-row__member-note">{t("plugins.updateAvailable")}</span>
             </Show>
             <Show when={!entry.update_available && entry.installed}>

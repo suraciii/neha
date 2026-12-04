@@ -900,6 +900,9 @@ pub enum CommandCall {
         expected_digest: String,
         /// The package source the preview stated.
         expected_source: String,
+        /// The installed package digest the update started from, when replacing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_installed_digest: Option<String>,
     },
     /// Lists the installed packages.
     PluginList,

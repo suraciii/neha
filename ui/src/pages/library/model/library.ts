@@ -21,6 +21,7 @@ import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { createCapabilities } from "./capabilities";
 import { browseBase } from "./selectors";
+import { isNewerVersion } from "./version";
 
 const SIGN_IN_POLL_MS = 1_000;
 const SIGN_IN_WINDOW_MS = 5 * 60 * 1_000;
@@ -621,6 +622,24 @@ export function createLibrary(deps: LibraryDeps) {
     return messageFor(reason);
   }
 
+  function updateRefusal(reason: unknown): string {
+    if (
+      reason instanceof ProtocolError &&
+      reason.code === "invalid_argument" &&
+      reason.message.includes("installed package changed")
+    ) {
+      return t("plugins.update.stale");
+    }
+    if (
+      reason instanceof ProtocolError &&
+      reason.code === "invalid_argument" &&
+      reason.message.includes("changed since it was previewed")
+    ) {
+      return t("plugins.update.changed");
+    }
+    return messageFor(reason);
+  }
+
   function cleanupWarning(result: unknown): string | null {
     if (result === null || typeof result !== "object") return null;
     const cleanup = (result as { cleanup?: unknown }).cleanup;
@@ -707,6 +726,74 @@ export function createLibrary(deps: LibraryDeps) {
     if (packages().some((known) => known.name === preview.entry.name)) return null;
     const installed = await installEntry(preview.entry, preview.view);
     return installed;
+  }
+
+  // PR3 installs a same-name package as a lossless update. The directory entry
+  // supplies the index and name; a fresh preview pins the new digest and source.
+  async function updateEntry(entry: IndexEntryView): Promise<PackageView | null> {
+    if (!isAdmin() || libraryBusy() || !loaded.packages) return null;
+    if (!entry.installed || !entry.update_available) return null;
+    const installed = packages().find((known) => known.name === entry.name);
+    if (installed === undefined) return null;
+    const base = browseBase(entry, browseView());
+    if (base === null || installSubmitInFlight) return null;
+    const origin = {
+      section: section(),
+      tab: tab(),
+      detailToken: packageDetailToken,
+      browseToken: browsePreviewToken,
+      sourceToken: sourcePreviewToken,
+    };
+    const stillCurrent = () =>
+      origin.section === section() &&
+      origin.tab === tab() &&
+      origin.detailToken === packageDetailToken &&
+      origin.browseToken === browsePreviewToken &&
+      origin.sourceToken === sourcePreviewToken;
+    const showError = (message: string) => {
+      if (!stillCurrent()) return;
+      setBrowseError(message);
+      setLibraryError(message);
+    };
+    installSubmitInFlight = true;
+    beginLibraryWork();
+    setBrowseError(null);
+    setLibraryError(null);
+    try {
+      const preview = await commands.command<PackageView>(
+        "plugin_preview_index",
+        { index: base, name: entry.name },
+        INDEX_PACKAGE_TIMEOUT_MS,
+      );
+      if (!isNewerVersion(preview.version, installed.version)) {
+        showError(t("plugins.update.notNewer"));
+        return null;
+      }
+      const result = await commands.command<{ plugin: string }>(
+        "plugin_install_index",
+        {
+          index: base,
+          name: entry.name,
+          expected_digest: preview.digest,
+          expected_source: preview.source,
+          expected_installed_digest: installed.digest,
+        },
+        INDEX_PACKAGE_TIMEOUT_MS,
+      );
+      const warning = cleanupWarning(result);
+      if (warning !== null) setLibraryError(warning);
+      invalidateCapabilities();
+      await refreshLibraries();
+      const detail = await readPackage(result.plugin);
+      if (detail !== null && packageDetail()?.plugin === result.plugin) setPackageDetail(detail);
+      return detail;
+    } catch (reason) {
+      showError(updateRefusal(reason));
+      return null;
+    } finally {
+      installSubmitInFlight = false;
+      endLibraryWork();
+    }
   }
 
   function sourcePreviewCurrent(token: number): boolean {
@@ -968,6 +1055,7 @@ export function createLibrary(deps: LibraryDeps) {
       closeBrowsePreview,
       previewEntry,
       installEntry,
+      updateEntry,
       installBrowsePreview,
       loadBrowse,
       openSourcePreview,

@@ -1116,6 +1116,7 @@ pub async fn execute(
             name,
             expected_digest,
             expected_source,
+            expected_installed_digest,
         } => {
             plugin_install_index(
                 context,
@@ -1126,6 +1127,7 @@ pub async fn execute(
                 name,
                 expected_digest,
                 expected_source,
+                expected_installed_digest,
             )
             .await
         }

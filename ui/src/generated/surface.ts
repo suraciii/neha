@@ -823,7 +823,11 @@ expected_digest: string,
 /**
  * The package source the preview stated.
  */
-expected_source: string, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": { 
+expected_source: string, 
+/**
+ * The installed package digest the update started from, when replacing.
+ */
+expected_installed_digest?: string | null, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": { 
 /**
  * The package.
  */

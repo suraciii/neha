@@ -482,9 +482,47 @@ describe("Plugins Added and Manual add", () => {
     expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
       "A package with this name is already added.",
     );
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "Use its directory entry to update it.",
+    );
     expect(maybeButton(view, "Install")).toBeNull();
     expect(maybeButton(view, "Confirm")).toBeNull();
     expect(space.asked).not.toContain("plugin_install_pinned");
+  });
+
+  it("only points a same-name source preview to the directory when an update exists", async () => {
+    space.browse = {
+      ...space.browse,
+      packages: space.browse.packages.map((entry) =>
+        entry.name === "reports" ? { ...entry, update_available: false } : entry,
+      ),
+    };
+    const source = "https://github.com/example/reports@0123456789abcdef";
+    space.sourcePreviews[source] = indexPreview(
+      {
+        index: 0,
+        name: "reports",
+        version: "1.3.0",
+        description: null,
+        category: null,
+        keywords: [],
+        installed: false,
+        icon: null,
+        installed_version: null,
+        update_available: false,
+      },
+      { source },
+    );
+    const view = renderApp();
+    await openManual(view);
+    click(button(view, "From a repository or URL"));
+    type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
+    flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
+
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    const text = view.container.querySelector("[data-package-detail]")?.textContent ?? "";
+    expect(text).toContain("A package with this name is already added.");
+    expect(text).not.toContain("Use its directory entry to update it.");
   });
 
   it("blocks a source install when the installed-package list could not be read", async () => {
