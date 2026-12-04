@@ -101,21 +101,20 @@ impl LocalRuntime {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let pid = self.in_flight.load(Ordering::SeqCst);
-            let active = jobs.as_ref().filter(|active| active.pid == pid).cloned();
-            if let Some(active) = &active {
-                active.canceled.store(true, Ordering::SeqCst);
+            if pid == 0 || !jobs.as_ref().is_some_and(|active| active.pid == pid) {
+                return false;
             }
-            if active.is_some() { jobs.take() } else { None }
+            jobs.as_ref()
+                .expect("the matching shell is still registered")
+                .canceled
+                .store(true, Ordering::SeqCst);
+            let active = jobs.take().expect("the matching shell is still registered");
+            self.in_flight.store(0, Ordering::SeqCst);
+            active
         };
-        let pid = self.in_flight.swap(0, Ordering::SeqCst);
-        if pid == 0 {
-            return false;
-        }
-        if let Some(active) = active {
-            let _ = active.job.terminate();
-            active.job.close();
-        }
-        kill_tree(Some(pid));
+        let _ = active.job.terminate();
+        active.job.close();
+        kill_tree(Some(active.pid));
         true
     }
 
@@ -174,10 +173,18 @@ impl LocalRuntime {
         #[cfg(windows)]
         {
             use windows_command::{
-                ShellEnvironment, ShellProgram, resolve_shell, script_invocation_json,
+                ShellEnvironment, ShellProgram, resolve_shell, script_arguments_file,
                 windows_script_command,
             };
 
+            if !name
+                .rsplit_once('.')
+                .is_some_and(|(stem, extension)| {
+                    !stem.is_empty() && extension.eq_ignore_ascii_case("ps1")
+                })
+            {
+                return ActionResult::failed("a Windows skill script must be a .ps1");
+            }
             let environment = ShellEnvironment::from_process();
             let Some(shell) = resolve_shell(&environment, &|path| Path::new(path).is_file()) else {
                 return ActionResult::failed("cannot find an absolute Windows shell executable");
@@ -193,27 +200,34 @@ impl LocalRuntime {
             let Some(path) = script.path().to_str() else {
                 return ActionResult::failed("the private script path is not valid UTF-8");
             };
-            let json = match script_invocation_json(path, arguments) {
-                Ok(json) => json,
-                Err(error) => {
-                    return ActionResult::failed(format!("cannot stage script arguments: {error}"));
-                }
-            };
-            let invocation = match TemporaryScript::create("neha-script-invocation.json", &json) {
-                Ok(invocation) => invocation,
+            let arguments_file = match TemporaryScript::create(
+                "neha-script-arguments.txt",
+                &script_arguments_file(arguments),
+            ) {
+                Ok(arguments) => arguments,
                 Err(message) => return ActionResult::failed(message),
             };
-            let Some(invocation_path) = invocation.path().to_str() else {
+            let Some(arguments_path) = arguments_file.path().to_str() else {
                 return ActionResult::failed("the private script argument path is not valid UTF-8");
             };
-            let command = windows_script_command(invocation_path);
+            let command = windows_script_command();
             if let Err(result) = check_shell_command(&command) {
                 return result;
             }
-            // The guard unlinks the file when this future ends, including when
-            // a channel drop cancels it.
-            let result = self.shell(&command).await;
-            drop(invocation);
+            let process = match self.shell_command_with_env(
+                &command,
+                vec![
+                    ("NEHA_SCRIPT_PATH".to_owned(), path.to_owned()),
+                    ("NEHA_SCRIPT_ARGS".to_owned(), arguments_path.to_owned()),
+                ],
+            ) {
+                Ok(process) => process,
+                Err(result) => return result,
+            };
+            // The guards unlink both files when this future ends, including
+            // when a channel drop cancels it.
+            let result = self.run_shell(process, || {}).await;
+            drop(arguments_file);
             drop(script);
             result
         }
@@ -282,7 +296,7 @@ impl LocalRuntime {
         if let Err(result) = check_shell_command(&command) {
             return result;
         }
-        let process = match self.shell_command_with(&command, Some(&script)) {
+        let process = match self.shell_command_with(&command, Some(&script), Vec::new()) {
             Ok(process) => process,
             Err(result) => return result,
         };
@@ -357,7 +371,17 @@ impl LocalRuntime {
     /// them, and only the accepted roots are mounted. A full-access shell builds
     /// no fence at all.
     fn shell_command(&self, command: &str) -> Result<PreparedShell, ActionResult> {
-        self.shell_command_with(command, None)
+        self.shell_command_with(command, None, Vec::new())
+    }
+
+    /// Builds one shell with invocation-specific environment entries.
+    #[cfg(windows)]
+    fn shell_command_with_env(
+        &self,
+        command: &str,
+        extra_env: Vec<(String, String)>,
+    ) -> Result<PreparedShell, ActionResult> {
+        self.shell_command_with(command, None, extra_env)
     }
 
     /// Builds one shell process, mounting `script` when it is a sealed script.
@@ -369,6 +393,7 @@ impl LocalRuntime {
         &self,
         command: &str,
         script: Option<&SealedScript>,
+        extra_env: Vec<(String, String)>,
     ) -> Result<PreparedShell, ActionResult> {
         #[cfg(windows)]
         if self.hosted.is_some() || !matches!(&self.mode, Mode::Managed) {
@@ -675,6 +700,7 @@ impl LocalRuntime {
         }
         process
             .envs(self.env.lock().map(|env| env.clone()).unwrap_or_default())
+            .envs(extra_env)
             .kill_on_drop(true);
         Ok(PreparedShell {
             command: process,
@@ -1695,7 +1721,7 @@ mod windows_command {
     /// Wraps one command in the UTF-8/exit-code protocol used by PowerShell.
     pub(super) fn powershell_script(command: &str) -> String {
         format!(
-            "{POWERSHELL_UTF8_PREFIX}$global:LASTEXITCODE = 0\n$nehaCommandSucceeded = $false\ntry {{\n    & {{\n{command}\n    }}\n    $nehaCommandSucceeded = $?\n}} catch {{ exit 1 }}\nif ($global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\nif (-not $nehaCommandSucceeded) {{ exit 1 }}\nexit 0"
+            "{POWERSHELL_UTF8_PREFIX}$global:LASTEXITCODE = 0\n$nehaCommandSucceeded = $false\ntry {{\n    & {{\n{command}\n    }}\n    $nehaCommandSucceeded = $?\n}} catch {{ exit 1 }}\nif (-not $nehaCommandSucceeded) {{\n    if ($global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\n    exit 1\n}}\nexit 0"
         )
     }
 
@@ -1788,35 +1814,19 @@ mod windows_command {
         }
     }
 
-    /// Builds the PowerShell command that reads a staged script invocation.
-    pub(super) fn windows_script_command(invocation_path: &str) -> String {
-        format!(
-            "$nehaScript = [IO.File]::ReadAllText({}) | ConvertFrom-Json; $nehaArguments = @($nehaScript.arguments); & $nehaScript.path @nehaArguments",
-            powershell_single_quoted(invocation_path)
-        )
+    /// The fixed PowerShell wrapper for a staged skill script.
+    pub(super) fn windows_script_command() -> String {
+        "$nehaArgs = @(Get-Content -LiteralPath $env:NEHA_SCRIPT_ARGS | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }); & $env:NEHA_SCRIPT_PATH @nehaArgs".to_owned()
     }
 
-    /// Serializes the script path and arguments without putting either in
-    /// PowerShell source. `ReadAllText` decodes this JSON as UTF-8 on 5.1.
-    pub(super) fn script_invocation_json(
-        path: &str,
-        arguments: &[String],
-    ) -> Result<Vec<u8>, serde_json::Error> {
-        #[derive(serde::Serialize)]
-        struct Invocation<'a> {
-            path: &'a str,
-            arguments: &'a [String],
+    /// Writes one Base64(UTF-8) argument per line for the fixed wrapper.
+    pub(super) fn script_arguments_file(arguments: &[String]) -> Vec<u8> {
+        let mut file = String::new();
+        for argument in arguments {
+            file.push_str(&STANDARD.encode(argument.as_bytes()));
+            file.push('\n');
         }
-        serde_json::to_vec(&Invocation { path, arguments })
-    }
-
-    fn powershell_single_quoted(word: &str) -> String {
-        format!(
-            "'{}'",
-            word.replace('\'', "''")
-                .replace('\u{2018}', "\u{2018}\u{2018}")
-                .replace('\u{2019}', "\u{2019}\u{2019}")
-        )
+        file.into_bytes()
     }
 
     #[cfg(test)]
@@ -1916,10 +1926,11 @@ mod windows_command {
             );
             assert!(script.contains("$nehaCommandSucceeded = $?"));
             assert!(script.contains("} catch { exit 1 }"));
+            assert!(script.contains("if (-not $nehaCommandSucceeded) {"));
             assert!(
                 script.contains("if ($global:LASTEXITCODE -ne 0) { exit $global:LASTEXITCODE }")
             );
-            assert!(script.contains("if (-not $nehaCommandSucceeded) { exit 1 }"));
+            assert!(script.contains("    exit 1\n}\nexit 0"));
             assert!(script.ends_with("exit 0"));
         }
 
@@ -2012,25 +2023,26 @@ mod windows_command {
         }
 
         #[test]
-        fn skill_script_arguments_stay_in_json_and_the_wrapper_quotes_its_path() {
+        fn skill_arguments_are_base64_utf8_lines_and_the_wrapper_uses_environment() {
             let arguments = vec![
                 "O’Brien".to_owned(),
                 "a\"b".to_owned(),
                 "c'd".to_owned(),
                 "two words".to_owned(),
                 "中文参数".to_owned(),
+                "2025-01-02T03:04:05Z".to_owned(),
+                "first\nsecond".to_owned(),
             ];
-            let json = script_invocation_json("C:\\Temp\\script.ps1", &arguments).unwrap();
-            let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
-            assert_eq!(value["path"], "C:\\Temp\\script.ps1");
-            assert_eq!(value["arguments"], serde_json::json!(arguments));
+            let file = script_arguments_file(&arguments);
+            let lines: Vec<&str> = std::str::from_utf8(&file).unwrap().lines().collect();
+            assert_eq!(lines.len(), arguments.len());
+            for (line, argument) in lines.into_iter().zip(&arguments) {
+                let decoded = STANDARD.decode(line).unwrap();
+                assert_eq!(String::from_utf8(decoded).unwrap(), *argument);
+            }
             assert_eq!(
-                windows_script_command("C:\\Temp\\it's\\invocation.json"),
-                "$nehaScript = [IO.File]::ReadAllText('C:\\Temp\\it''s\\invocation.json') | ConvertFrom-Json; $nehaArguments = @($nehaScript.arguments); & $nehaScript.path @nehaArguments"
-            );
-            assert_eq!(
-                windows_script_command("C:\\Temp\\O’Brien\\invocation.json"),
-                "$nehaScript = [IO.File]::ReadAllText('C:\\Temp\\O’’Brien\\invocation.json') | ConvertFrom-Json; $nehaArguments = @($nehaScript.arguments); & $nehaScript.path @nehaArguments"
+                windows_script_command(),
+                "$nehaArgs = @(Get-Content -LiteralPath $env:NEHA_SCRIPT_ARGS | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }); & $env:NEHA_SCRIPT_PATH @nehaArgs"
             );
         }
 

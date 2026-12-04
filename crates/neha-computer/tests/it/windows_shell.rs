@@ -1,7 +1,9 @@
 //! Native Windows behaviour that the Unix fence tests cannot cover.
 
 use neha_computer::{Action, ActionStatus, ComputerRuntime, LocalRuntime};
-use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
@@ -142,8 +144,8 @@ async fn windows_runs_skill_scripts_and_cleans_them_up() {
     let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
     let result = runtime
         .execute(Action::RunScript {
-            name: "test.cmd".to_owned(),
-            content: "@echo off\r\necho %~f0>script-path.txt\r\necho %1\r\nexit /b 0\r\n"
+            name: "test.ps1".to_owned(),
+            content: "[IO.File]::WriteAllText('script-path.txt', $MyInvocation.MyCommand.Path)\nWrite-Output $args[0]\nexit 0\n"
                 .to_owned(),
             arguments: vec!["script-ok".to_owned()],
         })
@@ -155,7 +157,24 @@ async fn windows_runs_skill_scripts_and_cleans_them_up() {
 }
 
 #[tokio::test]
-async fn windows_skill_script_arguments_are_data_not_powershell_source() {
+async fn windows_refuses_non_powershell_skill_scripts() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
+    for name in ["test.cmd", "test.bat", "tool.exe"] {
+        let result = runtime
+            .execute(Action::RunScript {
+                name: name.to_owned(),
+                content: "echo no".to_owned(),
+                arguments: Vec::new(),
+            })
+            .await;
+        assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+        assert_eq!(result.output.text, "a Windows skill script must be a .ps1");
+    }
+}
+
+#[tokio::test]
+async fn windows_skill_script_arguments_keep_their_exact_text() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
     let arguments = vec![
@@ -164,28 +183,25 @@ async fn windows_skill_script_arguments_are_data_not_powershell_source() {
         "c'd".to_owned(),
         "two words".to_owned(),
         "中文参数".to_owned(),
+        "2025-01-02T03:04:05Z".to_owned(),
+        "first\nsecond".to_owned(),
     ];
     let result = runtime
         .execute(Action::RunScript {
             name: "arguments.ps1".to_owned(),
-            content: "Write-Output $args.Count\nforeach ($argument in $args) { Write-Output $argument }\n"
+            content: "[IO.File]::WriteAllText('argument-count.txt', [string]$args.Count)\nfor ($i = 0; $i -lt $args.Count; $i++) { [IO.File]::WriteAllText((\"argument-{0}.txt\" -f $i), [string]$args[$i]) }\n"
                 .to_owned(),
             arguments: arguments.clone(),
     })
     .await;
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    let stdout = &result
-        .output
-        .shell
-        .as_ref()
-        .expect("structured script output")
-        .stdout;
-    assert!(stdout.lines().any(|line| line == "5"), "{stdout:?}");
-    for argument in arguments {
-        assert!(
-            result.output.text.contains(&argument),
-            "missing {argument:?}: {result:?}"
-        );
+    let workspace = runtime.workspace();
+    let count = std::fs::read_to_string(workspace.join("argument-count.txt")).unwrap();
+    assert_eq!(count, arguments.len().to_string());
+    for (index, argument) in arguments.iter().enumerate() {
+        let actual =
+            std::fs::read_to_string(workspace.join(format!("argument-{index}.txt"))).unwrap();
+        assert_eq!(&actual, argument, "argument {index} changed");
     }
 }
 
@@ -207,6 +223,7 @@ async fn windows_outputs_utf8_and_preserves_exit_codes() {
         ("exit 1", 1),
         ("exit 42", 42),
         ("cmd.exe /c exit 42", 42),
+        ("cmd.exe /c exit 42; Write-Output OK", 0),
         ("Get-Item does-not-exist -ErrorAction SilentlyContinue", 1),
         (
             "cmd.exe /c exit 0; Get-Item does-not-exist -ErrorAction SilentlyContinue",
@@ -333,31 +350,43 @@ async fn timing_out_a_windows_shell_kills_its_grandchild() {
         })
     };
     let pid = wait_for_pid_file(&folder.path().join("grandchild.pid")).await;
-    assert!(
-        process_is_running(pid),
-        "the grandchild must start before timeout"
-    );
+    let process = ProcessHandle::open(pid);
+    process.assert_running("the grandchild must start before timeout");
     let result = tokio::time::timeout(std::time::Duration::from_secs(8), running)
         .await
         .expect("the timed-out shell must settle")
         .unwrap();
     assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
-    wait_for_process_exit(pid).await;
+    process.wait_for_exit().await;
 }
 
 #[tokio::test]
 async fn a_windows_shell_that_exits_normally_kills_the_grandchild_it_started() {
+    use std::sync::Arc;
+
     let folder = tempfile::tempdir().unwrap();
     write_grandchild_helper(folder.path());
-    let runtime = LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap();
-    let result = runtime
-        .execute(Action::Shell {
-            command: "cmd.exe /c start \"\" /b grandchild.cmd; while (-not (Test-Path -LiteralPath 'grandchild.pid')) { Start-Sleep -Milliseconds 20 }".to_owned(),
+    let runtime = Arc::new(LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap());
+    let running = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "cmd.exe /c start \"\" /b grandchild.cmd; while (-not (Test-Path -LiteralPath 'grandchild.pid')) { Start-Sleep -Milliseconds 20 }; while (-not (Test-Path -LiteralPath 'grandchild.release')) { Start-Sleep -Milliseconds 20 }".to_owned(),
+                })
+                .await
         })
-        .await;
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    };
     let pid = wait_for_pid_file(&folder.path().join("grandchild.pid")).await;
-    wait_for_process_exit(pid).await;
+    let process = ProcessHandle::open(pid);
+    process.assert_running("the grandchild must be alive before the parent exits");
+    std::fs::write(folder.path().join("grandchild.release"), "").unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(8), running)
+        .await
+        .expect("the parent shell must settle")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    process.wait_for_exit().await;
 }
 
 #[tokio::test]
@@ -378,17 +407,15 @@ async fn cancelling_a_windows_shell_kills_its_grandchild() {
         })
     };
     let pid = wait_for_pid_file(&folder.path().join("grandchild.pid")).await;
-    assert!(
-        process_is_running(pid),
-        "the grandchild must be alive before cancellation"
-    );
+    let process = ProcessHandle::open(pid);
+    process.assert_running("the grandchild must be alive before cancellation");
     assert!(runtime.cancel_in_flight(), "the shell should be in flight");
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), running)
         .await
         .expect("the cancelled shell must settle")
         .unwrap();
     assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    wait_for_process_exit(pid).await;
+    process.wait_for_exit().await;
 }
 
 #[tokio::test]
@@ -409,13 +436,11 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
         }
     });
     let pid = wait_for_pid_file(&folder.path().join("grandchild.pid")).await;
-    assert!(
-        process_is_running(pid),
-        "the grandchild must be alive before drop"
-    );
+    let process = ProcessHandle::open(pid);
+    process.assert_running("the grandchild must be alive before drop");
     running.abort();
     let _ = running.await;
-    wait_for_process_exit(pid).await;
+    process.wait_for_exit().await;
 }
 
 #[tokio::test]
@@ -424,8 +449,8 @@ async fn a_failed_windows_skill_script_keeps_its_exit_code_and_cleans_up() {
     let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
     let result = runtime
         .execute(Action::RunScript {
-            name: "failure.cmd".to_owned(),
-            content: "@echo off\r\necho %~f0>script-path.txt\r\nexit /b 42\r\n".to_owned(),
+            name: "failure.ps1".to_owned(),
+            content: "[IO.File]::WriteAllText('script-path.txt', $MyInvocation.MyCommand.Path)\nexit 42\n".to_owned(),
             arguments: Vec::new(),
         })
         .await;
@@ -454,16 +479,15 @@ async fn cancelling_a_windows_skill_script_removes_its_staged_file() {
         tokio::spawn(async move {
             runtime
                 .execute(Action::RunScript {
-                    name: "slow.cmd".to_owned(),
-                    content:
-                        "@echo off\r\necho %~f0>script-path.txt\r\nping -n 30 127.0.0.1 >nul\r\n"
-                            .to_owned(),
+                    name: "slow.ps1".to_owned(),
+                    content: "[IO.File]::WriteAllText('script-path.txt', $MyInvocation.MyCommand.Path)\nStart-Sleep -Seconds 30\n"
+                        .to_owned(),
                     arguments: Vec::new(),
                 })
                 .await
         })
     };
-    let staged = wait_for_script_path(runtime.workspace()).await;
+    let staged = wait_for_live_script_path(runtime.workspace()).await;
     assert!(runtime.cancel_in_flight(), "the script should be in flight");
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), running)
         .await
@@ -492,7 +516,7 @@ async fn dropping_a_windows_skill_script_future_removes_its_staged_file() {
                 .await
         })
     };
-    let staged = wait_for_script_path(runtime.workspace()).await;
+    let staged = wait_for_live_script_path(runtime.workspace()).await;
     running.abort();
     let _ = running.await;
     assert!(!staged.exists(), "the dropped script must be removed");
@@ -533,11 +557,25 @@ fn write_grandchild_helper(folder: &std::path::Path) {
 }
 
 async fn wait_for_script_path(folder: &std::path::Path) -> std::path::PathBuf {
+    wait_for_script_path_matching(folder, false).await
+}
+
+async fn wait_for_live_script_path(folder: &std::path::Path) -> std::path::PathBuf {
+    wait_for_script_path_matching(folder, true).await
+}
+
+async fn wait_for_script_path_matching(
+    folder: &std::path::Path,
+    require_exists: bool,
+) -> std::path::PathBuf {
     let path = folder.join("script-path.txt");
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while tokio::time::Instant::now() < deadline {
         if let Ok(path) = std::fs::read_to_string(&path) {
-            return std::path::PathBuf::from(path.trim());
+            let path = std::path::PathBuf::from(path.trim());
+            if !path.as_os_str().is_empty() && (!require_exists || path.exists()) {
+                return path;
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -555,27 +593,57 @@ async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
     panic!("the grandchild did not record its pid");
 }
 
-async fn wait_for_process_exit(pid: u32) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        if !process_is_running(pid) {
-            return;
+struct ProcessHandle(usize);
+
+impl ProcessHandle {
+    fn open(pid: u32) -> Self {
+        // SAFETY: `OpenProcess` only queries the child process; a non-null
+        // handle is owned and closed by this value.
+        let handle =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            // SAFETY: `GetLastError` only reads the current thread's error code.
+            let error = unsafe { GetLastError() };
+            panic!("cannot open process {pid}: {error}");
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        Self(handle as usize)
     }
-    panic!("process {pid} is still running after its shell ended");
+
+    fn wait_status(&self) -> u32 {
+        // SAFETY: the stored handle stays live until this value is dropped.
+        unsafe { WaitForSingleObject(self.0 as HANDLE, 0) }
+    }
+
+    fn assert_running(&self, message: &str) {
+        match self.wait_status() {
+            WAIT_TIMEOUT => {}
+            WAIT_OBJECT_0 => panic!("{message}: process already exited"),
+            status => panic!("{message}: WaitForSingleObject returned {status}"),
+        }
+    }
+
+    async fn wait_for_exit(&self) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match self.wait_status() {
+                WAIT_OBJECT_0 => return,
+                WAIT_TIMEOUT => {}
+                WAIT_FAILED => {
+                    // SAFETY: `GetLastError` only reads the current thread's error code.
+                    let error = unsafe { GetLastError() };
+                    panic!("WaitForSingleObject failed: {error}");
+                }
+                status => panic!("unexpected WaitForSingleObject result: {status}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the process is still running after its shell ended");
+    }
 }
 
-fn process_is_running(pid: u32) -> bool {
-    // SAFETY: `OpenProcess` only queries the own-process handle; a non-null
-    // handle is closed below after the zero-timeout wait.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
-    if handle.is_null() {
-        return false;
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        // SAFETY: this value owns the handle and does not use it afterwards.
+        unsafe { CloseHandle(self.0 as HANDLE) };
     }
-    // SAFETY: the handle is live and `WaitForSingleObject` takes no pointers.
-    let running = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
-    // SAFETY: this call owns the handle and does not use it afterwards.
-    unsafe { CloseHandle(handle) };
-    running
 }
