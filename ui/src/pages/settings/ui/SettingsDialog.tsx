@@ -96,6 +96,8 @@ interface SettingsDialogProps {
   // Whether a User receives the initial Bot. Every User reads it; only the
   // Space Owner and the Admins change it.
   welcomeBot: boolean;
+  // A completed policy read supplies actual values, which stay readable while
+  // a reread waits or fails.
   spaceSettingsLoaded: boolean;
   // Whether an Admin paused all Standing Work. Every User reads it; only the
   // Space Owner and the Admins change it.
@@ -111,11 +113,17 @@ interface SettingsDialogProps {
   catalogLoadStatus: SettingsReadStatus;
   usersStatus: SettingsReadStatus;
   providersStatus: SettingsReadStatus;
+  policiesStatus: SettingsReadStatus;
+  invitationsStatus: SettingsReadStatus;
+  vaultStatus: SettingsReadStatus;
   onRefreshComputers: () => Promise<void>;
   onRefreshAdminComputers: () => Promise<void>;
   onRefreshCatalog: () => Promise<void>;
   onRefreshPeople: () => Promise<void>;
   onRefreshProviders: () => Promise<void>;
+  onRefreshPolicies: () => Promise<void>;
+  onRefreshInvitations: () => Promise<void>;
+  onRefreshVault: () => Promise<void>;
   // The clients signed in as this User, which the Account section lists.
   sessions: Session[];
   sessionsStatus: SessionsStatus;
@@ -448,10 +456,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 welcomeBot={props.welcomeBot}
                 standingWorkPaused={standingPaused()}
                 loaded={props.spaceSettingsLoaded}
-                loading={props.busy}
-                failed={props.error !== null}
+                status={props.policiesStatus}
                 canManage={administers()}
                 busy={props.busy}
+                onRefresh={props.onRefreshPolicies}
                 onWelcomeBot={props.onWelcomeBot}
                 onStandingWorkPaused={chooseStandingWorkPaused}
               />
@@ -505,8 +513,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 shown={shown() === "vault"}
                 vault={props.vault}
                 bots={props.bots}
+                status={props.vaultStatus}
                 busy={props.busy}
                 error={props.error}
+                onRefresh={props.onRefreshVault}
                 onVaultRemove={props.onVaultRemove}
                 onVaultUpdate={props.onVaultUpdate}
                 onVaultReplace={props.onVaultReplace}
@@ -534,7 +544,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 state={sections.invitations}
                 shown={shown() === "invitations" && administers()}
                 invitations={props.invitations}
+                status={props.invitationsStatus}
                 busy={props.busy}
+                onRefresh={props.onRefreshInvitations}
                 onInvite={props.onInvite}
                 onRevokeInvitation={props.onRevokeInvitation}
                 onNote={showNote}

@@ -3,6 +3,7 @@ import type { Bot, VaultBots, VaultEntry, VaultKind, VaultUpdate } from "@/share
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
+import type { SettingsReadStatus } from "../../model/store";
 import { sameVaultBots } from "../../model/vault";
 import InlineConfirm from "../InlineConfirm";
 import type { SectionProps } from "./SectionProps";
@@ -353,8 +354,10 @@ export default function VaultSection(
     state: ReturnType<typeof createVaultSectionState>;
     vault: VaultEntry[];
     bots: Bot[];
+    status: SettingsReadStatus;
     busy: boolean;
     error: string | null;
+    onRefresh: () => Promise<void>;
     onVaultRemove: (entry: string) => Promise<boolean>;
     onVaultUpdate: (input: VaultUpdate) => Promise<boolean>;
     onVaultReplace: (entry: string, value: string) => Promise<boolean>;
@@ -368,7 +371,7 @@ export default function VaultSection(
     props.onNote(null);
     if (await props.onVaultRemove(entry)) {
       setArmedRemove(null);
-      props.onNote("settings.vault.remove.done");
+      noteWrite("settings.vault.remove.done");
     }
   }
 
@@ -384,10 +387,11 @@ export default function VaultSection(
     setEditor(null);
   }
 
-  // A finished write closes its editor and answers with the dialog note.
+  // A finished write closes its editor. A failed follow-up read does not undo
+  // the saved write, so the note distinguishes that from a plain success.
   function noteWrite(note: MessageKey) {
     setEditor(null);
-    props.onNote(note);
+    props.onNote(props.status === "error" ? "settings.vault.write.readFailed" : note);
   }
 
   return (
@@ -395,13 +399,33 @@ export default function VaultSection(
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.vault")}</h2>
         <p class="panel__note">{t("settings.vault.hint")}</p>
+        <Show when={props.status === "error"}>
+          <div class="panel__foot panel__foot--end">
+            <p class="panel__note">{t("settings.read.error")}</p>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.status === "loading"}
+              onClick={() => void props.onRefresh()}
+            >
+              {t("common.retry")}
+            </button>
+          </div>
+        </Show>
+        <Show when={props.status === "idle" || props.status === "loading"}>
+          <p class="rows__empty" role="status">
+            {t("common.loading")}
+          </p>
+        </Show>
         <Show
           when={props.vault.length > 0}
           fallback={
-            <div class="side-empty">
-              <p class="side-empty__title">{t("settings.vault.empty.title")}</p>
-              <p class="side-empty__text">{t("settings.vault.empty.text")}</p>
-            </div>
+            <Show when={props.status === "ready"}>
+              <div class="side-empty">
+                <p class="side-empty__title">{t("settings.vault.empty.title")}</p>
+                <p class="side-empty__text">{t("settings.vault.empty.text")}</p>
+              </div>
+            </Show>
           }
         >
           <div class="rows">
