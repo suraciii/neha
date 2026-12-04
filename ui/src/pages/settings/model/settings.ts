@@ -8,6 +8,7 @@ import { createEffect, onCleanup } from "solid-js";
 import type {
   Account,
   AuthenticatorStart,
+  CatalogPreview,
   CatalogRefreshResult,
   CatalogStatus,
   CatalogVendor,
@@ -16,9 +17,13 @@ import type {
   InFlightMode,
   Invitation,
   Model,
+  ModelOverrideField,
+  ModelOverrides,
   Provider,
+  ProviderPreviewResult,
   ProviderProtocol,
   Session,
+  SpaceSettings,
   ThinkingLevel,
   User,
   VaultReplaceResult,
@@ -26,7 +31,7 @@ import type {
   VaultUpdateResult,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
-import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
+import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
@@ -63,13 +68,6 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     value === "account"
     ? value
     : null;
-}
-
-interface SpaceSettings {
-  hosted: boolean;
-  your_spaces_url: string | null;
-  welcome_bot: boolean;
-  standing_work_paused: boolean;
 }
 
 // What the shell hands the page: its transport, the settings store it shares
@@ -421,20 +419,7 @@ export function createSettings(deps: SettingsDeps) {
   async function connectProvider(input: CustomProviderInput): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<unknown>("provider_add", {
-        protocol: input.protocol,
-        base_url: input.baseUrl,
-        api_key: input.apiKey,
-        models: [
-          {
-            name: input.model,
-            context_limit: input.contextLimit,
-            max_output: input.maxOutput,
-            reads_images: false,
-          },
-        ],
-        default_model: input.model,
-      });
+      await commands.command<unknown>("provider_add", customProviderArguments(input));
       await refreshProviders();
       patch({ managing: false });
       return true;
@@ -496,25 +481,64 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function setModelThinking(
-    model: string,
-    levels: { level: ThinkingLevel; api: string | null }[] | null,
-  ): Promise<boolean> {
+  async function setModelOverrides(model: string, overrides: ModelOverrides): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const args: Record<string, unknown> = { model };
-      if (levels !== null) {
-        // An enabled level with no value travels as null: the Space records
-        // the level as offered while sending no reasoning control for it.
-        args.levels = levels.map(({ level, api }) => ({ level, api }));
-      }
-      await commands.command("model_thinking_set", args);
+      await commands.command("model_set", { model, overrides });
       await refreshProviders();
       patch({ managing: false });
       return true;
     } catch (reason) {
       patch({ manageError: reason, managing: false });
       return false;
+    }
+  }
+
+  async function resetModelFields(model: string, fields: ModelOverrideField[]): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("model_reset", { model, fields });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  // Both previews are reads. A failure leaves the last form draft intact and
+  // writes no Provider, Model, key, or command-log entry.
+  async function previewCatalog(
+    vendor: string,
+    protocol: ProviderProtocol | null,
+  ): Promise<CatalogPreview | null> {
+    try {
+      return await commands.command<CatalogPreview>("catalog_show", {
+        vendor,
+        ...(protocol === null ? {} : { protocol }),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function previewProvider(input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    metadataVendor: string | null;
+  }): Promise<ProviderPreviewResult | null> {
+    try {
+      return await commands.command<ProviderPreviewResult>("provider_preview", {
+        base_url: input.baseUrl,
+        api_key: input.apiKey,
+        protocol: input.protocol,
+        discover: true,
+        ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
+      });
+    } catch {
+      return null;
     }
   }
 
@@ -1178,7 +1202,10 @@ export function createSettings(deps: SettingsDeps) {
     removeProvider,
     refreshProviderModels,
     makeDefaultModel,
-    setModelThinking,
+    setModelOverrides,
+    resetModelFields,
+    previewCatalog,
+    previewProvider,
     refreshCatalog,
     createInvitation,
     revokeInvitation,

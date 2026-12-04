@@ -47,7 +47,7 @@ export interface SessionDeps {
 }
 
 export function createSession(deps: SessionDeps) {
-  const { commands, chat: chatState, setChat, setSettings, shell: shellState, setShell } = deps;
+  const { commands, setChat, setSettings, shell: shellState, setShell } = deps;
   const [ready, setReady] = createSignal(false);
   const [offline, setOffline] = createSignal(false);
   const [authMode, setAuthMode] = createSignal<AuthMode>("login");

@@ -1,0 +1,72 @@
+import type {
+  Model,
+  ModelOverrideField,
+  ModelOverrides,
+  ModelSource,
+  PreviewModel,
+} from "@/shared/api";
+
+// The source a field shows after sparse overrides are applied. A legacy manual
+// Model keeps its recorded values until an Admin resets them, so those values
+// are custom rather than catalog or endpoint metadata.
+export type FieldSource = "catalog" | "discovered" | "fallback" | "custom";
+
+export function sourceOf(
+  model: Pick<Model, "name" | "source">,
+  vendor?: string | null,
+): ModelSource {
+  if (model.source) return model.source;
+  if (vendor) return { kind: "catalog", vendor, model: model.name };
+  return { kind: "fallback" };
+}
+
+export function hasOverrides(overrides: ModelOverrides | null | undefined): boolean {
+  return Object.values(overrides ?? {}).some((value) => value !== null && value !== undefined);
+}
+
+// Endpoint discovery only supplies the two limits. Capabilities it does not
+// disclose keep the conservative fallback even when the Model as a whole was
+// discovered.
+export function fieldSource(
+  source: ModelSource,
+  overrides: ModelOverrides | null | undefined,
+  field: ModelOverrideField,
+): FieldSource {
+  if (overrides?.[field] !== null && overrides?.[field] !== undefined) return "custom";
+  if (source.kind === "legacy") return "custom";
+  if (source.kind === "catalog") return "catalog";
+  if (source.kind === "discovered" && (field === "context_limit" || field === "max_output")) {
+    return "discovered";
+  }
+  return "fallback";
+}
+
+export function modelFieldSource(
+  model: Pick<Model, "name" | "source" | "overrides">,
+  vendor: string | null | undefined,
+  field: ModelOverrideField,
+): FieldSource {
+  return fieldSource(sourceOf(model, vendor), model.overrides, field);
+}
+
+// A Model with any sparse choice wears the custom mark; resetting its last
+// choice restores the mark of the metadata it inherits.
+export function badgeSource(
+  model: Pick<Model, "name" | "source" | "overrides">,
+  vendor?: string | null,
+): FieldSource {
+  if (hasOverrides(model.overrides)) return "custom";
+  const source = sourceOf(model, vendor);
+  return source.kind === "legacy" ? "custom" : source.kind;
+}
+
+export function metadataUnavailable(
+  model: Pick<Model, "name" | "source">,
+  vendor?: string | null,
+): boolean {
+  return sourceOf(model, vendor).kind === "fallback";
+}
+
+export function deprecated(model: Pick<PreviewModel, "status"> | Pick<Model, "status">): boolean {
+  return model.status === "deprecated";
+}

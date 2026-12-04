@@ -3011,6 +3011,8 @@ export class FakeCommands {
       case "catalog_list":
       case "catalog_status":
       case "catalog_refresh":
+      case "catalog_show":
+      case "provider_preview":
       case "provider_add":
       case "provider_connect":
       case "provider_update":
@@ -3018,6 +3020,8 @@ export class FakeCommands {
       case "provider_refresh":
       case "model_default":
       case "model_thinking_set":
+      case "model_set":
+      case "model_reset":
         return providerCommand<T>(space, emit, ensureInitialBot, name, args);
       case "message_send": {
         if (sendGate) await sendGate;
@@ -3704,6 +3708,7 @@ export class FakeCommands {
         return {
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
+          default_thinking: space.defaultThinking,
         } as T;
       case "space_update": {
         if (!space.account.is_admin) {
@@ -3722,6 +3727,7 @@ export class FakeCommands {
         return {
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
+          default_thinking: space.defaultThinking,
         } as T;
       }
       case "space_quotas_update": {
@@ -3935,15 +3941,11 @@ export class FakeCommands {
         // it or names it explicitly here.
         type UnsupportedCommandName =
           | "group_threads_list"
-          | "catalog_show"
           | "computer_add"
           | "conversation_list"
           | "mcp_sign_in_finish"
-          | "model_reset"
-          | "model_set"
           | "plugin_install_pinned"
           | "plugin_preview"
-          | "provider_preview"
           | "control_release"
           | "vault_set";
         const unsupported: UnsupportedCommandName = name;

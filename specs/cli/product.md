@@ -76,36 +76,117 @@ Each saved Space keeps its own credential. `neha --target <address>` or `NEHA_TA
 NEHA_PROVIDER_KEY=... neha provider connect openai
 ```
 
-`neha provider add` connects an endpoint and its Models. The key comes from `NEHA_PROVIDER_KEY` or the terminal prompt, never from the command line.
+`neha provider connect <vendor> [--base-url <url>] [--protocol <protocol>] [--thinking <level>]` overrides the preset. The Models inherit the vendor's catalog metadata.
+
+`neha provider add` connects a custom endpoint and its Models. The key comes from `NEHA_PROVIDER_KEY` or the terminal prompt, never from the command line.
 
 ```bash
 NEHA_PROVIDER_KEY=... neha provider add --base-url https://api.example.com/v1 \
-  --protocol chat-completions --model example-chat
+  --protocol chat-completions --metadata-vendor openai \
+  --model example-chat --model example-reasoner
 ```
 
-`--discover` replaces the named Models with the endpoint's own `/models` answer. A failed discovery records nothing and asks for `--model`.
+`--model <name>` repeats for a named Model list and is required unless `--discover` is present. `--discover` reads the endpoint's `/models` answer instead. `--select <name>` repeats to keep only named discovered Models; it requires `--discover`.
 
-`--protocol` is `chat-completions` (the default), `openai-responses`, or `anthropic-messages`. `--thinks` marks the Models as able to think, and `--no-tools` marks them as unable to call tools.
+`--metadata-vendor <vendor>` explicitly borrows that catalog vendor's metadata. The command does not infer a vendor from the URL or from a Model name.
 
-`--thinking off|minimal|low|medium|high|max` sets the Space's default thinking level; without it the default is `medium`. A Model that is not marked `--thinks` ignores the level.
+`--default-model <name>` chooses the default Model. Without it, the Space applies the Provider's default-model rule in [Model](../model/product.md).
 
-`neha provider refresh <provider>` reads the Models again from the catalog or the endpoint. A Model whose name is unchanged keeps its identity; a removed Model is retired.
+`--protocol` is `chat-completions` (the default), `openai-responses`, or `anthropic-messages`. `--thinking off|minimal|low|medium|high|max` sets the Space's default thinking level; without it the default is `medium`.
 
-`neha provider list` prints each Provider's vendor, protocol, and address. `neha model list` prints each Model's context, output, image, thinking levels and the value each sends, tools, and default state.
+Each named Model is a sparse declaration. An omitted field inherits the explicit catalog vendor's metadata, discovery metadata, or the conservative fallback. The command sends no capability defaults.
 
-`neha model default <model>` sets the Space's default Model, as [Settings](../client/product.md#settings) does in the browser. Only an Admin sets it, and every Bot without its own Model uses it.
+The capability flags remain accepted but are deprecated:
 
-`neha model thinking set <model> --level <LEVEL[=API]>...` replaces the complete mapping a manual Model sends to the Provider: a level the command does not name is removed.
+| Flag | Explicit override |
+| --- | --- |
+| `--context-limit <tokens>` | `context_limit` |
+| `--max-output <tokens>` | `max_output` |
+| `--no-images` | `reads_images = false` |
+| `--no-tools` | `tools = false` |
+| `--thinks` | The protocol's default thinking mapping |
 
-`--level high=xhigh` sends `xhigh` for High, `--level high=` sends no reasoning control, and `off` carries no value. `neha model thinking reset <model>` restores the protocol's default values of a Model that has a mapping.
+Their help says `deprecated; prefers catalog metadata`. A new edit uses `neha model set` after the Provider is connected.
 
-Only an Admin changes the values, and a catalog vendor's Model keeps the values its catalog entry derives.
+`neha provider preview` resolves a custom endpoint without connecting it:
 
-A rejection names what to fix: the same level twice, a value on `off`, a value Anthropic Messages cannot read as a token budget, or a Bot left with a level the edit drops. A mapping needs a level other than `off`; a reset cannot make a thinking Model nonthinking.
+```bash
+neha provider preview --base-url https://api.example.com/v1 \
+  --metadata-vendor openai --model example-chat
+
+neha provider preview --base-url https://api.example.com/v1 --discover
+```
+
+`--model <name>` repeats and is required unless `--discover` is present. `--protocol`, `--metadata-vendor`, and `--default-thinking` are optional. `--api-key <key>` supplies a key for one discovery request; an endpoint that needs no key works without it.
+
+The preview prints the protocol, base URL, metadata vendor, discovery mode, default Model, and each Model's resolved summary. `--default-thinking <level>` prints the default Model's closest effective level.
+
+The preview writes nothing, enters no `command_log`, and neither saves nor logs the key. A named preview does not contact the endpoint. A discovery preview contacts only the Model-list endpoint.
+
+`neha provider refresh <provider>` applies the Provider's refresh mode:
+
+| Mode | Refresh behavior |
+| --- | --- |
+| Catalog | Rereads the catalog |
+| Discover | Rereads `/models` |
+| Named | Does not call `/models` |
+
+A Model whose name is unchanged keeps its identity and overrides. A removed Model is retired.
+
+`neha provider list` prints each Provider's identifier, vendor, protocol, and address.
+
+### Models
+
+`neha model list` prints a header and one row per Model. The header names the default Model, the Space's default thinking preference, and the level the default Model actually uses.
+
+Each row prints the Model identifier, name, context limit, output limit, image support, thinking mapping, tools, and source. The source is `catalog`, `discovered`, `fallback`, or `legacy`.
+
+A row adds these stable markers when they apply:
+
+| Marker | Meaning |
+| --- | --- |
+| `custom` | The Model has at least one explicit override |
+| `deprecated` | The catalog marks the Model deprecated |
+| `metadata unavailable` | The Model uses fallback metadata |
+| `display_name <name>` | The display name differs from the request name |
+| `default` | The Model is the Space default |
+
+`neha model default <name-or-id>` sets the Space's default Model, as [Settings](../client/product.md#settings) does in the browser. A valid identifier is used directly. Otherwise the name MUST match exactly one Model.
+
+An ambiguous name is refused with the candidate Model identifiers. A name no Model holds is refused. The command prints the selected identifier and name.
+
+Only an Admin sets the default, and every Bot without its own Model uses it.
+
+Every Model command that accepts `<name-or-id>` uses the same exact-name resolution and ambiguity errors.
+
+`neha model set <name-or-id>` changes only the fields it names:
+
+| Flag | Override |
+| --- | --- |
+| `--context-limit <tokens>` | `context_limit` |
+| `--max-output <tokens>` | `max_output` |
+| `--images` or `--no-images` | `reads_images` |
+| `--tools` or `--no-tools` | `tools` |
+| `--level <LEVEL[=API]>` | One entry in a replacement thinking mapping; repeatable |
+| `--no-thinking` | `ThinkingOverride::Disabled` |
+
+The command requires at least one field. It accepts catalog Models and keeps every unstated field inherited. `--level` and `--no-thinking` conflict.
+
+`neha model reset <name-or-id> [--field <field>]...` clears only the named overrides. The fields are `context_limit`, `max_output`, `reads_images`, `tools`, and `thinking`. With no fields, it clears every override.
+
+Only an Admin changes a Model. The default Model cannot be changed to `tools = false`. An invalid thinking mapping is refused without changing the Model or any Bot selection.
+
+`neha model thinking set <name-or-id> --level <LEVEL[=API]>...` replaces the complete thinking mapping: a level the command does not name is removed.
+
+`--level high=xhigh` sends `xhigh` for High, `--level high=` sends no reasoning control, and `off` carries no value. `neha model thinking reset <name-or-id>` clears a catalog Model's thinking override. On a manual Model with a mapping, it restores the protocol's defaults.
+
+A rejection names what to fix: the same level twice, a value on `off`, a value Anthropic Messages cannot read as a token budget, or a Bot left with a level the edit drops. A mapping needs a level other than `off`.
 
 ## Catalog
 
 `neha catalog list` prints every vendor in the catalog, its protocol, Model count, and whether Neha can connect it. A vendor Neha cannot connect prints `(not connectable)`; an unsupported protocol is one reason.
+
+`neha catalog show <vendor> [--protocol <protocol>]` prints the vendor's base URL, protocol, default Model, and resolved Model summaries without writing. Each summary includes context, output, source, display name, and deprecation state. The command needs no API key and makes no network request.
 
 `neha catalog status` prints whether the built-in snapshot or the cache is in use, its age, and whether it is stale. `neha catalog refresh` fetches the catalog again; a failed fetch keeps the last known good copy.
 

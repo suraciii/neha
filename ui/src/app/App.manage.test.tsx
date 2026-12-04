@@ -4,7 +4,15 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { CatalogVendor, MemoryEntry, Model, Rule, ThinkingLevel } from "@/shared/api";
+import type {
+  CatalogPreview,
+  CatalogVendor,
+  MemoryEntry,
+  Model,
+  PreviewModel,
+  Rule,
+  ThinkingLevel,
+} from "@/shared/api";
 import { formatBytes, ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
@@ -97,6 +105,47 @@ const openaiVendor: CatalogVendor = {
   model_count: 12,
 };
 
+function previewModel(overrides: Partial<PreviewModel> = {}): PreviewModel {
+  return {
+    name: "Atlas",
+    display_name: "Atlas Pro",
+    context_limit: 400_000,
+    max_output: 128_000,
+    reads_images: true,
+    thinks: true,
+    tools: true,
+    thinking: sends("low", "high"),
+    thinking_levels: ["low", "high"],
+    source: { kind: "catalog", vendor: "openai", model: "Atlas" },
+    status: null,
+    release_date: "2026-01-01",
+    ...overrides,
+  };
+}
+
+function openaiPreview(): CatalogPreview {
+  return {
+    vendor: "openai",
+    protocol: "openai_responses",
+    base_url: "https://api.openai.com/v1",
+    default_model: "Atlas",
+    models: [
+      previewModel(),
+      previewModel({
+        name: "Atlas old",
+        display_name: "Atlas Old",
+        status: "deprecated",
+        reads_images: false,
+        tools: false,
+        thinking: null,
+        thinks: false,
+        thinking_levels: [],
+        source: { kind: "catalog", vendor: "openai", model: "Atlas old" },
+      }),
+    ],
+  };
+}
+
 // The field the test names, by its name. The Settings dialog overlays the
 // shell, so its own fields win over the setup form a first run shows behind it.
 function field<T extends HTMLElement>(view: View, name: string): T {
@@ -173,7 +222,7 @@ function pickerRows(picker: HTMLElement, side: "models" | "thinking"): HTMLLabel
 function pickerRow(picker: HTMLElement, name: string): HTMLLabelElement {
   const row = pickerRows(picker, "models")
     .concat(pickerRows(picker, "thinking"))
-    .find((known) => known.querySelector(".bot-model__name")?.textContent === name);
+    .find((known) => known.querySelector(".bot-model__name")?.textContent?.trim() === name);
   if (!row) throw new Error(`no ${name} row in the Model chooser`);
   return row;
 }
@@ -423,7 +472,7 @@ describe("App management", () => {
     const thinking = openModelPicker(view);
     const levels = pickerRows(thinking, "thinking");
     expect(levels).toHaveLength(4);
-    expect(levels[0]?.textContent).toBe("Follow default");
+    expect(levels[0]?.textContent).toContain("Follow default");
     flush(() => fireEvent.click(pickerRadio(pickerRow(thinking, "Medium"))));
     await waitFor(() => expect(space.updates).toHaveLength(2));
     expect(space.updates[1]).toMatchObject({ bot: "b1", thinking: "medium" });
@@ -434,6 +483,31 @@ describe("App management", () => {
     pickThinking(view, "Medium");
     await drain();
     expect(space.updates).toHaveLength(2);
+  });
+
+  it("shows the Space's effective default thinking and Model warnings", async () => {
+    space.defaultThinking = "low";
+    space.models = [
+      thinker,
+      {
+        ...plain,
+        status: "deprecated",
+        source: { kind: "fallback" },
+      },
+    ];
+    const view = await openBots();
+    await openBotTab(view, "info");
+
+    await waitFor(() => expect(modelTrigger(view).textContent).toBe("Space default · runs at Low"));
+    const picker = openModelPicker(view);
+    const rows = pickerRows(picker, "models");
+    expect(rows).toHaveLength(3);
+    expect(rows[1]?.textContent).toContain("Atlas");
+    expect(rows[2]?.textContent).toContain("no images");
+    expect(rows[2]?.textContent).toContain("deprecated");
+    expect(rows[2]?.textContent).toContain("metadata unavailable");
+    expect(pickerRows(picker, "thinking")[0]?.textContent).toContain("runs at Low");
+    expect(space.updates).toEqual([]);
   });
 
   it("closes the Model chooser with Escape before the Bot page", async () => {
@@ -984,7 +1058,9 @@ describe("App management", () => {
     await waitFor(() => expect(space.asked).toContain("bot_update"));
     // The row says what the Space holds, not what it refused.
     await waitFor(() =>
-      expect(element(view, ".bot-model__trigger").textContent).toBe("Space default"),
+      expect(element(view, ".bot-model__trigger").textContent).toBe(
+        "Space default · runs at Medium",
+      ),
     );
     await waitFor(() =>
       expect(element(view, '[role="alert"]').textContent).toBe(
@@ -1046,6 +1122,205 @@ describe("App management", () => {
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Provider added."));
   });
 
+  it("previews inherited catalog metadata without writing a Provider", async () => {
+    space.vendors = [openaiVendor];
+    space.catalogPreviews.openai = openaiPreview();
+    const seq = space.seq;
+    const view = await openSettings();
+
+    press(view, "Add Provider");
+    choose(view, "vendor", "openai");
+    await waitFor(() => expect(element(view, ".provider-preview")).toBeTruthy());
+    const preview = element(view, ".provider-preview");
+    expect(preview.textContent).toContain("Inherited from the catalog");
+    expect(preview.textContent).toContain("OpenAI · 2 Models · Default: Atlas");
+    expect(preview.textContent).toContain("Atlas Pro");
+    expect(preview.textContent).toContain("Context 400,000 · Max output 128,000");
+    expect(preview.textContent).toContain("images · tools · Thinking Low · High");
+    expect(preview.textContent).toContain("deprecated");
+    expect(space.catalogShows).toEqual([{ vendor: "openai", protocol: undefined }]);
+    expect(space.connects).toEqual([]);
+    expect(space.providerAdds).toEqual([]);
+    expect(space.seq).toBe(seq);
+  });
+
+  it("fetches custom endpoint Models with explicit metadata and connects only the selection", async () => {
+    space.vendors = [openaiVendor];
+    space.catalogPreviews.openai = openaiPreview();
+    space.discoveredModels = [
+      {
+        name: "endpoint-atlas",
+        display_name: "Endpoint Atlas",
+        context_limit: 64_000,
+        max_output: 4_000,
+        reads_images: false,
+        thinks: false,
+        tools: true,
+        thinking: null,
+        thinking_levels: [],
+        source: { kind: "discovered" },
+      },
+      {
+        name: "endpoint-mini",
+        display_name: "Endpoint Mini",
+        context_limit: 32_000,
+        max_output: 2_000,
+        reads_images: false,
+        thinks: false,
+        tools: true,
+        thinking: null,
+        thinking_levels: [],
+        source: { kind: "discovered" },
+      },
+    ];
+    const view = await openSettings();
+
+    press(view, "Add Provider");
+    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
+    press(view, "Custom endpoint");
+    type(view, "base_url", "https://proxy.example/v1");
+    type(view, "api_key", "sk-preview");
+    choose(view, "metadata_vendor", "openai");
+    expect(view.container.textContent).toContain(
+      "Only this field inherits models.dev metadata. The URL is never sniffed.",
+    );
+    press(view, "Fetch available models");
+    await waitFor(() => expect(space.providerPreviews).toHaveLength(1));
+    expect(space.providerPreviews[0]).toEqual({
+      base_url: "https://proxy.example/v1",
+      api_key: "sk-preview",
+      protocol: "chat_completions",
+      metadata_vendor: "openai",
+      discover: true,
+    });
+    await waitFor(() => expect(element(view, ".provider-preview")).toBeTruthy());
+    const preview = element(view, ".provider-preview");
+    expect(preview.textContent).toContain("Endpoint Atlas");
+    expect(preview.textContent).toContain("Context 64,000 · Max output 4,000");
+    expect(preview.textContent).toContain("Endpoint Mini");
+    expect(space.providerAdds).toEqual([]);
+
+    flush(() => fireEvent.click(field<HTMLInputElement>(view, "discover_endpoint-atlas")));
+    press(view, "Use selected Models");
+    await waitFor(() =>
+      expect(element(view, ".provider-preview").textContent).toContain("Selected Models"),
+    );
+    press(view, "Connect Provider");
+    await waitFor(() => expect(space.providerAdds).toHaveLength(1));
+    expect(space.providerAdds[0]).toEqual({
+      protocol: "chat_completions",
+      base_url: "https://proxy.example/v1",
+      api_key: "sk-preview",
+      models: [],
+      metadata_vendor: "openai",
+      discover: true,
+      selected_models: ["endpoint-atlas"],
+    });
+    await waitFor(() =>
+      expect(space.models.some((entry) => entry.name === "endpoint-atlas")).toBe(true),
+    );
+    expect(space.models.find((entry) => entry.name === "endpoint-atlas")).toMatchObject({
+      context_limit: 64_000,
+      max_output: 4_000,
+      display_name: "Endpoint Atlas",
+      source: { kind: "discovered" },
+    });
+    expect(space.models.some((entry) => entry.name === "endpoint-mini")).toBe(false);
+  });
+
+  it("overrides and resets one Model field without changing the others", async () => {
+    space.vendors = [openaiVendor];
+    space.providers = [
+      {
+        id: "v1",
+        protocol: "openai_responses",
+        base_url: "https://api.openai.com/v1",
+        vendor: "openai",
+      },
+    ];
+    space.catalogPreviews.openai = openaiPreview();
+    space.models = [
+      {
+        ...thinker,
+        source: { kind: "catalog", vendor: "openai", model: "Atlas" },
+        display_name: "Atlas Pro",
+      },
+    ];
+    const view = await openSettings();
+    openProvider(view, "OpenAI");
+
+    const marks = () => element(view, ".model-line__text .model-marks").textContent;
+    expect(marks()).toContain("catalog");
+    expect(marks()).toContain("default");
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    expect(view.container.querySelector('[name="override_context_limit"]')).toBeNull();
+    flush(() => fireEvent.click(button(view, "Override Context limit")));
+    type(view, "override_context_limit", "256000");
+    press(view, "Save");
+    await waitFor(() => expect(space.modelSets).toHaveLength(1));
+    expect(space.modelSets[0]).toEqual({
+      model: "m1",
+      overrides: { context_limit: 256_000 },
+    });
+    await waitFor(() => expect(marks()).toContain("custom"));
+    expect(space.models[0]?.max_output).toBe(128_000);
+
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    flush(() => fireEvent.click(button(view, "Reset Context limit")));
+    await waitFor(() => expect(space.modelResets).toHaveLength(1));
+    expect(space.modelResets[0]).toEqual({ model: "m1", fields: ["context_limit"] });
+    await waitFor(() => expect(marks()).toContain("catalog"));
+    expect(marks()).not.toContain("custom");
+    expect(space.models[0]?.context_limit).toBe(400_000);
+  });
+
+  it("keeps the default Model's tools switch on", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [thinker];
+    const view = await openSettings();
+    openProvider(view, "manual");
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    flush(() => fireEvent.click(button(view, "Override Tools")));
+
+    expect(field<HTMLInputElement>(view, "override_tools").disabled).toBe(true);
+    expect(button(view, "Save").disabled).toBe(true);
+    expect(view.container.textContent).toContain(
+      "The default Model must call tools, so this switch stays on.",
+    );
+    expect(space.modelSets).toEqual([]);
+  });
+
+  it("sends a disabled thinking override and resets it to inheritance", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [thinker];
+    const view = await openSettings();
+    openProvider(view, "manual");
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    flush(() => fireEvent.click(button(view, "Override Thinking")));
+    choose(view, "override_thinking", "disabled");
+    press(view, "Save");
+
+    await waitFor(() => expect(space.modelSets).toHaveLength(1));
+    expect(space.modelSets[0]).toEqual({
+      model: "m1",
+      overrides: { thinking: { mode: "disabled" } },
+    });
+    await waitFor(() => expect(space.models[0]?.thinking).toBeNull());
+    await waitFor(() => {
+      if (!maybeButton(view, "Reset Thinking")) {
+        const metadata = maybeButton(view, "Model metadata");
+        if (metadata?.getAttribute("aria-expanded") === "false") fireEvent.click(metadata);
+      }
+      expect(maybeButton(view, "Reset Thinking")).toBeTruthy();
+    });
+    flush(() => fireEvent.click(button(view, "Reset Thinking")));
+    await waitFor(() => expect(space.modelResets).toEqual([{ model: "m1", fields: ["thinking"] }]));
+  });
+
   it("adds a custom Provider from Settings and makes its Model the default", async () => {
     space.vendors = [openaiVendor];
     const view = await openSettings();
@@ -1070,12 +1345,11 @@ describe("App management", () => {
       protocol: "openai_responses",
       base_url: "https://models.example/v1",
       api_key: "sk-settings",
-      models: [
+      models: [],
+      declarations: [
         {
           name: "manual-model",
-          context_limit: 200_000,
-          max_output: 16_000,
-          reads_images: false,
+          overrides: { context_limit: 200_000, max_output: 16_000 },
         },
       ],
       default_model: "manual-model",
@@ -1288,7 +1562,8 @@ describe("App management", () => {
       protocol: "chat_completions",
       base_url: "https://fallback.example/v1",
       api_key: "sk-custom-fallback",
-      models: [{ name: "fallback-model", context_limit: 128_000, max_output: 8192 }],
+      models: [],
+      declarations: [{ name: "fallback-model" }],
     });
     expect(space.connects).toHaveLength(0);
   });
@@ -1317,14 +1592,8 @@ describe("App management", () => {
       protocol: "anthropic_messages",
       base_url: "http://127.0.0.1:8000/v1",
       api_key: "sk-offline",
-      models: [
-        {
-          name: "offline-model",
-          context_limit: 128_000,
-          max_output: 8_192,
-          reads_images: false,
-        },
-      ],
+      models: [],
+      declarations: [{ name: "offline-model" }],
       default_model: "offline-model",
     });
     await waitFor(() =>
@@ -2782,19 +3051,17 @@ describe("App management", () => {
     ];
     const view = await openSettings();
 
-    // Only a manual Provider's Model is editable; the catalog's keeps its own
-    // values, so its row offers no editor.
+    // Catalog Models expose the same resolved metadata and sparse editor as
+    // manual Models.
     openProvider(view, "api.openai.com");
     await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
-    expect(
-      Array.from(view.container.querySelectorAll("button")).some(
-        (known) => known.textContent?.trim() === "Thinking levels",
-      ),
-    ).toBe(false);
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    await waitFor(() => expect(button(view, "Override Thinking")).toBeTruthy());
 
     openProvider(view, "manual");
-    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    flush(() => fireEvent.click(button(view, "Override Thinking")));
     await waitFor(() => expect(field<HTMLInputElement>(view, "thinking_api_high")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "thinking_api_high").value).toBe("high");
     // A row is offered only when the Model's mapping names it, so Off stays
@@ -2807,18 +3074,23 @@ describe("App management", () => {
     press(view, "Save");
 
     await waitFor(() =>
-      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+      expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
     );
-    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
+    const call = space.frames.find((frame) => frame.name === "model_set");
     expect(call).toBeTruthy();
-    if (!call) throw new Error("no model_thinking_set frame");
+    if (!call) throw new Error("no model_set frame");
     // Only the offered levels travel, and the mapping was not widened.
     expect(call.args).toEqual({
       model: "m1",
-      levels: [
-        { level: "minimal", api: "minimal" },
-        { level: "high", api: "xhigh" },
-      ],
+      overrides: {
+        thinking: {
+          mode: "mapping",
+          levels: [
+            { level: "minimal", api: "minimal" },
+            { level: "high", api: "xhigh" },
+          ],
+        },
+      },
     });
     await waitFor(() =>
       expect(space.models[0]?.thinking?.levels).toContainEqual({
@@ -2857,8 +3129,9 @@ describe("App management", () => {
     ];
     const view = await openSettings();
     openProvider(view, "manual");
-    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    flush(() => fireEvent.click(button(view, "Override Thinking")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
     );
@@ -2870,16 +3143,21 @@ describe("App management", () => {
     type(view, "thinking_api_high", "xhigh");
     press(view, "Save");
     await waitFor(() =>
-      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+      expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
     );
-    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
-    if (!call) throw new Error("no model_thinking_set frame");
+    const call = space.frames.find((frame) => frame.name === "model_set");
+    if (!call) throw new Error("no model_set frame");
     expect(call.args).toEqual({
       model: "m1",
-      levels: [
-        { level: "low", api: "low" },
-        { level: "high", api: "xhigh" },
-      ],
+      overrides: {
+        thinking: {
+          mode: "mapping",
+          levels: [
+            { level: "low", api: "low" },
+            { level: "high", api: "xhigh" },
+          ],
+        },
+      },
     });
     // The edit changes values, not the offered set: the resulting level set is
     // the fixture's.
@@ -2904,8 +3182,9 @@ describe("App management", () => {
     ];
     const view = await openSettings();
     openProvider(view, "manual");
-    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    flush(() => fireEvent.click(button(view, "Override Thinking")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
     );
@@ -2913,17 +3192,22 @@ describe("App management", () => {
     type(view, "thinking_api_low", "");
     press(view, "Save");
     await waitFor(() =>
-      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+      expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
     );
-    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
-    if (!call) throw new Error("no model_thinking_set frame");
+    const call = space.frames.find((frame) => frame.name === "model_set");
+    if (!call) throw new Error("no model_set frame");
     // An empty value on an offered level is null, not a removed level.
     expect(call.args).toEqual({
       model: "m1",
-      levels: [
-        { level: "low", api: null },
-        { level: "high", api: "high" },
-      ],
+      overrides: {
+        thinking: {
+          mode: "mapping",
+          levels: [
+            { level: "low", api: null },
+            { level: "high", api: "high" },
+          ],
+        },
+      },
     });
     await waitFor(() =>
       expect(space.models[0]?.thinking?.levels).toEqual([
@@ -2987,15 +3271,17 @@ describe("App management", () => {
     expect(added.args).toMatchObject({
       protocol: "openai_responses",
       base_url: "http://127.0.0.1:8000/v1",
-      models: [{ name: "manual-model", context_limit: 128_000, max_output: 8_192 }],
+      models: [],
+      declarations: [{ name: "manual-model" }],
     });
 
     // The same page opens Settings > Models and the Model offers its editor.
     await openSettingsSection(view, "Models");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     openProvider(view, "127.0.0.1");
-    await waitFor(() => expect(button(view, "Thinking levels")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    flush(() => fireEvent.click(button(view, "Override Thinking")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
     );
@@ -3009,13 +3295,15 @@ describe("App management", () => {
     press(view, "Save");
 
     await waitFor(() =>
-      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+      expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
     );
-    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
-    if (!call) throw new Error("no model_thinking_set frame");
+    const call = space.frames.find((frame) => frame.name === "model_set");
+    if (!call) throw new Error("no model_set frame");
     expect(call.args).toEqual({
       model: "m1",
-      levels: [{ level: "high", api: "xhigh" }],
+      overrides: {
+        thinking: { mode: "mapping", levels: [{ level: "high", api: "xhigh" }] },
+      },
     });
     await waitFor(() =>
       expect(space.models[0]?.thinking?.levels).toEqual([{ level: "high", api: "xhigh" }]),
@@ -3114,7 +3402,8 @@ describe("App management", () => {
     const view = await openSettings();
     openProvider(view, "manual");
     await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
-    flush(() => fireEvent.click(button(view, "Thinking levels")));
+    flush(() => fireEvent.click(button(view, "Model metadata")));
+    flush(() => fireEvent.click(button(view, "Override Thinking")));
     await waitFor(() =>
       expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
     );
@@ -3133,16 +3422,21 @@ describe("App management", () => {
     await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
     press(view, "Save");
     await waitFor(() =>
-      expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(true),
+      expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
     );
-    const call = space.frames.find((frame) => frame.name === "model_thinking_set");
-    if (!call) throw new Error("no model_thinking_set frame");
+    const call = space.frames.find((frame) => frame.name === "model_set");
+    if (!call) throw new Error("no model_set frame");
     expect(call.args).toEqual({
       model: "m1",
-      levels: [
-        { level: "off", api: null },
-        { level: "high", api: "xhigh" },
-      ],
+      overrides: {
+        thinking: {
+          mode: "mapping",
+          levels: [
+            { level: "off", api: null },
+            { level: "high", api: "xhigh" },
+          ],
+        },
+      },
     });
     await waitFor(() =>
       expect(space.models[0]?.thinking?.levels).toEqual([
@@ -3167,13 +3461,14 @@ describe("App management", () => {
     const view = await openSettings();
     openProvider(view, "manual");
     await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas"));
+    flush(() => fireEvent.click(button(view, "Model metadata")));
     expect(
       Array.from(view.container.querySelectorAll("button")).some(
-        (known) => known.textContent?.trim() === "Thinking levels",
+        (known) => known.textContent?.trim() === "Override Thinking",
       ),
     ).toBe(false);
     expect(view.container.querySelector(".model-thinking")).toBeNull();
-    expect(space.frames.some((frame) => frame.name === "model_thinking_set")).toBe(false);
+    expect(space.frames.some((frame) => frame.name === "model_set")).toBe(false);
   });
 
   it("sends no override when Advanced stays closed", async () => {

@@ -1914,7 +1914,7 @@ fn closest_thinking(model: &ModelView, wanted: ThinkingLevel) -> Option<Thinking
 }
 
 /// Uses the Space default when the Model accepts it, else the closest level.
-fn selected_default_thinking(
+pub(super) fn selected_default_thinking(
     model: &ModelView,
     default: Option<ThinkingLevel>,
 ) -> Option<ThinkingLevel> {

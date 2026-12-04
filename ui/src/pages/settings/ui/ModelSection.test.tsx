@@ -85,7 +85,10 @@ function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps
     onReplaceKey: async () => true,
     onRemove: async () => true,
     onDefault: async () => true,
-    onThinking: async () => true,
+    onSet: async () => true,
+    onReset: async () => true,
+    onPreviewCatalog: async () => null,
+    onPreviewProvider: async () => null,
     ...overrides,
   };
 }

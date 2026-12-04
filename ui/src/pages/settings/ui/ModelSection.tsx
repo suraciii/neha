@@ -5,14 +5,27 @@
 // open beside it.
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type {
+  CatalogPreview,
   CatalogStatus,
   CatalogVendor,
   Model,
+  ModelOverrideField,
+  ModelOverrides,
   Provider,
+  ProviderPreviewResult,
   ProviderProtocol,
   ThinkingLevel,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import {
+  badgeSource,
+  deprecated,
+  type FieldSource,
+  hasOverrides,
+  metadataUnavailable,
+  modelFieldSource,
+  sourceOf,
+} from "@/shared/lib/domain";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
@@ -26,6 +39,35 @@ const USAGE_GUIDE =
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
+
+const MODEL_FIELDS: { field: ModelOverrideField; label: MessageKey }[] = [
+  { field: "context_limit", label: "model.field.context_limit" },
+  { field: "max_output", label: "model.field.max_output" },
+  { field: "reads_images", label: "model.field.reads_images" },
+  { field: "tools", label: "model.field.tools" },
+  { field: "thinking", label: "model.field.thinking" },
+];
+
+function sourceLabel(source: FieldSource): string {
+  return t(`model.source.${source}`);
+}
+
+function ModelMarks(props: { model: Model; vendor: string | null }) {
+  return (
+    <span class="model-marks">
+      <span class="badge">{sourceLabel(badgeSource(props.model, props.vendor))}</span>
+      <Show when={props.model.is_default}>
+        <span class="badge badge--default">{t("model.default")}</span>
+      </Show>
+      <Show when={deprecated(props.model)}>
+        <span class="badge badge--warning">{t("model.deprecated")}</span>
+      </Show>
+      <Show when={metadataUnavailable(props.model, props.vendor)}>
+        <span class="badge">{t("model.metadataUnavailable")}</span>
+      </Show>
+    </span>
+  );
+}
 
 // One level of a Model's thinking mapping, as the Admin edits it.
 interface ThinkingRow {
@@ -85,10 +127,18 @@ export interface ModelSectionProps {
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onRemove: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
-  onThinking: (
-    model: string,
-    levels: { level: ThinkingLevel; api: string | null }[] | null,
-  ) => Promise<boolean>;
+  onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
+  onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
+  onPreviewCatalog: (
+    vendor: string,
+    protocol: ProviderProtocol | null,
+  ) => Promise<CatalogPreview | null>;
+  onPreviewProvider: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    metadataVendor: string | null;
+  }) => Promise<ProviderPreviewResult | null>;
 }
 
 export default function ModelSection(props: ModelSectionProps) {
@@ -178,9 +228,10 @@ export default function ModelSection(props: ModelSectionProps) {
       const models = modelsOf(provider.id).filter(
         (model) =>
           model.name.trim().toLowerCase().includes(needle) ||
+          (model.display_name ?? "").trim().toLowerCase().includes(needle) ||
           name.trim().toLowerCase().includes(needle),
       );
-      return models.length === 0 ? [] : [{ name, models }];
+      return models.length === 0 ? [] : [{ name, models, vendor: provider.vendor }];
     });
   });
 
@@ -297,7 +348,11 @@ export default function ModelSection(props: ModelSectionProps) {
           onClick={() => showPicker(!picking(), true)}
         >
           <span class="model-default__label">{t("settings.models.default")}</span>
-          <span>{defaultModel()?.name ?? t("settings.models.default.none")}</span>
+          <span>
+            {defaultModel()?.display_name ??
+              defaultModel()?.name ??
+              t("settings.models.default.none")}
+          </span>
           <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
         </button>
         <Show when={picking()}>
@@ -354,7 +409,13 @@ export default function ModelSection(props: ModelSectionProps) {
                               disabled={!model.tools || props.busy}
                               onChange={() => void makeDefault(model.id)}
                             />
-                            <span>{model.name}</span>
+                            <span class="model-picker__name">
+                              <span>{model.display_name ?? model.name}</span>
+                              <Show when={model.display_name && model.display_name !== model.name}>
+                                <span class="model-picker__id mono">{model.name}</span>
+                              </Show>
+                            </span>
+                            <ModelMarks model={model} vendor={group.vendor} />
                           </label>
                         )}
                       </For>
@@ -532,9 +593,10 @@ export default function ModelSection(props: ModelSectionProps) {
                             model={model}
                             vendors={props.vendors}
                             admin={props.admin}
-                            manuals={provider.vendor == null}
+                            vendor={provider.vendor}
                             busy={props.busy}
-                            onThinking={props.onThinking}
+                            onSet={props.onSet}
+                            onReset={props.onReset}
                           />
                         )}
                       </For>
@@ -596,6 +658,8 @@ export default function ModelSection(props: ModelSectionProps) {
                 }
                 return done;
               }}
+              onPreviewCatalog={props.onPreviewCatalog}
+              onPreviewProvider={props.onPreviewProvider}
               onCancel={() => setAdding(false)}
               submitLabel={t("setup.connect")}
             />
@@ -623,144 +687,360 @@ export default function ModelSection(props: ModelSectionProps) {
   );
 }
 
-// One Model inside its Provider. A manual Provider's Model may state a thinking
-// mapping, and an Admin edits it here; a catalog vendor's Model keeps the values
-// its catalog entry derives, so no editor is offered for it.
+// One Model inside its Provider. Every Model can show its resolved metadata;
+// an Admin can override any field, including a catalog Model's, without
+// expanding the row writing anything.
 function ModelLine(props: {
   model: Model;
   vendors: CatalogVendor[];
   admin: boolean;
-  manuals: boolean;
+  vendor: string | null;
   busy: boolean;
-  onThinking: (
-    model: string,
-    levels: { level: ThinkingLevel; api: string | null }[] | null,
-  ) => Promise<boolean>;
+  onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
+  onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
 }) {
   const model = () => props.model;
-  // A current Space always sends `thinking` (null for a Model without one); an
-  // older Space omits it, and its omission is the only sign that this client
-  // cannot edit the Model's thinking.
-  const known = () => model() as Model & { thinking?: Model["thinking"] };
-  const hasThinkingField = () => "thinking" in known();
+  const hasThinkingField = () => "thinking" in model();
+  const editable = () => props.admin && hasThinkingField();
   const [open, setOpen] = createSignal(false);
+  const [editing, setEditing] = createSignal<ModelOverrideField | null>(null);
+  const [numberDraft, setNumberDraft] = createSignal("");
+  const [boolDraft, setBoolDraft] = createSignal(false);
+  const [thinkingMode, setThinkingMode] = createSignal<"disabled" | "mapping">("mapping");
   const [rows, setRows] = createSignal<Record<string, ThinkingRow> | null>(null);
   const [saved, setSaved] = createSignal(false);
 
-  const draft = createMemo(() => {
-    const value = known();
-    if (!("thinking" in value)) return null;
-    return value.thinking == null ? emptyThinkingRows() : thinkingRows(value.thinking);
-  });
-  const row = (level: ThinkingLevel): ThinkingRow =>
-    rows()?.[level] ?? draft()?.[level] ?? { offered: false, api: "" };
-  const canSave = () => LEVELS.some((level) => level !== "off" && row(level).offered);
+  const row = (level: ThinkingLevel): ThinkingRow => rows()?.[level] ?? { offered: false, api: "" };
+  const canSaveMapping = () => LEVELS.some((level) => level !== "off" && row(level).offered);
+  const overridden = (field: ModelOverrideField) =>
+    model().overrides?.[field] !== null && model().overrides?.[field] !== undefined;
+  const canReset = (field: ModelOverrideField) =>
+    overridden(field) || sourceOf(model(), props.vendor).kind === "legacy";
+  function thinkingValue(): string {
+    const thinking = model().thinking;
+    if (thinking === null) return t("level.off");
+    return thinking.levels.map((option) => t(`level.${option.level}`)).join(" · ");
+  }
+
+  function value(field: ModelOverrideField): string {
+    if (field === "context_limit") return model().context_limit.toLocaleString();
+    if (field === "max_output") return model().max_output.toLocaleString();
+    if (field === "reads_images")
+      return t(model().reads_images ? "model.metadata.yes" : "model.metadata.no");
+    if (field === "tools") return t(model().tools ? "model.metadata.yes" : "model.metadata.no");
+    return thinkingValue();
+  }
 
   function toggle() {
     const next = !open();
     setOpen(next);
-    if (next) setRows(draft());
+    setEditing(null);
+    setRows(null);
     setSaved(false);
   }
 
+  function beginEdit(field: ModelOverrideField) {
+    setEditing(field);
+    setSaved(false);
+    if (field === "context_limit") setNumberDraft(String(model().context_limit));
+    if (field === "max_output") setNumberDraft(String(model().max_output));
+    if (field === "reads_images") setBoolDraft(model().reads_images);
+    if (field === "tools") setBoolDraft(model().tools);
+    if (field === "thinking") {
+      const override = model().overrides?.thinking;
+      const thinking = model().thinking;
+      setThinkingMode(override?.mode === "disabled" ? "disabled" : "mapping");
+      setRows(thinking === null ? emptyThinkingRows() : thinkingRows(thinking));
+    }
+  }
+
+  function saveDisabled(): boolean {
+    if (props.busy) return true;
+    if (editing() === "tools" && model().is_default) return true;
+    if (editing() === "context_limit" || editing() === "max_output") {
+      const parsed = Number(numberDraft());
+      return !Number.isInteger(parsed) || parsed <= 0;
+    }
+    return editing() === "thinking" && thinkingMode() === "mapping" && !canSaveMapping();
+  }
+
   async function save() {
-    if (props.busy || !canSave()) return;
-    const levels = LEVELS.filter((level) => row(level).offered).map((level) => {
-      const value = row(level).api.trim();
-      return { level, api: level === "off" || value === "" ? null : value };
-    });
-    if (await props.onThinking(model().id, levels)) setSaved(true);
+    const field = editing();
+    if (field === null || saveDisabled()) return;
+    let overrides: ModelOverrides;
+    if (field === "context_limit" || field === "max_output") {
+      overrides = { [field]: Number(numberDraft()) };
+    } else if (field === "reads_images" || field === "tools") {
+      overrides = { [field]: boolDraft() };
+    } else if (thinkingMode() === "disabled") {
+      overrides = { thinking: { mode: "disabled" } };
+    } else {
+      const levels = LEVELS.filter((level) => row(level).offered).map((level) => {
+        const api = row(level).api.trim();
+        return { level, api: level === "off" || api === "" ? null : api };
+      });
+      overrides = { thinking: { mode: "mapping", levels } };
+    }
+    if (await props.onSet(model().id, overrides)) {
+      setEditing(null);
+      setRows(null);
+      setSaved(true);
+    }
   }
 
-  async function reset() {
+  async function reset(field: ModelOverrideField) {
     if (props.busy) return;
-    if (await props.onThinking(model().id, null)) setSaved(true);
+    if (await props.onReset(model().id, [field])) {
+      setEditing(null);
+      setRows(null);
+      setSaved(true);
+    }
   }
 
-  const editable = () => props.admin && props.manuals && hasThinkingField();
+  async function resetAll() {
+    if (props.busy) return;
+    if (await props.onReset(model().id, [])) {
+      setEditing(null);
+      setRows(null);
+      setSaved(true);
+    }
+  }
 
   return (
     <div class="model-line">
-      <span class="model-line__text">
-        <span class="model-line__name">{model().name}</span>
-        <Show when={editable()}>
-          <button
-            class="row-action"
-            type="button"
-            aria-expanded={open() ? "true" : "false"}
-            onClick={toggle}
-          >
-            {t("settings.models.thinking")}
-            <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" />
-          </button>
+      <div class="model-line__text">
+        <span class="model-line__name">{model().display_name ?? model().name}</span>
+        <Show when={model().display_name && model().display_name !== model().name}>
+          <span class="model-line__id mono">{model().name}</span>
         </Show>
-      </span>
+        <ModelMarks model={model()} vendor={props.vendor} />
+        <button
+          class="row-action"
+          type="button"
+          aria-label={t("model.metadata.titleFor", {
+            name: model().display_name ?? model().name,
+          })}
+          aria-expanded={open() ? "true" : "false"}
+          onClick={toggle}
+        >
+          {t("model.metadata.title")}
+          <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" />
+        </button>
+      </div>
 
       <Show when={open()}>
-        <div class="model-thinking">
-          <span class="field__hint">{t("settings.models.thinking.hint")}</span>
-          <div class="model-thinking__rows">
-            <For each={LEVELS}>
-              {(level) => (
-                <div class="model-thinking__row">
-                  <label class="check">
-                    <input
-                      type="checkbox"
-                      name={`thinking_offered_${level}`}
-                      checked={row(level).offered}
-                      disabled={props.busy}
-                      onChange={(event) =>
-                        setRows({
-                          ...(rows() ?? draft()),
-                          [level]: { ...row(level), offered: event.currentTarget.checked },
-                        })
-                      }
-                    />
-                    <span>{t(`level.${level}`)}</span>
-                  </label>
-                  <input
-                    class="input mono"
-                    name={`thinking_api_${level}`}
-                    value={level === "off" ? t("settings.models.thinking.off") : row(level).api}
-                    placeholder={t("settings.models.thinking.value")}
-                    aria-label={t("settings.models.thinking.valueFor", {
-                      level: t(`level.${level}`),
-                    })}
-                    disabled={props.busy || level === "off" || !row(level).offered}
-                    onInput={(event) =>
-                      setRows({
-                        ...(rows() ?? draft()),
-                        [level]: { ...row(level), api: event.currentTarget.value },
-                      })
-                    }
-                  />
-                </div>
+        <div class="model-metadata">
+          <p class="field__hint">{t("model.metadata.hint")}</p>
+          <div class="model-metadata__rows">
+            <For each={MODEL_FIELDS}>
+              {(definition) => (
+                <Show when={definition.field !== "thinking" || hasThinkingField()}>
+                  <div class="model-metadata__row">
+                    <div class="model-metadata__value">
+                      <span class="model-metadata__label">{t(definition.label)}</span>
+                      <span>{value(definition.field)}</span>
+                      <span class="badge">
+                        {sourceLabel(modelFieldSource(model(), props.vendor, definition.field))}
+                      </span>
+                    </div>
+                    <div class="model-metadata__actions">
+                      <Show when={editable() && editing() !== definition.field}>
+                        <button
+                          class="row-action"
+                          type="button"
+                          aria-label={t("model.field.overrideFor", {
+                            field: t(definition.label),
+                            name: model().display_name ?? model().name,
+                          })}
+                          disabled={props.busy}
+                          onClick={() => beginEdit(definition.field)}
+                        >
+                          {t("model.field.override", { field: t(definition.label) })}
+                        </button>
+                      </Show>
+                      <Show when={editable() && canReset(definition.field)}>
+                        <button
+                          class="row-action"
+                          type="button"
+                          aria-label={t("model.field.resetFor", {
+                            field: t(definition.label),
+                            name: model().display_name ?? model().name,
+                          })}
+                          disabled={props.busy}
+                          onClick={() => void reset(definition.field)}
+                        >
+                          {t("model.field.reset", { field: t(definition.label) })}
+                        </button>
+                      </Show>
+                    </div>
+
+                    <Show when={editable() && editing() === definition.field}>
+                      <div class="model-metadata__editor">
+                        <Show
+                          when={
+                            definition.field === "context_limit" ||
+                            definition.field === "max_output"
+                          }
+                          fallback={
+                            <Show
+                              when={definition.field === "thinking"}
+                              fallback={
+                                <label class="check">
+                                  <input
+                                    type="checkbox"
+                                    name={`override_${definition.field}`}
+                                    checked={boolDraft()}
+                                    disabled={
+                                      props.busy ||
+                                      (definition.field === "tools" && model().is_default)
+                                    }
+                                    onChange={(event) => setBoolDraft(event.currentTarget.checked)}
+                                  />
+                                  <span>
+                                    {t(boolDraft() ? "model.metadata.yes" : "model.metadata.no")}
+                                  </span>
+                                </label>
+                              }
+                            >
+                              <label class="field">
+                                <span class="field__label">{t("model.thinking.override")}</span>
+                                <select
+                                  class="input"
+                                  name="override_thinking"
+                                  value={thinkingMode()}
+                                  disabled={props.busy}
+                                  onChange={(event) =>
+                                    setThinkingMode(
+                                      event.currentTarget.value as "disabled" | "mapping",
+                                    )
+                                  }
+                                >
+                                  <option value="disabled">{t("model.thinking.disabled")}</option>
+                                  <option value="mapping">{t("model.thinking.mapping")}</option>
+                                </select>
+                              </label>
+                              <Show when={thinkingMode() === "disabled"}>
+                                <p class="field__hint">{t("model.thinking.disabledHint")}</p>
+                              </Show>
+                              <Show when={thinkingMode() === "mapping"}>
+                                <p class="field__hint">{t("model.thinking.mappingHint")}</p>
+                                <div class="model-thinking__rows">
+                                  <For each={LEVELS}>
+                                    {(level) => (
+                                      <div class="model-thinking__row">
+                                        <label class="check">
+                                          <input
+                                            type="checkbox"
+                                            name={`thinking_offered_${level}`}
+                                            checked={row(level).offered}
+                                            disabled={props.busy}
+                                            onChange={(event) =>
+                                              setRows({
+                                                ...(rows() ?? emptyThinkingRows()),
+                                                [level]: {
+                                                  ...row(level),
+                                                  offered: event.currentTarget.checked,
+                                                },
+                                              })
+                                            }
+                                          />
+                                          <span>{t(`level.${level}`)}</span>
+                                        </label>
+                                        <input
+                                          class="input mono"
+                                          name={`thinking_api_${level}`}
+                                          value={
+                                            level === "off"
+                                              ? t("settings.models.thinking.off")
+                                              : row(level).api
+                                          }
+                                          placeholder={t("settings.models.thinking.value")}
+                                          aria-label={t("settings.models.thinking.valueFor", {
+                                            level: t(`level.${level}`),
+                                          })}
+                                          disabled={
+                                            props.busy || level === "off" || !row(level).offered
+                                          }
+                                          onInput={(event) =>
+                                            setRows({
+                                              ...(rows() ?? emptyThinkingRows()),
+                                              [level]: {
+                                                ...row(level),
+                                                api: event.currentTarget.value,
+                                              },
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                    )}
+                                  </For>
+                                </div>
+                              </Show>
+                            </Show>
+                          }
+                        >
+                          <input
+                            class="input mono"
+                            name={`override_${definition.field}`}
+                            type="number"
+                            min="1"
+                            aria-label={t("model.field.override", { field: t(definition.label) })}
+                            value={numberDraft()}
+                            disabled={props.busy}
+                            onInput={(event) => setNumberDraft(event.currentTarget.value)}
+                          />
+                        </Show>
+                        <Show when={definition.field === "tools" && model().is_default}>
+                          <p class="field__hint field__hint--warn">
+                            {t("model.metadata.defaultTools")}
+                          </p>
+                        </Show>
+                        <div class="row__actions">
+                          <button
+                            class="btn btn--quiet"
+                            type="button"
+                            disabled={props.busy}
+                            onClick={() => {
+                              setEditing(null);
+                              setRows(null);
+                            }}
+                          >
+                            {t("common.cancel")}
+                          </button>
+                          <button
+                            class="btn btn--primary"
+                            type="button"
+                            disabled={saveDisabled()}
+                            onClick={() => void save()}
+                          >
+                            {t("common.save")}
+                          </button>
+                        </div>
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
               )}
             </For>
           </div>
-          <div class="row__actions">
-            <Show when={known().thinking != null}>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy}
-                onClick={() => void reset()}
-              >
-                {t("settings.models.thinking.reset")}
-              </button>
-            </Show>
+          <Show
+            when={
+              editable() &&
+              (hasOverrides(model().overrides) || sourceOf(model(), props.vendor).kind === "legacy")
+            }
+          >
             <button
-              class="btn btn--primary"
+              class="btn btn--quiet"
               type="button"
-              disabled={props.busy || !canSave()}
-              onClick={() => void save()}
+              disabled={props.busy}
+              onClick={() => void resetAll()}
             >
-              {props.busy ? t("common.working") : t("common.save")}
+              {t("model.metadata.restoreAll")}
             </button>
-          </div>
+          </Show>
           <Show when={saved()}>
             <span class="field__hint" role="status">
-              {t("settings.models.thinking.done")}
+              {t("model.metadata.saved")}
             </span>
           </Show>
         </div>

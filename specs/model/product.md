@@ -20,6 +20,8 @@ An Admin connects a Provider to the Space in one of three modes.
 | Custom-Discover | Supplies an address, a protocol, any required API key, and an optional `metadata_vendor` | Discovers Models through the endpoint's `/models` |
 | Custom-Named | Supplies an address, a protocol, any required API key, named Models, and an optional `metadata_vendor` | Uses the named Models without calling `/models` |
 
+A Custom-Discover connection MAY add only a named subset of what discovery returns. Each selected name MUST appear in the endpoint's answer; Neha refuses an unknown name instead of dropping it silently. The subset goes through the same resolution rules as every other Model.
+
 For a custom Provider, `metadata_vendor` is the only way to inherit Catalog metadata. It MUST name a Catalog vendor; an unknown vendor is refused. Neha MUST NOT infer a vendor from the endpoint's URL or search the Catalog by Model name.
 
 A Catalog Provider MUST resolve to a protocol Neha implements: OpenAI Responses, Anthropic Messages, or Chat Completions. It MUST also name a usable base URL and at least one Model that calls tools.

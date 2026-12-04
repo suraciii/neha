@@ -94,6 +94,8 @@ Existing resolved Model fields remain present in both shapes.
 
 New clients send sparse `ModelDeclaration` values, each pairing a required `name` with optional overrides. `declarations`, legacy `models`, and `discover` are mutually exclusive.
 
+`ProviderAdd.selected_models` is an optional name list used only with `discover`: the server filters the discovered Models to those names, refuses a name absent from the endpoint's answer, and resolves the subset by the same four layers. An empty list keeps every discovered Model.
+
 ## Discovery
 
 OpenAI Chat Completions and OpenAI Responses discovery sends `GET {base_url}/models` with Bearer authorization. It accepts a standard `data` array or an enhanced `models` object map; a map key is the Model `name`.

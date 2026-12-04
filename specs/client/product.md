@@ -599,6 +599,10 @@ A reader who does not own the Bot sees neither switch.
 
 The owner chooses the Bot's Model and thinking level in Info, and clears each back to the Space's default. The panel offers the levels the Model accepts, cheapest first, including Off where the Model states it.
 
+When the Bot follows the Space's default thinking level, Info shows the level the Space resolved, such as `Space default · runs at Low`. If the Model no longer accepts that level, the panel names the nearest available level and leaves the Bot's choice unchanged.
+
+The Model picker lists every connected Model, including catalog Models. A row marks a Model that cannot read images, is deprecated, or has metadata unavailable. A Model that cannot call tools remains visible and cannot be chosen.
+
 Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
 
 A Model the Space no longer offers stays on the row with its name and an unavailable mark, and the panel offers another choice. A Bot without its own Model says when the Space has none.
@@ -833,7 +837,17 @@ The Models section states the Space's default Model and lists the Providers the 
 
 **Add Provider** and [First run](#first-run) share one connection card with **Built-in catalog** and **Custom endpoint** modes. Built-in catalog is the default when it offers a connectable vendor; Custom endpoint remains available in either case.
 
-Catalog mode takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. Custom mode uses `provider_add` and requires an address, a protocol, an API key, and one Model name; its context and output limits are optional under Advanced. The named Model becomes the Space's default Model.
+Choosing a catalog vendor reads `catalog_show` and shows a read-only preview before connection. The preview states the Model count, default Model, display names, context and output limits, image and tool support, thinking levels, and deprecated status. It sends no API key, makes no network request to the vendor, and writes nothing.
+
+Catalog mode takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. The empty thinking choice reads `Medium (default)` and states that the Space runs at Medium when no level is chosen.
+
+Custom mode uses `provider_add` and requires an address, a protocol, an API key, and either a Model name or a discovery selection. Its optional **Metadata vendor** selector names the catalog vendor whose models.dev metadata the Models inherit. Only that selector enables catalog inheritance; the client never sniffs the URL to choose metadata.
+
+When the address matches a catalog vendor's official address, the form says so and offers an explicit choice of that metadata vendor. The form does not select it without the Admin's action.
+
+**Fetch available models** calls `provider_preview` with `discover: true`, the entered key, and the selected metadata vendor. The picker lists each discovered Model's identifier, display name, resolved limits, capabilities, and source. The Admin chooses which Models to connect; confirmation sends `provider_add` with `discover: true` and `selected_models` containing only those names.
+
+The manual Model path remains available. It sends a sparse declaration; Advanced limits become overrides only after the Admin changes them. The named Model becomes the Space's default Model.
 
 Switching modes clears the API key, and a saved API key is never displayed again.
 
@@ -847,7 +861,9 @@ The Models section also shows the Catalog's state: the snapshot or the cache in 
 
 An Admin refreshes the Catalog there. After a successful refresh, the section updates that state and the Catalog's connectable Provider choices to match the refreshed Catalog.
 
-An Admin sets the Space's default Model through the Default Model picker in the Models section. The picker groups the connected Providers' Models by Provider and searches both Model and Provider names. A Model that cannot call tools is unavailable for this choice.
+An Admin sets the Space's default Model through the Default Model picker in the Models section. The picker groups all connected Providers' Models by Provider and searches Model names, display names, and Provider names.
+
+A Model that cannot call tools is unavailable for this choice. Catalog Models remain in the picker.
 
 When no Model or Provider matches, the picker names the query and stays open.
 
@@ -855,7 +871,19 @@ Opening the picker moves focus to its search field. Up and Down move the active 
 
 Closing the picker returns focus to the Default Model control. Escape closes the picker before it closes the Settings dialog. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
 
-An Admin edits the value each thinking level of a manual Provider's Model sends. The Model's row opens a Thinking levels editor; a value left empty sends no reasoning control. A Catalog Provider's Model states its own values and offers no editor.
+Each Model row starts collapsed and shows its display name when that differs from its identifier. It also shows its source, default marker, deprecated mark, and `metadata unavailable` mark when its source is the conservative fallback.
+
+Every Model, including a catalog Model, expands into a read-only resolved view that an Admin can edit. The editor shows context limit, max output, image support, tools, and thinking. Each field states its resolved value and source: catalog, endpoint, fallback, or custom.
+
+**Override** opens one field and sends `model_set` with only that field changed. **Reset** sends `model_reset` with that field and restores the value and source it inherits.
+
+**Restore defaults** clears every override. Expanding the editor writes nothing.
+
+Thinking uses the same sparse override model. `Disabled` sends `ThinkingOverride::Disabled`; a custom mapping sends `ThinkingOverride::Mapping`.
+
+Off sends no reasoning control, and a mapping MUST offer at least one level other than Off. An empty value on an offered level sends no reasoning control for that level.
+
+The default Model's tools switch stays disabled and explains that the default Model MUST call tools. The Space refuses a write that would turn it off.
 
 Each Provider shows its own empty state when it offers no Models.
 

@@ -487,6 +487,7 @@ export class Commands {
             "presence",
             "standing_work",
             "computer_changes",
+            "model_metadata",
           ],
         };
         const release = pageRelease();

@@ -86,12 +86,19 @@ import type {
   CommandCall,
   FileSummary,
   IndexEntryView,
+  ModelDeclaration,
+  ModelOverrideField,
+  ModelOverrides,
+  ModelSet,
+  ModelSource,
   PackageBrowseView,
   PackageIndexView,
   PackageView,
   PageLibraryView,
   PageSummary,
   PageView,
+  ProviderAdd,
+  ProviderDiscoveryMode,
   ProviderProtocol,
   Search,
   SearchGroup,
@@ -99,7 +106,9 @@ import type {
   SearchResult,
   SearchResults,
   ServerFrame,
+  Thinking,
   ThinkingLevel,
+  ThinkingOverride,
   VaultUpdate,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
@@ -138,6 +147,11 @@ export type {
   MemoryScope,
   MemorySourceKind,
   MemoryView as Memory,
+  ModelDeclaration,
+  ModelOverrideField,
+  ModelOverrides,
+  ModelSet,
+  ModelSource,
   ModelView as Model,
   NotificationScope,
   PackageBrowseView,
@@ -151,6 +165,8 @@ export type {
   PlanEntry,
   PlanState,
   PlatformPermission,
+  ProviderAdd,
+  ProviderDiscoveryMode,
   ProviderProtocol,
   ProviderView as Provider,
   QuestionDecision,
@@ -175,7 +191,9 @@ export type {
   StepView as RunStepView,
   TakeoverAnswer,
   TaskState,
+  Thinking,
   ThinkingLevel,
+  ThinkingOverride,
   ThreadSummary,
   Usage,
   UserView as User,
@@ -183,6 +201,40 @@ export type {
   VaultKind,
   VaultUpdate,
 };
+
+// The read-only answers of `catalog_show` and `provider_preview`. The Space
+// builds these JSON values directly; each Model carries the same resolved
+// fields as a stored Model without a record identity.
+export type PreviewModel = Omit<ModelView, "id" | "provider" | "is_default"> & {
+  source: ModelSource;
+};
+
+export interface CatalogPreview {
+  vendor: string;
+  protocol: ProviderProtocol;
+  base_url: string | null;
+  models: PreviewModel[];
+  default_model: string | null;
+}
+
+export interface ProviderPreviewResult {
+  protocol: ProviderProtocol;
+  base_url: string;
+  metadata_vendor: string | null;
+  discovery_mode: ProviderDiscoveryMode;
+  models: PreviewModel[];
+  default_model: string | null;
+}
+
+// The Space settings the client reads for policy rows and for the thinking
+// level a Bot actually runs at when it follows the Space default.
+export interface SpaceSettings {
+  hosted: boolean;
+  your_spaces_url: string | null;
+  welcome_bot: boolean;
+  standing_work_paused: boolean;
+  default_thinking?: ThinkingLevel | null;
+}
 
 // What the Space's record now says beyond the generated shapes above. The
 // fields travel on the wire the same way the generated ones do; the generated

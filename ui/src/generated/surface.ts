@@ -1645,7 +1645,7 @@ api_key: string,
  * A client written before sparse declarations existed sends this list and
  * every value in it is read as the Admin's explicit choice.
  */
-models?: Array<ModelSpec>, 
+models: Array<ModelSpec>, 
 /**
  * The Models a current client declares, with only the fields the Admin
  * states. It is mutually exclusive with `models` and `discover`.
@@ -1673,7 +1673,14 @@ metadata_vendor?: string | null,
 /**
  * Ask the Provider for its Models instead of naming them.
  */
-discover?: boolean, };
+discover?: boolean, 
+/**
+ * The discovered Models to add, by name; empty adds every discovered one.
+ *
+ * Only meaningful with `discover`; a name the endpoint does not offer is
+ * refused rather than silently dropped.
+ */
+selected_models?: Array<string>, };
 
 /**
  * The parameters of `provider_connect`.

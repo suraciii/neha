@@ -70,16 +70,16 @@ pub(crate) async fn discover_models(
         ensure_destination_allowed(&url)?;
     }
 
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(15));
+    // A redirect would replay the credential to a destination the Admin did
+    // not name. Discovery asks one exact endpoint in every deployment.
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none());
     if crate::hosting::is_multi_space() {
-        // Discovery asks one exact endpoint; a proxy or redirect would resolve
-        // the destination outside the policy.
-        builder = builder
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(EgressResolver {
-                allow_loopback: false,
-            }));
+        // A proxy would resolve the destination outside the policy.
+        builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
+            allow_loopback: false,
+        }));
     }
     let client = builder.build().map_err(|_| DiscoveryError::Transport)?;
     let response = authenticate(client.get(url), api_key, protocol)
@@ -121,6 +121,17 @@ fn authenticate(
     api_key: &str,
     protocol: ProviderProtocol,
 ) -> reqwest::RequestBuilder {
+    if api_key.trim().is_empty() {
+        // A local or gateway endpoint may list its Models without a key. The
+        // Anthropic version header is still required; an empty credential is
+        // not sent.
+        return match protocol {
+            ProviderProtocol::AnthropicMessages => {
+                request.header("anthropic-version", ANTHROPIC_VERSION)
+            }
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => request,
+        };
+    }
     match protocol {
         ProviderProtocol::AnthropicMessages => request
             .header("x-api-key", api_key)
