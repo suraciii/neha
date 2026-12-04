@@ -85,7 +85,7 @@ export interface SettingsDeps {
   // read replaced this one. Tests and standalone callers may omit it.
   readComputers?: () => Promise<Computer[] | null>;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
-  refreshVault: () => Promise<void>;
+  refreshVault: () => Promise<"ready" | "error" | "superseded">;
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
@@ -125,7 +125,8 @@ export function createSettings(deps: SettingsDeps) {
   let peopleRequest = 0;
   let providersRequest = 0;
   let policiesRequest = 0;
-  let policiesFailure: unknown | null = null;
+  let invitationsRequest = 0;
+  let invitationWriteRequest = 0;
   onCleanup(() => {
     settingsRequest += 1;
     computersRequest += 1;
@@ -134,6 +135,8 @@ export function createSettings(deps: SettingsDeps) {
     peopleRequest += 1;
     providersRequest += 1;
     policiesRequest += 1;
+    invitationsRequest += 1;
+    invitationWriteRequest += 1;
   });
 
   async function refreshComputers(): Promise<void> {
@@ -186,32 +189,59 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshSpacePolicies(): Promise<boolean> {
     const request = ++policiesRequest;
+    patch({ policiesStatus: "loading" });
     try {
-      const [space, capabilities] = await Promise.all([
-        commands.command<SpaceSettings>("space_settings"),
-        commands.command<DesktopCapability>("computer_capabilities"),
-      ]);
+      const space = await commands.command<SpaceSettings>("space_settings");
       if (request !== policiesRequest) return false;
       patch({
         welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
         spaceSettingsLoaded: true,
-        computersCapability: capabilities,
-        ...(state.manageError === policiesFailure ? { manageError: null } : {}),
+        policiesStatus: "ready",
       });
-      policiesFailure = null;
       return true;
-    } catch (reason) {
+    } catch {
       if (request !== policiesRequest) return false;
-      policiesFailure = reason;
-      patch({ manageError: reason });
+      // General owns this status. A refused policy read keeps the last values
+      // and never turns another section's successful read into a global error.
+      patch({ policiesStatus: "error" });
       return false;
     }
+  }
+
+  // Invitations are an Admin-only read with their own Retry. A Member has no
+  // invitation list to show, so the section stays idle rather than failed.
+  async function refreshInvitations(): Promise<void> {
+    const request = ++invitationsRequest;
+    if (!account()?.is_admin) {
+      patch({ invitations: [], invitationsStatus: "idle" });
+      return;
+    }
+    patch({ invitationsStatus: "loading" });
+    try {
+      const invitations = await commands.command<Invitation[]>("invitation_list");
+      if (request !== invitationsRequest) return;
+      patch({ invitations, invitationsStatus: "ready" });
+    } catch {
+      if (request === invitationsRequest) patch({ invitationsStatus: "error" });
+    }
+  }
+
+  // Every whole-Vault read goes through the shell's runtime, including record
+  // events. The runtime exclusively publishes Vault status; Settings only
+  // awaits the read so a newer event's loading state cannot be overwritten.
+  async function refreshVaultRead(): Promise<void> {
+    await refreshVault();
   }
 
   async function loadSettings() {
     const request = ++settingsRequest;
     patch({ managing: true, manageError: null });
+    // General and the Vault do not belong to the catalog/roster initialization
+    // barrier. Start them with the other reads so a slow unrelated list cannot
+    // delay their data or Retry state; managing still covers the whole opening.
+    const policies = refreshSpacePolicies();
+    void refreshVaultRead();
     // These reads fail independently: one refused list must not turn another
     // section's successful answer back into an empty or permanent loading row.
     await Promise.all([
@@ -219,12 +249,10 @@ export function createSettings(deps: SettingsDeps) {
       refreshComputers(),
       refreshPeople(false),
       refreshProviders(),
+      refreshDesktopCapability(),
+      policies,
     ]);
-    await refreshSpacePolicies();
     if (request === settingsRequest) patch({ managing: false });
-    // The Vault read is the section's own: the rest of the surface never
-    // waits for it, and the Vault fills in when the answer lands.
-    void refreshVault();
   }
 
   function adoptUsers(users: User[]): void {
@@ -237,7 +265,14 @@ export function createSettings(deps: SettingsDeps) {
         role: self.role,
         is_admin: isAdmin,
       });
-      if (!isAdmin) patch({ adminComputers: [] });
+      if (!isAdmin) {
+        invitationsRequest += 1;
+        patch({
+          adminComputers: [],
+          invitations: [],
+          invitationsStatus: "idle",
+        });
+      }
     }
     patch({ users, usersStatus: "ready" });
   }
@@ -265,21 +300,16 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshPeople(readPolicies = true): Promise<void> {
     const request = ++peopleRequest;
     patch({ usersStatus: "loading" });
-    if (!(await readUsers(request))) return;
-    if (readPolicies) await refreshSpacePolicies();
+    await readUsers(request);
+    if (request !== peopleRequest) return;
     // The account's own role may have just changed, so the invitation read
-    // follows the role the Users list gave.
-    if (account()?.is_admin) {
-      try {
-        const invitations = await commands.command<Invitation[]>("invitation_list");
-        if (request === peopleRequest) patch({ invitations });
-      } catch {
-        // Invitations have no separate read status; the Users answer above
-        // still stands when this Admin-only companion read is refused.
-      }
-    } else if (request === peopleRequest) {
-      patch({ invitations: [] });
-    }
+    // follows the role the Users list gave. Each companion read owns its
+    // status; a refused Users list does not suppress their independent Retry.
+    await Promise.all([
+      readPolicies ? refreshSpacePolicies() : Promise.resolve(),
+      readPolicies ? refreshDesktopCapability() : Promise.resolve(),
+      refreshInvitations(),
+    ]);
   }
 
   // A section change or a retry can start another read before the first answer
@@ -481,6 +511,7 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function createInvitation(label: string): Promise<CreatedInvitation | null> {
+    const write = ++invitationWriteRequest;
     patch({ managing: true, manageError: null });
     try {
       // The labeled create is a newer command; an empty label stays on the
@@ -491,6 +522,15 @@ export function createSettings(deps: SettingsDeps) {
           : await commands.command<CreatedInvitation>("invitation_create_labeled", {
               label,
             });
+      // The list is a follow-up, not part of returning the one-time answer.
+      // An older write still asks for the current list, but only the newest
+      // write may publish its local answer or management state.
+      void refreshInvitations();
+      if (write !== invitationWriteRequest) return null;
+      if (!account()?.is_admin) {
+        patch({ managing: false });
+        return null;
+      }
       setState((draft) => {
         draft.invitations = [
           answer.invitation,
@@ -500,21 +540,46 @@ export function createSettings(deps: SettingsDeps) {
       });
       return answer;
     } catch (reason) {
+      if (write !== invitationWriteRequest) {
+        void refreshInvitations();
+        return null;
+      }
+      if (!account()?.is_admin) {
+        void refreshInvitations();
+        patch({ managing: false });
+        return null;
+      }
       patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
       return null;
     }
   }
 
   async function revokeInvitation(invitation: string): Promise<boolean> {
+    const write = ++invitationWriteRequest;
     patch({ managing: true, manageError: null });
     try {
       await commands.command("invitation_revoke", { invitation });
+      void refreshInvitations();
+      if (write !== invitationWriteRequest) return false;
+      if (!account()?.is_admin) {
+        patch({ managing: false });
+        return false;
+      }
       setState((draft) => {
         draft.invitations = draft.invitations.filter((known) => known.id !== invitation);
         draft.managing = false;
       });
       return true;
     } catch (reason) {
+      if (write !== invitationWriteRequest) {
+        void refreshInvitations();
+        return false;
+      }
+      if (!account()?.is_admin) {
+        void refreshInvitations();
+        patch({ managing: false });
+        return false;
+      }
       patch({ manageError: peopleRefusal(reason, "invitation"), managing: false });
       return false;
     }
@@ -935,7 +1000,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command("vault_remove", { entry });
-      await refreshVault();
+      await refreshVaultRead();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -948,7 +1013,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<VaultUpdateResult>("vault_update", input);
-      await refreshVault();
+      await refreshVaultRead();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -961,7 +1026,7 @@ export function createSettings(deps: SettingsDeps) {
     patch({ managing: true, manageError: null });
     try {
       await commands.command<VaultReplaceResult>("vault_replace", { entry, value });
-      await refreshVault();
+      await refreshVaultRead();
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -1051,6 +1116,9 @@ export function createSettings(deps: SettingsDeps) {
     refreshCatalogRead,
     refreshUsers,
     refreshPeople,
+    refreshSpacePolicies,
+    refreshInvitations,
+    refreshVaultRead,
     refreshProviders,
     createComputer,
     renameComputer,

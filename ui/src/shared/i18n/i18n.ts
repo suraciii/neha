@@ -788,7 +788,6 @@ const en = {
   "settings.general.state.off": "Off",
   "settings.general.state.paused": "Paused",
   "settings.general.state.running": "Running",
-  "settings.general.unavailable": "Unavailable",
   "settings.notifications.active.text":
     "While you actively use a desktop client, Neha suppresses push notifications for the open Chat or Group. It reports only the conversation, never Messages or work content.",
   "settings.notifications.device.title": "This device",
@@ -1209,6 +1208,7 @@ const en = {
     "This pauses Standing Work for every User in this Space. Only the Space Owner or an Admin can change it.",
   "settings.invitations.hint":
     "An invitation admits one new User as a Member. Only the Space Owner and Admins manage invitations.",
+  "settings.invitations.empty": "No pending invitations.",
   "settings.people.you": "(you)",
   "settings.people.empty": "No members yet.",
   "settings.people.role.owner": "Owner",
@@ -1227,6 +1227,7 @@ const en = {
   "settings.people.invite.local":
     "A Local Space's link works only from a device that can reach this machine.",
   "settings.people.invite.for": "For (optional)",
+  "settings.people.invite.placeholder": "e.g. Grace",
   "settings.people.invite.for.hint":
     "A short name shown in the list, like the person you are inviting.",
   "settings.people.invite.hint":
@@ -1410,6 +1411,7 @@ const en = {
   "settings.vault.replace.note": "The value is never shown again.",
   "settings.vault.edit.done": "Entry updated",
   "settings.vault.replace.done": "Value replaced",
+  "settings.vault.write.readFailed": "Your change was saved, but the list could not be refreshed.",
   "settings.vault.field.label": "Label",
   "settings.vault.field.hint": "Hint",
   "settings.vault.field.bots": "Bots",
@@ -2504,7 +2506,6 @@ const zh: Record<MessageKey, string> = {
   "settings.general.state.off": "已关闭",
   "settings.general.state.paused": "已暂停",
   "settings.general.state.running": "运行中",
-  "settings.general.unavailable": "暂不可用",
   "settings.notifications.active.text":
     "你正在使用桌面客户端时，Neha 不会为这个聊天或群组发送通知。客户端只发送聊天或群组，不发送消息或工作内容。",
   "settings.notifications.device.title": "这台设备",
@@ -2916,6 +2917,7 @@ const zh: Record<MessageKey, string> = {
   "settings.people.standingWorkPaused.hint":
     "这会暂停这个 Space 中所有用户的自动任务。只有 Space 所有者或管理员可以更改。",
   "settings.invitations.hint": "邀请会让一位新成员加入。只有 Space 所有者和管理员可以管理邀请。",
+  "settings.invitations.empty": "暂无待处理的邀请。",
   "settings.people.you": "（你）",
   "settings.people.empty": "暂无成员。",
   "settings.people.role.owner": "所有者",
@@ -2932,6 +2934,7 @@ const zh: Record<MessageKey, string> = {
   "settings.people.invite.member": "它只能让一位新用户以成员身份加入。",
   "settings.people.invite.local": "本地 Space 的链接只能由能访问这台机器的设备打开。",
   "settings.people.invite.for": "给谁（可选）",
+  "settings.people.invite.placeholder": "例如 Grace",
   "settings.people.invite.for.hint": "显示在列表里的简短备注，例如要邀请的人。",
   "settings.people.invite.hint":
     "每个链接只能让一位新用户加入；待处理的链接在被使用、撤销或过期前一直有效。",
@@ -3106,6 +3109,7 @@ const zh: Record<MessageKey, string> = {
   "settings.vault.replace.note": "值不会再次显示。",
   "settings.vault.edit.done": "条目已修改",
   "settings.vault.replace.done": "值已更换",
+  "settings.vault.write.readFailed": "更改已保存，列表刷新失败。",
   "settings.vault.field.label": "名称",
   "settings.vault.field.hint": "提示",
   "settings.vault.field.bots": "Bots",

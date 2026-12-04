@@ -156,13 +156,13 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() => expect(firstBot(view).checked).toBe(true));
   });
 
-  it("shows unavailable instead of unconfirmed defaults when policies fail", async () => {
+  it("shows a local read error instead of unconfirmed defaults when policies fail", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
     space.refuse.space_settings = new Error("the Space could not read its policies");
     const view = await openSettings("General");
 
-    await waitFor(() => expect(panelText(view, "General")).toContain("Unavailable"));
+    await waitFor(() => expect(panelText(view, "General")).toContain("This could not be read."));
     expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
     expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
   });

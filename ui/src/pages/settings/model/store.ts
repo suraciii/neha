@@ -69,6 +69,9 @@ export interface SettingsState {
   catalogLoadStatus: SettingsReadStatus;
   usersStatus: SettingsReadStatus;
   providersStatus: SettingsReadStatus;
+  policiesStatus: SettingsReadStatus;
+  invitationsStatus: SettingsReadStatus;
+  vaultStatus: SettingsReadStatus;
   // The Account section: the clients signed in as this User.
   sessions: Session[];
   sessionsStatus: SessionsStatus;
@@ -105,6 +108,9 @@ export function emptySettingsState(): SettingsState {
     catalogLoadStatus: "idle",
     usersStatus: "idle",
     providersStatus: "idle",
+    policiesStatus: "idle",
+    invitationsStatus: "idle",
+    vaultStatus: "idle",
     sessions: [],
     sessionsStatus: "idle",
     deviceCode: "",

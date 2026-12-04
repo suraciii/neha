@@ -4,6 +4,7 @@ import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
 import { reachesOnlyLocally } from "../../model/reach";
+import type { SettingsReadStatus } from "../../model/store";
 import InlineConfirm from "../InlineConfirm";
 import QrCode from "../QrCode";
 import type { SectionProps } from "./SectionProps";
@@ -13,7 +14,9 @@ export default function InvitationsSection(
   props: SectionProps & {
     state: ReturnType<typeof createInvitationsSectionState>;
     invitations: Invitation[];
+    status: SettingsReadStatus;
     busy: boolean;
+    onRefresh: () => Promise<void>;
     onInvite: (label: string) => Promise<CreatedInvitation | null>;
     onRevokeInvitation: (invitation: string) => Promise<boolean>;
   },
@@ -93,30 +96,57 @@ export default function InvitationsSection(
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.invitations")}</h2>
         <p class="panel__note">{t("settings.invitations.hint")}</p>
-        <For each={props.invitations}>
-          {(invitation) => (
-            <div class="row">
-              <span class="row__text">
-                <span class="row__name">{invitation.label || t("settings.people.pending")}</span>
-                <span class="row__meta">
-                  {t("settings.people.pending.expires", {
-                    time: expiry(invitation),
-                  })}
-                </span>
-              </span>
-              <InlineConfirm
-                armed={armedRevoke() === invitation.id}
-                label={t("settings.people.revoke")}
-                confirmLabel={t("settings.people.revoke.armed")}
-                hint={t("settings.people.revoke.hint")}
-                disabled={props.busy}
-                onArm={() => setArmedRevoke(invitation.id)}
-                onCancel={() => setArmedRevoke(null)}
-                onConfirm={() => revoke(invitation.id)}
-              />
-            </div>
-          )}
-        </For>
+        <Show when={props.status === "error"}>
+          <div class="panel__foot panel__foot--end">
+            <p class="panel__note">{t("settings.read.error")}</p>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.status === "loading"}
+              onClick={() => void props.onRefresh()}
+            >
+              {t("common.retry")}
+            </button>
+          </div>
+        </Show>
+        <Show when={props.status === "idle" || props.status === "loading"}>
+          <p class="rows__empty" role="status">
+            {t("common.loading")}
+          </p>
+        </Show>
+        <Show when={props.invitations.length > 0}>
+          <div class="rows">
+            <For each={props.invitations}>
+              {(invitation) => (
+                <div class="row">
+                  <span class="row__text">
+                    <span class="row__name">
+                      {invitation.label || t("settings.people.pending")}
+                    </span>
+                    <span class="row__meta">
+                      {t("settings.people.pending.expires", {
+                        time: expiry(invitation),
+                      })}
+                    </span>
+                  </span>
+                  <InlineConfirm
+                    armed={armedRevoke() === invitation.id}
+                    label={t("settings.people.revoke")}
+                    confirmLabel={t("settings.people.revoke.armed")}
+                    hint={t("settings.people.revoke.hint")}
+                    disabled={props.busy}
+                    onArm={() => setArmedRevoke(invitation.id)}
+                    onCancel={() => setArmedRevoke(null)}
+                    onConfirm={() => revoke(invitation.id)}
+                  />
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={props.status === "ready" && props.invitations.length === 0}>
+          <p class="rows__empty">{t("settings.invitations.empty")}</p>
+        </Show>
 
         {/* The one answer a create gives: the link, the way to copy it,
             and the code a phone scans. It leaves on the next create or
@@ -134,9 +164,6 @@ export default function InvitationsSection(
                 </div>
                 <p class="panel__note">{t("settings.people.invite.once")}</p>
                 <p class="panel__note">{t("settings.people.invite.member")}</p>
-                <Show when={localReach()}>
-                  <p class="panel__note">{t("settings.people.invite.local")}</p>
-                </Show>
                 <div class="invite__actions">
                   <button class="btn btn--primary" type="button" onClick={() => void copy()}>
                     <Icon name="copy" size="sm" />
@@ -156,7 +183,7 @@ export default function InvitationsSection(
               class="input"
               type="text"
               value={inviteLabel()}
-              placeholder={t("settings.people.invite.for")}
+              placeholder={t("settings.people.invite.placeholder")}
               onInput={(event) => setInviteLabel(event.currentTarget.value)}
             />
             <span class="field__hint">{t("settings.people.invite.for.hint")}</span>

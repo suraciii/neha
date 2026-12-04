@@ -124,9 +124,12 @@ function defaults(): Props {
     catalogLoadStatus: "ready",
     usersStatus: "ready",
     providersStatus: "ready",
+    policiesStatus: "ready",
+    invitationsStatus: "ready",
     sessions,
     sessionsStatus: "ready",
     vault,
+    vaultStatus: "ready",
     spaceMuted: false,
     onSpaceMuted: async () => true,
     inFlightMode: "steer",
@@ -149,6 +152,9 @@ function defaults(): Props {
     onRefreshCatalog: async () => {},
     onRefreshPeople: async () => {},
     onRefreshProviders: async () => {},
+    onRefreshPolicies: async () => {},
+    onRefreshInvitations: async () => {},
+    onRefreshVault: async () => {},
     onOpenDesktop: () => {},
     onWake: async () => true,
     onStop: async () => true,
@@ -216,6 +222,15 @@ function renderDialog(section: SettingsSection, overrides: Partial<Props> = {}) 
   };
 }
 
+function renderGeneralPolicies() {
+  const [status, setStatus] = createSignal<Props["policiesStatus"]>("ready");
+  const props = defaults();
+  const view = render(() => (
+    <SettingsDialog {...props} section="general" policiesStatus={status()} />
+  ));
+  return { ...view, setStatus };
+}
+
 function field(container: HTMLElement, name: string): HTMLInputElement {
   const input = container.querySelector<HTMLInputElement>(`[name="${name}"]`);
   if (!input) throw new Error(`no field ${name}`);
@@ -253,6 +268,221 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
+  it("keeps General independent of unrelated write errors and retries its own read", async () => {
+    const onRefreshPolicies = vi.fn(async () => {});
+    const view = renderDialog("general", {
+      error: "An unrelated write failed.",
+      onRefreshPolicies,
+    });
+
+    expect(field(view.container, "welcome_bot").checked).toBe(true);
+    expect(view.container.textContent).not.toContain("This could not be read.");
+    expect(() => button(view.container, "Try again")).toThrow();
+
+    view.open("models");
+    view.open("general");
+    expect(view.container.querySelector(".dialog__error")?.textContent).toContain(
+      "An unrelated write failed.",
+    );
+    expect(field(view.container, "standing_work_paused")).toBeTruthy();
+    expect(onRefreshPolicies).not.toHaveBeenCalled();
+  });
+
+  it("shows General's local read failure with a policies-only Retry", async () => {
+    const onRefreshPolicies = vi.fn(async () => {});
+    const onRefreshPeople = vi.fn(async () => {});
+    const view = renderDialog("general", {
+      policiesStatus: "error",
+      spaceSettingsLoaded: false,
+      onRefreshPolicies,
+      onRefreshPeople,
+    });
+
+    expect(view.container.textContent).toContain("This could not be read.");
+    expect(view.container.textContent).not.toContain("Loading…");
+    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    fireEvent.click(button(view.container, "Try again"));
+    expect(onRefreshPolicies).toHaveBeenCalledOnce();
+    expect(onRefreshPeople).not.toHaveBeenCalled();
+  });
+
+  it.each(["idle", "loading"] as const)("waits for General's policies in %s", (status) => {
+    const view = renderDialog("general", {
+      policiesStatus: status,
+      spaceSettingsLoaded: false,
+    });
+    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(view.container.querySelectorAll(".chip")).toHaveLength(2);
+    expect(view.container.textContent).toContain("Loading…");
+  });
+
+  it.each(["general", "invitations", "vault"] as const)(
+    "lets %s retry its failed read while unrelated work is busy",
+    (section) => {
+      const onRefreshPolicies = vi.fn(async () => {});
+      const onRefreshInvitations = vi.fn(async () => {});
+      const onRefreshVault = vi.fn(async () => {});
+      const view = renderDialog(section, {
+        busy: true,
+        policiesStatus: "error",
+        invitationsStatus: "error",
+        vaultStatus: "error",
+        onRefreshPolicies,
+        onRefreshInvitations,
+        onRefreshVault,
+      });
+
+      const retry = button(view.container, "Try again");
+      expect(retry.disabled).toBe(false);
+      fireEvent.click(retry);
+      const expected = {
+        general: onRefreshPolicies,
+        invitations: onRefreshInvitations,
+        vault: onRefreshVault,
+      }[section];
+      expect(expected).toHaveBeenCalledOnce();
+      for (const refresh of [onRefreshPolicies, onRefreshInvitations, onRefreshVault]) {
+        if (refresh !== expected) expect(refresh).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("keeps General's last policy values read-only while a reread waits", () => {
+    const view = renderGeneralPolicies();
+    expect(field(view.container, "welcome_bot").checked).toBe(true);
+
+    flush(() => view.setStatus("loading"));
+    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(
+      Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
+    ).toEqual(["On", "Running"]);
+    expect(view.container.textContent).not.toContain("Loading…");
+
+    flush(() => view.setStatus("ready"));
+    expect(field(view.container, "welcome_bot").checked).toBe(true);
+  });
+
+  it("keeps General's last policy values after a failed reread", () => {
+    const view = renderGeneralPolicies();
+
+    flush(() => view.setStatus("error"));
+    expect(view.container.textContent).toContain("This could not be read.");
+    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.container.querySelector('[name="standing_work_paused"]')).toBeNull();
+    expect(
+      Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
+    ).toEqual(["On", "Running"]);
+    expect(button(view.container, "Try again")).toBeTruthy();
+  });
+
+  it.each(["idle", "loading"] as const)("keeps Invitations waiting in %s", (status) => {
+    const view = renderDialog("invitations", { invitationsStatus: status });
+    expect(view.container.querySelector(".rows__empty")?.textContent).toBe("Loading…");
+    expect(view.container.querySelector(".rows")).toBeNull();
+    expect(view.container.textContent).not.toContain("No pending invitations.");
+  });
+
+  it("separates Invitations' failed read from its ready empty state", () => {
+    const failed = renderDialog("invitations", { invitationsStatus: "error" });
+    expect(failed.container.textContent).toContain("This could not be read.");
+    expect(failed.container.textContent).not.toContain("No pending invitations.");
+    expect(failed.container.querySelector(".rows")).toBeNull();
+    failed.unmount();
+
+    const ready = renderDialog("invitations", { invitationsStatus: "ready" });
+    expect(ready.container.textContent).toContain("No pending invitations.");
+    expect(ready.container.textContent).not.toContain("This could not be read.");
+  });
+
+  it("retries only Invitations and keeps ready rows in a rows list", async () => {
+    const onRefreshInvitations = vi.fn(async () => {});
+    const onRefreshPeople = vi.fn(async () => {});
+    const invitation = {
+      id: "i1",
+      label: "For Grace",
+      created_at: "2026-01-01T00:00:00Z",
+      expires_at: "2026-01-08T00:00:00Z",
+    };
+    const failed = renderDialog("invitations", {
+      invitations: [invitation],
+      invitationsStatus: "error",
+      onRefreshInvitations,
+      onRefreshPeople,
+    });
+    expect(failed.container.querySelector(".rows .row")?.textContent).toContain("For Grace");
+    expect(failed.container.textContent).not.toContain("No pending invitations.");
+    fireEvent.click(button(failed.container, "Try again"));
+    expect(onRefreshInvitations).toHaveBeenCalledOnce();
+    expect(onRefreshPeople).not.toHaveBeenCalled();
+    failed.unmount();
+
+    const ready = renderDialog("invitations", {
+      invitations: [invitation],
+      invitationsStatus: "ready",
+    });
+    expect(ready.container.querySelector(".rows .row")?.textContent).toContain("For Grace");
+    expect(ready.container.querySelectorAll(".rows .row")).toHaveLength(1);
+  });
+
+  it("uses an invitation example and shows the Local Space note once", async () => {
+    const invitation = {
+      id: "i1",
+      label: "For Grace",
+      created_at: "2026-01-01T00:00:00Z",
+      expires_at: "2026-01-08T00:00:00Z",
+    };
+    const view = renderDialog("invitations", {
+      invitations: [invitation],
+      onInvite: async () => ({ invitation, secret: "one-time-secret", user: "u1" }),
+    });
+
+    const input = view.container.querySelector<HTMLInputElement>(
+      '.invite + .panel__foot input, .panel__foot input[type="text"]',
+    );
+    expect(input?.placeholder).toBe("e.g. Grace");
+    fireEvent.click(button(view.container, "Create invitation"));
+    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
+    expect(
+      Array.from(view.container.querySelectorAll(".panel__note")).filter(
+        (note) =>
+          note.textContent ===
+          "A Local Space's link works only from a device that can reach this machine.",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each(["idle", "loading", "error"] as const)(
+    "does not call Vault's initial %s state empty",
+    (status) => {
+      const view = renderDialog("vault", { vault: [], vaultStatus: status });
+      expect(view.container.querySelector(".side-empty")).toBeNull();
+      expect(view.container.textContent).not.toContain("No Vault entries");
+    },
+  );
+
+  it("shows Vault's ready empty state and retries a failed read", async () => {
+    const onRefreshVault = vi.fn(async () => {});
+    const empty = renderDialog("vault", { vault: [], vaultStatus: "ready" });
+    expect(empty.container.querySelector(".side-empty")?.textContent).toContain("No Vault entries");
+    empty.unmount();
+
+    const failed = renderDialog("vault", { vault: [], vaultStatus: "error", onRefreshVault });
+    expect(failed.container.querySelector(".side-empty")).toBeNull();
+    fireEvent.click(button(failed.container, "Try again"));
+    expect(onRefreshVault).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Vault's old rows and reports a failed refresh without an empty state", () => {
+    const view = renderDialog("vault", { vaultStatus: "error" });
+    expect(view.container.querySelectorAll(".rows .row--vault")).toHaveLength(1);
+    expect(view.container.querySelector(".row__name")?.textContent).toBe("API token");
+    expect(view.container.textContent).toContain("This could not be read.");
+    expect(view.container.querySelector(".side-empty")).toBeNull();
+  });
+
   it("names Personal and Space Computers in the list and a phone's title", () => {
     const view = renderDialog("computers", { mobile: true });
 

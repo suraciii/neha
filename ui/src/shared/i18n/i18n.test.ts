@@ -199,12 +199,20 @@ describe("i18n", () => {
     expect(t("settings.read.error")).toBe("This could not be read.");
     expect(t("common.retry")).toBe("Try again");
     expect(t("settings.people.empty")).toBe("No members yet.");
+    expect(t("settings.invitations.empty")).toBe("No pending invitations.");
+    expect(t("settings.people.invite.placeholder")).toBe("e.g. Grace");
+    expect(t("settings.vault.write.readFailed")).toBe(
+      "Your change was saved, but the list could not be refreshed.",
+    );
     expect(t("settings.rowAction", { action: "Rename", name: "Work" })).toBe("Rename Work");
 
     flush(() => setLocale("zh-CN"));
     expect(t("settings.read.error")).toBe("无法读取此内容。");
     expect(t("common.retry")).toBe("重试");
     expect(t("settings.people.empty")).toBe("暂无成员。");
+    expect(t("settings.invitations.empty")).toBe("暂无待处理的邀请。");
+    expect(t("settings.people.invite.placeholder")).toBe("例如 Grace");
+    expect(t("settings.vault.write.readFailed")).toBe("更改已保存，列表刷新失败。");
     expect(t("settings.rowAction", { action: "重命名", name: "Work" })).toBe("Work：重命名");
   });
 
