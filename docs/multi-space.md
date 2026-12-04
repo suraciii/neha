@@ -266,6 +266,7 @@ stopped, then restore ownership to UID 10001 before starting:
 
 ```bash
 sudo chown -R 10001:10001 data
+docker ps -aq --filter label=neha.worker=1 | xargs -r docker rm -f
 docker compose start supervisor space
 ```
 
@@ -361,13 +362,12 @@ The commands are also available as `neha operator accounts`,
   seven days.
 - A deleted Space's address stays sealed; an Operator cannot release it yet.
 - Self-service restore during the seven-day retention is not here yet.
-- Restoring a deleted Space during the seven-day retention and restoring one
-  from backup arrive with later Slices.
+- Restoring a single deleted Space into a running deployment, rather than
+  replacing the whole deployment from a snapshot, is not here yet.
 - Leaving and removing a Member do not yet preview affected Bot and Standing
   Work counts; notifying other creators of Standing Work on the Member's Bot is
   still to come.
 - Departure does not yet reassign or close the Member's Tasks, Threads, or
   Board cards.
-- Worker credentials are not yet rotated when a Space is restored from backup.
 - Deployment-level metrics aggregation, total concurrent Worker caps, and
   per-deployment disk budgets beyond `NEHA_MAX_SPACES` are not here yet.

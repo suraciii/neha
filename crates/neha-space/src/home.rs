@@ -275,6 +275,20 @@ pub struct HomeLock {
     _file: fs::File,
 }
 
+/// Reports whether a live Space holds the lock file in `root`.
+pub fn home_lock_held(root: &Path) -> Result<bool, HomeLockError> {
+    let path = root.join(LOCK_FILE);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+    match lock_exclusive(&file) {
+        Ok(()) => Ok(false),
+        Err(HomeLockError::Busy) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 impl HomeLock {
     /// Takes the exclusive lock on a home, or reports that another Space holds it.
     ///

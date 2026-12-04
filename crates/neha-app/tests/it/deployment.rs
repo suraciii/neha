@@ -376,6 +376,13 @@ async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
         "create: {}",
         created.status()
     );
+    let running = backup_with_runtime(&data, &snapshot, false);
+    assert_failure(&running);
+    assert!(
+        String::from_utf8_lossy(&running.stderr).contains("is running"),
+        "{}",
+        String::from_utf8_lossy(&running.stderr)
+    );
     first.stop();
 
     assert_success(&backup_with_runtime(&data, &snapshot, false));

@@ -169,6 +169,10 @@ fn backup(data: &Path, to: &Path, allow_running: bool) -> Result<()> {
         host_database_relative()
     );
 
+    if !allow_running {
+        ensure_stopped(&source)?;
+    }
+
     let target = absolute_normalized(to)?;
     reject_symlink_components(&target)?;
     ensure!(
@@ -263,10 +267,9 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
         .context("restore target has no parent directory")?;
     let staging = tempfile::Builder::new()
         .prefix(".neha-restore-")
+        .permissions(private_permissions())
         .tempdir_in(parent)
         .context("cannot create a private restore staging directory")?;
-    fs::set_permissions(staging.path(), private_permissions())
-        .context("cannot restrict the restore staging directory")?;
     let file_permissions = extract_snapshot(&snapshot, &scan, &manifest, staging.path())?;
     invalidate_restored_credentials(staging.path()).await?;
     for (path, permissions) in file_permissions {
@@ -331,6 +334,34 @@ fn validate_snapshot(snapshot: &Path) -> Result<VerifiedSnapshot> {
         verify_snapshot_file(snapshot, &scan, file)?;
     }
     Ok(VerifiedSnapshot { manifest, scan })
+}
+
+fn ensure_stopped(data: &Path) -> Result<()> {
+    let spaces = data.join("spaces");
+    let entries = match fs::read_dir(&spaces) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("cannot inspect deployment Spaces"),
+    };
+    for entry in entries {
+        let entry = entry.context("cannot inspect a deployment Space")?;
+        let path = entry.path();
+        if !fs::symlink_metadata(&path)
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        if neha_space::home::home_lock_held(&path)
+            .map_err(|error| anyhow::anyhow!("cannot check whether a Space is running: {error}"))?
+        {
+            bail!(
+                "Space {} is running; stop the deployment or pass --allow-running",
+                shown(&path)
+            );
+        }
+    }
+    Ok(())
 }
 
 fn copy_tree(
@@ -675,7 +706,32 @@ fn extract_snapshot(
     Ok(file_permissions)
 }
 
+async fn reject_newer_host_schema(root: &Path) -> Result<()> {
+    use sqlx::ConnectOptions as _;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(host_database_path(root))
+        .read_only(true);
+    let mut connection = options
+        .connect()
+        .await
+        .context("cannot open the restored Host database")?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut connection)
+        .await
+        .context("cannot read the restored Host schema version")?;
+    ensure!(
+        version <= neha_space::hosting::HOST_SCHEMA_VERSION,
+        "the restored Host database is newer than this build"
+    );
+    connection
+        .close()
+        .await
+        .context("cannot close the restored Host database")?;
+    Ok(())
+}
+
 async fn invalidate_restored_credentials(root: &Path) -> Result<()> {
+    reject_newer_host_schema(root).await?;
     invalidate_database(&host_database_path(root), &HOST_CREDENTIAL_TABLES).await?;
     let spaces = root.join("spaces");
     let spaces_metadata = match fs::symlink_metadata(&spaces) {
@@ -1145,7 +1201,11 @@ fn private_permissions() -> Permissions {
     }
     #[cfg(not(unix))]
     {
-        Permissions::new()
+        // Windows has no mode bits. Reuse the current directory's permissions
+        // so the same private-directory helper stays a no-op there.
+        fs::metadata(".")
+            .expect("the current directory is readable")
+            .permissions()
     }
 }
 
