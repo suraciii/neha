@@ -5,6 +5,7 @@ import Brand from "@/shared/ui/Brand";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { createAdminActions } from "../model/adminActions";
+import { createEmailVerification } from "../model/emailVerification";
 import { call, HostError } from "../model/hostApi";
 import { invitationTime } from "../model/hostFormat";
 import {
@@ -18,36 +19,28 @@ import {
   spaceReturnFromLocation,
   tookReturnAttempt,
 } from "../model/hostLocation";
-import type { Account, Config, Invitation, Space, SpaceMember } from "../model/hostTypes";
+import type {
+  Account,
+  Config,
+  Invitation,
+  Space,
+  SpaceInvitationSummary,
+} from "../model/hostTypes";
 import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
 import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
+import { createSpaceActions, type SpaceActionRefs } from "../model/spaceActions";
 import { createSpaceInviteFlow, type SpaceInviteRefs } from "../model/spaceInviteFlow";
 import AdminView from "./AdminView";
 import JoinView from "./JoinView";
+import OperatorInvitationControls from "./OperatorInvitationControls";
 import ResetView from "./ResetView";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
 import SpaceInviteView from "./SpaceInviteView";
 import SpaceMembersDialog from "./SpaceMembersDialog";
 import SpacesHome from "./SpacesHome";
 
-interface SpaceInvitationSummary {
-  id: string;
-  created_by: string;
-  created_at: number;
-  expires_at: number;
-  used_at: number | null;
-  revoked_at: number | null;
-  status: SpaceInvitationStatus;
-}
-
 type InvitationStatus = "pending" | "used" | "expired";
 type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked";
-
-const invitationStatusKeys = {
-  pending: "host.operator.status.pending",
-  used: "host.operator.status.used",
-  expired: "host.operator.status.expired",
-} as const;
 
 const spaceInvitationStatusKeys = {
   pending: "host.space_invitations.status.pending",
@@ -568,21 +561,74 @@ export default function HostApp() {
     invitationStatus,
     refs: operatorRefs,
   });
-  let emailCodeInput: HTMLInputElement | undefined;
-  let spacesHeading: HTMLHeadingElement | undefined;
-  let spaceDeleteTrigger: HTMLButtonElement | undefined;
-  let spaceLeaveTrigger: HTMLButtonElement | undefined;
-  let spaceMembersTrigger: HTMLButtonElement | undefined;
-  let spaceInvitationsTrigger: HTMLButtonElement | undefined;
+  const spaceActionRefs: SpaceActionRefs = {};
 
-  const [spaceName, setSpaceName] = createSignal("");
-  const [spaceAddress, setSpaceAddress] = createSignal("");
-  const [renaming, setRenaming] = createSignal<string | null>(null);
-  const [renameTo, setRenameTo] = createSignal("");
-  const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
-  const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
-  const [viewingMembers, setViewingMembers] = createSignal<Space | null>(null);
-  const [viewingInvitations, setViewingInvitations] = createSignal<Space | null>(null);
+  const {
+    spaceName,
+    setSpaceName,
+    spaceAddress,
+    setSpaceAddress,
+    renaming,
+    setRenaming,
+    renameTo,
+    setRenameTo,
+    deletingSpace,
+    setDeletingSpace,
+    leavingSpace,
+    setLeavingSpace,
+    viewingMembers,
+    setViewingMembers,
+    viewingInvitations,
+    setViewingInvitations,
+    create,
+    rename,
+    requestDeleteSpace,
+    spaceDeleted,
+    requestLeaveSpace,
+    spaceLeft,
+    requestSpaceMembers,
+    requestSpaceInvitations,
+    spaceInvitationRevoked,
+    spaceMemberRemoved,
+    submitRename,
+    open,
+  } = createSpaceActions({
+    busy,
+    withBusy,
+    ownsSpace,
+    setSpaces,
+    setAdminSpaces,
+    setNotice,
+    generatedSpaceInvitation,
+    setGeneratedSpaceInvitation,
+    setSpaceInvitationCopied,
+    loadSpaces,
+    refs: spaceActionRefs,
+  });
+
+  const emailVerification = createEmailVerification({
+    busy,
+    withBusy,
+    emailCode,
+    setEmailCode,
+    setEmailCodeSent,
+    setEmailCodeBusy,
+    setEmailVerificationError,
+    setConfig,
+    setAdminAccounts,
+    resetEmailVerification,
+    setNotice,
+    refs: {
+      get emailCode() {
+        return emailCodeInput;
+      },
+      get spacesHeading() {
+        return spaceActionRefs.spacesHeading;
+      },
+    },
+  });
+  const { requestEmailCode, verifyEmail } = emailVerification;
+  let emailCodeInput: HTMLInputElement | undefined;
 
   function resetEmailVerification() {
     setEmailCode("");
@@ -797,269 +843,24 @@ export default function HostApp() {
     });
   }
 
-  function emailVerificationFailure(
-    reason: unknown,
-    fallback: "host.verify.request_failed" | "host.verify.failed",
-  ): string {
-    return reason instanceof HostError && reason.status === 503
-      ? t("host.reset.email_unconfigured")
-      : t(fallback);
-  }
-
-  function requestEmailCode() {
-    if (busy()) return;
-    void withBusy(async () => {
-      setEmailVerificationError(null);
-      setEmailCodeBusy("request");
-      try {
-        await call("POST", "/api/host/email/verify/request");
-        setEmailCode("");
-        setEmailCodeSent(true);
-        return true;
-      } catch (reason) {
-        setEmailVerificationError(emailVerificationFailure(reason, "host.verify.request_failed"));
-        return false;
-      } finally {
-        setEmailCodeBusy(null);
-      }
-    }).then((sent) => {
-      if (sent) queueMicrotask(() => emailCodeInput?.focus());
-    });
-  }
-
-  function verifyEmail(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy()) return;
-    const code = emailCode().trim();
-    if (!/^[0-9]{6}$/.test(code)) {
-      setEmailVerificationError(t("host.verify.failed"));
-      queueMicrotask(() => emailCodeInput?.focus());
-      return;
-    }
-    void withBusy(async () => {
-      setEmailVerificationError(null);
-      setEmailCodeBusy("verify");
-      try {
-        const updated = await call<Account>("POST", "/api/host/email/verify", { code });
-        setConfig((current) => (current ? { ...current, account: updated } : current));
-        setAdminAccounts((current) =>
-          current.map((entry) => (entry.id === updated.id ? { ...entry, ...updated } : entry)),
-        );
-        resetEmailVerification();
-        setNotice(t("host.verify.done"));
-        queueMicrotask(() => spacesHeading?.focus());
-      } catch (reason) {
-        setEmailVerificationError(emailVerificationFailure(reason, "host.verify.failed"));
-      } finally {
-        setEmailCodeBusy(null);
-      }
-    });
-  }
-
-  function create(event: SubmitEvent) {
-    event.preventDefault();
-    void withBusy(async () => {
-      const address = spaceAddress().trim();
-      await call("POST", "/api/host/spaces", {
-        name: spaceName().trim(),
-        ...(address ? { address } : {}),
-      });
-      setSpaceName("");
-      setSpaceAddress("");
-      await loadSpaces();
-    });
-  }
-
-  function rename(space: Space) {
-    if (busy() || !ownsSpace(space) || space.status !== "active") return;
-    setRenaming(space.id);
-    setRenameTo(space.name);
-  }
-
-  function requestDeleteSpace(space: Space, trigger: HTMLButtonElement) {
-    if (busy() || !ownsSpace(space)) return;
-    spaceDeleteTrigger = trigger;
-    setDeletingSpace(space);
-  }
-
-  function spaceDeleted(space: Space) {
-    setSpaces((current) => current.filter((entry) => entry.id !== space.id));
-    setAdminSpaces((current) => current.filter((entry) => entry.id !== space.id));
-    if (renaming() === space.id) setRenaming(null);
-    setDeletingSpace(null);
-    setNotice(t("host.space_delete.deleted", { name: space.name }));
-    queueMicrotask(() => spacesHeading?.focus());
-  }
-
-  function requestLeaveSpace(space: Space, trigger: HTMLButtonElement) {
-    if (busy() || ownsSpace(space)) return;
-    spaceLeaveTrigger = trigger;
-    setLeavingSpace(space);
-  }
-
-  function spaceLeft(space: Space, cleanupPending = false) {
-    setSpaces((current) => current.filter((entry) => entry.id !== space.id));
-    setAdminSpaces((current) => current.filter((entry) => entry.id !== space.id));
-    setLeavingSpace(null);
-    setNotice(
-      cleanupPending
-        ? t("host.space_leave.pending")
-        : t("host.space_leave.left", { name: space.name }),
-    );
-    queueMicrotask(() => spacesHeading?.focus());
-  }
-
-  function requestSpaceMembers(space: Space, trigger: HTMLButtonElement) {
-    if (busy() || !managesSpace(space)) return;
-    spaceMembersTrigger = trigger;
-    setViewingMembers(space);
-  }
-
-  function requestSpaceInvitations(space: Space, trigger: HTMLButtonElement) {
-    if (busy() || !managesSpace(space)) return;
-    spaceInvitationsTrigger = trigger;
-    setViewingInvitations(space);
-  }
-
-  function spaceInvitationRevoked(invitation: SpaceInvitationSummary) {
-    if (generatedSpaceInvitation()?.invitation.id === invitation.id) {
-      setGeneratedSpaceInvitation(null);
-      setSpaceInvitationCopied(false);
-    }
-    setNotice(t("host.space_invitations.revoked", { id: invitation.id }));
-  }
-
-  function spaceMemberRemoved(space: Space, member: SpaceMember, cleanupPending = false) {
-    setNotice(
-      cleanupPending
-        ? t("host.space_members.pending", { name: space.name, email: member.email })
-        : t("host.space_members.removed", { name: space.name, email: member.email }),
-    );
-  }
-
-  function submitRename(event: SubmitEvent, space: Space) {
-    event.preventDefault();
-    if (busy() || !ownsSpace(space) || space.status !== "active") return;
-    void withBusy(async () => {
-      await call("PATCH", `/api/host/spaces/${space.id}`, { name: renameTo().trim() });
-      setRenaming(null);
-      await loadSpaces();
-    });
-  }
-
-  function open(space: Space) {
-    void withBusy(async () => {
-      const value = await call<{ url: string }>("POST", `/api/host/spaces/${space.id}/enter`);
-      window.location.assign(value.url);
-    });
-  }
-
   const invitationControls = (showListHeading: boolean) => (
-    <>
-      <form
-        class="host__invite-form"
-        onSubmit={generateInvitation}
-        aria-busy={busy() ? "true" : "false"}
-      >
-        <label class="field host__quota">
-          <span class="field__label">{t("host.operator.quota")}</span>
-          <input
-            class="input"
-            type="number"
-            min="1"
-            max="100"
-            step="1"
-            inputmode="numeric"
-            value={invitationQuota()}
-            onInput={(event) => setInvitationQuota(event.currentTarget.value)}
-            required
-          />
-          <span class="field__hint">{t("host.operator.quota_hint")}</span>
-        </label>
-        <button class="btn btn--primary" type="submit" disabled={busy()}>
-          {busy() ? t("host.operator.generating") : t("host.operator.generate")}
-        </button>
-      </form>
-
-      <Show when={generatedLink()}>
-        {(link) => (
-          <div class="host__generated">
-            <label class="field">
-              <span class="field__label">{t("host.operator.link")}</span>
-              <input
-                ref={(element) => {
-                  operatorRefs.inviteUrl = element;
-                }}
-                class="input host__invite-url mono"
-                readonly
-                value={link()}
-                onFocus={(event) => event.currentTarget.select()}
-              />
-            </label>
-            <p class="host__muted">{t("host.operator.once")}</p>
-            <div class="host__generated-actions">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                onClick={() => void copyInvitation()}
-                disabled={busy()}
-              >
-                {copied() ? t("host.operator.copied") : t("host.operator.copy")}
-              </button>
-            </div>
-          </div>
-        )}
-      </Show>
-
-      <Show when={showListHeading}>
-        <div class="host__invitations-head">
-          <h3>{t("host.operator.list")}</h3>
-        </div>
-      </Show>
-      <Show
-        when={invitations().length > 0}
-        fallback={<p class="host__muted">{t("host.operator.empty")}</p>}
-      >
-        <ul class="host__invitations">
-          <For each={invitations()}>
-            {(invitation) => {
-              const status = invitationStatus(invitation);
-              return (
-                <li class="host__invitation">
-                  <div class="host__invitation-main">
-                    <code class="host__invitation-id">{invitation.id}</code>
-                    <div class="host__invitation-meta">
-                      <span class={`host__status host__status--${status}`}>
-                        {t(invitationStatusKeys[status])}
-                      </span>
-                      <span>{t("host.operator.quota_value", { count: invitation.quota })}</span>
-                      <span>
-                        {t("host.operator.expires", {
-                          time: invitationTime(invitation.expires_at),
-                        })}
-                      </span>
-                    </div>
-                  </div>
-                  <Show when={status === "pending"}>
-                    <button
-                      class={`btn ${armedRevoke() === invitation.id ? "btn--danger" : "btn--quiet"}`}
-                      type="button"
-                      onClick={() => revokeInvitation(invitation)}
-                      disabled={busy()}
-                      aria-label={t("host.operator.revoke_aria", { id: invitation.id })}
-                    >
-                      {armedRevoke() === invitation.id
-                        ? t("host.operator.revoke_armed")
-                        : t("host.operator.revoke")}
-                    </button>
-                  </Show>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
-      </Show>
-    </>
+    <OperatorInvitationControls
+      showListHeading={showListHeading}
+      busy={busy()}
+      invitationQuota={invitationQuota()}
+      setInvitationQuota={setInvitationQuota}
+      generateInvitation={generateInvitation}
+      generatedLink={generatedLink()}
+      copied={copied()}
+      copyInvitation={copyInvitation}
+      invitations={invitations()}
+      armedRevoke={armedRevoke()}
+      revokeInvitation={revokeInvitation}
+      invitationStatus={invitationStatus}
+      setInviteUrl={(element) => {
+        operatorRefs.inviteUrl = element;
+      }}
+    />
   );
 
   return (
@@ -1341,7 +1142,7 @@ export default function HostApp() {
               setEmailCode={setEmailCode}
               setEmailVerificationError={setEmailVerificationError}
               setSpacesHeading={(element: HTMLHeadingElement) => {
-                spacesHeading = element;
+                spaceActionRefs.spacesHeading = element;
               }}
               setEmailCodeInput={(element: HTMLInputElement) => {
                 emailCodeInput = element;
@@ -1403,7 +1204,7 @@ export default function HostApp() {
         {(space) => (
           <SpaceDeleteDialog
             space={space()}
-            restoreFocus={spaceDeleteTrigger}
+            restoreFocus={spaceActionRefs.deleteTrigger}
             onClose={() => setDeletingSpace(null)}
             onDeleted={spaceDeleted}
           />
@@ -1413,7 +1214,7 @@ export default function HostApp() {
         {(space) => (
           <SpaceLeaveDialog
             space={space()}
-            restoreFocus={spaceLeaveTrigger}
+            restoreFocus={spaceActionRefs.leaveTrigger}
             onClose={() => setLeavingSpace(null)}
             onLeft={spaceLeft}
           />
@@ -1423,7 +1224,7 @@ export default function HostApp() {
         {(space) => (
           <SpaceMembersDialog
             space={space()}
-            restoreFocus={spaceMembersTrigger}
+            restoreFocus={spaceActionRefs.membersTrigger}
             onClose={() => setViewingMembers(null)}
             onRemoved={spaceMemberRemoved}
           />
@@ -1434,7 +1235,7 @@ export default function HostApp() {
           <SpaceInvitationsDialog
             space={space()}
             viewerId={account()?.id}
-            restoreFocus={spaceInvitationsTrigger}
+            restoreFocus={spaceActionRefs.invitationsTrigger}
             onClose={() => setViewingInvitations(null)}
             onRevoked={spaceInvitationRevoked}
           />
