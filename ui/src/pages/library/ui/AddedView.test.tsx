@@ -12,6 +12,8 @@ useView();
 function renderView(overrides: Partial<AddedViewProps> = {}) {
   const onPackageOpen = vi.fn(async () => {});
   const onBotServer = vi.fn(async () => true);
+  const onLoadSkill = vi.fn(async () => {});
+  const onUpdateSkill = vi.fn(async () => true);
   const props: AddedViewProps = {
     accountId: "u1",
     isAdmin: false,
@@ -33,10 +35,15 @@ function renderView(overrides: Partial<AddedViewProps> = {}) {
     onBotServer,
     onSkillRemove: vi.fn(async () => true),
     onBotSkill: vi.fn(async () => true),
+    skillDetails: {},
+    skillUpdates: {},
+    capabilityRevision: 0,
+    onLoadSkill,
+    onUpdateSkill,
     ...overrides,
   };
   const view = render(() => <AddedView {...props} />);
-  return { view, onPackageOpen, onBotServer };
+  return { view, onPackageOpen, onBotServer, onLoadSkill, onUpdateSkill };
 }
 
 afterEach(() => setLocale("en-US"));
@@ -104,6 +111,7 @@ describe("AddedView", () => {
     if (!skillManage) throw new Error("no skill Manage button");
     flush(() => fireEvent.click(skillManage));
     expect(element(view, "[data-manage-skill]").textContent).not.toContain("Remove");
+    expect(element(view, "[data-manage-skill]").textContent).not.toContain("Edit Skill");
   });
 
   it("offers a Bot skill's switch only to the Bot that owns it", () => {
@@ -125,5 +133,6 @@ describe("AddedView", () => {
     flush(() => fireEvent.click(manage));
     expect(element(view, '[data-plugin-bot="b1"]')).toBeTruthy();
     expect(view.container.querySelector('[data-plugin-bot="b2"]')).toBeNull();
+    expect(element(view, "[data-manage-skill]").textContent).toContain("Edit Skill");
   });
 });

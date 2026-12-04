@@ -4,9 +4,9 @@ import { fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { McpServer, PackageView } from "@/shared/api";
+import type { McpServer, McpToolsResult, PackageView, SkillDetail } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { botUsageOf, space } from "@/test/fakeSpace";
+import { botUsageOf, space, stdioServer } from "@/test/fakeSpace";
 import { button, element, maybeButton, useView, type View } from "@/test/view";
 import PackageDetailView, { type PackageDetailViewProps } from "./PackageDetailView";
 
@@ -55,6 +55,26 @@ const server: McpServer = {
   reason: "auth_required",
 };
 
+const skillDetail: SkillDetail = {
+  skill: "k1",
+  library: "space",
+  bot: null,
+  name: "Weekly report",
+  description: "Writes the week's report.",
+  body: "Write the week's report.",
+  scripts: [{ name: "report.py", sha256: "sha256:report", content: 'print("Weekly report")' }],
+  references: [{ name: "schema.json", sha256: "sha256:schema" }],
+  assets: [{ name: "template.md", sha256: "sha256:template" }],
+  by: "u1",
+  plugin: "g1",
+};
+
+const localTools: McpToolsResult = {
+  server: "s3",
+  connected: true,
+  tools: [{ name: "write_report", description: "Write the weekly report." }],
+};
+
 function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   const onBack = vi.fn();
   const onEnabled = vi.fn(async () => true);
@@ -63,9 +83,11 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   const onSignIn = vi.fn(async () => {});
   const onRetry = vi.fn(async () => {});
   const onBot = vi.fn(async () => true);
+  const onLoadTools = vi.fn(async () => {});
+  const onLoadSkill = vi.fn(async () => {});
   const props: PackageDetailViewProps = {
     package: page,
-    servers: [server],
+    servers: [server, stdioServer],
     bots: [space.bot],
     accountId: "u1",
     isAdmin: true,
@@ -82,10 +104,35 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     onSignIn,
     onRetry,
     onBot,
+    serverTools: {
+      s2: {
+        status: "ready",
+        result: { server: "s2", connected: false, tools: [], reason: "auth_required" },
+        error: null,
+      },
+      s3: { status: "ready", result: localTools, error: null },
+    },
+    skillDetails: {
+      k1: { status: "ready", detail: skillDetail, error: null },
+    },
+    capabilityRevision: 0,
+    onLoadTools,
+    onLoadSkill,
     ...overrides,
   };
   const view = render(() => <PackageDetailView {...props} />);
-  return { view, onBack, onEnabled, onRemove, onConnect, onSignIn, onRetry, onBot };
+  return {
+    view,
+    onBack,
+    onEnabled,
+    onRemove,
+    onConnect,
+    onSignIn,
+    onRetry,
+    onBot,
+    onLoadTools,
+    onLoadSkill,
+  };
 }
 
 afterEach(() => {
@@ -131,6 +178,69 @@ describe("PackageDetailView", () => {
     expect(onEnabled).toHaveBeenCalledWith(false);
     expect(view.container.textContent).toContain("Update available");
     expect(maybeButton(view, "Update")).toBeNull();
+  });
+
+  it("reads tools on demand and separates connected, disconnected, and empty servers", () => {
+    const { view, onLoadTools } = renderPage({
+      serverTools: {
+        s2: {
+          status: "ready",
+          result: { server: "s2", connected: false, tools: [], reason: "auth_required" },
+          error: null,
+        },
+        s3: {
+          status: "ready",
+          result: { server: "s3", connected: true, tools: [] },
+          error: null,
+        },
+      },
+    });
+
+    expect(onLoadTools).toHaveBeenCalledWith("s2", false);
+    expect(onLoadTools).toHaveBeenCalledWith("s3", false);
+    const tools = element(view, '[data-group="tools"]');
+    expect(tools.textContent).toContain("Connect this server to view its tools.");
+    expect(tools.textContent).toContain("This server offers no tools.");
+  });
+
+  it("shows a connected server's tool names and descriptions", () => {
+    const { view } = renderPage();
+    const tools = element(view, '[data-group="tools"]');
+    expect(tools.textContent).toContain("write_report");
+    expect(tools.textContent).toContain("Write the weekly report.");
+  });
+
+  it("shows Skill instructions, file names, and read-only scripts without Edit", () => {
+    const { view, onLoadSkill } = renderPage();
+    const skills = element(view, '[data-group="skills"]');
+    expect(onLoadSkill).toHaveBeenCalledWith("k1", false);
+    expect(skills.textContent).toContain("Write the week's report.");
+    expect(skills.textContent).toContain("schema.json");
+    expect(skills.textContent).toContain("template.md");
+    expect(skills.textContent).toContain("report.py");
+    expect(skills.textContent).toContain('print("Weekly report")');
+    expect(maybeButton(view, "Edit Skill")).toBeNull();
+  });
+
+  it("keeps loading and failed reads distinct from empty contents", () => {
+    const { view } = renderPage({
+      serverTools: {
+        s2: { status: "loading", result: null, error: null },
+        s3: { status: "error", result: null, error: "The server could not be read." },
+      },
+      skillDetails: {
+        k1: { status: "error", detail: null, error: "The Skill could not be read." },
+      },
+    });
+
+    expect(element(view, '[data-tool-server="s2"]').textContent).toContain("Loading tools…");
+    expect(element(view, '[data-tool-server="s3"]').textContent).toContain(
+      "The server could not be read.",
+    );
+    expect(element(view, '[data-package-skill-detail="k1"]').textContent).toContain(
+      "The Skill could not be read.",
+    );
+    expect(view.container.textContent).not.toContain("This server offers no tools.");
   });
 
   it("names the affected Bots and credentials before removal without a precise count", () => {

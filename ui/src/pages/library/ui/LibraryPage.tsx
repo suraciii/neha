@@ -200,6 +200,11 @@ export default function LibraryPage(props: LibraryPageProps) {
           );
           return actions.setPackageForBot(bot, packageServerIds(page), skills, enabled);
         }}
+        serverTools={library.serverTools()}
+        skillDetails={library.skillDetails()}
+        capabilityRevision={library.capabilityRevision()}
+        onLoadTools={actions.loadServerTools}
+        onLoadSkill={actions.loadSkillDetail}
       />
     );
   }
@@ -253,6 +258,11 @@ export default function LibraryPage(props: LibraryPageProps) {
         }
         installBusy={library.libraryBusy()}
         installNote={installNote}
+        serverTools={{}}
+        skillDetails={{}}
+        capabilityRevision={library.capabilityRevision()}
+        onLoadTools={noop}
+        onLoadSkill={noop}
       />
     );
   }
@@ -332,6 +342,11 @@ export default function LibraryPage(props: LibraryPageProps) {
           onBotSkill={async (bot, skill, enabled) => {
             return actions.setBotSkill(bot, skill, enabled);
           }}
+          skillDetails={library.skillDetails()}
+          skillUpdates={library.skillUpdates()}
+          capabilityRevision={library.capabilityRevision()}
+          onLoadSkill={actions.loadSkillDetail}
+          onUpdateSkill={actions.updateSkill}
         />
       );
     }

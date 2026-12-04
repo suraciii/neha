@@ -67,6 +67,8 @@ describe("Plugins Added and Manual add", () => {
     expect(element(view, '[data-package="g1"]').textContent).toContain("1 Bot");
     expect(element(view, '[data-server="s1"]').textContent).toContain("Connected");
     expect(element(view, '[data-skill="k2"]').textContent).toContain("Private notes");
+    expect(space.asked).not.toContain("mcp_tools");
+    expect(space.asked).not.toContain("skill_detail");
 
     const manage = [...element(view, '[data-server="s1"]').querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Manage",
@@ -126,6 +128,134 @@ describe("Plugins Added and Manual add", () => {
     expect(added.bot).toBe("b1");
     expect(added.document).toContain("daily-notes");
     expect(added.document).toContain("Write one note.");
+  });
+
+  it("edits a custom Skill while keeping its Bot switches and script modes", async () => {
+    space.skills = [
+      ...space.skills,
+      {
+        id: "k2",
+        name: "Private notes",
+        description: "Keeps notes for its own Bot.",
+        body: "Write the notes.",
+        scripts: [{ name: "notes.py", sha256: "sha256:notes" }],
+        references: [{ name: "notes.md", sha256: "sha256:notes-reference" }],
+        assets: [],
+        library: "bot",
+        bot: "b1",
+        plugin: null,
+      },
+    ];
+    space.bot.skills = ["k1", "k2"];
+    const view = renderApp();
+    await openAdded(view);
+    const manage = [...element(view, '[data-skill="k2"]').querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Manage",
+    );
+    if (!manage) throw new Error("no custom Skill Manage button");
+    click(manage);
+    click(button(view, "Edit Skill"));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+    );
+    expect(space.frames).toContainEqual({ name: "skill_detail", args: { skill: "k2" } });
+
+    type(
+      element<HTMLInputElement>(view, 'input[name="skill_edit_description"]'),
+      "Keeps daily notes.",
+    );
+    type(
+      element<HTMLTextAreaElement>(view, 'textarea[name="skill_edit_body"]'),
+      "Write one daily note.",
+    );
+    flush(() => fireEvent.submit(element(view, '[data-form="skill-edit"]')));
+    await waitFor(() => expect(space.asked).toContain("skill_update"));
+    expect(space.frames.find((frame) => frame.name === "skill_update")?.args).toEqual({
+      skill: "k2",
+      description: "Keeps daily notes.",
+      body: "Write one daily note.",
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-form="skill-edit"]')).toBeNull(),
+    );
+    expect(element<HTMLInputElement>(view, '[data-plugin-bot="b1"] input').checked).toBe(true);
+
+    click(button(view, "Edit Skill"));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+    );
+    click(button(view, "Edit scripts"));
+    type(element<HTMLInputElement>(view, 'input[name="skill_edit_script_name_0"]'), "daily.py");
+    type(
+      element<HTMLTextAreaElement>(view, 'textarea[name="skill_edit_script_content_0"]'),
+      'print("daily")',
+    );
+    flush(() => fireEvent.submit(element(view, '[data-form="skill-edit"]')));
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "skill_update").at(-1)?.args).toEqual({
+        skill: "k2",
+        description: "Keeps daily notes.",
+        body: "Write one daily note.",
+        scripts: [{ name: "daily.py", content: 'print("daily")' }],
+      }),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-form="skill-edit"]')).toBeNull(),
+    );
+
+    click(button(view, "Edit Skill"));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+    );
+    click(button(view, "Edit scripts"));
+    click(button(view, "Clear all scripts"));
+    flush(() => fireEvent.submit(element(view, '[data-form="skill-edit"]')));
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "skill_update").at(-1)?.args).toEqual({
+        skill: "k2",
+        description: "Keeps daily notes.",
+        body: "Write one daily note.",
+        scripts: [],
+      }),
+    );
+  });
+
+  it("keeps a refused Skill edit open with its Bot switch unchanged", async () => {
+    space.skills = [
+      {
+        id: "k2",
+        name: "Private notes",
+        description: "Keeps notes for its own Bot.",
+        body: "Write the notes.",
+        scripts: [],
+        library: "bot",
+        bot: "b1",
+        plugin: null,
+      },
+    ];
+    space.bot.skills = ["k2"];
+    space.refuse.skill_update = new Error("the Space said no");
+    const view = renderApp();
+    await openAdded(view);
+    const manage = [...element(view, '[data-skill="k2"]').querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Manage",
+    );
+    if (!manage) throw new Error("no custom Skill Manage button");
+    click(manage);
+    click(button(view, "Edit Skill"));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.submit(element(view, '[data-form="skill-edit"]')));
+
+    await waitFor(() =>
+      expect(element(view, '[data-form="skill-edit"] [role="alert"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector('[data-form="skill-edit"]')).toBeTruthy();
+    expect(element<HTMLInputElement>(view, '[data-plugin-bot="b1"] input').checked).toBe(true);
+    expect(space.skills.find((skill) => skill.id === "k2")?.description).toBe(
+      "Keeps notes for its own Bot.",
+    );
   });
 
   it("previews and installs a repository package only for an Admin", async () => {

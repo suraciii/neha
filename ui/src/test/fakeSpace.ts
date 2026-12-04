@@ -24,6 +24,7 @@ import type {
   InstalledPackage,
   Invitation,
   McpServer,
+  McpTool,
   MemoryEntry,
   MemoryKind,
   MemoryList,
@@ -48,6 +49,8 @@ import type {
   SearchResults,
   Session,
   Skill,
+  SkillDetail,
+  SkillUpdateInput,
   StandingWorkFireView,
   StandingWorkView,
   SubscriptionHandlers,
@@ -708,7 +711,9 @@ const spaceSkill: Skill = {
   name: "Weekly report",
   description: "Writes the week's report from the record.",
   body: "Write the week's report.",
-  scripts: [],
+  scripts: [{ name: "report.py", sha256: "sha256:report" }],
+  references: [{ name: "schema.json", sha256: "sha256:schema" }],
+  assets: [{ name: "template.md", sha256: "sha256:template" }],
   library: "space",
   bot: null,
   plugin: installedPackage.plugin,
@@ -1323,6 +1328,10 @@ export const space = {
   servers: [searchServer, reportServer, stdioServer] as McpServer[],
   packages: [installedPackage] as InstalledPackage[],
   skills: [spaceSkill] as Skill[],
+  // The slower capability reads. A test names exact answers when the default
+  // connected tools or generated script contents are not what it exercises.
+  mcpTools: {} as Record<string, McpTool[]>,
+  skillDetails: {} as Record<string, SkillDetail>,
   // The packages the Space's indexes offer, like plugin_browse answers. A test
   // replaces the view to choose the categories, indexes, and entries a page
   // reads.
@@ -1695,6 +1704,8 @@ export const space = {
     space.servers = [searchServer, reportServer, stdioServer];
     space.packages = [installedPackage];
     space.skills = [spaceSkill];
+    space.mcpTools = {};
+    space.skillDetails = {};
     space.browse = defaultBrowse();
     space.indexPreviews = {};
     space.indexServerStates = {};
@@ -3468,6 +3479,31 @@ export class FakeCommands {
         if (listGate) await listGate;
         return snapshot as T;
       }
+      case "mcp_tools": {
+        const asked = args as { server: string };
+        const known = space.servers.find((server) => server.server === asked.server);
+        if (!known) throw refuseCommand("not_found", "no such MCP server");
+        if (!known.connected) {
+          return {
+            server: known.server,
+            connected: false,
+            tools: [],
+            reason: known.reason ?? "failed",
+          } as T;
+        }
+        const tools =
+          space.mcpTools[known.server] ??
+          (known.server === "s1"
+            ? [{ name: "search", description: "Search the web." }]
+            : known.server === "s3"
+              ? [{ name: "write_report", description: "Write the weekly report." }]
+              : []);
+        return {
+          server: known.server,
+          connected: true,
+          tools: tools.map((tool) => ({ ...tool })),
+        } as T;
+      }
       case "mcp_add": {
         const asked = args as {
           name: string;
@@ -3652,6 +3688,83 @@ export class FakeCommands {
         const snapshot = space.skills.map((skill) => ({ ...skill }));
         if (listGate) await listGate;
         return snapshot as T;
+      }
+      case "skill_detail": {
+        const asked = args as { skill: string };
+        const known = space.skills.find((skill) => skill.id === asked.skill);
+        if (!known) throw refuseCommand("not_found", "no such Skill");
+        const held = space.skillDetails[known.id];
+        if (held) {
+          return {
+            ...held,
+            scripts: held.scripts.map((script) => ({ ...script })),
+            references: held.references.map((file) => ({ ...file })),
+            assets: held.assets.map((file) => ({ ...file })),
+          } as T;
+        }
+        return {
+          skill: known.id,
+          library: known.library,
+          bot: known.bot,
+          name: known.name,
+          description: known.description,
+          body: known.body,
+          scripts: known.scripts.map((script) => ({
+            ...script,
+            content: `print(${JSON.stringify(known.name)})`,
+          })),
+          references: (known.references ?? []).map((file) => ({ ...file })),
+          assets: (known.assets ?? []).map((file) => ({ ...file })),
+          by: known.library === "space" ? account.id : botFor(known.bot ?? "").owner,
+          plugin: known.plugin ?? null,
+        } as T;
+      }
+      case "skill_update": {
+        const asked = args as SkillUpdateInput;
+        space.sent.push(asked);
+        const known = space.skills.find((skill) => skill.id === asked.skill);
+        if (!known) throw refuseCommand("not_found", "no such Skill");
+        if (known.plugin !== null && known.plugin !== undefined) {
+          throw refuseCommand("forbidden", "a package Skill cannot be edited");
+        }
+        if (known.library === "space" && !account.is_admin) {
+          throw refuseCommand("forbidden", "only an Admin changes a Space Skill");
+        }
+        if (known.library === "bot" && botFor(known.bot ?? "").owner !== account.id) {
+          throw refuseCommand("forbidden", "only the Bot owner changes its Skill");
+        }
+        const updated: Skill = {
+          ...known,
+          description: asked.description,
+          body: asked.body,
+          scripts:
+            asked.scripts === undefined
+              ? known.scripts
+              : asked.scripts.map((script, index) => ({
+                  name: script.name,
+                  sha256: `sha256:updated-${index + 1}`,
+                })),
+        };
+        space.skills = space.skills.map((skill) => (skill.id === updated.id ? updated : skill));
+        const held = space.skillDetails[updated.id];
+        if (held) {
+          space.skillDetails[updated.id] = {
+            ...held,
+            description: updated.description,
+            body: updated.body,
+            scripts: updated.scripts.map((script, index) => ({
+              ...script,
+              content: asked.scripts?.[index]?.content ?? held.scripts[index]?.content ?? "",
+            })),
+          };
+        }
+        emit("neha.skill.updated", { skill: updated.id, by: account.id });
+        return {
+          ...updated,
+          scripts: updated.scripts.map((script) => ({ ...script })),
+          references: (updated.references ?? []).map((file) => ({ ...file })),
+          assets: (updated.assets ?? []).map((file) => ({ ...file })),
+        } as T;
       }
       case "skill_add": {
         const asked = args as {

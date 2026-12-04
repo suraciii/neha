@@ -83,7 +83,6 @@ import type {
   BotPicture,
   BotResponseMode,
   ClientFrame,
-  CommandCall,
   FileSummary,
   IndexEntryView,
   ModelDeclaration,
@@ -110,6 +109,7 @@ import type {
   ThinkingLevel,
   ThinkingOverride,
   VaultUpdate,
+  CommandCall as WireCommandCall,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
 import type { Usage } from "@/generated/usage";
@@ -130,7 +130,6 @@ export type {
   Caution,
   ChatStatus,
   ClientFrame,
-  CommandCall,
   ComputerSharing,
   ComputerView as Computer,
   ErrorCode,
@@ -201,6 +200,23 @@ export type {
   VaultKind,
   VaultUpdate,
 };
+
+// PR4 adds these commands before this branch's generated wire snapshot catches
+// up. Keep the additions beside the generated union, as the record additions
+// below do, so the client still checks every command's argument shape.
+export interface SkillUpdateInput {
+  skill: string;
+  description: string;
+  body: string;
+  // Omitted keeps the recorded scripts; an empty list clears them.
+  scripts?: { name: string; content: string }[];
+}
+
+export type CommandCall =
+  | WireCommandCall
+  | { name: "mcp_tools"; args: { server: string } }
+  | { name: "skill_detail"; args: { skill: string } }
+  | { name: "skill_update"; args: SkillUpdateInput };
 
 // The read-only answers of `catalog_show` and `provider_preview`. The Space
 // builds these JSON values directly; each Model carries the same resolved
@@ -349,9 +365,41 @@ export interface Skill {
   description: string;
   body: string;
   scripts: { name: string; sha256: string }[];
+  // Older records and package summaries carry no file lists.
+  references?: { name: string; sha256: string }[];
+  assets?: { name: string; sha256: string }[];
   library: "space" | "bot";
   bot: string | null;
   plugin?: string | null;
+}
+
+// The authorized contents of one Skill. References and assets stay names only;
+// the Bot runtime reads their text by name. Scripts are readable here because
+// the owner reviews them before enabling the Skill.
+export interface SkillDetail {
+  skill: string;
+  library: "space" | "bot";
+  bot: string | null;
+  name: string;
+  description: string;
+  body: string;
+  scripts: { name: string; sha256: string; content: string }[];
+  references: { name: string; sha256: string }[];
+  assets: { name: string; sha256: string }[];
+  by: string;
+  plugin: string | null;
+}
+
+export interface McpTool {
+  name: string;
+  description: string | null;
+}
+
+export interface McpToolsResult {
+  server: string;
+  connected: boolean;
+  tools: McpTool[];
+  reason?: "auth_required" | "unreachable" | "failed";
 }
 
 // What became of one MCP browser sign-in, as the client polls it.
@@ -410,8 +458,9 @@ export function computerOffersScreen(computer: ComputerView | null | undefined):
 export type GroupApproval = Approval | (ApprovalAudienceView & { expired?: boolean });
 export type GroupSendResult = WireMessageSendResult;
 
-// The record's event kinds, generated from the Rust definitions.
-export type EventKind = WireEventKind;
+// The record's event kinds, generated from the Rust definitions. The client
+// states PR4's Skill update beside that snapshot until it is regenerated.
+export type EventKind = WireEventKind | "neha.skill.updated";
 
 // One recorded event, with the kinds above. Its `data` is the kind's own
 // record, which the page reads by field rather than by one fixed shape.

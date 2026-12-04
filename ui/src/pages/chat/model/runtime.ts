@@ -1816,6 +1816,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (bot) void applyBotDeleted(bot);
       return;
     }
+    // Skill contents, server connection state, and Bot bindings all appear in
+    // Info. The page read owns the authorized names; the roster read keeps its
+    // enabled-component counts current beside it.
+    if (
+      event.kind.startsWith("neha.skill.") ||
+      event.kind.startsWith("neha.mcp.") ||
+      event.kind.startsWith("neha.bot.skill.") ||
+      event.kind.startsWith("neha.bot.mcp.")
+    ) {
+      setLibraryEvents((count) => count + 1);
+      void refreshBots();
+      const opened = pageBotId();
+      if (opened) void botPage.reloadPageBot(opened);
+      return;
+    }
     if (event.kind === "neha.rule.added" || event.kind === "neha.rule.removed") {
       void botPage.refreshRules();
       return;

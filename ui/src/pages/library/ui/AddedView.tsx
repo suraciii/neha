@@ -1,8 +1,16 @@
-import { createSignal, For, Show } from "solid-js";
-import type { Bot, InstalledPackage, McpServer, PackageBrowseView, Skill } from "@/shared/api";
+import { createEffect, createSignal, For, Show } from "solid-js";
+import type {
+  Bot,
+  InstalledPackage,
+  McpServer,
+  PackageBrowseView,
+  Skill,
+  SkillUpdateInput,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import type { SkillDetailRead, SkillUpdateRead } from "../model/capabilities";
 import {
   botsUsingPackage,
   ownedBots,
@@ -12,6 +20,7 @@ import {
 import ConnectionMark from "./ConnectionMark";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
+import SkillEditor from "./SkillEditor";
 
 export interface AddedViewProps {
   accountId: string;
@@ -34,6 +43,11 @@ export interface AddedViewProps {
   onBotServer: (bot: string, server: string, enabled: boolean) => Promise<boolean>;
   onSkillRemove: (skill: string) => Promise<boolean>;
   onBotSkill: (bot: string, skill: string, enabled: boolean) => Promise<boolean>;
+  skillDetails: Record<string, SkillDetailRead>;
+  skillUpdates: Record<string, SkillUpdateRead>;
+  capabilityRevision: number;
+  onLoadSkill: (skill: string, refresh?: boolean) => Promise<void>;
+  onUpdateSkill: (input: SkillUpdateInput) => Promise<boolean>;
 }
 
 function run(action: () => Promise<void>) {
@@ -53,6 +67,7 @@ export default function AddedView(props: AddedViewProps) {
     null,
   );
   const [removeArmed, setRemoveArmed] = createSignal(false);
+  const [editing, setEditing] = createSignal<string | null>(null);
   const directServers = () => props.servers.filter((server) => server.plugin == null);
   const customSkills = () => props.skills.filter((skill) => skill.plugin == null);
   const bots = () => ownedBots(props.bots, props.accountId);
@@ -68,10 +83,23 @@ export default function AddedView(props: AddedViewProps) {
   const removableSkill = (skill: Skill) =>
     skill.library === "space" ? props.isAdmin : bots().some((bot) => bot.id === skill.bot);
 
+  createEffect(
+    () => [props.capabilityRevision, editing()] as const,
+    ([, skill], previous) => {
+      if (skill !== null) void props.onLoadSkill(skill, previous !== undefined);
+    },
+  );
+
   function toggle(kind: "server" | "skill", id: string) {
     if (props.busy) return;
     setRemoveArmed(false);
+    setEditing(null);
     setManaging((current) => (current?.kind === kind && current.id === id ? null : { kind, id }));
+  }
+
+  function editSkill(skill: Skill) {
+    if (!removableSkill(skill)) return;
+    setEditing(skill.id);
   }
 
   function packageServers(pkg: InstalledPackage): McpServer[] {
@@ -221,6 +249,11 @@ export default function AddedView(props: AddedViewProps) {
         </div>
         <Show when={open()}>
           <div class="plugin-manage" data-manage-skill={skill.id}>
+            <Show when={removableSkill(skill)}>
+              <button class="link-btn" type="button" onClick={() => editSkill(skill)}>
+                {t("skills.edit")}
+              </button>
+            </Show>
             <Show when={skill.scripts.length > 0}>
               <div class="fact">
                 <span class="fact__label">{t("skills.scriptFiles")}</span>
@@ -228,6 +261,17 @@ export default function AddedView(props: AddedViewProps) {
                   {skill.scripts.map((script) => script.name).join(", ")}
                 </span>
               </div>
+            </Show>
+            <Show when={editing() === skill.id}>
+              <SkillEditor
+                skill={skill}
+                read={props.skillDetails[skill.id]}
+                busy={props.busy}
+                error={props.skillUpdates[skill.id]?.error ?? null}
+                onRetry={() => void props.onLoadSkill(skill.id, true)}
+                onUpdate={props.onUpdateSkill}
+                onClose={() => setEditing(null)}
+              />
             </Show>
             <PluginBotControls
               contents={{ servers: [], skills: [{ skill: skill.id }] }}
