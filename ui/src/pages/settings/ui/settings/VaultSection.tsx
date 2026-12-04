@@ -421,7 +421,7 @@ export default function VaultSection(
           when={props.vault.length > 0}
           fallback={
             <Show when={props.status === "ready"}>
-              <div class="side-empty">
+              <div class="side-empty settings-vault__empty">
                 <p class="side-empty__title">{t("settings.vault.empty.title")}</p>
                 <p class="side-empty__text">{t("settings.vault.empty.text")}</p>
               </div>

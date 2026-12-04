@@ -128,7 +128,7 @@ describe("the Chat conversation surface", () => {
     const narrow = media(view, "(max-width: 900px)", ".chat");
     expect(declaration(narrow, "--chat-gutter")).toBe("14px");
     expect(declaration(media(view, "(max-width: 900px)", ".chat__stream"), "padding")).toBe(
-      "14px var(--chat-gutter) 6px",
+      "28px var(--chat-gutter) 6px",
     );
     // No second copy of the width math survives in the file.
     expect(view).not.toContain("100% - 40px");

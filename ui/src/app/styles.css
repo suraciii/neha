@@ -1287,7 +1287,7 @@ code,
   gap: var(--sp-4);
   min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-4) var(--sp-5) var(--sp-5);
+  padding: var(--sp-4) var(--sp-4) var(--sp-5);
 }
 
 .group-sheet__members {
@@ -1301,6 +1301,7 @@ code,
 
 .group-sheet__legend {
   margin-bottom: var(--sp-1);
+  padding: 0;
   color: var(--ink-3);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -1311,7 +1312,7 @@ code,
   align-items: center;
   gap: var(--sp-3);
   min-height: 44px;
-  padding: 6px 8px;
+  padding: 6px 0;
   border-radius: var(--r-sm);
   font-size: var(--text-md);
 }
@@ -1605,6 +1606,10 @@ code,
 }
 .side-empty {
   padding: 22px 18px;
+}
+
+.settings-vault__empty {
+  padding-inline: 0;
 }
 
 .side-empty__title {
@@ -3526,6 +3531,11 @@ textarea.library__script__content {
   border-top: 1px solid var(--line);
 }
 
+.detail-row.detail-row--inline {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
 .detail-row__head {
   display: grid;
   gap: 2px;
@@ -3550,6 +3560,20 @@ textarea.library__script__content {
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: var(--text-md);
+}
+
+.detail-row__yes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.detail-row__path {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 /* A control that saves from its own row keeps the input and the action on one

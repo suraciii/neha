@@ -103,9 +103,9 @@ function actionStateOf(status: RunActivity["actions"][number]["status"]): string
 // One row of the details: a label, the explanation the User reads once, and the
 // value or control the row is about. The panel never puts a card in a card, so
 // a row is a hairline-separated line rather than a raised block.
-function Row(props: { label: string; note?: string; children: unknown }) {
+function Row(props: { label: string; note?: string; inline?: boolean; children: unknown }) {
   return (
-    <div class="detail-row">
+    <div class={`detail-row${props.inline ? " detail-row--inline" : ""}`}>
       <div class="detail-row__head">
         <span class="detail-row__label">{props.label}</span>
         <Show when={props.note}>
@@ -908,12 +908,17 @@ export default function BotPanel(props: BotPanelProps) {
                     </Row>
                     <Show when={(props.computer?.workspace ?? "") !== ""}>
                       <Row label={t("bot.computer.workspace")}>
-                        <span class="mono">{props.computer?.workspace}</span>
+                        <span class="mono detail-row__path" title={props.computer?.workspace}>
+                          {props.computer?.workspace}
+                        </span>
                       </Row>
                     </Show>
                     <Show when={props.computer?.space}>
-                      <Row label={t("bot.computer.space")}>
-                        <span>{t("bot.computer.space.yes")}</span>
+                      <Row label={t("bot.computer.space")} inline>
+                        <span class="detail-row__yes">
+                          <Icon name="check" size="sm" />
+                          {t("bot.computer.space.yes")}
+                        </span>
                       </Row>
                     </Show>
                   </div>
