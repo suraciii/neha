@@ -331,10 +331,7 @@ function withRemote(model, url, label) {
 function withoutRemote(model, key) {
   const remotes = model.remotes.filter((entry) => originKey(entry.url) !== key);
   const last = model.last === key ? null : model.last;
-  const dismissed = [
-    ...(model.dismissed ?? []).filter((value) => value !== key),
-    key,
-  ].slice(-100);
+  const dismissed = [...(model.dismissed ?? []).filter((value) => value !== key), key];
   return { ...model, remotes, dismissed, last };
 }
 

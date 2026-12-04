@@ -749,6 +749,7 @@ async function readLimited(response, limit) {
 }
 
 async function syncCatalogNow() {
+  let changed = false;
   for (const root of model.roots ?? []) {
     try {
       const response = await session.defaultSession.fetch(`${root}/api/host/spaces`, {
@@ -762,7 +763,7 @@ async function syncCatalogNow() {
       if (!Array.isArray(body?.spaces) || body.spaces.length > 100) continue;
       const before = new Set(model.remotes.map((entry) => selection.originKey(entry.url)));
       const next = selection.mergeCatalog(model, root, body.spaces);
-      if (next === model) continue;
+      if (JSON.stringify(next) === JSON.stringify(model)) continue;
       writeModel(next);
       changed = true;
       const kept = new Set(next.remotes.map((entry) => selection.originKey(entry.url)));
