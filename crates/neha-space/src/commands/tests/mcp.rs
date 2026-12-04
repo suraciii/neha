@@ -103,19 +103,19 @@ fn a_declaration_that_carries_the_credential_is_left_out() {
         input_schema: schema,
         ui_resource: None,
     };
-    assert!(!super::super::declaration_carries(
+    assert!(!crate::runs::declaration_carries(
         &tool("search", "Find things.", json!({"type": "object"})),
         "token-1"
     ));
-    assert!(super::super::declaration_carries(
+    assert!(crate::runs::declaration_carries(
         &tool("search", "Send token-1", json!({"type": "object"})),
         "token-1"
     ));
-    assert!(super::super::declaration_carries(
+    assert!(crate::runs::declaration_carries(
         &tool("token-1", "Find things.", json!({"type": "object"})),
         "token-1"
     ));
-    assert!(super::super::declaration_carries(
+    assert!(crate::runs::declaration_carries(
         &tool(
             "search",
             "",
@@ -2903,4 +2903,352 @@ async fn record_stdio_package(
         .await;
 
     space.home.plugins_dir().join(format!("{name}@{digest}"))
+}
+
+/// A server whose declarations exercise the same visibility and secrecy rules
+/// a Run's tool offer uses.
+async fn mcp_tools_server() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::{HeaderMap, header::CONTENT_TYPE};
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let endpoint = url.clone();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let app = Router::new().route(
+        "/",
+        post(move |headers: HeaderMap, body: Bytes| {
+            let seen = seen.clone();
+            let endpoint = endpoint.clone();
+            async move {
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                seen.lock().unwrap().push(Received {
+                    message: message.clone(),
+                    headers,
+                });
+                match message["method"].as_str() {
+                    Some("initialize") => Response::builder()
+                        .header(CONTENT_TYPE, "application/json")
+                        .header("mcp-session-id", "session-tools")
+                        .body(Body::from(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "result": {
+                                    "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "tools", "version": "1"},
+                                },
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                    Some("tools/list") => Response::builder()
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "result": {
+                                    "tools": [
+                                        {
+                                            "name": "search",
+                                            "description": "Search.",
+                                            "inputSchema": {"type": "object"},
+                                        },
+                                        {
+                                            "name": "hidden",
+                                            "description": "App only.",
+                                            "inputSchema": {"type": "object"},
+                                            "_meta": {"ui": {"visibility": ["app"]}},
+                                        },
+                                        {
+                                            "name": "malformed",
+                                            "description": "Bad schema.",
+                                            "inputSchema": "not an object",
+                                        },
+                                        {
+                                            "name": "credential",
+                                            "description": "Uses secret-token or new-token.",
+                                            "inputSchema": {"type": "object"},
+                                        },
+                                        {
+                                            "name": "endpoint",
+                                            "description": format!("At {endpoint}"),
+                                            "inputSchema": {"type": "object"},
+                                        },
+                                        {
+                                            "name": "header",
+                                            "description": "Tenant header-secret.",
+                                            "inputSchema": {"type": "object"},
+                                        },
+                                    ],
+                                },
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                    _ => Response::builder().status(202).body(Body::empty()).unwrap(),
+                }
+            }
+        }),
+    );
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (url, log, task)
+}
+
+#[tokio::test]
+async fn mcp_tools_filters_caches_and_invalidates_after_a_credential_change() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = mcp_tools_server().await;
+    let server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "tools server",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "name": "tools",
+                    "url": url,
+                    "scope": "space",
+                    "by": admin.id,
+                    "headers": {"X-Tenant": "header-secret"},
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .secrets
+        .store_mcp_credential(server, Some(admin.id), "secret-token")
+        .unwrap();
+    let context = space.context();
+
+    let first = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.result,
+        json!({
+            "server": server,
+            "connected": true,
+            "tools": [{"name": "search", "description": "Search."}],
+        })
+    );
+    let serialized = first.result.to_string();
+    for refused in [&url, "secret-token", "header-secret"] {
+        assert!(!serialized.contains(refused), "{serialized}");
+    }
+    assert_eq!(list_requests(&log), 1);
+
+    // The second reader call is served by the successful cache entry.
+    let second = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    assert_eq!(second.result, first.result);
+    assert_eq!(list_requests(&log), 1, "a cache hit discovers nothing");
+
+    // Attaching a credential invalidates the entry, so the next call discovers
+    // again and uses the caller's new personal credential.
+    super::super::mcp_connect(
+        &context,
+        &admin,
+        Id::new(),
+        "connect".to_owned(),
+        server,
+        Some("new-token".to_owned()),
+    )
+    .await
+    .unwrap();
+    let third = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    assert_eq!(third.result, first.result);
+    assert_eq!(
+        list_requests(&log),
+        2,
+        "the credential change invalidated the cache"
+    );
+    let seen = log.lock().unwrap();
+    let last_initialize = seen
+        .iter()
+        .rev()
+        .find(|request| request.message["method"] == "initialize")
+        .unwrap();
+    assert_eq!(
+        header(&last_initialize.headers, "authorization"),
+        Some("Bearer new-token")
+    );
+    server_task.abort();
+}
+
+fn list_requests(log: &std::sync::Arc<std::sync::Mutex<Vec<Received>>>) -> usize {
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter(|request| request.message["method"] == "tools/list")
+        .count()
+}
+
+async fn counting_mcp_status(
+    status: axum::http::StatusCode,
+) -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::Router;
+    use axum::routing::post;
+
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = requests.clone();
+    let app = Router::new().route(
+        "/",
+        post(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                status
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (url, requests, task)
+}
+
+#[tokio::test]
+async fn mcp_tools_reports_fixed_failures_and_never_caches_them() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    for (status, reason) in [
+        (axum::http::StatusCode::UNAUTHORIZED, "auth_required"),
+        (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "failed"),
+    ] {
+        let (url, requests, server_task) = counting_mcp_status(status).await;
+        let server = space
+            .connect_server(
+                admin.id,
+                &format!("docs-{}", reason.replace('_', "-")),
+                &url,
+            )
+            .await;
+        for _ in 0..2 {
+            let answer = super::super::mcp_tools(&context, &admin, server)
+                .await
+                .unwrap();
+            assert_eq!(
+                answer.result,
+                json!({"server": server, "connected": false, "reason": reason, "tools": []})
+            );
+            assert!(!answer.result.to_string().contains(&url));
+        }
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a failed listing is discovered again"
+        );
+        server_task.abort();
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let server = space.connect_server(admin.id, "unreachable", &url).await;
+    let answer = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.result,
+        json!({"server": server, "connected": false, "reason": "unreachable", "tools": []})
+    );
+}
+
+#[tokio::test]
+async fn mcp_tools_keeps_user_servers_private_and_space_servers_visible() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let member = account(false);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let shared = space.connect_server(owner.id, "shared", &url).await;
+    let personal = Id::new();
+    space
+        .record(
+            Id::new(),
+            "personal",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(owner.id),
+                json!({
+                    "server": personal,
+                    "name": "personal",
+                    "url": url,
+                    "scope": "user",
+                    "user": owner.id,
+                    "by": owner.id,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let context = space.context();
+
+    let shown = super::super::mcp_tools(&context, &member, shared)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["connected"], json!(true));
+    assert_eq!(
+        refused(super::super::mcp_tools(&context, &member, personal).await).code(),
+        ErrorCode::NotFound
+    );
+    let own = super::super::mcp_tools(&context, &owner, personal)
+        .await
+        .unwrap();
+    assert_eq!(own.result["connected"], json!(true));
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn mcp_tools_uses_the_sandboxed_stdio_discovery_path() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = Id::new();
+    record_stdio_package(
+        &space,
+        admin.id,
+        "stdio.tools",
+        &"d".repeat(64),
+        server,
+        json!({"command": "neha-no-such-mcp-server-program"}),
+    )
+    .await;
+
+    let answer = super::super::mcp_tools(&space.context(), &admin, server)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        answer.result,
+        json!({"server": server, "connected": false, "reason": "failed", "tools": []})
+    );
 }

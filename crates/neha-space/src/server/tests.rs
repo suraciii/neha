@@ -901,6 +901,34 @@ fn browser_command_frames_decode_exactly_where_the_socket_decodes_them() {
             ..
         })
     ));
+    let skill = Id::new();
+    assert!(matches!(
+        decode_command_frame(&format!(
+            r#"{{"name":"mcp_tools","args":{{"server":"{skill}"}}}}"#
+        )),
+        Ok(ClientFrame::Command {
+            command: CommandCall::McpTools { server: found },
+            ..
+        }) if found == skill
+    ));
+    assert!(matches!(
+        decode_command_frame(&format!(
+            r#"{{"name":"skill_detail","args":{{"skill":"{skill}"}}}}"#
+        )),
+        Ok(ClientFrame::Command {
+            command: CommandCall::SkillDetail { skill: found },
+            ..
+        }) if found == skill
+    ));
+    assert!(matches!(
+        decode_command_frame(&format!(
+            r#"{{"name":"skill_update","args":{{"skill":"{skill}","description":"d","body":"b"}}}}"#
+        )),
+        Ok(ClientFrame::Command {
+            command: CommandCall::SkillUpdate(arguments),
+            ..
+        }) if arguments.skill == skill && arguments.scripts.is_none()
+    ));
 }
 
 #[test]

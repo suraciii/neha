@@ -685,7 +685,11 @@ rule: string, } } | { "name": "skill_add", "args": SkillAdd } | { "name": "skill
 /**
  * Only this Bot's enabled skills, when named.
  */
-bot?: string | null, } } | { "name": "skill_remove", "args": { 
+bot?: string | null, } } | { "name": "skill_detail", "args": { 
+/**
+ * The skill to read.
+ */
+skill: string, } } | { "name": "skill_update", "args": SkillUpdate } | { "name": "skill_remove", "args": { 
 /**
  * The skill.
  */
@@ -705,7 +709,11 @@ bot: string,
 /**
  * The skill.
  */
-skill: string, } } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_remove", "args": { 
+skill: string, } } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": { 
+/**
+ * The server whose tools to read.
+ */
+server: string, } } | { "name": "mcp_remove", "args": { 
 /**
  * The server.
  */
@@ -2029,6 +2037,31 @@ name: string,
  * The script's bytes.
  */
 content: string, };
+
+/**
+ * The parameters of `skill_update`.
+ *
+ * The skill keeps its identity, name, library, Bot, package, references, and
+ * assets. An absent script list keeps the recorded scripts; an empty list
+ * removes them; a non-empty list replaces them.
+ */
+export type SkillUpdate = { 
+/**
+ * The custom skill to change.
+ */
+skill: string, 
+/**
+ * The description that replaces the recorded one.
+ */
+description: string, 
+/**
+ * The body that replaces the recorded one, without frontmatter.
+ */
+body: string, 
+/**
+ * The replacement scripts; absent keeps the recorded list.
+ */
+scripts?: Array<SkillAddScript> | null, };
 
 /**
  * The thinking levels a Model offers, each with the value it sends.

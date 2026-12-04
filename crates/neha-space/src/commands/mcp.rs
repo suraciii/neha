@@ -571,6 +571,7 @@ fn finish_removed_mcp_server_cleanup(
 /// written is already clean. The record already says the server is gone, so the
 /// caller answers success with the warning rather than an error.
 fn cleanup_removed_mcp_server(context: &CommandContext<'_>, server: Id) -> Vec<String> {
+    context.mcp_tools.invalidate();
     match context.secrets.discard_mcp_server(server) {
         Ok(()) => Vec::new(),
         Err(_) => vec!["an MCP server's Vault credential could not be discarded".to_owned()],
@@ -739,6 +740,7 @@ pub(super) async fn mcp_add(
             .secrets
             .mcp_credential(existing.server, user)
             .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
+        context.mcp_tools.invalidate();
         context
             .secrets
             .store_mcp_credential(existing.server, user, &credential)
@@ -802,6 +804,7 @@ pub(super) async fn mcp_add(
                         .secrets
                         .discard_mcp_credential(existing.server, user),
                 }
+                context.mcp_tools.invalidate();
                 return Err(error);
             }
         };
@@ -809,9 +812,11 @@ pub(super) async fn mcp_add(
             context
                 .secrets
                 .discard_mcp_credential(existing.server, user);
+            context.mcp_tools.invalidate();
             return recorded_outcome(context.store, command_id).await;
         }
 
+        context.mcp_tools.invalidate();
         return Ok(Outcome {
             committed: appended.events.last().map(|event| event.seq),
             result,
@@ -850,6 +855,7 @@ pub(super) async fn mcp_add(
     let connected = connection.is_ok();
     let reason = connection.err().map(mcp_http_failure_reason);
     if let Some(credential) = &arguments.credential {
+        context.mcp_tools.invalidate();
         context
             .secrets
             .store_mcp_credential(server, user, credential)
@@ -902,14 +908,17 @@ pub(super) async fn mcp_add(
             // The record did not change, so a credential this command stored
             // before the append is not the Space's to keep.
             let _ = context.secrets.discard_mcp_server(server);
+            context.mcp_tools.invalidate();
             return Err(error);
         }
     };
     if appended.existing {
         let _ = context.secrets.discard_mcp_server(server);
+        context.mcp_tools.invalidate();
         return recorded_outcome(context.store, command_id).await;
     }
 
+    context.mcp_tools.invalidate();
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -993,6 +1002,7 @@ async fn mcp_attach_space_credential(
         .secrets
         .mcp_credential(existing.server, user)
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
+    context.mcp_tools.invalidate();
     context
         .secrets
         .store_mcp_credential(existing.server, user, &credential)
@@ -1047,6 +1057,7 @@ async fn mcp_attach_space_credential(
                     .secrets
                     .discard_mcp_credential(existing.server, user),
             }
+            context.mcp_tools.invalidate();
             return Err(error);
         }
     };
@@ -1054,9 +1065,11 @@ async fn mcp_attach_space_credential(
         context
             .secrets
             .discard_mcp_credential(existing.server, user);
+        context.mcp_tools.invalidate();
         return recorded_outcome(context.store, command_id).await;
     }
 
+    context.mcp_tools.invalidate();
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -1256,6 +1269,7 @@ pub(super) async fn mcp_connect(
         .secrets
         .mcp_credential(server, user)
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
+    context.mcp_tools.invalidate();
     context
         .secrets
         .store_mcp_credential(server, user, &credential)
@@ -1312,14 +1326,17 @@ pub(super) async fn mcp_connect(
                 }
                 None => context.secrets.discard_mcp_credential(server, user),
             }
+            context.mcp_tools.invalidate();
             return Err(error);
         }
     };
     if appended.existing {
         context.secrets.discard_mcp_credential(server, user);
+        context.mcp_tools.invalidate();
         return recorded_outcome(context.store, command_id).await;
     }
 
+    context.mcp_tools.invalidate();
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

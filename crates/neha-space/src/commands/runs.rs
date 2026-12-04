@@ -15,7 +15,7 @@ mod runtime;
 // The surface this module offered before its split: `crate::commands` and the
 // command tests import these through `runs`.
 pub(super) use self::execution::offered_tools;
-pub(crate) use self::execution::{finish_quiet_run, finish_run};
+pub(crate) use self::execution::{CommandMcp, finish_quiet_run, finish_run};
 #[cfg(test)]
 pub(super) use self::mcp::McpCallClient;
 pub(crate) use self::recovery::{prepare_recovery, resume_run};
@@ -58,8 +58,8 @@ pub(super) use crate::runs::verify_recovered_action;
 #[cfg(test)]
 pub(super) use crate::runs::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, MemoryPrompt, compaction_span,
-    declaration_carries, history_messages, mcp_declaration_fits, memory_prompt, model_message,
-    recorded_pictures, screens_offered_in, system_prompt, unrecoverable_action_reply,
+    history_messages, mcp_declaration_fits, memory_prompt, model_message, recorded_pictures,
+    screens_offered_in, system_prompt, unrecoverable_action_reply,
 };
 #[cfg(test)]
 pub(super) use crate::vault::{

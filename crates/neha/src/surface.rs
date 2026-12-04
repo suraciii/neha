@@ -756,6 +756,13 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot: Option<Id>,
     },
+    /// Shows one visible skill's document, scripts, and supplementary file names.
+    SkillDetail {
+        /// The skill to read.
+        skill: Id,
+    },
+    /// Updates a custom skill's description, body, and optionally its scripts.
+    SkillUpdate(SkillUpdate),
     /// Removes a skill from its library.
     SkillRemove {
         /// The skill.
@@ -779,6 +786,11 @@ pub enum CommandCall {
     McpAdd(McpAdd),
     /// Lists the MCP servers the caller may see.
     McpList,
+    /// Lists the tools one visible MCP server offers with the caller's credential.
+    McpTools {
+        /// The server whose tools to read.
+        server: Id,
+    },
     /// Disconnects an MCP server.
     McpRemove {
         /// The server.
@@ -1202,6 +1214,26 @@ pub struct SkillAddScript {
     pub name: String,
     /// The script's bytes.
     pub content: String,
+}
+
+/// The parameters of `skill_update`.
+///
+/// The skill keeps its identity, name, library, Bot, package, references, and
+/// assets. An absent script list keeps the recorded scripts; an empty list
+/// removes them; a non-empty list replaces them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SkillUpdate {
+    /// The custom skill to change.
+    pub skill: Id,
+    /// The description that replaces the recorded one.
+    pub description: String,
+    /// The body that replaces the recorded one, without frontmatter.
+    pub body: String,
+    /// The replacement scripts; absent keeps the recorded list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scripts: Option<Vec<SkillAddScript>>,
 }
 
 /// The parameters of `provider_add`.

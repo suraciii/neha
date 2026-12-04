@@ -247,6 +247,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         state: context.state,
         secrets: context.secrets,
         library: context.library,
+        mcp_tools: context.mcp_tools,
     };
     let (finished, events) = super::super::complete_sign_in(writes, &pending, "user-token")
         .await
@@ -299,6 +300,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         state: context.state,
         secrets: context.secrets,
         library: context.library,
+        mcp_tools: context.mcp_tools,
     };
     let (finished, events) = super::super::complete_sign_in(writes, &pending, "space-token")
         .await

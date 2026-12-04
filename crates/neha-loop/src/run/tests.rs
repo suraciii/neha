@@ -1033,6 +1033,7 @@ async fn a_space_call_is_served_by_the_space_and_returns_to_the_model() {
         [
             SpaceCall::Skill {
                 name: "weekly-report".to_owned(),
+                reference: None,
             },
             SpaceCall::Script {
                 skill: "weekly-report".to_owned(),

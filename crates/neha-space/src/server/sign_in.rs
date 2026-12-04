@@ -363,6 +363,7 @@ pub(super) async fn mcp_sign_in_callback(
         state: &server.state,
         secrets: &server.secrets,
         library: &server.library,
+        mcp_tools: &server.plane.mcp_tools,
     };
     match commands::exchange_and_commit(&server.oauth, &server.signins, &pending, code, writes)
         .await

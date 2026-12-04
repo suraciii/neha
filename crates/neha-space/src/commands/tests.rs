@@ -8,5 +8,6 @@ mod page;
 mod plugins;
 mod provider_add;
 mod runs;
+mod skill;
 mod test_support;
 mod vault;

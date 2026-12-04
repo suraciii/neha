@@ -783,6 +783,112 @@ async fn mcp_list_reports_whether_the_space_reaches_each_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn mcp_tools_lists_caches_and_enforces_visibility_over_websocket() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin, _admin_token) = admin(&running, &invite).await;
+    let (url, log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "unused"}]})).await;
+    let server = add_mcp_server(&mut admin, "docs", &url, None).await;
+    let list_count = || {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message["method"] == "tools/list")
+            .count()
+    };
+
+    let first = command(&mut admin, Id::new(), CommandCall::McpTools { server }).await;
+    assert_eq!(first["connected"], json!(true));
+    assert_eq!(
+        first["tools"],
+        json!([{"name": "search", "description": "A tool the test names."}])
+    );
+    assert_eq!(list_count(), 1);
+    let second = command(&mut admin, Id::new(), CommandCall::McpTools { server }).await;
+    assert_eq!(second, first);
+    assert_eq!(list_count(), 1, "the second command uses the cache");
+
+    // A Space server is visible to every Member, but each reader has a cache
+    // entry of their own.
+    let member_token = add_joined_account(&running, "Grace").await;
+    let mut member = open_socket(&running, &member_token).await;
+    let shown = command(&mut member, Id::new(), CommandCall::McpTools { server }).await;
+    assert_eq!(shown["connected"], json!(true));
+    assert_eq!(list_count(), 2);
+
+    // A User server is readable only by its owner.
+    let personal = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::McpAdd(neha::surface::McpAdd {
+            name: "personal".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::User,
+            credential: None,
+            probe_only: false,
+        }),
+    )
+    .await;
+    let personal: Id = serde_json::from_value(personal["server"].clone()).unwrap();
+    assert_eq!(
+        try_command(
+            &mut member,
+            Id::new(),
+            CommandCall::McpTools { server: personal }
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        command(
+            &mut admin,
+            Id::new(),
+            CommandCall::McpTools { server: personal }
+        )
+        .await["connected"],
+        json!(true)
+    );
+
+    // Connecting the Member invalidates their entry, so their next listing
+    // speaks to the server again.
+    command(
+        &mut member,
+        Id::new(),
+        CommandCall::McpConnect {
+            server,
+            credential: Some("member-token".to_owned()),
+        },
+    )
+    .await;
+    let before = list_count();
+    command(&mut member, Id::new(), CommandCall::McpTools { server }).await;
+    assert_eq!(list_count(), before + 1);
+
+    // A failed listing is a fixed, content-free answer rather than an error.
+    let unreachable_url = unreachable_mcp_url().await;
+    let unreachable = add_mcp_server(&mut admin, "down", &unreachable_url, None).await;
+    let failed = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::McpTools {
+            server: unreachable,
+        },
+    )
+    .await;
+    assert_eq!(
+        failed,
+        json!({"server": unreachable, "connected": false, "reason": "unreachable", "tools": []})
+    );
+
+    admin.close(None).await.unwrap();
+    member.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_empty_token_connects_when_the_server_accepts_an_anonymous_handshake() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
