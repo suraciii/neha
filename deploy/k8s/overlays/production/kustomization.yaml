@@ -1,0 +1,51 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - storage-class.yaml
+  - ingress.yaml
+
+images:
+  - name: neha-space
+    newName: registry.example.com/neha/neha-space
+    newTag: "0.1.0"
+  - name: neha-supervisor-k8s
+    newName: registry.example.com/neha/neha-supervisor-k8s
+    newTag: "0.1.0"
+
+patches:
+  - target:
+      kind: Deployment
+      name: neha-space
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: neha-space
+      spec:
+        template:
+          spec:
+            containers:
+              - name: space
+                env:
+                  - name: NEHA_WORKER_IMAGE
+                    value: registry.example.com/neha/neha-worker:0.1.0
+  - target:
+      kind: Deployment
+      name: neha-supervisor
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: neha-supervisor
+      spec:
+        template:
+          spec:
+            containers:
+              - name: supervisor
+                env:
+                  - name: NEHA_WORKER_IMAGE
+                    value: registry.example.com/neha/neha-worker:0.1.0
+                  - name: NEHA_CLEANUP_IMAGE
+                    value: registry.example.com/neha/neha-worker:0.1.0

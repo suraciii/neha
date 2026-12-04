@@ -1,0 +1,18 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: neha-rwo
+  annotations:
+    neha.example.com/storage-requirements: |
+      Worker PVCs are ReadWriteOnce and bind with WaitForFirstConsumer.
+      EBS volumes are zonal and can attach only in their original AZ.
+      WaitForFirstConsumer avoids binding before scheduling but does not make
+      EBS cross-AZ. Use zone-aware per-AZ node groups, or replicate and restore
+      the volume in the target AZ before a Worker wakes there.
+provisioner: ebs.csi.aws.com
+parameters:
+  encrypted: "true"
+  type: gp3
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Delete

@@ -1,0 +1,75 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: neha-space
+  namespace: neha-system
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - neha.example.com
+        - "*.neha.example.com"
+      secretName: neha-space-tls
+  rules:
+    - host: neha.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: neha-space
+                port:
+                  number: 7337
+    - host: "*.neha.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: neha-space
+                port:
+                  number: 7337
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: neha-space
+  namespace: neha-system
+spec:
+  secretName: neha-space-tls
+  dnsNames:
+    - neha.example.com
+    - "*.neha.example.com"
+  issuerRef:
+    name: neha-letsencrypt-dns01
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: neha-letsencrypt-dns01
+spec:
+  acme:
+    email: ops@example.com
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: neha-letsencrypt-dns01-account-key
+    solvers:
+      - dns01:
+          route53:
+            region: us-east-1
+            accessKeyIDSecretRef:
+              name: neha-route53-credentials
+              key: access-key-id
+            secretAccessKeySecretRef:
+              name: neha-route53-credentials
+              key: secret-access-key

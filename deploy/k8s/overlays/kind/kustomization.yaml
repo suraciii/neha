@@ -1,0 +1,118 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+secretGenerator:
+  - name: neha-supervisor-token
+    namespace: neha-system
+    type: Opaque
+    literals:
+      - token=kind-only-not-a-secret
+    options:
+      disableNameSuffixHash: true
+
+images:
+  - name: neha-space
+    newName: neha-space
+    newTag: dev
+  - name: neha-supervisor-k8s
+    newName: neha-supervisor-k8s
+    newTag: dev
+
+patches:
+  - target:
+      kind: Deployment
+      name: neha-space
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: neha-space
+      spec:
+        template:
+          spec:
+            containers:
+              - name: space
+                env:
+                  - name: NEHA_DOMAIN
+                    value: neha.local
+                  - name: NEHA_PUBLIC_URL
+                    value: https://neha.local
+                  - name: NEHA_PUBLIC_HOST
+                    value: neha.local
+                  - name: NEHA_TRUSTED_PROXIES
+                    value: 127.0.0.1/32
+                  - name: NEHA_BOT_HOST
+                    value: neha.local
+                  - name: NEHA_WORKER_IMAGE
+                    value: neha-worker:dev
+                  - name: NEHA_WORKER_IDLE_SECONDS
+                    value: "1"
+                  - name: NEHA_WORKER_ALWAYS_ON
+                    value: "0"
+                startupProbe:
+                  httpGet:
+                    httpHeaders:
+                      - name: Host
+                        value: neha.local
+                readinessProbe:
+                  httpGet:
+                    httpHeaders:
+                      - name: Host
+                        value: neha.local
+                livenessProbe:
+                  httpGet:
+                    httpHeaders:
+                      - name: Host
+                        value: neha.local
+  - target:
+      kind: Deployment
+      name: neha-supervisor
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: neha-supervisor
+      spec:
+        template:
+          spec:
+            containers:
+              - name: supervisor
+                env:
+                  - name: NEHA_WORKER_IMAGE
+                    value: neha-worker:dev
+                  - name: NEHA_WORKER_STORAGE_CLASS
+                    value: standard
+                  - name: NEHA_WORKER_RUNTIME_CLASS
+                    value: ""
+                  - name: NEHA_PUBLIC_HOST
+                    value: neha.local
+                  - name: NEHA_CLEANUP_IMAGE
+                    value: neha-worker:dev
+  - target:
+      kind: PersistentVolumeClaim
+      name: neha-space-home
+    patch: |-
+      - op: replace
+        path: /spec/storageClassName
+        value: standard
+  - target:
+      kind: NetworkPolicy
+      name: allow-supervisor-apiserver
+      namespace: neha-system
+    patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-supervisor-apiserver
+        namespace: neha-system
+      spec:
+        egress:
+          - to:
+              - ipBlock:
+                  cidr: 10.96.0.1/32
+            ports:
+              - protocol: TCP
+                port: 443

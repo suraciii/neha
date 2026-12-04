@@ -455,7 +455,3 @@ A permission state is the Computer's own report; the Space judges no permission.
 Neha removes a credential from the Vault out of everything a Bot sends back.
 
 On a Local Computer, a Bot uses the machine's own logins.
-
-## Gaps
-
-- Kubernetes `neha-workers` namespace / `RuntimeClass` / `NetworkPolicy` manifests are not yet implemented.

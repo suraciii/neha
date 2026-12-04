@@ -103,6 +103,7 @@ checks: check-python-cache check-python check-specs fmt clippy wire-types deny d
 # Check the container deployment's Supervisor request construction.
 test-deploy:
     cd deploy/supervisor && python3 -m unittest -v test_supervisor.py
+    bash deploy/k8s/tests/smoke-safety.sh
 
 # The full gate. Pull requests and main run the same recipes.
 ci: checks test
