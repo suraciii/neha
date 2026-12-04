@@ -19,9 +19,10 @@ use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, FileDispositionInfo, FindClose, FindFirstFileW,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FileDispositionInfo, FindClose,
+    FindFirstFileW,
     FindNextFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL,
     SetFileInformationByHandle, WIN32_FIND_DATAW,
 };
@@ -434,7 +435,7 @@ pub(super) fn write_machine_file(
     let parent = open_directory_path(parent_path).map_err(|error| {
         ByteError::Failed(format!("cannot open {}: {error}", parent_path.display()))
     })?;
-    let (mut file, created) = match open_target_file(&current) {
+    let (mut file, created, can_delete) = match open_target_file(&current) {
         Ok(opened) => opened,
         Err(error) => {
             remove_created_dirs(&mut created_dirs);
@@ -461,6 +462,9 @@ pub(super) fn write_machine_file(
     if let Err(error) = validation {
         if created {
             delete_open_file(&file);
+            if !can_delete {
+                let _ = std::fs::remove_file(&current);
+            }
         }
         remove_created_dirs(&mut created_dirs);
         return Err(ByteError::Failed(format!("cannot write {shown}: {error}")));
@@ -476,32 +480,60 @@ fn remove_created_dirs(directories: &mut Vec<PathBuf>) {
     }
 }
 
-fn open_target_file(path: &Path) -> Result<(File, bool), String> {
+fn open_target_file(path: &Path) -> Result<(File, bool, bool), String> {
     verify_parent_chain(path).map_err(|error| error.to_string())?;
     refuse_unsafe_target(path).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
     options
-        .read(true)
-        .write(true)
         .truncate(false)
+        .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    let (file, created) = match options.clone().create_new(true).open(path) {
-        Ok(file) => (file, true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
-            options
-                .open(path)
-                .map_err(|error| format!("cannot write {}: {error}", path.display()))?,
-            false,
-        ),
+    let mut delete_options = options.clone();
+    delete_options.access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE);
+    let (file, created, can_delete) = match open_target_with(&delete_options, path, true) {
+        Ok(file) => (file, true, true),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            match open_target_with(&options, path, true) {
+                Ok(file) => (file, true, false),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    open_target_with(&options, path, false)
+                        .map(|file| (file, false, false))
+                        .map_err(|error| format!("cannot write {}: {error}", path.display()))?
+                }
+                Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            match open_target_with(&delete_options, path, false) {
+                Ok(file) => (file, false, true),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    open_target_with(&options, path, false)
+                        .map(|file| (file, false, false))
+                        .map_err(|error| format!("cannot write {}: {error}", path.display()))?
+                }
+                Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
+            }
+        }
         Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
     };
     if let Err(error) = verify_regular_file(&file, path) {
         if created {
             delete_open_file(&file);
+            if !can_delete {
+                let _ = std::fs::remove_file(path);
+            }
         }
         return Err(format!("cannot write {}: {error}", path.display()));
     }
-    Ok((file, created))
+    Ok((file, created, can_delete))
+}
+
+fn open_target_with(options: &OpenOptions, path: &Path, create_new: bool) -> std::io::Result<File> {
+    if create_new {
+        options.clone().create_new(true).open(path)
+    } else {
+        options.open(path)
+    }
 }
 
 fn delete_open_file(file: &File) {
