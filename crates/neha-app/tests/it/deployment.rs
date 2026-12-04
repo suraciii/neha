@@ -901,6 +901,14 @@ impl RunningDeployment {
             .last()
             .expect("the listening address")
             .to_owned();
+        // The service prints a second startup line after the address. Keep
+        // draining stdout: dropping the pipe here would turn that write into a
+        // broken-pipe panic, and a future log line could fill the pipe and stop
+        // the service from accepting requests.
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        });
         deployment
     }
 
