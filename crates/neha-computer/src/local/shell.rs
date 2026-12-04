@@ -177,12 +177,9 @@ impl LocalRuntime {
                 windows_script_command,
             };
 
-            if !name
-                .rsplit_once('.')
-                .is_some_and(|(stem, extension)| {
-                    !stem.is_empty() && extension.eq_ignore_ascii_case("ps1")
-                })
-            {
+            if !name.rsplit_once('.').is_some_and(|(stem, extension)| {
+                !stem.is_empty() && extension.eq_ignore_ascii_case("ps1")
+            }) {
                 return ActionResult::failed("a Windows skill script must be a .ps1");
             }
             let environment = ShellEnvironment::from_process();
