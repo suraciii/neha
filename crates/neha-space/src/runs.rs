@@ -194,6 +194,9 @@ impl RunQueue {
     ///
     /// The caller holds the guard while it computes the place, records the
     /// run, and wakes the pump, so two commands never read the same place.
+    ///
+    /// Global lock order: this Bot admit lock comes before
+    /// `CommandContext::computer_assignments`.
     pub async fn admit(&self, bot: Id) -> tokio::sync::OwnedMutexGuard<()> {
         let admit = {
             let mut bots = self.bots.lock().expect("run queue lock");
@@ -838,6 +841,40 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.events,
                             &run,
                             "the acting User left the Space",
+                            &deps.runs,
+                        )
+                        .await
+                        {
+                            crate::metrics::install().store_error("fail_queued_run");
+                            return;
+                        }
+                        continue;
+                    }
+                    let directory_refusal = pending.cwd.as_deref().and_then(|cwd| {
+                        let access = deps
+                            .links
+                            .access_capabilities(pending.computer)
+                            .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+                        if !access.supports_cwd {
+                            Some(
+                                "this Computer does not support a run working directory".to_owned(),
+                            )
+                        } else {
+                            crate::run::admission::working_directory(cwd, access.path_style)
+                                .err()
+                                .map(|error| error.to_string())
+                        }
+                    });
+                    if let Some(reason) = directory_refusal {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        if let Err(_failure) = fail_queued_run(
+                            &deps.store,
+                            &deps.state,
+                            &deps.events,
+                            &run,
+                            &reason,
                             &deps.runs,
                         )
                         .await

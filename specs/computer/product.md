@@ -162,7 +162,19 @@ On a Computer that several Bots share, one Bot at a time controls the keyboard a
 
 On a Linux Local Computer, the owner sets its access: granted folders, or full access. A Windows Local Computer keeps the managed write fence and has no such access model.
 
-A Local Computer states which access it supports, and a client offers only what the Computer states. The browser disables the controls a Computer does not support, and the CLI refuses a command that asks for them and names what the Computer does not support. An owner always revokes a grant and turns full access off.
+A Local Computer states which access it supports, including granted folders, full access, and a run directory. A client offers only what the Computer states.
+
+The browser disables the controls a Computer does not support. The CLI refuses a command that asks for them and names what the Computer does not support. An owner always revokes a grant and turns full access off.
+
+A Local Computer also states its path style. A Windows Computer accepts drive-letter absolute folder paths, folds `/` to `\`, and uppercases the drive letter.
+
+A Windows Computer refuses UNC and device paths, drive-relative paths, `..`, NUL, and components ending in a space or dot. Windows path comparisons ignore ASCII case and require a `\` component boundary.
+
+A Windows drive root cannot be a granted folder. A path whose Windows case cannot be compared safely asks for approval.
+
+A Bot cannot move to a Computer whose path style cannot read its recorded grants. The command asks the owner to revoke those grants first.
+
+A pending approval keeps the scope it showed when it was written. After its Bot moves, it can allow that action once but cannot add a lasting rule or grant to the new Computer.
 
 A Local Computer also states whether it fences a Bot's run. A Computer that serves no fence runs a Bot's shell with the machine user's own rights, and one that has not answered yet is shown as waiting rather than named either way.
 

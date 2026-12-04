@@ -31,8 +31,7 @@ use neha_loop::{
 use serde_json::{Value, json};
 
 use crate::approvals::{
-    action_path, cautions, decisive_rule, resolve_action_path, rule_matches_at, rule_specificity,
-    sanitize_text, script_fields,
+    cautions, decisive_rule, rule_matches_at_for, rule_specificity, sanitize_text, script_fields,
 };
 use crate::blobs::Blobs;
 use crate::commands::CommandPlane;
@@ -632,8 +631,10 @@ async fn approve_mcp(
         "script_sha256": null,
         "rule": rule,
         "lasting_scope": { "server": { "server": server_name } },
+        "lasting_scope_display": { "server": { "server": server_name } },
         "grant_folder": null,
         "cwd": null,
+        "path_style": neha::folder::PathStyle::Posix,
         // A server names its own tools, so a tool called `shell` is the
         // server's tool, not the built-in one: the Space cannot judge what it
         // changes, and the card names no caution.
@@ -928,7 +929,7 @@ impl Recorder for RunRecorder<'_> {
                     "call": call.call,
                     "tool": call.tool,
                     "arguments": call.arguments,
-                    "summary": approval_summary(call, self.log.cwd.as_deref()),
+                    "summary": approval_summary(call, self.log.cwd.as_deref(), card.path_style),
                     "reason": card.reason,
                     "ambiguous": card.ambiguous,
                     "skill": skill_id,
@@ -936,8 +937,10 @@ impl Recorder for RunRecorder<'_> {
                     "script_sha256": script_sha256,
                     "rule": card.rule,
                     "lasting_scope": card.lasting_scope,
+                    "lasting_scope_display": card.lasting_scope_display,
                     "grant_folder": card.grant_folder,
                     "cwd": self.log.cwd.clone(),
+                    "path_style": card.path_style,
                     "cautions": cautions(&call.tool),
                     "decision": self.log.decision(),
                     "expires_at": self.log.expires_at()?,
@@ -1577,7 +1580,15 @@ impl RunRecorder<'_> {
                     .rules_of(bot.id)
                     .into_iter()
                     .filter(|rule| rule.user == self.log.acting && rule.tool == call.tool)
-                    .filter(|rule| rule_matches_at(rule, call, self.log.cwd.as_deref(), None))
+                    .filter(|rule| {
+                        rule_matches_at_for(
+                            rule,
+                            call,
+                            self.log.cwd.as_deref(),
+                            None,
+                            neha::folder::PathStyle::Posix,
+                        )
+                    })
                     .cloned()
                     .collect()
             } else {
@@ -1625,8 +1636,13 @@ impl RunRecorder<'_> {
             "script_sha256": null,
             "rule": rule,
             "lasting_scope": lasting_scope,
+            "lasting_scope_display": lasting_scope,
             "grant_folder": null,
             "cwd": self.log.cwd,
+            "path_style": self
+                .log
+                .links
+                .path_style(run.computer.unwrap_or(bot.computer)),
             "cautions": Vec::<Caution>::new(),
             "decision": self.log.decision(),
             "expires_at": self.log.expires_at()?,
@@ -2005,7 +2021,11 @@ pub(super) const MAX_SUMMARY_BYTES: usize = 4096;
 /// Control characters are escaped and the full command is never silently cut:
 /// a very long summary says how many bytes it left out. The complete
 /// arguments are in the event and in `RunShow`.
-pub(super) fn approval_summary(call: &LoopCall, cwd: Option<&str>) -> String {
+pub(super) fn approval_summary(
+    call: &LoopCall,
+    cwd: Option<&str>,
+    style: neha::folder::PathStyle,
+) -> String {
     let detail = match call.tool.as_str() {
         neha_loop::tools::RUN_SKILL_SCRIPT => {
             let (skill, script) = script_fields(call);
@@ -2027,8 +2047,8 @@ pub(super) fn approval_summary(call: &LoopCall, cwd: Option<&str>) -> String {
                 .and_then(Value::as_str)
                 .map(|path| {
                     // Show the path the daemon will actually read or write.
-                    resolve_action_path(path, cwd)
-                        .or_else(|| action_path(path))
+                    crate::approvals::resolve_action_path_for(path, cwd, style)
+                        .or_else(|| crate::approvals::action_path_for(path, style))
                         .unwrap_or_else(|| path.trim().to_owned())
                 })
         }

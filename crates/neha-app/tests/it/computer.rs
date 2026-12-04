@@ -1380,6 +1380,12 @@ async fn a_lost_channel_cancels_the_running_action() {
         // granted folders nor a run directory nor full access.
         supports_grants: Some(!cfg!(windows)),
         supports_full_access: Some(!cfg!(windows)),
+        supports_cwd: Some(!cfg!(windows)),
+        path_style: Some(if cfg!(windows) {
+            neha::folder::PathStyle::Windows
+        } else {
+            neha::folder::PathStyle::Posix
+        }),
         origin: None,
     };
     socket
@@ -1513,6 +1519,8 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         sandbox: true,
         supports_grants: Some(true),
         supports_full_access: Some(true),
+        supports_cwd: Some(true),
+        path_style: Some(neha::folder::PathStyle::Posix),
         origin: None,
     };
     socket

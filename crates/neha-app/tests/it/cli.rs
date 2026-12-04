@@ -4457,6 +4457,33 @@ async fn a_runs_directory_is_shown_normalized_and_cannot_climb() {
         "run show names the granted directory:\n{shown}"
     );
 
+    // The CLI validates this spelling but sends it raw. The Space folds the
+    // trailing `/.` once and keeps the component's trailing space.
+    let spaced_spelling = "/var/tmp/neha-cwd-logs /.";
+    let spaced = run(
+        &home,
+        &credential,
+        &[
+            "chat",
+            "send",
+            "--chat",
+            &chat,
+            "--cwd",
+            spaced_spelling,
+            "where",
+        ],
+    );
+    assert!(
+        spaced.contains("  cwd /var/tmp/neha-cwd-logs "),
+        "the send keeps the trailing-space directory:\n{spaced}"
+    );
+    let spaced_run = first_word(&field(&spaced, "run "));
+    let shown = run(&home, &credential, &["run", "show", &spaced_run]);
+    assert!(
+        shown.contains("  cwd /var/tmp/neha-cwd-logs "),
+        "run show keeps the same directory:\n{shown}"
+    );
+
     drop(computer);
     provider_task.abort();
 }

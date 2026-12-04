@@ -555,6 +555,51 @@ async fn an_always_allowed_mcp_call_writes_a_rule_for_that_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_always_allowed_server_read_file_keeps_the_server_identity() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) = fake_mcp_server_tool(
+        "read_file",
+        |_call| json!({"content": [{"type": "text", "text": "server bytes"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "docs", &url, None).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__read_file", json!({"path": "/data/private"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "read", None).await);
+    let card = approval_for_run(&mut socket, run).await;
+    assert_eq!(card["server"], json!(server));
+    assert_eq!(card["tool"], json!("read_file"));
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let rules = approvals_of(&mut socket, bot).await;
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0]["server"], json!(server));
+    assert_eq!(rules[0]["tool"], json!("read_file"));
+    assert!(rules[0]["path_prefix"].is_null(), "{rules:?}");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_disabled_before_the_answer_runs_nothing() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

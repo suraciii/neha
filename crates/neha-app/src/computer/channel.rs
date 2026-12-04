@@ -201,6 +201,15 @@ pub(super) async fn connect_and_serve(
             // granted folders or full access either way.
             supports_grants: Some(!worker && !cfg!(windows)),
             supports_full_access: Some(!worker && !cfg!(windows)),
+            // Windows keeps its Managed runtime in P2-2a: path spelling is
+            // known, but grants, full access, and named working directories
+            // become available only with the machine runtime in P2-2b.
+            supports_cwd: Some(!worker && !cfg!(windows)),
+            path_style: Some(if cfg!(windows) {
+                neha::folder::PathStyle::Windows
+            } else {
+                neha::folder::PathStyle::Posix
+            }),
             // A worker reaches the Space on a private deployment address and
             // keeps the deployment variable for its Bot environment; a Local
             // Computer reports the origin it actually serves.

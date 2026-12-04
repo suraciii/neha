@@ -129,6 +129,9 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   const cautions = knownCautions(data.cautions);
   card.cautions = cautions.length > 0 ? cautions : legacyCautions(data.undoable);
   card.cwd = text("cwd");
+  if (data.path_style === "posix" || data.path_style === "windows") {
+    card.path_style = data.path_style;
+  }
   // The Space names the server by identifier; a card treats a tool as the
   // server's when the record says so, whatever the tool is called.
   card.server = text("server");
@@ -139,6 +142,11 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   else if (typeof data.lasting_scope === "string") card.lasting_scope = data.lasting_scope;
   else if (typeof data.lasting_scope === "object")
     card.lasting_scope = data.lasting_scope as ApprovalScope;
+  if (data.lasting_scope_display === null) card.lasting_scope_display = null;
+  else if (typeof data.lasting_scope_display === "string")
+    card.lasting_scope_display = data.lasting_scope_display;
+  else if (typeof data.lasting_scope_display === "object")
+    card.lasting_scope_display = data.lasting_scope_display as ApprovalScope;
   card.computer = text("computer");
   card.acting = text("acting");
   card.call = text("call");

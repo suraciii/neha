@@ -17,6 +17,7 @@ const firstUse: Approval = {
   summary: "shell: printf hi > a.txt",
   reason: "first_use_local",
   rule: null,
+  path_style: "posix",
 };
 
 // An action a rule of the User's stops every time, as the Space describes it.
@@ -227,6 +228,17 @@ describe("ApprovalCard", () => {
       "Always allow",
       "Deny",
     ]);
+
+    const legacy = card({
+      ...byRule,
+      path_style: undefined,
+      lasting_scope: { shell: { prefix: "git" } },
+    });
+    expect(legacy.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(legacy.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
   });
 
   it("shows a Space management card with its reason and lasting scope", () => {
@@ -310,6 +322,17 @@ describe("ApprovalCard", () => {
     expect(element(sentence.container, ".approval__scope").textContent).toBe(
       'Always allow covers: shell commands starting with "git"',
     );
+  });
+
+  it("shows the escaped scope without replacing the recorded path", () => {
+    const view = card({
+      ...byRule,
+      lasting_scope: { files: { path: "/data/a\tb" } },
+      lasting_scope_display: { files: { path: "/data/a\\tb" } },
+    });
+    const text = element(view.container, ".approval__scope").textContent;
+    expect(text).toContain("/data/a\\tb");
+    expect(text).not.toContain("/data/a\tb");
   });
 
   it("offers no lasting answer for a range that states nothing", () => {

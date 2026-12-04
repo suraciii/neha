@@ -4813,6 +4813,8 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 starting: false,
                 supports_grants: true,
                 supports_full_access: true,
+                supports_cwd: true,
+                path_style: Default::default(),
                 sandboxed: None,
             },
         );
@@ -8468,6 +8470,8 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         sandbox: true,
         supports_grants: Some(crate::computer_link::AccessCapabilities::SUPPORTED.grants),
         supports_full_access: Some(crate::computer_link::AccessCapabilities::SUPPORTED.full_access),
+        supports_cwd: Some(crate::computer_link::AccessCapabilities::SUPPORTED.supports_cwd),
+        path_style: Some(crate::computer_link::AccessCapabilities::SUPPORTED.path_style),
         origin: None,
     };
     device
@@ -8606,6 +8610,8 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             supports_full_access: Some(
                 crate::computer_link::AccessCapabilities::SUPPORTED.full_access,
             ),
+            supports_cwd: Some(crate::computer_link::AccessCapabilities::SUPPORTED.supports_cwd),
+            path_style: Some(crate::computer_link::AccessCapabilities::SUPPORTED.path_style),
             origin: None,
         };
         device

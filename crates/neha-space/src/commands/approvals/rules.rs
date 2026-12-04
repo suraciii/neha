@@ -23,6 +23,17 @@ pub(crate) async fn rule_add(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let path_style = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_bot(bot, account.id)
+            .and_then(|bot| state.computers.get(&bot.computer))
+            .map(|computer| context.links.path_style(computer.id))
+            .unwrap_or_default()
+    };
     let tool = tool.trim().to_owned();
     if tool.is_empty() {
         return Err(ApiError::invalid_argument("a rule needs a tool"));
@@ -71,7 +82,7 @@ pub(crate) async fn rule_add(
             if prefix.is_empty() {
                 return Err(ApiError::invalid_argument("a path prefix needs a path"));
             }
-            Some(neha::folder::lexical(prefix))
+            Some(neha::folder::lexical_for(prefix, path_style))
         }
         None => None,
     };

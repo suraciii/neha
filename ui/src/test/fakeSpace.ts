@@ -281,6 +281,8 @@ const computer = {
   starting: false,
   supports_grants: true,
   supports_full_access: true,
+  supports_cwd: true,
+  path_style: "posix" as const,
   // The daemon fences this machine's commands, and it has said so. A test may
   // take the word away, or leave the Computer yet to give it.
   sandboxed: true as boolean | null,
@@ -300,6 +302,8 @@ const otherComputer = {
   starting: false,
   supports_grants: true,
   supports_full_access: true,
+  supports_cwd: true,
+  path_style: "posix" as const,
   sandboxed: true as boolean | null,
 };
 // The Computer the Space runs itself, which every User gets when they first
@@ -319,6 +323,8 @@ const hostedComputer = {
   starting: false,
   supports_grants: false,
   supports_full_access: false,
+  supports_cwd: false,
+  path_style: "posix" as const,
   sandboxed: true,
 };
 // A fresh Chat carries only what its creation events name: a test that wants
@@ -2998,6 +3004,8 @@ export class FakeCommands {
           starting: false,
           supports_grants: false,
           supports_full_access: false,
+          supports_cwd: false,
+          path_style: "posix" as const,
           sandboxed: true,
         };
         space.computers = [...space.computers, created];
