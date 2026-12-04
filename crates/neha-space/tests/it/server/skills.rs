@@ -90,6 +90,506 @@ async fn a_skill_enters_the_bot_context_only_when_enabled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn skill_detail_and_update_travel_over_the_command_surface() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin, _admin_token) = admin(&running, &invite).await;
+    let grace_token = add_joined_account(&running, "Grace").await;
+    let mut grace = open_socket(&running, &grace_token).await;
+    let created = command(&mut admin, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let added = command(
+        &mut admin,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect the docs.",
+            &[("collect.sh", "printf collected")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut admin,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+
+    // Every Member may read a Space skill, including its verified script text.
+    let shown = command(
+        &mut grace,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["skill"], json!(skill));
+    assert_eq!(shown["scripts"][0]["content"], json!("printf collected"));
+    assert_eq!(
+        refused_command(
+            &mut grace,
+            CommandCall::SkillDetail {
+                skill: Id::new(),
+                script: None,
+            },
+        )
+        .await,
+        ErrorCode::NotFound
+    );
+
+    let update = neha::surface::SkillUpdate {
+        skill,
+        description: "Updated description.".to_owned(),
+        body: "Updated body.".to_owned(),
+        scripts: None,
+    };
+    assert_eq!(
+        refused_command(&mut grace, CommandCall::SkillUpdate(update.clone())).await,
+        ErrorCode::Forbidden
+    );
+    let command_id = Id::new();
+    let (_, updated) = try_command(
+        &mut admin,
+        command_id,
+        CommandCall::SkillUpdate(update.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated["skill"], json!(skill));
+    assert_eq!(updated["scripts"], json!(["collect.sh"]));
+    let (_, replayed) = try_command(&mut admin, command_id, CommandCall::SkillUpdate(update))
+        .await
+        .unwrap();
+    assert_eq!(replayed, updated, "the command replays its recorded answer");
+    let shown = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["description"], json!("Updated description."));
+    assert_eq!(shown["body"], json!("Updated body."));
+    assert_eq!(shown["scripts"][0]["content"], json!("printf collected"));
+    let bot_view = command(&mut admin, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(bot_view["bot"]["skills"], json!([skill]));
+
+    command(
+        &mut admin,
+        Id::new(),
+        CommandCall::SkillUpdate(neha::surface::SkillUpdate {
+            skill,
+            description: "No scripts.".to_owned(),
+            body: "Body.".to_owned(),
+            scripts: Some(Vec::new()),
+        }),
+    )
+    .await;
+    let shown = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["scripts"], json!([]));
+    command(
+        &mut admin,
+        Id::new(),
+        CommandCall::SkillUpdate(neha::surface::SkillUpdate {
+            skill,
+            description: "Replacement.".to_owned(),
+            body: "Body.".to_owned(),
+            scripts: Some(vec![neha::surface::SkillAddScript {
+                name: "collect.sh".to_owned(),
+                content: "printf replacement".to_owned(),
+            }]),
+        }),
+    )
+    .await;
+    let shown = command(
+        &mut admin,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["scripts"][0]["content"], json!("printf replacement"));
+
+    // A Bot's own library stays private to its owner.
+    let private = command(
+        &mut admin,
+        Id::new(),
+        add_skill(
+            Some(bot),
+            "---\nname: private\ndescription: Private.\n---\nSecret body.",
+            &[],
+        ),
+    )
+    .await;
+    let private: Id = serde_json::from_value(private["skill"].clone()).unwrap();
+    assert_eq!(
+        refused_command(
+            &mut grace,
+            CommandCall::SkillDetail {
+                skill: private,
+                script: None,
+            },
+        )
+        .await,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        refused_command(
+            &mut grace,
+            CommandCall::SkillUpdate(neha::surface::SkillUpdate {
+                skill: private,
+                description: "Stolen.".to_owned(),
+                body: "Stolen.".to_owned(),
+                scripts: None,
+            }),
+        )
+        .await,
+        ErrorCode::Forbidden
+    );
+
+    admin.close(None).await.unwrap();
+    grace.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_skill_detail_keeps_metadata_and_reads_scripts_on_demand() {
+    let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let script = "x".repeat(64 * 1024);
+    let mut files = vec![
+        (
+            "reports-plugin/plugin.json".to_owned(),
+            "{\"$schema\":\"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\",\"name\":\"reports\",\"version\":\"1.0.0\"}".to_owned(),
+        ),
+        (
+            "reports-plugin/skills/weekly-report/SKILL.md".to_owned(),
+            "---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect the docs.".to_owned(),
+        ),
+    ];
+    for index in 0..20 {
+        files.push((
+            format!("reports-plugin/skills/weekly-report/scripts/run-{index}.sh"),
+            script.clone(),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let tarball = plugin_tarball(&files);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_dir, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("{archive}/repo@{commit}"),
+        },
+    )
+    .await;
+    let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["body"], json!("Collect the docs."));
+    assert_eq!(shown["truncated"], json!(true));
+    let scripts = shown["scripts"].as_array().unwrap();
+    assert_eq!(scripts.len(), 20);
+    let names: std::collections::HashSet<String> = scripts
+        .iter()
+        .map(|script| script["name"].as_str().unwrap().to_owned())
+        .collect();
+    for script in scripts {
+        assert!(script["sha256"].is_string());
+    }
+    for index in 0..20 {
+        assert!(names.contains(&format!("run-{index}.sh")), "{names:?}");
+    }
+    assert!(scripts.iter().any(|script| script.get("content").is_none()));
+    assert!(scripts.iter().any(|script| script.get("content").is_some()));
+    assert!(
+        serde_json::to_vec(&shown).unwrap().len() <= neha::surface::MAX_FRAME_BYTES,
+        "the summary fits one frame"
+    );
+
+    let last = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: Some("run-19.sh".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(last["body"], json!("Collect the docs."));
+    assert_eq!(last["truncated"], json!(false));
+    assert_eq!(last["scripts"].as_array().unwrap().len(), 1);
+    assert_eq!(last["scripts"][0]["name"], json!("run-19.sh"));
+    assert_eq!(last["scripts"][0]["content"], json!(script));
+    assert_eq!(
+        try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::SkillDetail {
+                skill,
+                script: Some("../run-19.sh".to_owned()),
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+
+    // The same socket remains usable after summaries and single-script reads.
+    let listed = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(skill)),
+        "{listed}"
+    );
+    socket.close(None).await.unwrap();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_update_never_runs_a_replacement_under_an_old_approval() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("old card refused"),
+        tool(
+            "run_skill_script",
+            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+        ),
+        text("replacement ran"),
+    ])
+    .await;
+    let (bot, chat, computer) = tool_bot(&mut socket, base).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'old' > marker.txt")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    let workspace = hosted_workspace(&running, computer, bot);
+    let marker = std::path::Path::new(&workspace).join("marker.txt");
+
+    let first = run_of(&submit(&mut socket, chat, "run it", None).await);
+    wait_status(&mut socket, first, "waiting").await;
+    let approval: Id =
+        serde_json::from_value(approvals_in(&mut socket, Some(chat)).await[0]["approval"].clone())
+            .unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillUpdate(neha::surface::SkillUpdate {
+            skill,
+            description: "Say hello.".to_owned(),
+            body: "Run it.".to_owned(),
+            scripts: Some(vec![neha::surface::SkillAddScript {
+                name: "hello.sh".to_owned(),
+                content: "printf 'new' > marker.txt".to_owned(),
+            }]),
+        }),
+    )
+    .await;
+
+    decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    assert!(!marker.exists(), "the old card never runs the replacement");
+
+    // The update keeps the recorded script-run marker. The replacement may run
+    // under that existing name-based consent, but it never ran under the old
+    // card above.
+    let second = run_of(&submit(&mut socket, chat, "run the replacement", None).await);
+    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "the update keeps the recorded script-run marker"
+    );
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "new");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_tool_lists_and_reads_exact_references_without_approval() {
+    let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
+    let reference = "r".repeat(100 * 1024);
+    let tarball = plugin_tarball(&[
+        (
+            "reports-plugin/plugin.json",
+            "{\"$schema\":\"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\",\"name\":\"reports\",\"version\":\"1.0.0\"}",
+        ),
+        (
+            "reports-plugin/skills/weekly-report/SKILL.md",
+            "---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect the docs.",
+        ),
+        (
+            "reports-plugin/skills/weekly-report/references/guides/runbook.md",
+            &reference,
+        ),
+        (
+            "reports-plugin/skills/weekly-report/assets/logo.svg",
+            "<svg/>",
+        ),
+    ]);
+    let (archive, archive_task) = serve_plugin_archive(tarball).await;
+    let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
+    let (_dir, running, invite) = running_with_config(&config).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstall {
+            source: format!("{archive}/repo@{commit}"),
+        },
+    )
+    .await;
+    let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+    let detail = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(detail["references"][0]["name"], json!("guides/runbook.md"));
+    assert_eq!(detail["assets"][0]["name"], json!("logo.svg"));
+    assert_eq!(
+        refused_command(
+            &mut socket,
+            CommandCall::SkillUpdate(neha::surface::SkillUpdate {
+                skill,
+                description: "Changed.".to_owned(),
+                body: "Changed.".to_owned(),
+                scripts: None,
+            }),
+        )
+        .await,
+        ErrorCode::Forbidden
+    );
+
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("skill", json!({"name": "weekly-report"})),
+        tool(
+            "skill",
+            json!({"name": "weekly-report", "reference": "guides/runbook.md"}),
+        ),
+        tool(
+            "skill",
+            json!({"name": "weekly-report", "reference": "../secret.md"}),
+        ),
+        tool(
+            "skill",
+            json!({"name": "weekly-report", "reference": "logo.svg"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    let queued = submit(&mut socket, chat, "read the skill", None).await;
+    assert_eq!(
+        finish(&mut socket, chat, queued).await["status"],
+        "succeeded"
+    );
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "reading a skill or reference asks no approval"
+    );
+    {
+        let requests = recorded.lock().unwrap();
+        let results: Vec<&str> = requests
+            .iter()
+            .skip(1)
+            .flat_map(|request| request["messages"].as_array().unwrap())
+            .filter(|message| message["role"] == "tool")
+            .filter_map(|message| message["content"].as_str())
+            .collect();
+        assert!(
+            results
+                .iter()
+                .any(|text| text.ends_with("References:\n- guides/runbook.md")),
+            "{results:?}"
+        );
+        assert!(results.contains(&reference.as_str()), "{results:?}");
+        assert!(
+            results
+                .iter()
+                .filter(|text| text.contains("has no reference"))
+                .count()
+                >= 2,
+            "unknown paths and assets are refused: {results:?}"
+        );
+        assert!(
+            results.iter().all(|text| !text.contains("<svg/>")),
+            "the asset's bytes never reach the skill tool: {results:?}"
+        );
+    }
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    archive_task.abort();
+    running.shutdown().await;
+}
+
+async fn refused_command(socket: &mut Socket, command: CommandCall) -> ErrorCode {
+    try_command(socket, Id::new(), command).await.unwrap_err().0
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_loads_a_skill_body_without_an_approval() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

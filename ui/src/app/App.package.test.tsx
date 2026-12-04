@@ -10,6 +10,7 @@ import {
   element,
   maybeButton,
   openPlugins,
+  record,
   renderApp,
   useView,
   type View,
@@ -276,6 +277,209 @@ describe("installed package details", () => {
     expect(details.open).toBe(true);
     expect(details.textContent).toContain("Content digest");
     expect(details.textContent).toContain("https://github.com/example/reports");
+  });
+
+  it("loads tools and Skill contents only for the open package", async () => {
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
+    );
+    space.mcpTools.s2 = [{ name: "build_report", description: "Build a report." }];
+    const view = renderApp();
+    await openDetails(view);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-group="tools"]')?.textContent).toContain(
+        "build_report",
+      ),
+    );
+    expect(view.container.querySelector('[data-group="tools"]')?.textContent).toContain(
+      "Build a report.",
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+        "schema.json",
+      ),
+    );
+    expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+      "template.md",
+    );
+    expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+      "report.py",
+    );
+    expect(maybeButton(view, "Edit Skill")).toBeNull();
+    expect(space.frames.filter((frame) => frame.name === "mcp_tools")).toEqual([
+      { name: "mcp_tools", args: { server: "s2" } },
+      { name: "mcp_tools", args: { server: "s3" } },
+    ]);
+    expect(space.timeouts.mcp_tools).toBe(15_000);
+    expect(space.frames).toContainEqual({ name: "skill_detail", args: { skill: "k1" } });
+  });
+
+  it("keeps an unreachable server's tools behind the connection prompt", async () => {
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" ? { ...server, connected: false, reason: "unreachable" } : server,
+    );
+    const view = renderApp();
+    await openDetails(view);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
+        "This server cannot be reached. Check the address and try again.",
+      ),
+    );
+    expect(view.container.textContent).toContain("Connection failed");
+  });
+
+  it("rereads tools when details reopen after the server recovers", async () => {
+    space.mcpTools.s2 = [{ name: "recovered_report", description: "Build a recovered report." }];
+    const view = renderApp();
+    await openDetails(view);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
+        "Sign in to view this server's tools.",
+      ),
+    );
+    const reads = space.frames.filter(
+      (frame) => frame.name === "mcp_tools" && (frame.args as { server?: string })?.server === "s2",
+    ).length;
+
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
+    );
+    click(button(view, "Back to Plugins"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
+    const manage = [...element(view, '[data-package="g1"]').querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Manage",
+    );
+    if (!manage) throw new Error("no package Manage button");
+    click(manage);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
+        "recovered_report",
+      ),
+    );
+    expect(
+      space.frames.filter(
+        (frame) =>
+          frame.name === "mcp_tools" && (frame.args as { server?: string })?.server === "s2",
+      ).length,
+    ).toBeGreaterThan(reads);
+  });
+
+  it("loads one omitted script from a truncated Skill detail", async () => {
+    const base = space.skills[0];
+    if (!base) throw new Error("the fake Space has no package Skill");
+    space.skills = [
+      {
+        ...base,
+        scripts: Array.from({ length: 20 }, (_, index) => ({
+          name: `script-${index + 1}.py`,
+          sha256: `sha256:script-${index + 1}`,
+        })),
+      },
+    ];
+    const view = renderApp();
+    await openDetails(view);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+        "Some script contents are not loaded.",
+      ),
+    );
+    const row = element(view, '[data-package-skill-detail="k1"] [data-script-name="script-20.py"]');
+    const load = [...row.querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Load",
+    );
+    if (!load) throw new Error("no Load button for the omitted script");
+    click(load);
+
+    await waitFor(() => expect(row.querySelector("pre")?.textContent).toContain("print("));
+    expect(space.frames).toContainEqual({
+      name: "skill_detail",
+      args: { skill: "k1", script: "script-20.py" },
+    });
+    expect(document.activeElement).toBe(row.querySelector("pre"));
+  });
+
+  it("shows tool and Skill read failures and lets the reader retry", async () => {
+    space.refuse.mcp_tools = "The tool list is too large.";
+    space.refuse.skill_detail = "The Skill is too large.";
+    const view = renderApp();
+    await openDetails(view);
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+        "The tool list is too large.",
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-package-skill-detail="k1"]')?.textContent,
+      ).toContain("The Skill is too large."),
+    );
+
+    delete space.refuse.mcp_tools;
+    delete space.refuse.skill_detail;
+    const toolRetry = [
+      ...view.container.querySelectorAll<HTMLButtonElement>('[data-tool-server="s3"] button'),
+    ].find((known) => known.textContent?.trim() === "Try again");
+    if (!toolRetry) throw new Error("no tool retry button");
+    click(toolRetry);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+        "write_report",
+      ),
+    );
+
+    const skillRetry = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(
+        '[data-package-skill-detail="k1"] button',
+      ),
+    ].find((known) => known.textContent?.trim() === "Try again");
+    if (!skillRetry) throw new Error("no Skill retry button");
+    click(skillRetry);
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-package-skill-detail="k1"]')?.textContent,
+      ).toContain("report.py"),
+    );
+  });
+
+  it("rereads open tools and Skill contents after record events", async () => {
+    const view = renderApp();
+    await openDetails(view);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+        "write_report",
+      ),
+    );
+    const toolReads = space.frames.filter((frame) => frame.name === "mcp_tools").length;
+    const skillReads = space.frames.filter((frame) => frame.name === "skill_detail").length;
+
+    space.mcpTools.s3 = [{ name: "archive_report", description: "Archive a report." }];
+    space.skills = space.skills.map((skill) =>
+      skill.id === "k1" ? { ...skill, body: "Updated report instructions." } : skill,
+    );
+    record("neha.mcp.server.updated", { server: "s3" });
+    record("neha.skill.updated", { skill: "k1" });
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+        "archive_report",
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+        "Updated report instructions.",
+      ),
+    );
+    expect(space.frames.filter((frame) => frame.name === "mcp_tools").length).toBeGreaterThan(
+      toolReads,
+    );
+    expect(space.frames.filter((frame) => frame.name === "skill_detail").length).toBeGreaterThan(
+      skillReads,
+    );
   });
 
   it("shows update availability without an Admin update action", async () => {

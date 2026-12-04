@@ -829,7 +829,7 @@ pub(crate) async fn offered_tools(
     offered
 }
 
-struct CommandMcp;
+pub(crate) struct CommandMcp;
 
 impl RunMcpCapabilities for CommandMcp {
     fn selected_mcp_credential(

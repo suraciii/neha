@@ -31,7 +31,7 @@ mod prompt;
 mod recorder;
 mod recovery;
 mod runtime;
-pub(crate) use runtime::ScreenOffer;
+pub(crate) use runtime::{ScreenOffer, discover_server_tools};
 
 pub(crate) use lifecycle::start_run;
 pub use lifecycle::{
@@ -69,14 +69,15 @@ pub(crate) use recovery::{
 pub use runtime::Finished;
 pub(crate) use runtime::{
     ActionScrubber, OfferedTools, RunActionRuntime, RunExecution, RunMcpCapabilities,
-    RunRecoveryPlanner, RunRuntime, bot_environment, compact_history, discover_tools, execute_run,
-    finish_completion, finish_recovered_final, load_resume_continuation,
-    maybe_settle_legacy_command, replay_pictures, run_access, screens_offered,
+    RunRecoveryPlanner, RunRuntime, bot_environment, compact_history, declaration_carries,
+    discover_tools, execute_run, finish_completion, finish_recovered_final,
+    load_resume_continuation, maybe_settle_legacy_command, mcp_tool_fits_run, replay_pictures,
+    run_access, screens_offered,
 };
 #[cfg(test)]
 pub(crate) use runtime::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, declaration_carries, mcp_declaration_fits,
-    record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, mcp_declaration_fits, record_recovered_action,
+    recorded_pictures, screens_offered_in, unrecoverable_action_reply,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use runtime::{

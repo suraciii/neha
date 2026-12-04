@@ -3359,6 +3359,76 @@ textarea.library__script__content {
   margin-top: 2px;
 }
 
+.package-detail__tool,
+.package-detail__scripts,
+.package-detail__script {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.package-detail__tool h4,
+.package-detail__script h4 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.package-detail__tool p {
+  margin: 0;
+}
+
+.package-detail__body {
+  max-width: 68ch;
+  margin: 0;
+  font-size: var(--text-md);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.package-detail__files {
+  display: grid;
+  gap: 4px;
+  margin: var(--sp-1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.package-detail__script {
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line-soft);
+}
+
+.package-detail__script pre {
+  max-width: 100%;
+  margin: 0;
+  padding: var(--sp-3);
+  overflow: auto;
+  border-radius: var(--r-md);
+  background: var(--sunken);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.plugin-skill-editor {
+  display: grid;
+  gap: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line-soft);
+}
+
+.plugin-skill-editor__script-modes {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 /* Discover and Added share the page head and the same selected-chip state. */
 .library__tabs {
   display: flex;
@@ -5612,6 +5682,9 @@ textarea.library__script__content {
   a {
     touch-action: manipulation;
   }
+  .link-btn {
+    min-height: 40px;
+  }
   /* Keep primary form actions on the touch floor. */
   .btn {
     min-height: 40px;
@@ -5650,6 +5723,12 @@ textarea.library__script__content {
   .library__row {
     flex-direction: column;
     gap: var(--sp-3);
+  }
+  .library__script {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .library__script .btn {
+    justify-self: start;
   }
   .library__actions {
     justify-content: flex-start;

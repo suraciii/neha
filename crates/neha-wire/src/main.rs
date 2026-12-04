@@ -188,6 +188,7 @@ fn main() {
         neha::surface::PageView,
         neha::surface::SkillAdd,
         neha::surface::SkillAddScript,
+        neha::surface::SkillUpdate,
         neha::surface::ModelSpec,
         neha::surface::ModelOverrides,
         neha::surface::ModelFieldSources,

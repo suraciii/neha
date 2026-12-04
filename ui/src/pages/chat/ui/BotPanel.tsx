@@ -95,6 +95,7 @@ interface BotPanelProps {
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
+  onManagePlugins: () => void;
   onDelete: () => Promise<string | null>;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   onGrantAdd: (path: string) => void | Promise<void>;
@@ -987,6 +988,9 @@ export default function BotPanel(props: BotPanelProps) {
                           <span>{mcpNames().join(", ")}</span>
                         </Show>
                       </Row>
+                      <button class="link-btn" type="button" onClick={props.onManagePlugins}>
+                        {t("plugins.managePlugins")}
+                      </button>
                     </Show>
                   </div>
                 </section>

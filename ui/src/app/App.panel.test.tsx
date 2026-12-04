@@ -7,6 +7,7 @@ import type { MemoryEntry, PlanEntry, Rule } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf, space, usageOf } from "@/test/fakeSpace";
 import {
+  button,
   drain,
   element,
   mobile,
@@ -316,6 +317,57 @@ describe("the Bot details panel", () => {
     expect(tabText(view, "Access")).toContain("Only the owner");
     // A Bot that follows the Space's default Model says so.
     expect(tabText(view, "Model")).toContain("Space default");
+  });
+
+  it("opens Added from the owner's quiet Manage plugins link", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+
+    flush(() => fireEvent.click(button(view, "Manage plugins")));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+    );
+    expect(element(view, '[data-plugins-tab-button="added"]').getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(view.container.querySelector(".bot-panel")).toBeNull();
+  });
+
+  it("shares no Manage plugins link with a Bot reader who is not its owner", async () => {
+    space.bot.owner = "u2";
+    space.bot.access = { kind: "named", users: ["u1"] };
+    try {
+      const view = await openChat();
+      await openBotPanel(view);
+      await openBotTab(view, "info");
+      expect(view.container.textContent).not.toContain("Manage plugins");
+    } finally {
+      space.bot.owner = "u1";
+      space.bot.access = { kind: "owner_only" };
+    }
+  });
+
+  it("refreshes Info after Skill, MCP, and Bot binding events", async () => {
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+
+    space.skills = space.skills.map((skill) =>
+      skill.id === "k1" ? { ...skill, name: "Renamed report" } : skill,
+    );
+    record("neha.skill.updated", { skill: "k1" });
+    await waitFor(() => expect(tabText(view, "Access")).toContain("Renamed report"));
+
+    space.servers = space.servers.map((server) =>
+      server.server === "s1" ? { ...server, name: "Renamed search" } : server,
+    );
+    record("neha.mcp.server.updated", { server: "s1" });
+    await waitFor(() => expect(tabText(view, "Access")).toContain("Renamed search"));
+
+    space.bot.skills = [];
+    record("neha.bot.skill.disabled", { bot: "b1", skill: "k1" });
+    await waitFor(() => expect(tabText(view, "Access")).toContain("No skill is enabled."));
   });
 
   it("sets and clears the Primary Bot from Info and refreshes the roster", async () => {

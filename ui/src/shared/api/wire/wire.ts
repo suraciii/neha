@@ -21,6 +21,7 @@ import type {
   CardData,
   Caution,
   ComputerSharing,
+  EventKind,
   GroupPrincipal,
   GroupRole,
   Handoff,
@@ -47,7 +48,6 @@ import type {
   VaultKind,
   ApprovalReason as WireApprovalReason,
   Event as WireEvent,
-  EventKind as WireEventKind,
 } from "@/generated/record";
 import type {
   ActionView,
@@ -106,6 +106,7 @@ import type {
   SearchResult,
   SearchResults,
   ServerFrame,
+  SkillUpdate,
   Thinking,
   ThinkingLevel,
   ThinkingOverride,
@@ -134,6 +135,7 @@ export type {
   ComputerSharing,
   ComputerView as Computer,
   ErrorCode,
+  EventKind,
   FileSummary,
   GroupMemberView,
   GroupPrincipal,
@@ -201,6 +203,8 @@ export type {
   VaultKind,
   VaultUpdate,
 };
+
+export type SkillUpdateInput = SkillUpdate;
 
 // The read-only answers of `catalog_show` and `provider_preview`. The Space
 // builds these JSON values directly; each Model carries the same resolved
@@ -349,9 +353,58 @@ export interface Skill {
   description: string;
   body: string;
   scripts: { name: string; sha256: string }[];
+  // Older records and package summaries carry no file lists.
+  references?: { name: string; sha256: string }[];
+  assets?: { name: string; sha256: string }[];
   library: "space" | "bot";
   bot: string | null;
   plugin?: string | null;
+}
+
+// The authorized contents of one Skill. References and assets stay names only;
+// the Bot runtime reads their text by name. Scripts are readable here because
+// the owner reviews them before enabling the Skill.
+export interface SkillDetailScript {
+  name: string;
+  sha256: string;
+  content?: string;
+}
+
+export interface SkillDetail {
+  skill: string;
+  library: "space" | "bot";
+  bot: string | null;
+  name: string;
+  description: string;
+  body: string;
+  scripts: SkillDetailScript[];
+  references: { name: string; sha256: string }[];
+  assets: { name: string; sha256: string }[];
+  by: string;
+  plugin: string | null;
+  truncated: boolean;
+}
+
+// The write answer is deliberately only a summary. The client reads the full
+// Skill again when it needs bodies, file metadata, or script contents.
+export interface SkillUpdateSummary {
+  skill: string;
+  name: string;
+  description: string;
+  scripts: string[];
+}
+
+export interface McpTool {
+  name: string;
+  description: string | null;
+}
+
+export interface McpToolsResult {
+  server: string;
+  connected: boolean;
+  tools: McpTool[];
+  reason?: "auth_required" | "unreachable" | "failed";
+  truncated?: boolean;
 }
 
 // What became of one MCP browser sign-in, as the client polls it.
@@ -409,9 +462,6 @@ export function computerOffersScreen(computer: ComputerView | null | undefined):
 // receives the bounded audience projection and can never answer it.
 export type GroupApproval = Approval | (ApprovalAudienceView & { expired?: boolean });
 export type GroupSendResult = WireMessageSendResult;
-
-// The record's event kinds, generated from the Rust definitions.
-export type EventKind = WireEventKind;
 
 // One recorded event, with the kinds above. Its `data` is the kind's own
 // record, which the page reads by field rather than by one fixed shape.

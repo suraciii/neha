@@ -117,6 +117,10 @@ process as `NEHA_MCP_TOKEN`.
 Each server row carries a switch for each Bot the reader owns. Package details
 use the same personal credential and Bot controls.
 
+The Tools section of package details lists each connected server's tools by name
+and description. Before connection, it asks the User to connect the server to
+view its tools. The list is read-only.
+
 Only an Admin installs, updates, removes, enables, or disables a package. A Bot
 uses a server only when its owner enables it.
 

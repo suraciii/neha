@@ -146,6 +146,23 @@ export function createRoute(deps: RouteDeps) {
     showView(next);
   }
 
+  // The Bot panel's quiet management link lands on Added, not the directory's
+  // default Discover tab.
+  function openPluginsTab(next: PluginsTab) {
+    if (chat().pageBotId() !== null) chat().closeBotPage();
+    setPluginsTab(next);
+    remember({
+      chat: openId(),
+      view: "plugins",
+      pluginsTab: next,
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+    });
+    showView("plugins");
+  }
+
   // Puts one view on screen. A library view reads what it lists through the
   // library page, which follows the section the route names.
   function showView(next: ShellView) {
@@ -718,6 +735,7 @@ export function createRoute(deps: RouteDeps) {
     computerEvents,
     setComputerEvents,
     selectView,
+    openPluginsTab,
     selectPluginsTab,
     showView,
     isAdmin,

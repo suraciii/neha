@@ -26,7 +26,7 @@ use crate::state::State;
 use crate::store::Store;
 use crate::workers::WorkerRuntime;
 
-use super::{CommandContext, GroupLocks, PendingSignIn};
+use super::{CommandContext, GroupLocks, McpToolsCache, PendingSignIn};
 
 /// Returns whether one local Account still belongs to its delegated Space.
 pub(crate) async fn member_active(
@@ -97,6 +97,7 @@ pub struct CommandPlane {
     pub(crate) provider_writes: tokio::sync::Mutex<()>,
     pub(crate) provider_commit: Arc<tokio::sync::Mutex<()>>,
     pub(crate) library: tokio::sync::Mutex<()>,
+    pub(crate) mcp_tools: McpToolsCache,
     pub(crate) roles: tokio::sync::Mutex<()>,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
@@ -216,6 +217,7 @@ impl CommandPlane {
             provider_writes: &self.provider_writes,
             provider_commit: &self.provider_commit,
             library: &self.library,
+            mcp_tools: &self.mcp_tools,
             roles: &self.roles,
             runs: &self.runs,
             expiry: self.expiry.clone(),

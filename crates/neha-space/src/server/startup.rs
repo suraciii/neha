@@ -377,6 +377,7 @@ impl SpaceServer {
                 provider_writes: tokio::sync::Mutex::new(()),
                 provider_commit: Arc::new(tokio::sync::Mutex::new(())),
                 library: tokio::sync::Mutex::new(()),
+                mcp_tools: crate::commands::McpToolsCache::default(),
                 roles: tokio::sync::Mutex::new(()),
                 runs: Arc::new(RunQueue::new()),
                 expiry: crate::expiry::Expiry::with_clock(clock, config.limits.unattended_expiry),

@@ -1,11 +1,13 @@
-import { createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import type { Bot, McpServer, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
 import { ownedBots } from "../model/selectors";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
+import SkillScriptView from "./SkillScriptView";
 
 export interface PackageDetailViewProps {
   package: PackageView;
@@ -30,6 +32,12 @@ export interface PackageDetailViewProps {
   onInstall?: () => Promise<void>;
   installBusy?: boolean;
   installNote?: string;
+  serverTools: Record<string, ServerToolsRead>;
+  skillDetails: Record<string, SkillDetailRead>;
+  capabilityRevision: number;
+  onLoadTools: (server: string, refresh?: boolean) => Promise<void>;
+  onLoadSkill: (skill: string, refresh?: boolean) => Promise<void>;
+  onLoadScript: (skill: string, script: string) => Promise<string>;
 }
 
 function homepage(homepage: string | null): string | null {
@@ -53,6 +61,31 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   const [confirming, setConfirming] = createSignal(false);
   const [removeArmed, setRemoveArmed] = createSignal(false);
   const removeHint = () => t("plugins.remove.hint", { name: view().name });
+
+  // Summaries arrive with the package. Tools and Skill bodies are slower reads,
+  // so only this open page asks for them, and asks again after a record change.
+  createEffect(
+    () =>
+      [
+        props.capabilityRevision,
+        view().plugin,
+        props.servers
+          .map((server) => `${server.server}:${server.connected}:${server.reason ?? ""}`)
+          .join("|"),
+        view()
+          .skills.map((skill) => skill.skill ?? skill.name)
+          .join("|"),
+      ] as const,
+    (_key, previous) => {
+      const refresh = previous !== undefined;
+      untrack(() => {
+        for (const server of props.servers) void props.onLoadTools(server.server, refresh);
+        for (const skill of view().skills) {
+          if (skill.skill !== null) void props.onLoadSkill(skill.skill, refresh);
+        }
+      });
+    },
+  );
 
   function toggle() {
     const current = enabled();
@@ -230,6 +263,220 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             busy={props.busy}
             onSet={props.onBot}
           />
+        </section>
+      </Show>
+
+      <Show when={!preview() && props.servers.length > 0}>
+        <section class="library__group" data-group="tools" aria-label={t("plugins.tools.title")}>
+          <div class="library__head">
+            <h2>{t("plugins.tools.title")}</h2>
+          </div>
+          <For each={props.servers}>
+            {(server) => {
+              const read = () => props.serverTools[server.server];
+              const result = () => read()?.result ?? null;
+              function signIn() {
+                void props.onSignIn(server.server, props.scope);
+              }
+              function retry() {
+                void props.onRetry(server.server);
+              }
+              function reload() {
+                void props.onLoadTools(server.server, true);
+              }
+              return (
+                <div class="library__row" data-tool-server={server.server}>
+                  <div class="library__server">
+                    <h3>{server.name}</h3>
+                    <Switch>
+                      <Match when={read() === undefined || read()?.status === "loading"}>
+                        <p class="muted" role="status">
+                          {t("plugins.tools.loading")}
+                        </p>
+                      </Match>
+                      <Match
+                        when={result()?.connected === false && result()?.reason === "auth_required"}
+                      >
+                        <p class="muted" role="status">
+                          {t("plugins.tools.authRequired")}
+                        </p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.signInNamed", { name: server.name })}
+                          onClick={signIn}
+                        >
+                          {t("integrations.signIn")}
+                        </button>
+                      </Match>
+                      <Match
+                        when={result()?.connected === false && result()?.reason === "unreachable"}
+                      >
+                        <p class="banner banner--error" role="alert">
+                          {t("plugins.tools.unreachable")}
+                        </p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
+                          onClick={retry}
+                        >
+                          {t("common.retry")}
+                        </button>
+                      </Match>
+                      <Match when={result()?.connected === false && result()?.reason === "failed"}>
+                        <p class="banner banner--error" role="alert">
+                          {t("plugins.tools.connectionFailed")}
+                        </p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
+                          onClick={retry}
+                        >
+                          {t("common.retry")}
+                        </button>
+                      </Match>
+                      <Match when={read()?.status === "error"}>
+                        <p class="banner banner--error" role="alert">
+                          {read()?.error ?? t("plugins.tools.failed")}
+                        </p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
+                          onClick={reload}
+                        >
+                          {t("common.retry")}
+                        </button>
+                      </Match>
+                      <Match when={result()?.connected === false}>
+                        <p class="muted">{t("plugins.tools.connect")}</p>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          aria-label={t("plugins.tools.signInNamed", { name: server.name })}
+                          onClick={signIn}
+                        >
+                          {t("integrations.signIn")}
+                        </button>
+                      </Match>
+                      <Match when={result() !== null && result()?.tools.length === 0}>
+                        <p class="muted">{t("plugins.tools.empty")}</p>
+                      </Match>
+                      <Match when={result() !== null}>
+                        <For each={result()?.tools ?? []}>
+                          {(tool) => (
+                            <div class="package-detail__tool">
+                              <h4 class="mono">{tool.name}</h4>
+                              <Show when={tool.description}>
+                                {(description) => <p class="muted">{description()}</p>}
+                              </Show>
+                            </div>
+                          )}
+                        </For>
+                      </Match>
+                    </Switch>
+                    <Show when={result()?.truncated}>
+                      <p class="muted">{t("plugins.tools.truncated")}</p>
+                    </Show>
+                  </div>
+                </div>
+              );
+            }}
+          </For>
+        </section>
+      </Show>
+
+      <Show when={!preview() && view().skills.length > 0}>
+        <section class="library__group" data-group="skills" aria-label={t("plugins.skills.title")}>
+          <div class="library__head">
+            <h2>{t("plugins.skills.title")}</h2>
+          </div>
+          <For each={view().skills}>
+            {(skill) => {
+              const skillId = skill.skill;
+              const read = () => (skillId === null ? undefined : props.skillDetails[skillId]);
+              const detail = () => read()?.detail ?? null;
+              function retry() {
+                if (skillId !== null) void props.onLoadSkill(skillId, true);
+              }
+              return (
+                <div class="library__row" data-package-skill-detail={skill.skill ?? skill.name}>
+                  <div class="library__server">
+                    <h3>{skill.name}</h3>
+                    <Show when={skill.description}>
+                      {(description) => <p class="library__description">{description()}</p>}
+                    </Show>
+                    <Switch>
+                      <Match when={read() === undefined || read()?.status === "loading"}>
+                        <p class="muted" role="status">
+                          {t("plugins.skills.loading")}
+                        </p>
+                      </Match>
+                      <Match when={read()?.status === "error"}>
+                        <p class="banner banner--error" role="alert">
+                          {read()?.error ?? t("plugins.skills.failed")}
+                        </p>
+                        <Show when={skill.skill !== null}>
+                          <button class="btn btn--quiet" type="button" onClick={retry}>
+                            {t("common.retry")}
+                          </button>
+                        </Show>
+                      </Match>
+                      <Match when={detail()}>
+                        {(held) => {
+                          const current = held();
+                          return (
+                            <>
+                              <p class="package-detail__body">{current.body}</p>
+                              <Show when={current.references.length > 0}>
+                                <div class="fact">
+                                  <span class="fact__label">{t("plugins.skills.references")}</span>
+                                  <ul class="package-detail__files">
+                                    <For each={current.references}>
+                                      {(file) => <li class="mono">{file.name}</li>}
+                                    </For>
+                                  </ul>
+                                </div>
+                              </Show>
+                              <Show when={current.assets.length > 0}>
+                                <div class="fact">
+                                  <span class="fact__label">{t("plugins.skills.assets")}</span>
+                                  <ul class="package-detail__files">
+                                    <For each={current.assets}>
+                                      {(file) => <li class="mono">{file.name}</li>}
+                                    </For>
+                                  </ul>
+                                </div>
+                              </Show>
+                              <Show when={current.scripts.length > 0}>
+                                <div class="package-detail__scripts">
+                                  <span class="field__label">{t("plugins.skills.scripts")}</span>
+                                  <Show when={current.truncated}>
+                                    <p class="muted">{t("plugins.skills.truncated")}</p>
+                                  </Show>
+                                  <For each={current.scripts}>
+                                    {(script) => (
+                                      <SkillScriptView
+                                        skill={current.skill}
+                                        script={script}
+                                        onLoad={props.onLoadScript}
+                                      />
+                                    )}
+                                  </For>
+                                </div>
+                              </Show>
+                            </>
+                          );
+                        }}
+                      </Match>
+                    </Switch>
+                  </div>
+                </div>
+              );
+            }}
+          </For>
         </section>
       </Show>
 

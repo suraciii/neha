@@ -24,6 +24,7 @@ import type {
   InstalledPackage,
   Invitation,
   McpServer,
+  McpTool,
   MemoryEntry,
   MemoryKind,
   MemoryList,
@@ -48,6 +49,8 @@ import type {
   SearchResults,
   Session,
   Skill,
+  SkillDetail,
+  SkillUpdateInput,
   StandingWorkFireView,
   StandingWorkView,
   SubscriptionHandlers,
@@ -708,7 +711,9 @@ const spaceSkill: Skill = {
   name: "Weekly report",
   description: "Writes the week's report from the record.",
   body: "Write the week's report.",
-  scripts: [],
+  scripts: [{ name: "report.py", sha256: "sha256:report" }],
+  references: [{ name: "schema.json", sha256: "sha256:schema" }],
+  assets: [{ name: "template.md", sha256: "sha256:template" }],
   library: "space",
   bot: null,
   plugin: installedPackage.plugin,
@@ -1323,6 +1328,10 @@ export const space = {
   servers: [searchServer, reportServer, stdioServer] as McpServer[],
   packages: [installedPackage] as InstalledPackage[],
   skills: [spaceSkill] as Skill[],
+  // The slower capability reads. A test names exact answers when the default
+  // connected tools or generated script contents are not what it exercises.
+  mcpTools: {} as Record<string, McpTool[]>,
+  skillDetails: {} as Record<string, SkillDetail>,
   // The packages the Space's indexes offer, like plugin_browse answers. A test
   // replaces the view to choose the categories, indexes, and entries a page
   // reads.
@@ -1559,7 +1568,7 @@ export const space = {
   holds: {} as Record<string, Promise<void>[]>,
   // A command the Space refuses, with the error it answers. A test sets one to
   // see what the page does when the Space says no.
-  refuse: {} as Record<string, Error | undefined>,
+  refuse: {} as Record<string, unknown>,
   // The client build the Space serves in its hello; null answers no release.
   helloRelease: null as string | null,
   // When set, the page's protocol is refused and every command fails with it.
@@ -1695,6 +1704,8 @@ export const space = {
     space.servers = [searchServer, reportServer, stdioServer];
     space.packages = [installedPackage];
     space.skills = [spaceSkill];
+    space.mcpTools = {};
+    space.skillDetails = {};
     space.browse = defaultBrowse();
     space.indexPreviews = {};
     space.indexServerStates = {};
@@ -3468,6 +3479,31 @@ export class FakeCommands {
         if (listGate) await listGate;
         return snapshot as T;
       }
+      case "mcp_tools": {
+        const asked = args as { server: string };
+        const known = space.servers.find((server) => server.server === asked.server);
+        if (!known) throw refuseCommand("not_found", "no such MCP server");
+        if (!known.connected) {
+          return {
+            server: known.server,
+            connected: false,
+            tools: [],
+            reason: known.reason ?? "failed",
+          } as T;
+        }
+        const tools =
+          space.mcpTools[known.server] ??
+          (known.server === "s1"
+            ? [{ name: "search", description: "Search the web." }]
+            : known.server === "s3"
+              ? [{ name: "write_report", description: "Write the weekly report." }]
+              : []);
+        return {
+          server: known.server,
+          connected: true,
+          tools: tools.map((tool) => ({ ...tool })),
+        } as T;
+      }
       case "mcp_add": {
         const asked = args as {
           name: string;
@@ -3652,6 +3688,110 @@ export class FakeCommands {
         const snapshot = space.skills.map((skill) => ({ ...skill }));
         if (listGate) await listGate;
         return snapshot as T;
+      }
+      case "skill_detail": {
+        const asked = args as { skill: string; script?: string | null };
+        const known = space.skills.find((skill) => skill.id === asked.skill);
+        if (!known) throw refuseCommand("not_found", "no such Skill");
+        const held = space.skillDetails[known.id];
+        const detail: SkillDetail = held
+          ? {
+              ...held,
+              scripts: held.scripts.map((script) => ({ ...script })),
+              references: held.references.map((file) => ({ ...file })),
+              assets: held.assets.map((file) => ({ ...file })),
+            }
+          : {
+              skill: known.id,
+              library: known.library,
+              bot: known.bot,
+              name: known.name,
+              description: known.description,
+              body: known.body,
+              scripts: known.scripts.map((script) => ({
+                ...script,
+                content: `print(${JSON.stringify(known.name)})`,
+              })),
+              references: (known.references ?? []).map((file) => ({ ...file })),
+              assets: (known.assets ?? []).map((file) => ({ ...file })),
+              by: known.library === "space" ? account.id : botFor(known.bot ?? "").owner,
+              plugin: known.plugin ?? null,
+              truncated: false,
+            };
+        if (asked.script !== undefined && asked.script !== null) {
+          const script = detail.scripts.find((candidate) => candidate.name === asked.script);
+          if (!script) throw refuseCommand("not_found", "no such script");
+          return {
+            ...detail,
+            scripts: [
+              {
+                ...script,
+                content: script.content ?? `print(${JSON.stringify(known.name)})`,
+              },
+            ],
+            truncated: false,
+          } as T;
+        }
+        if (!held && detail.scripts.length > 10) {
+          detail.truncated = true;
+          detail.scripts = detail.scripts.map((script, index) =>
+            index < 10 ? script : { name: script.name, sha256: script.sha256 },
+          );
+        }
+        return detail as T;
+      }
+      case "skill_update": {
+        const asked = args as SkillUpdateInput;
+        space.sent.push(asked);
+        const known = space.skills.find((skill) => skill.id === asked.skill);
+        if (!known) throw refuseCommand("not_found", "no such Skill");
+        if (known.plugin !== null && known.plugin !== undefined) {
+          throw refuseCommand("forbidden", "a package Skill cannot be edited");
+        }
+        if (known.library === "space" && !account.is_admin) {
+          throw refuseCommand("forbidden", "only an Admin changes a Space Skill");
+        }
+        if (known.library === "bot" && botFor(known.bot ?? "").owner !== account.id) {
+          throw refuseCommand("forbidden", "only the Bot owner changes its Skill");
+        }
+        const updated: Skill = {
+          ...known,
+          description: asked.description,
+          body: asked.body,
+          scripts:
+            asked.scripts == null
+              ? known.scripts
+              : asked.scripts.map((script, index) => ({
+                  name: script.name,
+                  sha256: `sha256:updated-${index + 1}`,
+                })),
+        };
+        space.skills = space.skills.map((skill) => (skill.id === updated.id ? updated : skill));
+        const held = space.skillDetails[updated.id];
+        if (held) {
+          space.skillDetails[updated.id] = {
+            ...held,
+            description: updated.description,
+            body: updated.body,
+            scripts: updated.scripts.map((script, index) => {
+              const content = asked.scripts?.[index]?.content ?? held.scripts[index]?.content;
+              return content === undefined
+                ? { name: script.name, sha256: script.sha256 }
+                : { name: script.name, sha256: script.sha256, content };
+            }),
+            truncated: updated.scripts.some(
+              (_, index) =>
+                (asked.scripts?.[index]?.content ?? held.scripts[index]?.content) === undefined,
+            ),
+          };
+        }
+        emit("neha.skill.updated", { skill: updated.id, by: account.id });
+        return {
+          skill: updated.id,
+          name: updated.name,
+          description: updated.description,
+          scripts: updated.scripts.map((script) => script.name),
+        } as T;
       }
       case "skill_add": {
         const asked = args as {

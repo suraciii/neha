@@ -62,6 +62,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   const [manualOpen, setManualOpen] = createSignal(false);
   const [scope, setScope] = createSignal<"space" | "user">("user");
   const noop = async () => {};
+  const noopScript = async () => "";
   const noopWrite = async () => true;
   let disposed = false;
   let navigationGeneration = 0;
@@ -200,6 +201,12 @@ export default function LibraryPage(props: LibraryPageProps) {
           );
           return actions.setPackageForBot(bot, packageServerIds(page), skills, enabled);
         }}
+        serverTools={library.serverTools()}
+        skillDetails={library.skillDetails()}
+        capabilityRevision={library.capabilityRevision()}
+        onLoadTools={actions.loadServerTools}
+        onLoadSkill={actions.loadSkillDetail}
+        onLoadScript={actions.loadSkillScript}
       />
     );
   }
@@ -253,6 +260,12 @@ export default function LibraryPage(props: LibraryPageProps) {
         }
         installBusy={library.libraryBusy()}
         installNote={installNote}
+        serverTools={{}}
+        skillDetails={{}}
+        capabilityRevision={library.capabilityRevision()}
+        onLoadTools={noop}
+        onLoadSkill={noop}
+        onLoadScript={noopScript}
       />
     );
   }
@@ -332,6 +345,12 @@ export default function LibraryPage(props: LibraryPageProps) {
           onBotSkill={async (bot, skill, enabled) => {
             return actions.setBotSkill(bot, skill, enabled);
           }}
+          skillDetails={library.skillDetails()}
+          skillUpdates={library.skillUpdates()}
+          capabilityRevision={library.capabilityRevision()}
+          onLoadSkill={actions.loadSkillDetail}
+          onLoadScript={actions.loadSkillScript}
+          onUpdateSkill={actions.updateSkill}
         />
       );
     }

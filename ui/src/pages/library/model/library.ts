@@ -13,11 +13,13 @@ import type {
   PackageBrowseView,
   PackageView,
   Skill,
+  SkillUpdateInput,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import { createCapabilities } from "./capabilities";
 import { browseBase } from "./selectors";
 
 const SIGN_IN_POLL_MS = 1_000;
@@ -48,6 +50,8 @@ export interface LibraryDeps {
 
 export function createLibrary(deps: LibraryDeps) {
   const { commands, section, tab, setTab, isAdmin, setBots } = deps;
+  const capabilities = createCapabilities(commands);
+  const [capabilityRevision, setCapabilityRevision] = createSignal(0);
   const [servers, setServers] = createSignal<McpServer[]>([]);
   const [packages, setPackages] = createSignal<InstalledPackage[]>([]);
   const [packagesLoaded, setPackagesLoaded] = createSignal(false);
@@ -274,6 +278,11 @@ export function createLibrary(deps: LibraryDeps) {
           : Promise.resolve(),
       ]);
       if (browseLoaded || browseReadInFlight || force) await loadBrowse(true);
+      const openedPlugin = packageDetail()?.plugin;
+      if (openedPlugin !== null && openedPlugin !== undefined && section() === "plugins") {
+        const detail = await readPackage(openedPlugin);
+        if (detail !== null && packageDetail()?.plugin === openedPlugin) setPackageDetail(detail);
+      }
     } catch (reason) {
       setLibraryError(messageFor(reason));
     } finally {
@@ -283,6 +292,7 @@ export function createLibrary(deps: LibraryDeps) {
 
   function queueLibraryRefresh(): void {
     if (disposed) return;
+    invalidateCapabilities();
     if (librariesLoading) {
       initialRefreshPending = true;
       return;
@@ -303,6 +313,11 @@ export function createLibrary(deps: LibraryDeps) {
         }
       });
     }, 50);
+  }
+
+  function invalidateCapabilities(): void {
+    capabilities.invalidate();
+    setCapabilityRevision((revision) => revision + 1);
   }
 
   async function libraryCommand(run: () => Promise<unknown>): Promise<boolean> {
@@ -371,6 +386,7 @@ export function createLibrary(deps: LibraryDeps) {
       // Retry is a fresh read: the Space re-handshakes while projecting MCP
       // state. mcp_connect requires a credential and is not a retry command.
       setServers(await commands.command<McpServer[]>("mcp_list"));
+      invalidateCapabilities();
       return true;
     } catch (reason) {
       setLibraryError(messageFor(reason));
@@ -407,6 +423,43 @@ export function createLibrary(deps: LibraryDeps) {
 
   function removeSkill(skill: string): Promise<boolean> {
     return libraryCommand(() => commands.command("skill_remove", { skill }));
+  }
+
+  async function updateSkill(input: SkillUpdateInput): Promise<boolean> {
+    if (libraryBusy()) return false;
+    beginLibraryWork();
+    setLibraryError(null);
+    let saved = false;
+    try {
+      const summary = await capabilities.updateSkill(input);
+      if (summary !== null) {
+        capabilities.invalidateSkill(summary.skill);
+        await capabilities.loadSkillDetail(summary.skill, true);
+        const detail = capabilities.skillDetails()[summary.skill]?.detail;
+        setSkills((known) =>
+          known.map((skill) =>
+            skill.id === summary.skill
+              ? {
+                  ...skill,
+                  name: summary.name,
+                  description: summary.description,
+                  body: detail?.body ?? input.body,
+                  scripts:
+                    detail?.scripts.map((script) => ({
+                      name: script.name,
+                      sha256: script.sha256,
+                    })) ?? skill.scripts,
+                }
+              : skill,
+          ),
+        );
+        saved = true;
+      }
+    } finally {
+      endLibraryWork();
+    }
+    if (saved) queueLibraryRefresh();
+    return saved;
   }
 
   function setBotSkill(bot: string, skill: string, enabled: boolean): Promise<boolean> {
@@ -617,6 +670,7 @@ export function createLibrary(deps: LibraryDeps) {
       if (failure === null && installed !== null) {
         const warning = cleanupWarning(installed);
         if (warning !== null) setLibraryError(warning);
+        invalidateCapabilities();
         await refreshLibraries();
         return await readPackage(installed.plugin);
       }
@@ -636,6 +690,7 @@ export function createLibrary(deps: LibraryDeps) {
         known !== undefined &&
         (before === null || before.digest !== preview.digest || before.source !== preview.source)
       ) {
+        invalidateCapabilities();
         return await readPackage(known.plugin);
       }
       setBrowseError(messageFor(failure));
@@ -713,6 +768,7 @@ export function createLibrary(deps: LibraryDeps) {
       if (failure === null && installed !== null) {
         const warning = cleanupWarning(installed);
         if (warning !== null) setLibraryError(warning);
+        invalidateCapabilities();
         await refreshLibraries();
         return await readPackage(installed.plugin);
       }
@@ -890,6 +946,10 @@ export function createLibrary(deps: LibraryDeps) {
     libraryBusy,
     libraryError,
     signInFallback,
+    serverTools: capabilities.serverTools,
+    skillDetails: capabilities.skillDetails,
+    skillUpdates: capabilities.skillUpdates,
+    capabilityRevision,
     actions: {
       addIntegration,
       connectServer,
@@ -915,6 +975,10 @@ export function createLibrary(deps: LibraryDeps) {
       installSourcePreview,
       addSkill,
       removeSkill,
+      updateSkill,
+      loadServerTools: capabilities.loadServerTools,
+      loadSkillDetail: capabilities.loadSkillDetail,
+      loadSkillScript: capabilities.loadSkillScript,
       setBotSkill,
       startSignIn,
       startServerSignIn,

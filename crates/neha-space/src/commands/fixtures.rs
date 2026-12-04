@@ -8,7 +8,7 @@ use neha::record::{Author, Event, EventDraft, EventKind, RuleEffect};
 use neha::seq::Seq;
 use serde_json::{Value, json};
 
-use super::{CommandContext, GroupLocks, LoopCall, PendingSignIn};
+use super::{CommandContext, GroupLocks, LoopCall, McpToolsCache, PendingSignIn};
 use crate::authenticator::Challenges;
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
@@ -47,6 +47,7 @@ pub(super) struct TestSpace {
     pub(super) provider_writes: tokio::sync::Mutex<()>,
     pub(super) provider_commit: tokio::sync::Mutex<()>,
     pub(super) library: tokio::sync::Mutex<()>,
+    pub(super) mcp_tools: McpToolsCache,
     pub(super) roles: tokio::sync::Mutex<()>,
     pub(super) runs: RunQueue,
     pub(super) expiry: crate::expiry::Expiry,
@@ -96,6 +97,7 @@ impl TestSpace {
             provider_writes: tokio::sync::Mutex::new(()),
             provider_commit: tokio::sync::Mutex::new(()),
             library: tokio::sync::Mutex::new(()),
+            mcp_tools: McpToolsCache::default(),
             roles: tokio::sync::Mutex::new(()),
             runs: RunQueue::new(),
             expiry: crate::expiry::Expiry::with_clock(
@@ -141,6 +143,7 @@ impl TestSpace {
             workers: false,
             worker: None,
             library: &self.library,
+            mcp_tools: &self.mcp_tools,
             roles: &self.roles,
             runs: &self.runs,
             expiry: self.expiry.clone(),

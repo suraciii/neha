@@ -261,6 +261,17 @@ Admin sees Add or Update; another User sees “Added by an Admin.”
 Added lists installed packages and any custom MCP servers or Skills. A package
 row shows its connection state and how many Bots use it.
 
+Package details list the Tools of each connected MCP server by name and
+description. Before connection, the page asks the User to connect the server to
+view its tools.
+
+The Skills section shows each Skill's body, reference and asset file names, and
+script contents as read-only content. Package Skills stay read-only.
+
+In Added, a custom Skill offers Edit Skill to an Admin for a Space Skill or to
+the Bot's owner for a Bot Skill. Editing keeps the Skill's identity and Bot
+enablement.
+
 Manual add offers a custom MCP server and a custom Skill. An Admin adds a Space
 server or Space Skill; a Bot's owner adds a personal server or Bot Skill.
 

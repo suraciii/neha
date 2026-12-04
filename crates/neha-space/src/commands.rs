@@ -76,6 +76,7 @@ mod bots;
 mod chats;
 mod computers;
 mod mcp;
+mod mcp_tools;
 pub(crate) mod member_leave;
 mod memory;
 mod notifications;
@@ -160,6 +161,8 @@ use mcp::recorded_working_directory;
 #[cfg(test)]
 use mcp::{StdioDeadline, selected_mcp_credential, stdio_spec};
 use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
+pub(crate) use mcp_tools::McpToolsCache;
+use mcp_tools::mcp_tools;
 use memory::{memory_list, memory_remove};
 #[cfg(test)]
 use neha_loop::RunOutcome;
@@ -216,8 +219,7 @@ use runs::prepare_resume;
 pub(crate) use runs::stop_end_events;
 #[cfg(test)]
 use runs::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, declaration_carries, mcp_declaration_fits,
-    screens_offered_in,
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, mcp_declaration_fits, screens_offered_in,
 };
 #[cfg(test)]
 use runs::{McpCallClient, VaultSelection};
@@ -252,7 +254,7 @@ use runs::{load_resume_continuation, verify_recovered_action};
 use runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 use runs::{run_show, run_stop};
 use search::search;
-use skill::{bot_skill, skill_add, skill_remove, skills_list};
+use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
 use standing::{
     history as standing_history, list as standing_list, remove as standing_remove,
     run_now as standing_run, update as standing_update,
@@ -267,6 +269,19 @@ use vault::{
 const RESULT_RUNNING: &str = "running";
 pub(crate) const RESULT_QUEUED: &str = "queued";
 const RUN_POLL: Duration = Duration::from_millis(100);
+/// The result budget that leaves room for the WebSocket frame around it.
+pub(crate) const MAX_COMMAND_RESULT_BYTES: usize = neha::surface::MAX_FRAME_BYTES - 4096;
+
+/// Refuses a command result that cannot fit one WebSocket frame.
+pub(crate) fn ensure_result_size(result: &Value, message: &str) -> Result<(), ApiError> {
+    let bytes = serde_json::to_vec(result).map_err(|_| ApiError::internal("bad command result"))?;
+    if bytes.len() > MAX_COMMAND_RESULT_BYTES {
+        return Err(ApiError::invalid_argument(message));
+    }
+
+    Ok(())
+}
+
 /// The answer one MCP call gives when its content hides the credential.
 ///
 /// The same sentence covers every shape that can hide it (an image's bytes, a
@@ -378,6 +393,8 @@ pub struct CommandContext<'a> {
     /// what the Space offers and appends the change cannot interleave with
     /// another such decision. Acquire `roles` first and `approvals` last.
     pub library: &'a tokio::sync::Mutex<()>,
+    /// Successful MCP tool listings, shared by every command connection.
+    pub(crate) mcp_tools: &'a McpToolsCache,
     /// Serializes role changes and the transfer. The authorization check, the
     /// event, and the account rows must not interleave: two valid commands
     /// could otherwise append events the record's own projection refuses.
@@ -1004,6 +1021,7 @@ pub async fn execute(
             mcp_add(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::McpList => mcp_list(context, account).await,
+        CommandCall::McpTools { server } => mcp_tools(context, account, server).await,
         CommandCall::McpRemove { server } => {
             mcp_remove(context, account, command_id, fingerprint, server).await
         }
@@ -1049,6 +1067,12 @@ pub async fn execute(
         }
         CommandCall::SkillList { bot } => {
             read(context.state, |state| skills_list(state, account.id, bot))
+        }
+        CommandCall::SkillDetail { skill, script } => {
+            skill_detail(context, account, skill, script).await
+        }
+        CommandCall::SkillUpdate(arguments) => {
+            skill_update(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::SkillRemove { skill } => {
             skill_remove(context, account, command_id, fingerprint, skill).await

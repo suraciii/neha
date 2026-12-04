@@ -343,6 +343,8 @@ pub(crate) struct SignInWrites<'a> {
     pub secrets: &'a Secrets,
     /// Serializes library changes.
     pub library: &'a tokio::sync::Mutex<()>,
+    /// Successful MCP tool listings invalidated by the finished credential.
+    pub mcp_tools: &'a super::McpToolsCache,
 }
 
 /// Records what a finished sign-in changed: the Vault credential and the
@@ -426,6 +428,10 @@ pub(crate) async fn complete_sign_in(
             .map_err(|_| "the Space cannot read the credential".to_owned())?,
         None => None,
     };
+    // A discovery already in flight must not publish tools read with the old
+    // credential, and one that starts during this write is invalidated again
+    // when the record accepts it or rolls it back.
+    writes.mcp_tools.invalidate();
     writes
         .secrets
         .store_mcp_credential(server_id, user, token)
@@ -439,7 +445,10 @@ pub(crate) async fn complete_sign_in(
         return Err("the sign-in named no MCP server".to_owned());
     };
     match record_sign_in(writes.store, writes.state, vec![draft]).await {
-        Ok(events) => Ok((server_id, events)),
+        Ok(events) => {
+            writes.mcp_tools.invalidate();
+            Ok((server_id, events))
+        }
         Err(_) => {
             // The record did not change, so the credential this sign-in stored
             // is not the Space's to keep.
@@ -454,6 +463,7 @@ pub(crate) async fn complete_sign_in(
                     let _ = writes.secrets.discard_mcp_server(server_id);
                 }
             }
+            writes.mcp_tools.invalidate();
             Err("the Space cannot record the connection".to_owned())
         }
     }
@@ -1069,6 +1079,7 @@ pub(super) async fn mcp_sign_in_finish(
         state: context.state,
         secrets: context.secrets,
         library: context.library,
+        mcp_tools: context.mcp_tools,
     };
     match exchange_and_commit(context.oauth, context.signins, &pending, &code, writes).await {
         Err(_) => {

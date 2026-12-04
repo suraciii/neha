@@ -167,6 +167,7 @@ export default function App() {
     providerEvents,
     computerEvents,
     selectView,
+    openPluginsTab,
     selectPluginsTab,
     isAdmin,
     restoreScreen,
@@ -655,6 +656,7 @@ export default function App() {
                           onPrimaryBot={(bot) => setPrimaryBot(bot)}
                           onManageBots={(on) => setManageBots(on)}
                           onResponseMode={(mode) => setResponseMode(mode)}
+                          onManagePlugins={() => openPluginsTab("added")}
                           onDelete={() => deleteBot()}
                           onModel={(model, thinking) => saveBotModel(model, thinking)}
                           onGrantAdd={(path) => grantFolder(path)}

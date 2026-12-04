@@ -1643,6 +1643,7 @@ pub(super) async fn install_read(
             return Err(error);
         }
     };
+    context.mcp_tools.invalidate();
     if appended.existing {
         // Another copy of this command wrote the events while this one read the
         // package; its answer is the command's, and its cleanup is this one's
@@ -1919,6 +1920,7 @@ pub(super) async fn plugin_remove(
         None,
     )
     .await?;
+    context.mcp_tools.invalidate();
     // The record says the package is gone; its credentials and its bytes are
     // the Space's. A cleanup that cannot finish is not an error: the record
     // already changed, and the answer carries what is left for a retry.
@@ -2015,6 +2017,7 @@ pub(super) async fn plugin_set_enabled(
         None,
     )
     .await?;
+    context.mcp_tools.invalidate();
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }

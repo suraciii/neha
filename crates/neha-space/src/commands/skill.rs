@@ -6,8 +6,11 @@
 //! loading reads the resulting projection.
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, SkillLibrary, SkillScript, valid_script_name};
-use neha::surface::SkillAdd;
+use neha::record::{
+    Author, EventDraft, EventKind, MAX_SKILL_BODY_BYTES, SkillLibrary, SkillScript,
+    valid_script_name,
+};
+use neha::surface::{SkillAdd, SkillAddScript, SkillUpdate};
 use serde_json::{Value, json};
 
 use crate::identity::Account;
@@ -15,7 +18,8 @@ use crate::server::ApiError;
 use crate::state::State;
 
 use super::{
-    CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
+    CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, append, ensure_result_size, json_error,
+    recorded_outcome, replay_owned, store_error,
 };
 
 /// The largest script a skill carries.
@@ -57,33 +61,9 @@ pub(super) async fn skill_add(
     }
     let document = crate::skills::parse(&arguments.document)
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    if arguments.scripts.len() > MAX_SKILL_SCRIPTS {
-        return Err(ApiError::invalid_argument(format!(
-            "a skill carries at most {MAX_SKILL_SCRIPTS} scripts"
-        )));
-    }
     // Every check that can refuse the skill comes before the first byte is
     // stored, so a refused add leaves no orphan in the File store.
-    let mut named = Vec::with_capacity(arguments.scripts.len());
-    let mut seen = std::collections::HashSet::new();
-    for script in arguments.scripts {
-        if !valid_script_name(&script.name) {
-            return Err(ApiError::invalid_argument(
-                "a script name is one path component of letters, digits, dots, or hyphens",
-            ));
-        }
-        if script.content.len() > MAX_SKILL_SCRIPT_BYTES {
-            return Err(ApiError::invalid_argument(format!(
-                "a script is at most {MAX_SKILL_SCRIPT_BYTES} bytes"
-            )));
-        }
-        if !seen.insert(script.name.clone()) {
-            return Err(ApiError::invalid_argument(
-                "a skill carries one script under each name",
-            ));
-        }
-        named.push(script);
-    }
+    let named = validate_scripts(arguments.scripts)?;
     let (allowed, taken) = {
         let state = context
             .state
@@ -108,14 +88,7 @@ pub(super) async fn skill_add(
             "the library already holds a skill under this name; remove it first",
         ));
     }
-    let mut scripts = Vec::with_capacity(named.len());
-    for script in named {
-        let sha256 = context.blobs.put(script.content.as_bytes()).await?;
-        scripts.push(SkillScript {
-            name: script.name,
-            sha256,
-        });
-    }
+    let scripts = store_scripts(context, named).await?;
     let skill = Id::new();
     let result = json!({
         "skill": skill,
@@ -157,6 +130,285 @@ pub(super) async fn skill_add(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+/// Validates a script list before any of its bytes enter the File store.
+fn validate_scripts(scripts: Vec<SkillAddScript>) -> Result<Vec<SkillAddScript>, ApiError> {
+    if scripts.len() > MAX_SKILL_SCRIPTS {
+        return Err(ApiError::invalid_argument(format!(
+            "a skill carries at most {MAX_SKILL_SCRIPTS} scripts"
+        )));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for script in &scripts {
+        if !valid_script_name(&script.name) {
+            return Err(ApiError::invalid_argument(
+                "a script name is one path component of letters, digits, dots, or hyphens",
+            ));
+        }
+        if script.content.len() > MAX_SKILL_SCRIPT_BYTES {
+            return Err(ApiError::invalid_argument(format!(
+                "a script is at most {MAX_SKILL_SCRIPT_BYTES} bytes"
+            )));
+        }
+        if !seen.insert(script.name.clone()) {
+            return Err(ApiError::invalid_argument(
+                "a skill carries one script under each name",
+            ));
+        }
+    }
+
+    Ok(scripts)
+}
+
+/// Stores validated scripts and returns the digests the record keeps.
+async fn store_scripts(
+    context: &CommandContext<'_>,
+    scripts: Vec<SkillAddScript>,
+) -> Result<Vec<SkillScript>, ApiError> {
+    let mut stored = Vec::with_capacity(scripts.len());
+    for script in scripts {
+        let sha256 = context.blobs.put(script.content.as_bytes()).await?;
+        stored.push(SkillScript {
+            name: script.name,
+            sha256,
+        });
+    }
+
+    Ok(stored)
+}
+
+/// Reads one skill blob only when it is bounded and has its recorded digest.
+async fn read_skill_text(
+    context: &CommandContext<'_>,
+    sha256: &str,
+    maximum: usize,
+) -> Result<String, ApiError> {
+    let bytes = context.blobs.get(sha256).await?;
+    if bytes.len() > maximum || crate::blobs::digest(&bytes) != sha256 {
+        return Err(ApiError::internal(
+            "the skill's stored bytes are not the ones the Space recorded",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| ApiError::internal("the skill's stored text is not UTF-8"))
+}
+
+/// Shows one visible skill, including its scripts' verified text.
+pub(super) async fn skill_detail(
+    context: &CommandContext<'_>,
+    account: &Account,
+    skill: Id,
+    script: Option<String>,
+) -> Result<Outcome, ApiError> {
+    let view = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .skill(skill)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such skill"))?;
+        let visible = view.library == SkillLibrary::Space
+            || view
+                .bot
+                .is_some_and(|bot| state.owned_bot(bot, account.id).is_some());
+        if !visible {
+            return Err(ApiError::not_found("no such skill"));
+        }
+        view
+    };
+    let mut scripts: Vec<Value> = view
+        .scripts
+        .iter()
+        .map(|script| json!({"name": script.name, "sha256": script.sha256}))
+        .collect();
+    let mut result = json!({
+        "skill": view.id,
+        "library": view.library,
+        "bot": view.bot,
+        "name": view.name,
+        "description": view.description,
+        "body": view.body,
+        "scripts": scripts.clone(),
+        "references": view.references,
+        "assets": view.assets,
+        "by": view.by,
+        "plugin": view.plugin,
+    });
+    if let Some(script) = script {
+        let found = view
+            .scripts
+            .iter()
+            .find(|candidate| candidate.name == script)
+            .ok_or_else(|| ApiError::not_found("no such script"))?;
+        let content = read_skill_text(context, &found.sha256, MAX_SKILL_SCRIPT_BYTES).await?;
+        result["scripts"] = json!([{
+            "name": found.name,
+            "sha256": found.sha256,
+            "content": content,
+        }]);
+        result["truncated"] = json!(false);
+        ensure_result_size(
+            &result,
+            "the skill's script is too large to show in one response",
+        )?;
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let mut used_bytes = serde_json::to_vec(&result)
+        .map_err(|_| ApiError::internal("bad command result"))?
+        .len();
+    let content_budget = MAX_COMMAND_RESULT_BYTES.saturating_sub(64);
+    let mut truncated = false;
+    for (index, script) in view.scripts.iter().enumerate() {
+        let content = read_skill_text(context, &script.sha256, MAX_SKILL_SCRIPT_BYTES).await?;
+        let shown = json!({
+            "name": script.name,
+            "sha256": script.sha256,
+            "content": content,
+        });
+        let extra = serde_json::to_vec(&shown)
+            .map_err(|_| ApiError::internal("bad command result"))?
+            .len()
+            .saturating_sub(
+                serde_json::to_vec(&scripts[index])
+                    .map_err(|_| ApiError::internal("bad command result"))?
+                    .len(),
+            );
+        if used_bytes + extra > content_budget {
+            truncated = true;
+            continue;
+        }
+        used_bytes += extra;
+        scripts[index] = shown;
+    }
+    result["scripts"] = Value::Array(scripts);
+    if truncated {
+        result["truncated"] = json!(true);
+    }
+    ensure_result_size(&result, "the skill is too large to show in one response")?;
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Updates a custom skill without changing its identity or library bindings.
+pub(super) async fn skill_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: SkillUpdate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _library = context.library.lock().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let view = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .skill(arguments.skill)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such skill"))?;
+        if view.plugin.is_some() {
+            return Err(ApiError::forbidden(
+                "a package's skill is changed by updating or removing its package",
+            ));
+        }
+        let allowed = match view.library {
+            SkillLibrary::Space => account.is_admin,
+            SkillLibrary::Bot => view
+                .bot
+                .is_some_and(|bot| state.owned_bot(bot, account.id).is_some()),
+        };
+        if !allowed {
+            return Err(ApiError::forbidden(
+                "only the Admin changes the Space's library, and a Bot's owner changes that Bot's",
+            ));
+        }
+        view
+    };
+    validate_description_and_body(&arguments.description, &arguments.body)?;
+    // Every refusal precedes the first write. `None` keeps the recorded list,
+    // `Some([])` clears it, and a non-empty list replaces it.
+    let scripts = match arguments.scripts {
+        Some(scripts) => store_scripts(context, validate_scripts(scripts)?).await?,
+        None => view.scripts.clone(),
+    };
+    let result = json!({
+        "skill": view.id,
+        "name": view.name,
+        "description": arguments.description,
+        "scripts": scripts.iter().map(|script| script.name.as_str()).collect::<Vec<_>>(),
+        "user": account.id,
+    });
+    let draft = EventDraft::new(
+        EventKind::SkillUpdated,
+        Author::User(account.id),
+        json!({
+            "skill": view.id,
+            "library": view.library,
+            "bot": view.bot,
+            "name": view.name,
+            "description": arguments.description,
+            "body": arguments.body,
+            "scripts": scripts,
+            "references": view.references,
+            "assets": view.assets,
+            "plugin": view.plugin,
+        }),
+    );
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Checks the two document fields a skill update replaces.
+fn validate_description_and_body(description: &str, body: &str) -> Result<(), ApiError> {
+    if description.trim().is_empty() || description.chars().count() > 1024 {
+        return Err(ApiError::invalid_argument(
+            "a skill description has 1 to 1024 characters",
+        ));
+    }
+    if body.len() > MAX_SKILL_BODY_BYTES {
+        return Err(ApiError::invalid_argument(format!(
+            "a skill body is at most {MAX_SKILL_BODY_BYTES} bytes"
+        )));
+    }
+
+    Ok(())
 }
 
 /// Lists the skills the caller may see: one owned Bot's enabled skills, or

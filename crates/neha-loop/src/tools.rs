@@ -366,12 +366,17 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: SKILL.to_owned(),
             description: "Load the body of a skill the Bot has, by name. Call it when the \
-                          task matches the skill's description, then follow the body."
+                           task matches the skill's description, then follow the body. \
+                           Name one of its references to read that text instead."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "The skill's name."}
+                    "name": {"type": "string", "description": "The skill's name."},
+                    "reference": {
+                        "type": "string",
+                        "description": "An exact reference name listed by the skill; it is never resolved as a path."
+                    }
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -1080,7 +1085,12 @@ pub fn plan_output(entries: &[PlanEntry]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpaceCall {
     /// Loads the body of a skill the Bot has.
-    Skill { name: String },
+    Skill {
+        /// The skill's name.
+        name: String,
+        /// One exact reference file name, when reading a reference instead.
+        reference: Option<String>,
+    },
     /// Hands the current Thread to another Bot.
     ThreadReply {
         /// The target Bot.
@@ -1182,6 +1192,8 @@ pub enum StandingWorkCall {
 #[serde(deny_unknown_fields)]
 struct SkillArguments {
     name: String,
+    #[serde(default)]
+    reference: Option<String>,
 }
 
 /// Parses the arguments of a `run_skill_script` call.
@@ -1270,6 +1282,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             Ok(Call::Space(SpaceCall::Skill {
                 name: arguments.name,
+                reference: arguments.reference,
             }))
         }
         RUN_SKILL_SCRIPT => {
@@ -2213,6 +2226,18 @@ mod tests {
             parse("skill", r#"{"name":"weekly-report"}"#).unwrap(),
             Call::Space(SpaceCall::Skill {
                 name: "weekly-report".to_owned(),
+                reference: None,
+            })
+        );
+        assert_eq!(
+            parse(
+                "skill",
+                r#"{"name":"weekly-report","reference":"guides/runbook.md"}"#
+            )
+            .unwrap(),
+            Call::Space(SpaceCall::Skill {
+                name: "weekly-report".to_owned(),
+                reference: Some("guides/runbook.md".to_owned()),
             })
         );
         assert_eq!(

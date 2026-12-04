@@ -322,19 +322,56 @@ impl RedactingRuntime<'_> {
 
         log.append(drafts).await
     }
-    /// Returns what the Model sees when it loads a skill.
-    pub(super) fn skill_body(&self, name: &str) -> Result<String, String> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| "the Space state is locked".to_owned())?;
-        let skill = state
-            .skill_named(self.bot, name)
-            .ok_or_else(|| format!("the Bot has no skill named {name:?}"))?;
-        Ok(format!(
+    /// Returns what the Model sees when it loads a skill or one reference.
+    pub(super) async fn skill_text(
+        &self,
+        name: &str,
+        reference: Option<&str>,
+    ) -> Result<String, String> {
+        let skill = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| "the Space state is locked".to_owned())?;
+            state
+                .skill_named(self.bot, name)
+                .cloned()
+                .ok_or_else(|| format!("the Bot has no skill named {name:?}"))?
+        };
+        if let Some(reference) = reference {
+            let file = skill
+                .references
+                .iter()
+                .find(|file| file.name == reference)
+                .ok_or_else(|| {
+                    format!("the skill {name:?} has no reference named {reference:?}")
+                })?;
+            let bytes = self
+                .blobs
+                .get(&file.sha256)
+                .await
+                .map_err(|_| "the skill's reference cannot be read".to_owned())?;
+            if bytes.len() as u64 > crate::plugins::MAX_PACKAGE_FILE_BYTES
+                || crate::blobs::digest(&bytes) != file.sha256
+            {
+                return Err("the skill's reference is not the text the Space recorded".to_owned());
+            }
+            return String::from_utf8(bytes)
+                .map_err(|_| "the skill's reference is not UTF-8 text".to_owned());
+        }
+        let mut text = format!(
             "# {}\n\n{}\n\n{}",
             skill.name, skill.description, skill.body
-        ))
+        );
+        if !skill.references.is_empty() {
+            text.push_str("\n\nReferences:");
+            for file in skill.references {
+                text.push_str("\n- ");
+                text.push_str(&file.name);
+            }
+        }
+
+        Ok(text)
     }
 }
 
@@ -567,10 +604,12 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
     ) -> impl std::future::Future<Output = Result<ActionResult, LoopError>> + Send {
         async move {
             match call {
-                SpaceCall::Skill { name } => Ok(match self.skill_body(&name) {
-                    Ok(body) => ActionResult::succeeded(ToolOutput::full(body)),
-                    Err(error) => ActionResult::failed(error),
-                }),
+                SpaceCall::Skill { name, reference } => {
+                    Ok(match self.skill_text(&name, reference.as_deref()).await {
+                        Ok(body) => ActionResult::succeeded(ToolOutput::full(body)),
+                        Err(error) => ActionResult::failed(error),
+                    })
+                }
                 SpaceCall::Mcp { name, arguments } => {
                     Ok(self.mcp_call(action, &name, &arguments).await)
                 }

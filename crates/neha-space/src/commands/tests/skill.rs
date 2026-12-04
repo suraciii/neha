@@ -1,0 +1,533 @@
+use super::super::*;
+use super::test_support::*;
+use crate::store::Projection as _;
+use neha::surface::SkillUpdate;
+
+async fn space_with_bot() -> (TestSpace, Account, Id, Id) {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let bot = Id::new();
+    let computer = Id::new();
+    space
+        .record(
+            Id::new(),
+            "owner",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    (space, owner, bot, computer)
+}
+
+async fn recorded_skill(
+    space: &TestSpace,
+    author: Id,
+    library: SkillLibrary,
+    bot: Option<Id>,
+    plugin: Option<Id>,
+    script: (&str, &str),
+) -> Id {
+    let skill = Id::new();
+    let sha256 = space.blobs.put(script.1.as_bytes()).await.unwrap();
+    let reference = space.blobs.put(b"Reference text.").await.unwrap();
+    let asset = space.blobs.put(b"<svg/>").await.unwrap();
+    space
+        .record(
+            Id::new(),
+            "skill",
+            vec![
+                EventDraft::new(
+                    EventKind::SkillAdded,
+                    Author::User(author),
+                    json!({
+                        "skill": skill,
+                        "library": library,
+                        "bot": bot,
+                        "name": "weekly-report",
+                        "description": "Write the weekly report.",
+                        "body": "Collect the docs.",
+                        "scripts": [{"name": script.0, "sha256": sha256}],
+                        "references": [{"name": "guides/runbook.md", "sha256": reference}],
+                        "assets": [{"name": "logo.svg", "sha256": asset}],
+                        "plugin": plugin,
+                    }),
+                )
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+
+    skill
+}
+
+fn update(skill: Id, scripts: Option<Vec<neha::surface::SkillAddScript>>) -> SkillUpdate {
+    SkillUpdate {
+        skill,
+        description: "Updated description.".to_owned(),
+        body: "Updated body.".to_owned(),
+        scripts,
+    }
+}
+
+#[tokio::test]
+async fn skill_detail_reads_scripts_and_keeps_bot_skills_private() {
+    let (space, owner, bot, _computer) = space_with_bot().await;
+    let stranger = account(false);
+    let skill = recorded_skill(
+        &space,
+        owner.id,
+        SkillLibrary::Bot,
+        Some(bot),
+        None,
+        ("collect.sh", "printf collected"),
+    )
+    .await;
+    let context = space.context();
+
+    let shown = super::super::skill_detail(&context, &owner, skill, None)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["skill"], json!(skill));
+    assert_eq!(shown.result["library"], json!("bot"));
+    assert_eq!(shown.result["bot"], json!(bot));
+    assert_eq!(shown.result["body"], json!("Collect the docs."));
+    assert_eq!(
+        shown.result["scripts"],
+        json!([{
+            "name": "collect.sh",
+            "sha256": crate::blobs::digest(b"printf collected"),
+            "content": "printf collected",
+        }])
+    );
+    assert_eq!(
+        shown.result["references"],
+        json!([{
+            "name": "guides/runbook.md",
+            "sha256": crate::blobs::digest(b"Reference text."),
+        }])
+    );
+    assert_eq!(
+        shown.result["assets"],
+        json!([{
+            "name": "logo.svg",
+            "sha256": crate::blobs::digest(b"<svg/>"),
+        }])
+    );
+    assert_eq!(
+        refused(super::super::skill_detail(&context, &stranger, skill, None).await).code(),
+        ErrorCode::NotFound
+    );
+}
+
+#[tokio::test]
+async fn skill_detail_refuses_bytes_that_do_not_match_the_record() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let skill = Id::new();
+    let expected = crate::blobs::digest(b"expected");
+    space
+        .blobs
+        .put_unchecked(&expected, b"tampered")
+        .await
+        .unwrap();
+    space
+        .record(
+            Id::new(),
+            "tampered",
+            vec![EventDraft::new(
+                EventKind::SkillAdded,
+                Author::User(owner.id),
+                json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "tampered",
+                    "description": "Tampered script.",
+                    "body": "Body.",
+                    "scripts": [{"name": "run.sh", "sha256": expected}],
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let error = refused(super::super::skill_detail(&space.context(), &owner, skill, None).await);
+
+    assert_eq!(error.code(), ErrorCode::Internal);
+    assert!(!error.to_string().contains("tampered"), "{error}");
+}
+
+#[tokio::test]
+async fn skill_detail_rejects_an_oversized_script_in_summary_and_by_name() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let skill = Id::new();
+    let content = "x".repeat(neha::record::MAX_SKILL_BODY_BYTES + 1);
+    assert_eq!(content.len(), 65_537);
+    assert!(std::str::from_utf8(content.as_bytes()).is_ok());
+    let sha256 = space.blobs.put(content.as_bytes()).await.unwrap();
+    assert_eq!(sha256, crate::blobs::digest(content.as_bytes()));
+    space
+        .record(
+            Id::new(),
+            "oversized script",
+            vec![EventDraft::new(
+                EventKind::SkillAdded,
+                Author::User(owner.id),
+                json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "oversized",
+                    "description": "Oversized script.",
+                    "body": "Body.",
+                    "scripts": [{"name": "run.sh", "sha256": sha256}],
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    // The digest and UTF-8 are valid, so only the 64 KiB script bound refuses
+    // these reads.
+    for script in [None, Some("run.sh".to_owned())] {
+        let error =
+            refused(super::super::skill_detail(&space.context(), &owner, skill, script).await);
+        assert_eq!(error.code(), ErrorCode::Internal);
+    }
+}
+
+#[tokio::test]
+async fn skill_detail_keeps_metadata_and_reads_large_scripts_on_demand() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let skill = Id::new();
+    let content = "x".repeat(neha::record::MAX_SKILL_BODY_BYTES);
+    let sha256 = space.blobs.put(content.as_bytes()).await.unwrap();
+    let scripts: Vec<Value> = (0..20)
+        .map(|index| json!({"name": format!("run-{index}.sh"), "sha256": sha256}))
+        .collect();
+    space
+        .record(
+            Id::new(),
+            "large skill",
+            vec![EventDraft::new(
+                EventKind::SkillAdded,
+                Author::User(owner.id),
+                json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "large",
+                    "description": "Large skill.",
+                    "body": "Body.",
+                    "scripts": scripts,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let shown = super::super::skill_detail(&space.context(), &owner, skill, None)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["body"], json!("Body."));
+    assert_eq!(shown.result["truncated"], json!(true));
+    let scripts = shown.result["scripts"].as_array().unwrap();
+    assert_eq!(scripts.len(), 20);
+    assert!(scripts.iter().all(|script| script["name"].is_string()));
+    assert!(scripts.iter().all(|script| script["sha256"].is_string()));
+    assert!(scripts.iter().any(|script| script.get("content").is_none()));
+    assert!(scripts.iter().any(|script| script.get("content").is_some()));
+    assert!(
+        serde_json::to_vec(&shown.result).unwrap().len() <= super::super::MAX_COMMAND_RESULT_BYTES
+    );
+
+    let last = super::super::skill_detail(
+        &space.context(),
+        &owner,
+        skill,
+        Some("run-19.sh".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(last.result["body"], json!("Body."));
+    assert_eq!(last.result["truncated"], json!(false));
+    assert_eq!(last.result["scripts"].as_array().unwrap().len(), 1);
+    assert_eq!(last.result["scripts"][0]["name"], json!("run-19.sh"));
+    assert_eq!(last.result["scripts"][0]["content"], json!(content));
+    assert_eq!(
+        refused(
+            super::super::skill_detail(
+                &space.context(),
+                &owner,
+                skill,
+                Some("../run-19.sh".to_owned()),
+            )
+            .await
+        )
+        .code(),
+        ErrorCode::NotFound
+    );
+}
+
+#[tokio::test]
+async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
+    let (space, owner, bot, _computer) = space_with_bot().await;
+    let skill = recorded_skill(
+        &space,
+        owner.id,
+        SkillLibrary::Bot,
+        Some(bot),
+        None,
+        ("collect.sh", "printf old"),
+    )
+    .await;
+    space
+        .record(
+            Id::new(),
+            "enable",
+            vec![EventDraft::new(
+                EventKind::BotSkillEnabled,
+                Author::User(owner.id),
+                json!({"bot": bot, "skill": skill}),
+            )],
+            json!({}),
+        )
+        .await;
+    let rule = ask(neha_loop::tools::RUN_SKILL_SCRIPT, None, None);
+    {
+        let mut state = space.state.lock().unwrap();
+        let mut rule = rule;
+        rule.bot = bot;
+        rule.skill = Some(skill);
+        rule.script = Some("collect.sh".to_owned());
+        state.rules.push(rule);
+        state
+            .script_runs
+            .insert((bot, owner.id, skill, "collect.sh".to_owned()));
+    }
+    let context = space.context();
+
+    let kept = super::super::skill_update(
+        &context,
+        &owner,
+        Id::new(),
+        "keep".to_owned(),
+        update(skill, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept.result["description"], json!("Updated description."));
+    let shown = super::super::skill_detail(&context, &owner, skill, None)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["scripts"][0]["content"], json!("printf old"));
+    assert_eq!(
+        shown.result["references"][0]["name"],
+        json!("guides/runbook.md")
+    );
+    assert_eq!(shown.result["assets"][0]["name"], json!("logo.svg"));
+    assert_eq!(shown.result["bot"], json!(bot));
+    assert!(shown.result["plugin"].is_null());
+    assert!(
+        space.state.lock().unwrap().bots[&bot]
+            .skills
+            .contains(&skill)
+    );
+
+    let cleared = super::super::skill_update(
+        &context,
+        &owner,
+        Id::new(),
+        "clear".to_owned(),
+        update(skill, Some(Vec::new())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.result["scripts"], json!([]));
+    let shown = super::super::skill_detail(&context, &owner, skill, None)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["scripts"], json!([]));
+
+    let replacement = vec![neha::surface::SkillAddScript {
+        name: "collect.sh".to_owned(),
+        content: "printf new".to_owned(),
+    }];
+    let command = Id::new();
+    let changed = super::super::skill_update(
+        &context,
+        &owner,
+        command,
+        "replace".to_owned(),
+        update(skill, Some(replacement.clone())),
+    )
+    .await
+    .unwrap();
+    let shown = super::super::skill_detail(&context, &owner, skill, None)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["scripts"][0]["content"], json!("printf new"));
+    assert_eq!(
+        shown.result["scripts"][0]["sha256"],
+        json!(crate::blobs::digest(b"printf new"))
+    );
+    {
+        let state = space.state.lock().unwrap();
+        assert!(state.bots[&bot].skills.contains(&skill));
+        assert!(
+            state
+                .script_runs
+                .contains(&(bot, owner.id, skill, "collect.sh".to_owned()))
+        );
+        assert!(state.rules.iter().any(|rule| rule.skill == Some(skill)));
+    }
+
+    // The same command replays its recorded answer and writes no second event.
+    let cursor = space.store.last_seq().await.unwrap();
+    let replayed = super::super::skill_update(
+        &context,
+        &owner,
+        command,
+        "replace".to_owned(),
+        update(skill, Some(replacement)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed.result, changed.result);
+    assert!(replayed.events.is_empty());
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+
+    // A fresh projection sees the same final skill and Bot enablement.
+    let events = space
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    let mut replay = State::default();
+    for event in &events {
+        replay.apply(event).unwrap();
+    }
+    let skill_view = replay.skill(skill).unwrap();
+    assert_eq!(skill_view.description, "Updated description.");
+    assert_eq!(skill_view.body, "Updated body.");
+    assert_eq!(skill_view.scripts.len(), 1);
+    assert!(replay.bots[&bot].skills.contains(&skill));
+}
+
+#[tokio::test]
+async fn skill_update_enforces_custom_space_and_bot_authority() {
+    let (space, owner, bot, _computer) = space_with_bot().await;
+    let member = account(false);
+    let stranger = account(false);
+    let context = space.context();
+    let shared = recorded_skill(
+        &space,
+        owner.id,
+        SkillLibrary::Space,
+        None,
+        None,
+        ("run.sh", "true"),
+    )
+    .await;
+    assert_eq!(
+        refused(
+            super::super::skill_update(
+                &context,
+                &member,
+                Id::new(),
+                "member".to_owned(),
+                update(shared, None),
+            )
+            .await
+        )
+        .code(),
+        ErrorCode::Forbidden
+    );
+    super::super::skill_update(
+        &context,
+        &owner,
+        Id::new(),
+        "admin".to_owned(),
+        update(shared, None),
+    )
+    .await
+    .unwrap();
+
+    let own = recorded_skill(
+        &space,
+        owner.id,
+        SkillLibrary::Bot,
+        Some(bot),
+        None,
+        ("run.sh", "true"),
+    )
+    .await;
+    assert_eq!(
+        refused(
+            super::super::skill_update(
+                &context,
+                &stranger,
+                Id::new(),
+                "stranger".to_owned(),
+                update(own, None),
+            )
+            .await
+        )
+        .code(),
+        ErrorCode::Forbidden
+    );
+
+    let package_space = TestSpace::open().await;
+    let package = recorded_skill(
+        &package_space,
+        owner.id,
+        SkillLibrary::Space,
+        None,
+        Some(Id::new()),
+        ("run.sh", "true"),
+    )
+    .await;
+    assert_eq!(
+        refused(
+            super::super::skill_update(
+                &package_space.context(),
+                &owner,
+                Id::new(),
+                "package".to_owned(),
+                update(package, None),
+            )
+            .await
+        )
+        .code(),
+        ErrorCode::Forbidden
+    );
+}

@@ -1122,6 +1122,122 @@ pub(crate) struct OfferedTools {
     pub(crate) mcp: McpCatalog,
 }
 
+/// One successful server discovery and the credential it used.
+#[derive(Debug)]
+pub(crate) struct DiscoveredMcpTools {
+    /// The tools the server made public to the Model.
+    pub(crate) tools: Vec<crate::mcp::McpTool>,
+    /// The acting User's credential, or the Space's when they have none.
+    pub(crate) credential: Option<String>,
+}
+
+/// The fixed class of one failed server discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum McpDiscoveryFailure {
+    /// The server refused the credential.
+    AuthRequired,
+    /// The server could not be reached or did not answer in time.
+    Unreachable,
+    /// The launch configuration or the server's answer was unusable.
+    Failed,
+}
+
+impl McpDiscoveryFailure {
+    /// The fixed reason a client may read.
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::AuthRequired => "auth_required",
+            Self::Unreachable => "unreachable",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Whether one declaration is safe and valid for a run's Model request.
+///
+/// Both a Run's tool offer and the command that shows a server's tools use this
+/// one rule, so a tool hidden from a Model never appears in the command either.
+pub(crate) fn mcp_tool_fits_run(tool: &crate::mcp::McpTool, credential: Option<&str>) -> bool {
+    mcp_declaration_fits(tool)
+        && !credential.is_some_and(|credential| declaration_carries(tool, credential))
+}
+
+/// Discovers one server's tools with the same transport, deadline, credential,
+/// and sandbox rules a Run uses.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn discover_server_tools(
+    state: &Mutex<State>,
+    home: &Home,
+    secrets: &Secrets,
+    bot: Id,
+    acting: Id,
+    server: &crate::state::McpServerView,
+    capabilities: &dyn RunMcpCapabilities,
+) -> Result<DiscoveredMcpTools, McpDiscoveryFailure> {
+    const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    match server.transport() {
+        McpTransport::StreamableHttp => {
+            // The acting User's credential wins; the Space's answers otherwise.
+            // A server with neither is still discovered anonymously.
+            let credential = capabilities
+                .selected_mcp_credential(secrets, server.server, acting)
+                .map_err(|_| McpDiscoveryFailure::Failed)?;
+            let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
+            let client = crate::mcp::McpClient::new(url, credential.as_deref())
+                .map_err(|_| McpDiscoveryFailure::Failed)?
+                .with_headers(&server.headers);
+            let mut client = client;
+            let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
+                client.open().await?;
+                client.tools().await
+            })
+            .await;
+            let tools = match listed {
+                Ok(Ok(list)) => list,
+                Ok(Err(crate::mcp::McpError::NotConnected { .. })) => {
+                    return Err(McpDiscoveryFailure::AuthRequired);
+                }
+                Ok(Err(crate::mcp::McpError::Unreachable(_))) => {
+                    return Err(McpDiscoveryFailure::Unreachable);
+                }
+                Ok(Err(crate::mcp::McpError::Protocol(_))) => {
+                    return Err(McpDiscoveryFailure::Failed);
+                }
+                Err(_) => {
+                    return Err(McpDiscoveryFailure::Unreachable);
+                }
+            };
+            Ok(DiscoveredMcpTools { tools, credential })
+        }
+        McpTransport::Stdio => {
+            let spec = capabilities
+                .stdio_spec(state, home, secrets, bot, acting, server)
+                .map_err(|_| McpDiscoveryFailure::Failed)?;
+            let credential = spec.credential.clone();
+            let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async move {
+                let mut client = crate::stdio::StdioClient::start(spec).await?;
+                client.open().await?;
+                client.tools().await
+            })
+            .await;
+            let tools = match listed {
+                Ok(Ok(list)) => list,
+                Ok(Err(crate::stdio::StdioError::Unreachable(_))) | Err(_) => {
+                    return Err(McpDiscoveryFailure::Unreachable);
+                }
+                Ok(Err(
+                    crate::stdio::StdioError::Unusable(_)
+                    | crate::stdio::StdioError::SandboxUnavailable(_)
+                    | crate::stdio::StdioError::Protocol(_),
+                )) => {
+                    return Err(McpDiscoveryFailure::Failed);
+                }
+            };
+            Ok(DiscoveredMcpTools { tools, credential })
+        }
+    }
+}
+
 /// Builds the tools one run offers, reading each enabled server's tool list.
 ///
 /// A server that cannot answer keeps its tools out of the run and leaves every
@@ -1153,70 +1269,16 @@ pub(crate) async fn discover_tools(
     };
     // Servers are discovered together, and each discovery gets one budget:
     // a server that pages or stalls cannot keep the Model waiting behind it.
-    const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
     let discovered = futures_util::future::join_all(servers.into_iter().map(|server| async move {
-        match server.transport() {
-            McpTransport::StreamableHttp => {
-                // The acting User's credential wins; the Space's answers
-                // otherwise. A server with neither is still discovered, with the
-                // package's headers, and its tools are still offered, so an
-                // anonymous call can reach it.
-                let credential = match mcp.selected_mcp_credential(secrets, server.server, acting) {
-                    Ok(credential) => credential,
-                    // A credential that cannot be read is not an absent one:
-                    // no request may run as another account.
-                    Err(_) => return (server, Vec::new(), None),
-                };
-                let Some(url) = server.url.as_deref() else {
-                    return (server, Vec::new(), None);
-                };
-                let Ok(client) = crate::mcp::McpClient::new(url, credential.as_deref()) else {
-                    return (server, Vec::new(), None);
-                };
-                let mut client = client.with_headers(&server.headers);
-                let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
-                    client.open().await?;
-                    client.tools().await
-                })
-                .await;
-                match listed {
-                    Ok(Ok(list)) => (server, list, credential),
-                    Ok(Err(_)) | Err(_) => {
-                        crate::metrics::install().mcp_discovery_failure("http");
-                        (server, Vec::new(), None)
-                    }
-                }
-            }
-            McpTransport::Stdio => {
-                // The launch specification names the package's roots and the
-                // Vault's credential, when there is one. A server with no
-                // credential is still started: the process decides whether it
-                // wants one, and the tools are offered so a call can work.
-                let spec = match mcp.stdio_spec(state, home, secrets, bot, acting, &server) {
-                    Ok(spec) => spec,
-                    // A specification the record or this machine cannot
-                    // answer keeps this server's tools out, the way an HTTP
-                    // server that cannot answer a request keeps its own out.
-                    Err(_) => return (server, Vec::new(), None),
-                };
-                let credential = spec.credential.clone();
-                let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async move {
-                    let mut client = crate::stdio::StdioClient::start(spec).await?;
-                    client.open().await?;
-                    client.tools().await
-                })
-                .await;
-                // Every failure keeps the tools out: SandboxUnavailable,
-                // Unusable, Unreachable, and Protocol are all a server this run
-                // cannot use, and its error text names nothing the Space may
-                // show a Model.
-                match listed {
-                    Ok(Ok(list)) => (server, list, credential),
-                    Ok(Err(_)) | Err(_) => {
-                        crate::metrics::install().mcp_discovery_failure("stdio");
-                        (server, Vec::new(), None)
-                    }
-                }
+        let found = discover_server_tools(state, home, secrets, bot, acting, &server, mcp).await;
+        match found {
+            Ok(found) => (server, found.tools, found.credential),
+            Err(_) => {
+                crate::metrics::install().mcp_discovery_failure(match server.transport() {
+                    McpTransport::StreamableHttp => "http",
+                    McpTransport::Stdio => "stdio",
+                });
+                (server, Vec::new(), None)
             }
         }
     }))
@@ -1224,15 +1286,7 @@ pub(crate) async fn discover_tools(
     let mut found = Vec::new();
     for (server, list, credential) in discovered {
         for tool in list {
-            if !mcp_declaration_fits(&tool) {
-                continue;
-            }
-            // A schema or name that holds the credential would carry it into
-            // every model request; the tool is left out instead.
-            if credential
-                .as_deref()
-                .is_some_and(|credential| declaration_carries(&tool, credential))
-            {
+            if !mcp_tool_fits_run(&tool, credential.as_deref()) {
                 continue;
             }
             let description = tool.description.clone();
