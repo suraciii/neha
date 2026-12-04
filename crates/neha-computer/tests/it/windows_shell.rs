@@ -307,6 +307,29 @@ async fn an_expandable_environment_path_keeps_its_native_exit_code() {
 }
 
 #[tokio::test]
+async fn an_expandable_target_does_not_rerun_its_subexpression() {
+    let folder = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: r#"function Resolve-Tool { [IO.File]::AppendAllText('calls.txt', "x`n"); 'cmd.exe' }; & "$(Resolve-Tool)" /d /c exit 42"#.to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert_eq!(
+        result
+            .output
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.exit_code),
+        Some(1),
+        "{result:?}"
+    );
+    let calls = std::fs::read_to_string(folder.path().join("calls.txt")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "the target ran exactly once");
+}
+
+#[tokio::test]
 async fn a_long_windows_command_uses_the_temporary_ps1_path() {
     let folder = tempfile::tempdir().unwrap();
     let runtime = LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap();
