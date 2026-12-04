@@ -80,6 +80,7 @@ pub(super) fn apply_requested(
         script_sha256: data.script_sha256,
         grant_folder: data.grant_folder,
         cwd,
+        path_style: data.path_style,
         cautions: data.cautions,
         decided: None,
         expires_at: data.expires_at,

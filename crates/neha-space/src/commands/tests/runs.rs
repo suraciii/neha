@@ -163,7 +163,13 @@ fn windows_grants_are_canonical_and_compared_without_case() {
         grants_with_for(&["C:\\Work\\Repo".to_owned()], "c:/work/repo", windows).unwrap(),
         vec!["C:\\Work\\Repo".to_owned()]
     );
-    for refused in [r"\\server\share", r"\\.\C:\foo", r"C:foo", r"C:\foo "] {
+    for refused in [
+        r"\\server\share",
+        r"\\.\C:\foo",
+        r"C:foo",
+        r"C:\foo ",
+        r"C:\",
+    ] {
         assert!(checked_grant(refused, windows).is_err(), "{refused:?}");
     }
 }
@@ -188,6 +194,7 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
         "//server/share/file",
         r"\rooted",
         r"\\server\share\file",
+        r" C:\Work\notes.txt",
     ] {
         assert!(
             resolve_action_path_for(rooted, Some(r"C:\Repo"), windows).is_none(),
@@ -227,6 +234,7 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
     assert!(persistable_grant_for(r"C:\Work\Repo", windows));
     assert!(!persistable_grant_for(r"c:\Work\Repo", windows));
     assert!(!persistable_grant_for(r"C:\foo ", windows));
+    assert!(!persistable_grant_for(r"C:\", windows));
 
     let access = AccessView {
         full_access: false,
@@ -234,6 +242,22 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
         cwd_writable: true,
     };
     let write = |path: &str| call(neha_loop::tools::WRITE_FILE, json!({"path": path}));
+    let unicode_rule = ask(neha_loop::tools::WRITE_FILE, None, Some(r"C:\ÄWork"));
+    for ambiguous in [
+        r" C:\Work\notes.txt",
+        r"C:\Work\notes.txt ",
+        r"c:\äwork\notes.txt",
+    ] {
+        assert!(
+            crate::approvals::ambiguous_rule_at(
+                &write(ambiguous),
+                std::slice::from_ref(&unicode_rule),
+                None,
+                windows,
+            ),
+            "{ambiguous:?}"
+        );
+    }
     assert!(
         grant_folder_for(
             &access,
@@ -250,7 +274,8 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
     );
     assert_eq!(
         grant_folder_for(&access, None, &write(r"C:\file.txt"), windows),
-        Some((r"C:\".to_owned(), "writes".to_owned()))
+        None,
+        "a drive root is not a persistable grant"
     );
     assert!(grant_folder_for(&access, None, &write(r"\\server\share\file"), windows).is_none());
 }

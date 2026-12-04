@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::folder::PathStyle;
 use crate::id::Id;
 use crate::record::{EventDataError, SkippedCall, decode};
 use crate::time::Timestamp;
@@ -251,6 +252,13 @@ pub struct ApprovalRequested {
     /// The directory the run works in, when it named one.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// The target Computer's path style when the card was written.
+    ///
+    /// An older card has none and can only be allowed once: its normalized
+    /// scope cannot be re-derived under a new Hello declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path_style: Option<PathStyle>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Id>,
@@ -347,6 +355,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// The directory the run works in, when it named one.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// The target Computer's path style when the card was written.
+    #[serde(default)]
+    pub path_style: Option<PathStyle>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default)]
     pub server: Option<Id>,
@@ -431,6 +442,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             rule: wire.rule,
             lasting_scope: wire.lasting_scope,
             cwd: wire.cwd,
+            path_style: wire.path_style,
             server: wire.server,
             skill: wire.skill,
             script: wire.script,
@@ -504,6 +516,7 @@ mod tests {
             "reason": "first_use_local",
             "ambiguous": false,
             "lasting_scope": null,
+            "path_style": "windows",
             "cautions": ["not_undoable"],
         });
 
@@ -519,6 +532,10 @@ mod tests {
         assert_eq!(requested.step, 1);
         assert_eq!(requested.cautions, vec![super::Caution::NotUndoable]);
         assert_eq!(requested.lasting_scope, None);
+        assert_eq!(
+            requested.path_style,
+            Some(crate::folder::PathStyle::Windows)
+        );
         assert_eq!(requested.call, "call-1-0");
         assert_eq!(requested.tool, "shell");
         assert_eq!(requested.summary, "Run pwd");
@@ -703,6 +720,7 @@ mod tests {
             else {
                 panic!("an approval request decodes to its data");
             };
+            assert_eq!(requested.path_style, None);
             requested.lasting_scope
         };
 

@@ -41,18 +41,24 @@ fn normalized_grant_with_style(
         spelled.as_ref()
     };
     let refusal = |message: &str| anyhow!("{message}: {trimmed}");
-    neha::folder::normalize_folder_for(trimmed, style).map_err(|error| match error {
-        neha::folder::FolderError::Empty => anyhow!("a grant cannot be empty"),
-        neha::folder::FolderError::Relative => refusal("a grant must be an absolute path"),
-        neha::folder::FolderError::ParentDir => refusal("a grant must not use `..`"),
-        neha::folder::FolderError::Nul => refusal("a grant must not contain a NUL"),
-        neha::folder::FolderError::Unsupported => {
-            refusal("a grant must use a drive-letter absolute path, not a UNC or device path")
-        }
-        neha::folder::FolderError::InvalidComponent => {
-            refusal("a grant component must not end in a space or dot")
-        }
-    })
+    let normalized =
+        neha::folder::normalize_folder_for(trimmed, style).map_err(|error| match error {
+            neha::folder::FolderError::Empty => anyhow!("a grant cannot be empty"),
+            neha::folder::FolderError::Relative => refusal("a grant must be an absolute path"),
+            neha::folder::FolderError::ParentDir => refusal("a grant must not use `..`"),
+            neha::folder::FolderError::Nul => refusal("a grant must not contain a NUL"),
+            neha::folder::FolderError::Unsupported => {
+                refusal("a grant must use a drive-letter absolute path, not a UNC or device path")
+            }
+            neha::folder::FolderError::InvalidComponent => {
+                refusal("a grant component must not end in a space or dot")
+            }
+            neha::folder::FolderError::DriveRoot => refusal("a grant cannot be a drive root"),
+        })?;
+    if style.is_drive_root(&normalized) {
+        return Err(refusal("a grant cannot be a drive root"));
+    }
+    Ok(normalized)
 }
 
 fn path_style(path: &str) -> neha::folder::PathStyle {
@@ -282,7 +288,13 @@ mod tests {
             .unwrap(),
             r"C:\Work\Repo"
         );
-        for bad in [r"\\server\share", r"\\.\C:\foo", r"C:foo", r"C:\foo "] {
+        for bad in [
+            r"\\server\share",
+            r"\\.\C:\foo",
+            r"C:foo",
+            r"C:\foo ",
+            r"C:\",
+        ] {
             assert!(
                 normalized_grant(std::path::Path::new(bad)).is_err(),
                 "{bad:?}"

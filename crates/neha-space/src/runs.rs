@@ -847,6 +847,25 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                         }
                         continue;
                     }
+                    if pending.cwd.is_some() && !deps.links.supports_cwd(pending.computer) {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        if let Err(_failure) = fail_queued_run(
+                            &deps.store,
+                            &deps.state,
+                            &deps.events,
+                            &run,
+                            "this Computer does not support a run working directory",
+                            &deps.runs,
+                        )
+                        .await
+                        {
+                            crate::metrics::install().store_error("fail_queued_run");
+                            return;
+                        }
+                        continue;
+                    }
                     match start_run(
                         &deps.store,
                         &deps.state,

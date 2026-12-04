@@ -633,6 +633,7 @@ async fn approve_mcp(
         "lasting_scope": { "server": { "server": server_name } },
         "grant_folder": null,
         "cwd": null,
+        "path_style": neha::folder::PathStyle::Posix,
         // A server names its own tools, so a tool called `shell` is the
         // server's tool, not the built-in one: the Space cannot judge what it
         // changes, and the card names no caution.
@@ -937,6 +938,7 @@ impl Recorder for RunRecorder<'_> {
                     "lasting_scope": card.lasting_scope,
                     "grant_folder": card.grant_folder,
                     "cwd": self.log.cwd.clone(),
+                    "path_style": card.path_style,
                     "cautions": cautions(&call.tool),
                     "decision": self.log.decision(),
                     "expires_at": self.log.expires_at()?,
@@ -1634,6 +1636,10 @@ impl RunRecorder<'_> {
             "lasting_scope": lasting_scope,
             "grant_folder": null,
             "cwd": self.log.cwd,
+            "path_style": self
+                .log
+                .links
+                .path_style(run.computer.unwrap_or(bot.computer)),
             "cautions": Vec::<Caution>::new(),
             "decision": self.log.decision(),
             "expires_at": self.log.expires_at()?,

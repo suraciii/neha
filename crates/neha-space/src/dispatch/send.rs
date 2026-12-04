@@ -136,29 +136,6 @@ pub(crate) async fn message_send(
         let bot = message_bot(context.state, arguments.chat, account.id, arguments.file)?;
         vec![bot.id]
     };
-    let cwd_style = if is_group {
-        neha::folder::PathStyle::Posix
-    } else {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .bots
-            .get(&initial_bots[0])
-            .and_then(|bot| state.computers.get(&bot.computer))
-            .map(|computer| context.links.path_style(computer.id))
-            .unwrap_or_default()
-    };
-    let cwd = match arguments.cwd.as_ref() {
-        Some(cwd) => Some(admission::working_directory(cwd, cwd_style)?),
-        None => None,
-    };
-    if cwd.is_some() && arguments.cwd_writable != Some(true) {
-        return Err(ApiError::invalid_argument(
-            "a run with a working directory needs cwd_writable true; upgrade the client",
-        ));
-    }
     let intended_thread = if is_group {
         context.state.lock().ok().and_then(|state| {
             arguments.reply_to.and_then(|reply| {
@@ -176,6 +153,11 @@ pub(crate) async fn message_send(
     let mut lock_bots;
     let mut plan;
     let mut retries = 0;
+    let _assignment = if !is_group && arguments.cwd.is_some() {
+        Some(context.computer_assignments.lock().await)
+    } else {
+        None
+    };
     loop {
         question_candidates = {
             let state = context
@@ -267,6 +249,45 @@ pub(crate) async fn message_send(
             .reads_chat(arguments.chat, account.id)
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
         return existing_outcome(context.store, command_id, record).await;
+    }
+    // The admit lock makes this the Bot's final Computer for the start event.
+    // A queued run checks the same capability again when it actually starts.
+    let cwd = if let Some(requested) = arguments.cwd.as_deref() {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let bot = state
+            .bots
+            .get(&initial_bots[0])
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let computer = state
+            .computers
+            .get(&bot.computer)
+            .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+        let access = context
+            .links
+            .access_capabilities(computer.id)
+            .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+        if access.path_style == neha::folder::PathStyle::Posix && requested.trim().is_empty() {
+            None
+        } else {
+            if !access.supports_cwd {
+                return Err(ApiError::invalid_argument(if computer.kind == "hosted" {
+                    "a Hosted Computer works only in its Workspace"
+                } else {
+                    "this Computer does not support a run working directory"
+                }));
+            }
+            Some(admission::working_directory(requested, access.path_style)?)
+        }
+    } else {
+        None
+    };
+    if cwd.is_some() && arguments.cwd_writable != Some(true) {
+        return Err(ApiError::invalid_argument(
+            "a run with a working directory needs cwd_writable true; upgrade the client",
+        ));
     }
     #[cfg(feature = "test-support")]
     crate::commands::test_support::send_pause::before_append(command_id).await;

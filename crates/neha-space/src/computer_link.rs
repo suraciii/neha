@@ -697,6 +697,13 @@ impl ComputerLinks {
             .unwrap_or_default()
     }
 
+    /// Returns whether the Computer last declared support for a run directory.
+    #[must_use]
+    pub fn supports_cwd(&self, computer: Id) -> bool {
+        self.access_capabilities(computer)
+            .is_some_and(|access| access.supports_cwd)
+    }
+
     /// Returns the origin the Computer's daemon reaches the Space through.
     #[must_use]
     pub fn origin(&self, computer: Id) -> Option<String> {

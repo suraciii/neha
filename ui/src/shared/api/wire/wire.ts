@@ -11,6 +11,7 @@
 
 import type { CatalogRefresh, CatalogStatus } from "@/generated/catalog";
 import type { ErrorCode } from "@/generated/error";
+import type { PathStyle } from "@/generated/folder";
 import type { Account, Role } from "@/generated/identity";
 import type {
   ActionStatus,
@@ -390,6 +391,9 @@ export interface Approval {
   // when this is set, whatever its name says.
   server?: string | null;
   cwd?: string | null;
+  // The target path style bound to the card's normalized scope. An older card
+  // has none and can only allow its action once.
+  path_style?: PathStyle | null;
   computer?: string | null;
   acting?: string | null;
   index?: number | null;

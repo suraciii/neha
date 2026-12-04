@@ -17,6 +17,7 @@ const firstUse: Approval = {
   summary: "shell: printf hi > a.txt",
   reason: "first_use_local",
   rule: null,
+  path_style: "posix",
 };
 
 // An action a rule of the User's stops every time, as the Space describes it.
@@ -225,6 +226,17 @@ describe("ApprovalCard", () => {
     expect(buttons(with_.container).map((button) => button.textContent)).toEqual([
       "Allow once",
       "Always allow",
+      "Deny",
+    ]);
+
+    const legacy = card({
+      ...byRule,
+      path_style: undefined,
+      lasting_scope: { shell: { prefix: "git" } },
+    });
+    expect(legacy.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(legacy.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
       "Deny",
     ]);
   });

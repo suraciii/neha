@@ -1078,17 +1078,6 @@ pub(super) async fn bot_update(
             "a Bot update replaces, adds, or removes grants, not more than one",
         ));
     }
-    let path_style = {
-        let state = context
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .owned_bot(update.bot, account.id)
-            .and_then(|bot| state.computers.get(&bot.computer))
-            .map(|computer| context.links.path_style(computer.id))
-            .unwrap_or_default()
-    };
     // A Hosted Computer works only in its Workspace: its owner neither grants
     // it folders nor turns full access on for it. Refuse the update before
     // anything is recorded, so a client written for a Local Computer cannot
@@ -1112,33 +1101,14 @@ pub(super) async fn bot_update(
             ));
         }
     }
-    let replacement = update
-        .grants
-        .as_ref()
-        .map(|grants| {
-            grants
-                .iter()
-                .map(|grant| checked_grant(grant, path_style))
-                .collect::<Result<Vec<String>, ApiError>>()
-                .map(|grants| normalized_grants_for(&grants, path_style))
-        })
-        .transpose()?;
-    let add = update
-        .grant_add
-        .as_deref()
-        .map(|grant| checked_grant(grant, path_style))
-        .transpose()?;
-    let remove = update
-        .grant_remove
-        .as_deref()
-        .map(|grant| checked_grant(grant, path_style))
-        .transpose()?;
-
     // The grant a command adds or removes is applied to the Bot's current
     // access, so two commands that arrive together never lose each other's
     // change. The lock is the one an approval's lasting grant takes, so a
     // decision and an update cannot write the same list twice.
     let _decisions = context.approvals.lock().await;
+    // A move takes the assignment lock. Keep the final Computer stable through
+    // the capability check and the update event.
+    let _assignment = context.computer_assignments.lock().await;
     // A run start snapshots the Bot's access under its admit lock; take the
     // same lock for the read and the event, so the record's order decides
     // whether a starting run keeps an access this command is removing.
@@ -1149,9 +1119,9 @@ pub(super) async fn bot_update(
     // A rename is its own event; the update event keeps the access and
     // selection changes it always carried.
     let other_changes = update.full_access.is_some()
-        || replacement.is_some()
-        || add.is_some()
-        || remove.is_some()
+        || update.grants.is_some()
+        || update.grant_add.is_some()
+        || update.grant_remove.is_some()
         || selection_change
         || management_change
         || response_change;
@@ -1165,45 +1135,58 @@ pub(super) async fn bot_update(
             .ok_or_else(|| ApiError::not_found("no such Bot"))?
             .clone();
         // The update holds the Bot's admit lock, so this is the Computer the
-        // Bot will finally be on: a move cannot slip in after the check. A
-        // Local Computer that has not greeted this Space process yet is
-        // unknown, and unknown is treated as unsupported; only a change that
-        // adds no new path (or turns full access on) widens the runtime's
-        // reach, while dropping paths or turning full access off passes.
-        if update.full_access.is_some() || replacement.is_some() || add.is_some() {
-            let computer = state
-                .computers
-                .get(&bot.computer)
-                .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+        // Bot will finally be on. Capability, path style, normalization, and
+        // the write all use this one declaration.
+        let computer = state
+            .computers
+            .get(&bot.computer)
+            .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+        let access = context
+            .links
+            .access_capabilities(computer.id)
+            .unwrap_or(AccessCapabilities::UNSUPPORTED);
+        let path_style = access.path_style;
+        if update.full_access.is_some() || grant_changes > 0 {
             if computer.kind != "local" {
                 return Err(ApiError::invalid_argument(
                     "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace",
                 ));
             }
-            {
-                let access = context
-                    .links
-                    .access_capabilities(computer.id)
-                    .unwrap_or(AccessCapabilities::UNSUPPORTED);
-                if update.full_access == Some(true) && !access.full_access {
-                    return Err(ApiError::invalid_argument(
-                        "this Local Computer does not support full access",
-                    ));
-                }
-                let widening = replacement.as_ref().is_some_and(|wanted| {
-                    let current = normalized_grants_for(&bot.grants, path_style);
-                    wanted.iter().any(|grant| {
-                        !current
-                            .iter()
-                            .any(|old| neha::folder::paths_equal(old, grant, path_style))
-                    })
-                }) || add.is_some();
-                if widening && !access.grants {
-                    return Err(ApiError::invalid_argument(
-                        "this Local Computer does not support granted folders",
-                    ));
-                }
+            if update.full_access == Some(true) && !access.full_access {
+                return Err(ApiError::invalid_argument(
+                    "this Local Computer does not support full access",
+                ));
             }
+        }
+        let replacement = update
+            .grants
+            .as_ref()
+            .map(|grants| {
+                grants
+                    .iter()
+                    .map(|grant| checked_grant(grant, path_style))
+                    .collect::<Result<Vec<String>, ApiError>>()
+                    .map(|grants| normalized_grants_for(&grants, path_style))
+            })
+            .transpose()?;
+        let add = update
+            .grant_add
+            .as_deref()
+            .map(|grant| checked_grant(grant, path_style))
+            .transpose()?;
+        let remove = update.grant_remove.clone();
+        let widening = replacement.as_ref().is_some_and(|wanted| {
+            let current = normalized_grants_for(&bot.grants, path_style);
+            wanted.iter().any(|grant| {
+                !current
+                    .iter()
+                    .any(|old| neha::folder::paths_equal(old, grant, path_style))
+            })
+        }) || add.is_some();
+        if widening && !access.grants {
+            return Err(ApiError::invalid_argument(
+                "this Local Computer does not support granted folders",
+            ));
         }
         let grants = if let Some(grants) = replacement {
             Some(grants)
@@ -1221,13 +1204,25 @@ pub(super) async fn bot_update(
             grants.sort();
             Some(grants)
         } else if let Some(remove) = remove {
-            let mut grants = normalized_grants_for(&bot.grants, path_style);
-            let position = grants
+            // Revocation first matches the record exactly. It must remain
+            // possible after a Space restart, before the Windows daemon has
+            // declared its path style again.
+            let position = bot
+                .grants
                 .iter()
-                .position(|grant| neha::folder::paths_equal(grant, &remove, path_style))
+                .position(|grant| grant == &remove)
+                .or_else(|| {
+                    let normalized = checked_grant(&remove, path_style).ok()?;
+                    bot.grants.iter().position(|grant| {
+                        neha::folder::normalize_recorded_for(grant, path_style).is_ok_and(|old| {
+                            neha::folder::paths_equal(&old, &normalized, path_style)
+                        })
+                    })
+                })
                 .ok_or_else(|| {
                     ApiError::invalid_argument(format!("the Bot has no grant for {remove}"))
                 })?;
+            let mut grants = bot.grants.clone();
             grants.remove(position);
             Some(grants)
         } else {

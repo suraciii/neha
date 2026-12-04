@@ -3104,12 +3104,41 @@ async fn local_bot(running: &Running, invite: &str, script: Vec<ScriptedReply>) 
     local_bot_with(running, socket, token, machine_token_n(40), script).await
 }
 
+fn windows_access(grants: bool, cwd: bool) -> AccessCapabilities {
+    AccessCapabilities {
+        grants,
+        full_access: false,
+        supports_cwd: cwd,
+        path_style: neha::folder::PathStyle::Windows,
+        sandboxed: true,
+    }
+}
+
 async fn local_bot_with(
+    running: &Running,
+    socket: Socket,
+    token: String,
+    machine: String,
+    script: Vec<ScriptedReply>,
+) -> LocalBot {
+    local_bot_with_access(
+        running,
+        socket,
+        token,
+        machine,
+        script,
+        AccessCapabilities::SUPPORTED,
+    )
+    .await
+}
+
+async fn local_bot_with_access(
     running: &Running,
     mut socket: Socket,
     token: String,
     machine: String,
     script: Vec<ScriptedReply>,
+    access: AccessCapabilities,
 ) -> LocalBot {
     let (base, provider_task) = scripted_provider(script).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
@@ -3117,7 +3146,7 @@ async fn local_bot_with(
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
-    let device = connect_computer(running, &machine, computer).await;
+    let device = connect_computer_with(running, &machine, computer, access).await;
     wait_online(&mut socket, computer).await;
 
     LocalBot {

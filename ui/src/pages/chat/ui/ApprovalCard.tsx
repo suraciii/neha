@@ -195,6 +195,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // owner makes one; a User the Bot is shared with allows the action once.
   const lastingOffered = () =>
     !props.group &&
+    props.approval.path_style !== undefined &&
+    props.approval.path_style !== null &&
     scope() !== null &&
     (props.approval.reason !== "grant" || props.canLasting !== false);
 

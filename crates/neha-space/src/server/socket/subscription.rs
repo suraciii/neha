@@ -414,6 +414,7 @@ fn approval_audience_data(
             "cautions": field("cautions"),
             "lasting_scope": field("lasting_scope"),
             "cwd": field("cwd"),
+            "path_style": field("path_style"),
             "waiting_on": field("acting"),
             "decided": Value::Null,
             "expires_at": field("expires_at"),

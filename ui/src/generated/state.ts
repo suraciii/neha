@@ -241,6 +241,10 @@ grant_folder: string | null,
  */
 cwd: string | null, 
 /**
+ * The target Computer's path style when the card was written.
+ */
+path_style?: PathStyle, 
+/**
  * The cautions the User reads before allowing the action.
  */
 cautions: Array<Caution>, 

@@ -2365,7 +2365,7 @@ async fn an_all_space_path_is_not_the_workspace_root() {
     assert!(matches!(
         lasting,
         Err((ErrorCode::InvalidArgument, message))
-            if message == "the action path cannot make a lasting rule"
+            if message == "the approval records no path scope to make a rule from"
     ));
     let decided = decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(decided["status"], "denied");
@@ -2660,5 +2660,257 @@ async fn a_rule_add_replays_its_recorded_result() {
     );
 
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_windows_rule_scope_survives_a_restart_without_a_hello() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = test_home(dir.path());
+    let first = crate::start(root.clone(), 0).await.unwrap();
+    let invite = first.invite.clone().unwrap();
+    let (socket, token) = admin(&first, &invite).await;
+    let mut local = local_bot_with_access(
+        &first,
+        socket,
+        token,
+        machine_token_n(94),
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "inside.txt", "content": "one"}),
+            ),
+            text("first"),
+            tool(
+                "write_file",
+                json!({"path": r"C:\Work\Repo\file.txt", "content": "two"}),
+            ),
+            text("second"),
+        ],
+        windows_access(true, false),
+    )
+    .await;
+    let first_run = run_of(&submit(&mut local.socket, local.chat, "inside", None).await);
+    let first_approval: Id = serde_json::from_value(
+        approval_for_run(&mut local.socket, first_run).await["approval"].clone(),
+    )
+    .unwrap();
+    decide_approval(&mut local.socket, first_approval, true, false).await;
+    answer_next_action(&mut local.device, "wrote").await;
+    assert_eq!(
+        wait_run(&mut local.socket, first_run).await["status"],
+        "succeeded"
+    );
+    command(
+        &mut local.socket,
+        Id::new(),
+        bot_update(local.bot, None, None, Some(r"C:\Work\Repo"), None),
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "write_file",
+            None,
+            Some(r"C:\Work\Repo"),
+        ),
+    )
+    .await;
+    let waiting = run_of(&submit(&mut local.socket, local.chat, "outside", None).await);
+    let card = approval_for_run(&mut local.socket, waiting).await;
+    assert_eq!(card["reason"], "rule");
+    assert_eq!(card["path_style"], "windows");
+    assert_eq!(
+        card["lasting_scope"]["files"]["path"],
+        json!(r"C:\Work\Repo")
+    );
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+
+    local.device.close(None).await.unwrap();
+    local.socket.close(None).await.unwrap();
+    local.provider_task.abort();
+    first.shutdown().await;
+
+    let second = crate::start(root, 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, &token).await;
+    let decided = decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(decided["status"], "allowed");
+    let rules = approvals_of(&mut socket, local.bot).await;
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0]["path_prefix"], json!(r"C:\Work\Repo"));
+
+    socket.close(None).await.unwrap();
+    second.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_grant_cannot_outlive_a_cross_style_move() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "inside.txt", "content": "one"}),
+            ),
+            text("first"),
+            tool(
+                "write_file",
+                json!({"path": "/tmp/outside.txt", "content": "two"}),
+            ),
+            text("second"),
+        ],
+    )
+    .await;
+    let first = run_of(&submit(&mut local.socket, local.chat, "inside", None).await);
+    let first_approval: Id = serde_json::from_value(
+        approval_for_run(&mut local.socket, first).await["approval"].clone(),
+    )
+    .unwrap();
+    decide_approval(&mut local.socket, first_approval, true, false).await;
+    answer_next_action(&mut local.device, "wrote").await;
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+
+    let waiting = run_of(&submit(&mut local.socket, local.chat, "outside", None).await);
+    let card = approval_for_run(&mut local.socket, waiting).await;
+    assert_eq!(card["reason"], "grant");
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    let (windows, machine) =
+        paired_computer_with_token(&mut local.socket, &running, &machine_token_n(95)).await;
+    let mut windows_device =
+        connect_computer_with(&running, &machine, windows, windows_access(true, false)).await;
+    wait_online(&mut local.socket, windows).await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotMove {
+            bot: local.bot,
+            computer: windows,
+        },
+    )
+    .await;
+
+    let refused = try_command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+            if message.contains("moved to another Computer")),
+        "{refused:?}"
+    );
+    let shown = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: local.bot },
+    )
+    .await;
+    assert_eq!(shown["bot"]["grants"], json!([]));
+    let decided = decide_approval(&mut local.socket, approval, true, false).await;
+    assert_eq!(decided["status"], "allowed");
+
+    windows_device.close(None).await.unwrap();
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uncertain_windows_file_paths_reach_the_real_approval_gate() {
+    let (_dir, running, invite) = running().await;
+    let (socket, token) = admin(&running, &invite).await;
+    let mut local = local_bot_with_access(
+        &running,
+        socket,
+        token,
+        machine_token_n(96),
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "inside.txt", "content": "one"}),
+            ),
+            text("first"),
+            tool(
+                "write_file",
+                json!({"path": r" C:\Work\notes.txt", "content": "two"}),
+            ),
+            text("second"),
+            tool(
+                "write_file",
+                json!({"path": r"C:\Work\notes.txt ", "content": "three"}),
+            ),
+            text("third"),
+            tool(
+                "write_file",
+                json!({"path": r"c:\äfile.txt", "content": "four"}),
+            ),
+            text("fourth"),
+        ],
+        windows_access(true, false),
+    )
+    .await;
+    let first = run_of(&submit(&mut local.socket, local.chat, "inside", None).await);
+    let first_approval: Id = serde_json::from_value(
+        approval_for_run(&mut local.socket, first).await["approval"].clone(),
+    )
+    .unwrap();
+    decide_approval(&mut local.socket, first_approval, true, false).await;
+    answer_next_action(&mut local.device, "wrote").await;
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+    command(
+        &mut local.socket,
+        Id::new(),
+        bot_update(local.bot, None, None, Some(r"C:\Work"), None),
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "write_file",
+            None,
+            Some(r"C:\"),
+        ),
+    )
+    .await;
+
+    for message in ["leading space", "trailing space", "unicode case"] {
+        let run = run_of(&submit(&mut local.socket, local.chat, message, None).await);
+        let card = approval_for_run(&mut local.socket, run).await;
+        assert_eq!(card["reason"], "rule", "{message}: {card}");
+        assert_eq!(card["ambiguous"], true, "{message}: {card}");
+        let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+        decide_approval(&mut local.socket, approval, true, false).await;
+        answer_next_action(&mut local.device, "wrote").await;
+        assert_eq!(
+            wait_run(&mut local.socket, run).await["status"],
+            "succeeded",
+            "{message}"
+        );
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
     running.shutdown().await;
 }

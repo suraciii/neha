@@ -170,7 +170,11 @@ A Local Computer also states its path style. A Windows Computer accepts drive-le
 
 A Windows Computer refuses UNC and device paths, drive-relative paths, `..`, NUL, and components ending in a space or dot. Windows path comparisons ignore ASCII case and require a `\` component boundary.
 
+A Windows drive root cannot be a granted folder. A path whose Windows case cannot be compared safely asks for approval.
+
 A Bot cannot move to a Computer whose path style cannot read its recorded grants. The command asks the owner to revoke those grants first.
+
+A pending approval keeps the scope it showed when it was written. After its Bot moves, it can allow that action once but cannot add a lasting rule or grant to the new Computer.
 
 A Local Computer also states whether it fences a Bot's run. A Computer that serves no fence runs a Bot's shell with the machine user's own rights, and one that has not answered yet is shown as waiting rather than named either way.
 

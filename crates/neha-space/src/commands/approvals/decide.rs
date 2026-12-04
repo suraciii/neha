@@ -14,6 +14,9 @@ pub(crate) async fn approval_decide(
 ) -> Result<Outcome, ApiError> {
     // One answer per approval even when two clients answer at once.
     let _decisions = context.approvals.lock().await;
+    // A move takes the same lock. The final Computer therefore cannot change
+    // between the check below and the events this answer writes.
+    let _assignment = context.computer_assignments.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -200,17 +203,27 @@ pub(crate) async fn approval_decide(
     } else {
         None
     };
-    let path_style = {
+    if lasting && view.path_style.is_none() {
+        return Err(ApiError::invalid_argument(
+            "this approval was recorded before path styles; allow this action once",
+        ));
+    }
+    let path_style = view.path_style.unwrap_or_default();
+    if lasting && view.server.is_none() {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .computers
-            .get(&view.computer)
-            .map(|computer| context.links.path_style(computer.id))
-            .unwrap_or_default()
-    };
+        let bot = state
+            .bots
+            .get(&view.bot)
+            .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
+        if bot.computer != view.computer {
+            return Err(ApiError::invalid_argument(
+                "the Bot moved to another Computer; this approval can only allow this action once",
+            ));
+        }
+    }
     if lasting && view.reason == ApprovalReason::Grant && view.lasting_scope.is_none() {
         return Err(ApiError::invalid_argument(
             "this grant cannot become lasting",
@@ -261,6 +274,11 @@ pub(crate) async fn approval_decide(
         if !access.grants {
             return Err(ApiError::invalid_argument(
                 "this Local Computer does not support granted folders, so the approval cannot become a lasting grant",
+            ));
+        }
+        if access.path_style != path_style {
+            return Err(ApiError::invalid_argument(
+                "this Computer's path style changed, so the approval cannot become a lasting grant",
             ));
         }
     }
@@ -339,14 +357,7 @@ pub(crate) async fn approval_decide(
             );
         }
     } else if let Some(rule) = lasting_rule {
-        let cwd = {
-            let state = context
-                .state
-                .lock()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state.runs.get(&view.run).and_then(|run| run.cwd.clone())
-        };
-        let derived = derived_rule(&view, cwd.as_deref(), path_style)?;
+        let derived = recorded_derived_rule(&view, path_style)?;
         result["rule"] = json!(rule);
         // The ask rule the User just answered is obsolete only when the
         // derived allow rule covers everything the ask rule covered; a

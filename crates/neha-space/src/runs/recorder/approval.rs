@@ -128,6 +128,16 @@ pub(super) fn plan_approval(
         }));
     }
     let grant = grant_folder_for(&log.access, log.cwd.as_deref(), call, style);
+    if grant.is_some()
+        && !log
+            .links
+            .access_capabilities(computer)
+            .is_some_and(|access| access.grants)
+    {
+        return Ok(ApprovalPlan::Refuse(
+            "this Computer does not support granted folders".to_owned(),
+        ));
+    }
     // An Ask rule for this skill's script asks for itself, so the answer can name
     // it and cover it; the first run asks by itself otherwise.
     let ask_rule_names_it = matching

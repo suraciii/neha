@@ -1370,22 +1370,34 @@ fn warned_replay(mut outcome: Outcome, failures: &[String]) -> Outcome {
 /// path where the owner typed it, so the value that crosses the wire keeps its
 /// component names exactly (a last component may end in a space).
 fn checked_grant(grant: &str, style: neha::folder::PathStyle) -> Result<String, ApiError> {
-    neha::folder::normalize_recorded_for(grant, style).map_err(|error| match error {
-        neha::folder::FolderError::Empty => ApiError::invalid_argument("a grant cannot be empty"),
-        neha::folder::FolderError::Relative => {
-            ApiError::invalid_argument("a grant must be an absolute folder path")
-        }
-        neha::folder::FolderError::ParentDir => {
-            ApiError::invalid_argument("a grant cannot contain `..`")
-        }
-        neha::folder::FolderError::Nul => ApiError::invalid_argument("a grant cannot contain NUL"),
-        neha::folder::FolderError::Unsupported => ApiError::invalid_argument(
-            "a grant must use a drive-letter absolute path, not a UNC or device path",
-        ),
-        neha::folder::FolderError::InvalidComponent => {
-            ApiError::invalid_argument("a grant component cannot end in a space or dot")
-        }
-    })
+    let normalized =
+        neha::folder::normalize_recorded_for(grant, style).map_err(|error| match error {
+            neha::folder::FolderError::Empty => {
+                ApiError::invalid_argument("a grant cannot be empty")
+            }
+            neha::folder::FolderError::Relative => {
+                ApiError::invalid_argument("a grant must be an absolute folder path")
+            }
+            neha::folder::FolderError::ParentDir => {
+                ApiError::invalid_argument("a grant cannot contain `..`")
+            }
+            neha::folder::FolderError::Nul => {
+                ApiError::invalid_argument("a grant cannot contain NUL")
+            }
+            neha::folder::FolderError::Unsupported => ApiError::invalid_argument(
+                "a grant must use a drive-letter absolute path, not a UNC or device path",
+            ),
+            neha::folder::FolderError::InvalidComponent => {
+                ApiError::invalid_argument("a grant component cannot end in a space or dot")
+            }
+            neha::folder::FolderError::DriveRoot => {
+                ApiError::invalid_argument("a grant cannot be a drive root")
+            }
+        })?;
+    if style.is_drive_root(&normalized) {
+        return Err(ApiError::invalid_argument("a grant cannot be a drive root"));
+    }
+    Ok(normalized)
 }
 
 /// Returns a Bot's grants in the one form a new grant is compared against.

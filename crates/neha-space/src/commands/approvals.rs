@@ -10,7 +10,9 @@ use neha::id::Id;
 use neha::record::{ApprovalReason, Author, EventDraft, EventKind, GroupRole, RuleEffect};
 use serde_json::{Value, json};
 
-use crate::approvals::{derived_rule, persistable_grant_for, rule_covers_for, screen_answer_rules};
+use crate::approvals::{
+    persistable_grant_for, recorded_derived_rule, rule_covers_for, screen_answer_rules,
+};
 use crate::computer_link::AccessCapabilities;
 use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;

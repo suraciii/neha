@@ -7,6 +7,8 @@
 
 use neha::folder::{PathStyle, has_safe_components, lexical_for, parent_for, path_is_within};
 
+pub(crate) use neha::folder::action_path_for;
+
 use neha::id::Id;
 use neha::record::{ApprovalScope, Caution, RuleEffect};
 use neha_loop::tools::SCREEN_NAMES;
@@ -190,6 +192,39 @@ pub(crate) fn derived_rule(
     }
 }
 
+/// Rebuilds the rule a card already scoped, without resolving its raw path
+/// again. The recorded scope and path style are the authority after a restart.
+pub(crate) fn recorded_derived_rule(
+    view: &ApprovalView,
+    style: PathStyle,
+) -> Result<DerivedRule, ApiError> {
+    use neha::record::ApprovalScope;
+    if matches!(
+        view.tool.as_str(),
+        neha_loop::tools::READ_FILE | neha_loop::tools::WRITE_FILE | neha_loop::tools::LIST_FILES
+    ) {
+        let path = match view.lasting_scope.as_ref() {
+            Some(ApprovalScope::Root {}) => ".".to_owned(),
+            Some(ApprovalScope::Files { path }) => path.clone(),
+            _ => {
+                return Err(ApiError::invalid_argument(
+                    "the approval records no path scope to make a rule from",
+                ));
+            }
+        };
+        return Ok(DerivedRule {
+            tool: view.tool.clone(),
+            command_prefix: None,
+            path_prefix: Some(path),
+            server: None,
+            skill: None,
+            script: None,
+        });
+    }
+
+    derived_rule(view, None, style)
+}
+
 /// How specific a rule is: a prefix makes it narrower, a longer prefix
 /// narrower still, and a skill's script the narrowest of all.
 pub(crate) fn rule_specificity(rule: &RuleView) -> (u8, usize) {
@@ -292,6 +327,11 @@ pub(crate) fn ambiguous_path_at_for(
         return true;
     };
     if has_ambiguous_component(&path, style) {
+        return true;
+    }
+    if style == PathStyle::Windows && !path.is_ascii() {
+        // NTFS compares more than ASCII case. This crate does not reproduce
+        // Unicode filesystem folding, so a rule cannot safely decide it.
         return true;
     }
     let absolute = style.is_absolute(&path);
@@ -530,29 +570,6 @@ pub(crate) fn action_path(path: &str) -> Option<String> {
     action_path_for(path, PathStyle::Posix)
 }
 
-pub(crate) fn action_path_for(path: &str, style: PathStyle) -> Option<String> {
-    let trimmed = if style == PathStyle::Posix {
-        path.trim()
-    } else {
-        path
-    };
-    if trimmed.is_empty() {
-        return path.is_empty().then(|| ".".to_owned());
-    }
-    if trimmed.contains('\0') {
-        return None;
-    }
-    if style == PathStyle::Windows
-        && (trimmed.starts_with('\\')
-            || trimmed.starts_with('/')
-            || (trimmed.as_bytes().get(1) == Some(&b':') && !style.is_absolute(trimmed)))
-    {
-        return None;
-    }
-
-    Some(lexical_for(trimmed, style))
-}
-
 /// Returns a recorded working directory in the form rules and cards read it.
 ///
 /// The Space recorded the directory already normalized at the edge where the
@@ -698,7 +715,8 @@ pub(crate) fn path_parent(path: &str) -> String {
 /// the one action and offers no Always allow, matching the fail-closed rule a
 /// lasting rule derivation uses.
 pub(crate) fn persistable_grant_for(folder: &str, style: PathStyle) -> bool {
-    neha::folder::normalize_recorded_for(folder, style).is_ok_and(|normalized| normalized == folder)
+    neha::folder::normalize_recorded_for(folder, style)
+        .is_ok_and(|normalized| normalized == folder && !style.is_drive_root(&normalized))
 }
 
 #[cfg(test)]
@@ -761,7 +779,11 @@ pub(crate) fn grant_folder_for(
             {
                 return None;
             }
-            (parent_for(&target, style), "writes")
+            let folder = parent_for(&target, style);
+            if style.is_drive_root(&folder) {
+                return None;
+            }
+            (folder, "writes")
         }
         _ => return None,
     };

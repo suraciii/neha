@@ -55,6 +55,16 @@ impl PathStyle {
             }
         }
     }
+
+    /// Whether a path is a Windows drive root.
+    #[must_use]
+    pub fn is_drive_root(self, path: &str) -> bool {
+        self == Self::Windows
+            && path.len() == 3
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && path.as_bytes()[1] == b':'
+            && matches!(path.as_bytes()[2], b'\\' | b'/')
+    }
 }
 
 /// Why a path is not a folder the Space can name.
@@ -78,6 +88,9 @@ pub enum FolderError {
     /// A component ends in a space or dot.
     #[error("a folder path component cannot end in a space or dot")]
     InvalidComponent,
+    /// A grant names a whole drive instead of a folder below it.
+    #[error("a grant cannot be a drive root")]
+    DriveRoot,
 }
 
 /// Returns whether components avoid climbs, NUL, and Windows trailing dots
@@ -240,6 +253,43 @@ pub fn lexical_for(path: &str, style: PathStyle) -> String {
     }
     let root = joined.len() == 2 && joined.ends_with(':') && style.is_absolute(&path);
     format!("{prefix}{joined}{}", if root { "\\" } else { "" })
+}
+
+/// Returns the lexical form of a raw action path in one path style.
+///
+/// POSIX trims the raw argument once. Windows keeps it exact and refuses
+/// rooted, UNC, device, and drive-relative forms; only a drive-letter absolute
+/// path or a workspace-relative path can name an action target. Component
+/// safety remains a separate check so an approval can explain an ambiguous
+/// path without turning it into a lasting scope.
+#[must_use]
+pub fn action_path_for(path: &str, style: PathStyle) -> Option<String> {
+    if path.is_empty() {
+        return Some(".".to_owned());
+    }
+    let path = if style == PathStyle::Posix {
+        path.trim()
+    } else {
+        path
+    };
+    if path.is_empty() {
+        return None;
+    }
+    if path.contains('\0') {
+        return None;
+    }
+    if style == PathStyle::Windows {
+        let bytes = path.as_bytes();
+        if path.starts_with('\\')
+            || path.starts_with('/')
+            || (bytes.get(1) == Some(&b':') && !style.is_absolute(path))
+            || (path != path.trim_start() && path.trim_start().as_bytes().get(1) == Some(&b':'))
+        {
+            return None;
+        }
+    }
+
+    Some(lexical_for(path, style))
 }
 
 /// Normalizes one absolute POSIX folder path the Space or CLI names.

@@ -23,6 +23,7 @@ const firstUse: Approval = {
   summary: "printf hi > a.txt",
   reason: "first_use_local",
   rule: null,
+  path_style: "posix",
 };
 
 // An action a rule of the User's stops every time, as the Space describes it.

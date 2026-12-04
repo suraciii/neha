@@ -1227,6 +1227,10 @@ pub struct ApprovalView {
     pub grant_folder: Option<String>,
     /// The directory the run works in, when it named one.
     pub cwd: Option<String>,
+    /// The target Computer's path style when the card was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path_style: Option<neha::folder::PathStyle>,
     /// The cautions the User reads before allowing the action.
     pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.

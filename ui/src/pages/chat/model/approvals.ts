@@ -129,6 +129,9 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   const cautions = knownCautions(data.cautions);
   card.cautions = cautions.length > 0 ? cautions : legacyCautions(data.undoable);
   card.cwd = text("cwd");
+  if (data.path_style === "posix" || data.path_style === "windows") {
+    card.path_style = data.path_style;
+  }
   // The Space names the server by identifier; a card treats a tool as the
   // server's when the record says so, whatever the tool is called.
   card.server = text("server");

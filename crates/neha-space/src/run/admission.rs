@@ -110,6 +110,9 @@ pub(crate) fn working_directory(
         neha::folder::FolderError::InvalidComponent => {
             ApiError::invalid_argument("a working directory component cannot end in a space or dot")
         }
+        neha::folder::FolderError::DriveRoot => {
+            ApiError::invalid_argument("a working directory cannot be a drive root")
+        }
     })
 }
 
