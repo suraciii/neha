@@ -250,13 +250,13 @@ impl Hosting {
         target_id: Id,
         self_leave: bool,
     ) -> Result<(), HostingError> {
-        let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
-        let _cleanup = cleanup_lock.lock().await;
-        // Freeze, restore, and delete take the same per-Space lifecycle lock.
-        // Holding it from the status read through the host commit means the
-        // branch below cannot be undone by a concurrent restore.
+        // Lock order is Space lifecycle, then Membership. Restore holds the
+        // lifecycle lock and may wait for a pending cleanup's Membership lock;
+        // taking the Membership lock first here would deadlock that pair.
         let lifecycle = self.restore_lifecycle_lock(space_id).await;
         let _lifecycle = lifecycle.lock().await;
+        let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
+        let _cleanup = cleanup_lock.lock().await;
         let space = self
             .store
             .space(space_id)
