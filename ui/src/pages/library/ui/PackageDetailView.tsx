@@ -29,6 +29,7 @@ export interface PackageDetailViewProps {
   onBot: (bot: string, enabled: boolean) => Promise<boolean>;
   onInstall?: () => Promise<void>;
   installBusy?: boolean;
+  installNote?: string;
 }
 
 function homepage(homepage: string | null): string | null {
@@ -61,12 +62,12 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   }
 
   function askInstall() {
-    if (props.installBusy) return;
+    if (props.installBusy || props.onInstall === undefined) return;
     setConfirming(true);
   }
 
   async function confirmInstall() {
-    if (props.installBusy) return;
+    if (props.installBusy || props.onInstall === undefined) return;
     setConfirming(false);
     await props.onInstall?.();
   }
@@ -132,9 +133,12 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         <Show when={preview() && !props.isAdmin}>
           <span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>
         </Show>
+        <Show when={preview() && props.installNote}>
+          {(note) => <p class="library__description">{note()}</p>}
+        </Show>
       </header>
 
-      <Show when={confirming()}>
+      <Show when={confirming() && props.onInstall !== undefined}>
         <section class="package-detail__confirm" aria-label={t("package.install")}>
           <p>{t("package.install.trust")}</p>
           <div class="library__actions">

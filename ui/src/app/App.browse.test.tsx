@@ -165,6 +165,19 @@ describe("Plugins Discover", () => {
     expect(space.asked).not.toContain("plugin_install_index");
   });
 
+  it("does not offer Install when an installed index entry opens its preview", async () => {
+    const view = await boot();
+    click(rowButton(row(view, "reports"), "reports"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "Update available",
+    );
+    expect(maybeButton(view, "Install")).toBeNull();
+    expect(maybeButton(view, "Confirm")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_index");
+  });
+
   it("refreshes directory markers after a package removal event", async () => {
     const view = await boot();
     expect(row(view, "reports").textContent).toContain("Update available");

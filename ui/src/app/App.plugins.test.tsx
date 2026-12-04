@@ -5,7 +5,15 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { bindUrl, indexPreview, space } from "@/test/fakeSpace";
-import { button, element, openPlugins, renderApp, useView, type View } from "@/test/view";
+import {
+  button,
+  element,
+  maybeButton,
+  openPlugins,
+  renderApp,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -153,6 +161,38 @@ describe("Plugins Added and Manual add", () => {
       digest: space.sourcePreviews[source]?.digest,
     });
     await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
+  });
+
+  it("does not offer Install when a source preview names an added package", async () => {
+    const source = "https://github.com/example/reports@0123456789abcdef";
+    space.sourcePreviews[source] = indexPreview(
+      {
+        index: 0,
+        name: "reports",
+        version: "1.3.0",
+        description: null,
+        category: null,
+        keywords: [],
+        installed: false,
+        icon: null,
+        installed_version: null,
+        update_available: false,
+      },
+      { source },
+    );
+    const view = renderApp();
+    await openManual(view);
+    click(button(view, "From a repository or URL"));
+    type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
+    flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
+
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "A package with this name is already added.",
+    );
+    expect(maybeButton(view, "Install")).toBeNull();
+    expect(maybeButton(view, "Confirm")).toBeNull();
+    expect(space.asked).not.toContain("plugin_install_pinned");
   });
 
   it("keeps a blocked browser sign-in reachable while it polls", async () => {

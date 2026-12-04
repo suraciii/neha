@@ -537,6 +537,7 @@ export function createLibrary(deps: LibraryDeps) {
     preview: PackageView,
   ): Promise<PackageView | null> {
     if (!isAdmin() || libraryBusy()) return null;
+    if (packages().some((known) => known.name === entry.name)) return null;
     const base = browseBase(entry, browseView());
     if (base === null) return null;
     const before = packages().find((known) => known.name === entry.name) ?? null;
@@ -589,6 +590,7 @@ export function createLibrary(deps: LibraryDeps) {
   async function installBrowsePreview(): Promise<PackageView | null> {
     const preview = browsePreview();
     if (preview === null || !isAdmin()) return null;
+    if (packages().some((known) => known.name === preview.entry.name)) return null;
     const installed = await installEntry(preview.entry, preview.view);
     return installed;
   }
@@ -628,6 +630,7 @@ export function createLibrary(deps: LibraryDeps) {
   async function installSourcePreview(): Promise<PackageView | null> {
     const preview = sourcePreview();
     if (preview === null || !isAdmin() || libraryBusy()) return null;
+    if (packages().some((known) => known.name === preview.view.name)) return null;
     beginLibraryWork();
     setBrowseError(null);
     let failure: unknown = null;

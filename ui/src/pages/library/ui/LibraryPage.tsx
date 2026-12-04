@@ -206,6 +206,17 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   function previewView(preview: { source?: string; view: PackageView }, source: boolean) {
+    const installed = library.packages().find((pkg) => pkg.name === preview.view.name);
+    const updateAvailable = installed
+      ? (updateEntry(installed, library.browseView())?.update_available ?? false)
+      : false;
+    const installNote = installed
+      ? source
+        ? t("plugins.manual.source.exists")
+        : updateAvailable
+          ? t("plugins.updateAvailable")
+          : t("browse.installed")
+      : undefined;
     return (
       <PackageDetailView
         package={preview.view}
@@ -216,7 +227,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         members={props.members}
         busy={library.libraryBusy()}
         error={library.browseError()}
-        updateAvailable={false}
+        updateAvailable={updateAvailable}
         scope={scope()}
         onScopeChange={setScope}
         onBack={
@@ -232,8 +243,15 @@ export default function LibraryPage(props: LibraryPageProps) {
         onSignIn={noop}
         onRetry={noop}
         onBot={noopWrite}
-        onInstall={isAdmin() ? (source ? installSourcePreview : installBrowsePreview) : undefined}
+        onInstall={
+          isAdmin() && installed === undefined
+            ? source
+              ? installSourcePreview
+              : installBrowsePreview
+            : undefined
+        }
         installBusy={library.libraryBusy()}
+        installNote={installNote}
       />
     );
   }
