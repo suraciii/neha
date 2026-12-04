@@ -84,6 +84,7 @@ describe("Plugins Discover", () => {
       index: "builtin://official",
       name: "context7",
     });
+    expect(install?.args).not.toHaveProperty("expected_installed_digest");
     const installed = space.packages.find((pkg) => pkg.name === "context7");
     const server = space.servers.find((known) => known.plugin === installed?.plugin);
     expect(space.bot.mcps).toContain(server?.server);
@@ -160,6 +161,7 @@ describe("Plugins Discover", () => {
 
   it("updates an installed package from Discover", async () => {
     const view = await boot();
+    const installedDigest = space.packages.find((pkg) => pkg.plugin === "g1")?.digest;
     click(rowButton(row(view, "reports"), "Update"));
 
     await waitFor(() => expect(row(view, "reports").textContent).toContain("Installed 1.3.0"));
@@ -174,7 +176,34 @@ describe("Plugins Discover", () => {
       name: "reports",
       expected_digest: indexPreview(indexEntry({ name: "reports" })).digest,
       expected_source: "https://index.example.com/reports",
+      expected_installed_digest: installedDigest,
     });
+  });
+
+  it("does not show an expired update refusal over another preview", async () => {
+    space.refuse.plugin_install_index = "update refused";
+    const release = space.holdCommand("plugin_install_index");
+    const view = await boot();
+    try {
+      click(rowButton(row(view, "reports"), "Update"));
+      await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
+      click(rowButton(row(view, "github"), "github"));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+          "Works with GitHub",
+        ),
+      );
+
+      release();
+      await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
+      await drain();
+      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+        "Works with GitHub",
+      );
+      expect(view.container.textContent).not.toContain("update refused");
+    } finally {
+      release();
+    }
   });
 
   it("does not offer Install when an installed index entry opens its preview", async () => {

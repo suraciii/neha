@@ -1120,6 +1120,7 @@ pub(super) async fn plugin_install(
         fingerprint,
         read,
         expected_digest,
+        None,
     )
     .await
 }
@@ -1139,6 +1140,7 @@ pub(super) async fn plugin_install_index(
     name: String,
     expected_digest: String,
     expected_source: String,
+    expected_installed_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin installs a package"));
@@ -1160,7 +1162,16 @@ pub(super) async fn plugin_install_index(
     require_still_administers(context, account, "only the Admin installs a package")?;
     let read = read?;
 
-    install_read(context, account, command_id, fingerprint, read, None).await
+    install_read(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        read,
+        None,
+        expected_installed_digest,
+    )
+    .await
 }
 
 /// Answers a retried install before it reads a package, and finishes the
@@ -1186,6 +1197,20 @@ async fn replay_install(
     let failures = finish_recorded_cleanup(context, command_id).await;
 
     Ok(Some(warned_replay(outcome, &failures)))
+}
+
+/// Whether two parseable package versions move backwards.
+///
+/// A missing or unparseable version keeps the existing replace behavior; only
+/// two SemVer values where the offered one is older are refused.
+fn is_version_downgrade(old: Option<&str>, new: Option<&str>) -> bool {
+    match (
+        old.and_then(|version| semver::Version::parse(version).ok()),
+        new.and_then(|version| semver::Version::parse(version).ok()),
+    ) {
+        (Some(old), Some(new)) => new < old,
+        _ => false,
+    }
 }
 
 /// Installs one package that was already read.
@@ -1221,6 +1246,7 @@ pub(super) async fn install_read(
     fingerprint: String,
     read: ReadPackage,
     expected_digest: Option<String>,
+    expected_installed_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
     // A caller that read the package first names the digest it showed, and a
     // directory source can change between the two reads. Refuse instead of
@@ -1305,6 +1331,21 @@ pub(super) async fn install_read(
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name).cloned();
+        if let Some(expected) = expected_installed_digest.as_deref()
+            && replaced.as_ref().is_none_or(|old| old.digest != expected)
+        {
+            return Err(ApiError::invalid_argument(
+                "the installed package changed; review the update again",
+            ));
+        }
+        if is_version_downgrade(
+            replaced.as_ref().and_then(|old| old.version.as_deref()),
+            version.as_deref(),
+        ) {
+            return Err(ApiError::invalid_argument(
+                "the package offers an older version; remove it first or install a newer one",
+            ));
+        }
         let old_servers = replaced.as_ref().map_or_else(Vec::new, |old| {
             old.servers
                 .iter()

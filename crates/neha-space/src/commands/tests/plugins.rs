@@ -1774,6 +1774,128 @@ async fn installing_a_package_again_replaces_it() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn installing_an_older_package_version_is_refused_without_changes() {
+    let mut space = TestSpace::open().await;
+    let package = write_package_source(&space, "1.2.0");
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let admin = account(true);
+    let context = space.context();
+    let source = package.display().to_string();
+    let first = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "first".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.result["version"], json!("1.2.0"));
+    let before = {
+        let state = space.state.lock().unwrap();
+        (
+            state.plugins.clone(),
+            state.mcps.clone(),
+            state.skills.clone(),
+        )
+    };
+    let before_seq = space.store.last_seq().await.unwrap();
+
+    write_package_source(&space, "1.1.0");
+    let error = refused(
+        super::super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "downgrade".to_owned(),
+            source.clone(),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        error.to_string(),
+        "the package offers an older version; remove it first or install a newer one"
+    );
+    {
+        let state = space.state.lock().unwrap();
+        assert_eq!(state.plugins, before.0);
+        assert_eq!(state.mcps, before.1);
+        assert_eq!(state.skills, before.2);
+    }
+    assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
+
+    write_package_source(&space, "1.3.0");
+    let upgraded = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "upgrade".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(upgraded.result["version"], json!("1.3.0"));
+
+    // Equal versions keep the existing reinstall behavior.
+    let same = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "same-version".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(same.result["version"], json!("1.3.0"));
+
+    // A missing new version is allowed.
+    write_package_source(&space, "1.4.0");
+    std::fs::write(
+        package.join("plugin.json"),
+        format!(
+            "{{\"$schema\":\"{}\",\"name\":\"weekly.tools\"}}",
+            crate::plugins::PLUGIN_SCHEMA
+        ),
+    )
+    .unwrap();
+    let unversioned = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "unversioned".to_owned(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(unversioned.result["version"].is_null());
+
+    // A missing old version is allowed too.
+    write_package_source(&space, "1.4.0");
+    let versioned = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "versioned-after-unversioned".to_owned(),
+        source,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(versioned.result["version"], json!("1.4.0"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn package_removal_serializes_with_rule_removal() {
     let mut space = TestSpace::open().await;
     let admin = account(true);
@@ -4163,8 +4285,13 @@ async fn gated_index_fixture(archive: Vec<u8>, sha256: String) -> GatedIndex {
 
 /// One package's `.tar.gz`: a valid manifest and the version it declares.
 fn index_package() -> Vec<u8> {
+    index_package_version("1.2.0")
+}
+
+/// One package archive with the version its manifest declares.
+fn index_package_version(version: &str) -> Vec<u8> {
     let manifest = format!(
-        "{{\"$schema\":\"{}\",\"name\":\"reports\",\"version\":\"1.2.0\",\
+        "{{\"$schema\":\"{}\",\"name\":\"reports\",\"version\":\"{version}\",\
          \"description\":\"Weekly reports.\"}}",
         crate::plugins::PLUGIN_SCHEMA
     );
@@ -4260,6 +4387,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
         "reports".to_owned(),
         expected,
         format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+        None,
     )
     .await
     .unwrap();
@@ -4325,6 +4453,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
         "reports".to_owned(),
         preview.result["digest"].as_str().unwrap().to_owned(),
         format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+        None,
     )
     .await
     .unwrap();
@@ -4332,6 +4461,148 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
     let state = space.state.lock().unwrap();
     assert_eq!(state.plugins.len(), 1);
     assert_eq!(state.plugins[0].name, "reports");
+}
+
+#[tokio::test]
+async fn an_index_update_refuses_a_stale_installed_digest() {
+    let archive = index_package();
+    let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+    let newer_archive = index_package_version("1.3.0");
+    let newer_sha256 = index_sha256(&newer_archive);
+    let newer_server = index_fixture(newer_archive, newer_sha256).await;
+    let mut space = TestSpace::open().await;
+    space.plugins = PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: false,
+        indexes: vec![server.base.clone(), newer_server.base.clone()],
+    };
+    let context = space.context();
+    let admin = account(true);
+    let other_admin = account(true);
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        server.base.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    let expected = preview.result["digest"].as_str().unwrap().to_owned();
+    let source = preview.result["source"].as_str().unwrap().to_owned();
+    let installed = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        server.base.clone(),
+        "reports".to_owned(),
+        expected.clone(),
+        source.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let installed_digest = installed.result["digest"].as_str().unwrap().to_owned();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+
+    // The digest the update started from still matches, so the reinstall is
+    // admitted.
+    let same = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "same-installed-digest".to_owned(),
+        server.base.clone(),
+        "reports".to_owned(),
+        expected.clone(),
+        source.clone(),
+        Some(installed_digest.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(same.result["plugin"], json!(plugin));
+
+    // Another Admin replaces the package from another index, changing both its
+    // digest and source after the first preview.
+    let newer_preview = super::super::plugin_preview_index(
+        &context,
+        &other_admin,
+        newer_server.base.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    let upgraded = super::super::plugin_install_index(
+        &context,
+        &other_admin,
+        Id::new(),
+        "other-admin-upgrade".to_owned(),
+        newer_server.base.clone(),
+        "reports".to_owned(),
+        newer_preview.result["digest"].as_str().unwrap().to_owned(),
+        newer_preview.result["source"].as_str().unwrap().to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(upgraded.result["version"], json!("1.3.0"));
+    let before = space.state.lock().unwrap().plugins.clone();
+    let before_seq = space.store.last_seq().await.unwrap();
+    let error = refused(
+        super::super::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "stale-update".to_owned(),
+            server.base.clone(),
+            "reports".to_owned(),
+            expected.clone(),
+            source.clone(),
+            Some(installed_digest.clone()),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        error.to_string(),
+        "the installed package changed; review the update again"
+    );
+    assert_eq!(space.state.lock().unwrap().plugins, before);
+    assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
+
+    // A removal after the preview is the same lost race: the old click may not
+    // resurrect the package.
+    super::super::plugin_remove(
+        &context,
+        &other_admin,
+        Id::new(),
+        "remove-after-preview".to_owned(),
+        plugin,
+    )
+    .await
+    .unwrap();
+    let before_seq = space.store.last_seq().await.unwrap();
+    let error = refused(
+        super::super::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "stale-after-remove".to_owned(),
+            server.base,
+            "reports".to_owned(),
+            expected,
+            source,
+            Some(installed_digest),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        error.to_string(),
+        "the installed package changed; review the update again"
+    );
+    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
 }
 
 #[tokio::test]
@@ -4357,6 +4628,7 @@ async fn an_archive_that_does_not_match_the_index_digest_is_refused() {
             "reports".to_owned(),
             "0".repeat(64),
             format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+            None,
         )
         .await,
     );
@@ -4410,6 +4682,7 @@ async fn the_admin_previews_a_package_from_an_index_without_installing_it() {
         "reports".to_owned(),
         view["digest"].as_str().unwrap().to_owned(),
         view["source"].as_str().unwrap().to_owned(),
+        None,
     )
     .await
     .unwrap();
@@ -4455,6 +4728,7 @@ async fn an_index_entry_that_names_another_package_than_its_archive_is_refused()
             "reports".to_owned(),
             "0".repeat(64),
             format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+            None,
         )
         .await,
     );
@@ -4496,6 +4770,7 @@ async fn an_install_whose_preview_digest_is_stale_is_refused() {
             "reports".to_owned(),
             "1".repeat(64),
             format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+            None,
         )
         .await,
     );
@@ -4542,6 +4817,7 @@ async fn an_install_whose_previewed_source_changed_is_refused() {
             "reports".to_owned(),
             digest,
             format!("{}/packages/reports-1.2.0-other.tar.gz", server.base),
+            None,
         )
         .await,
     );
@@ -4615,6 +4891,7 @@ async fn a_demoted_admin_can_read_indexes_but_cannot_install_from_them() {
             "reports".to_owned(),
             package_digest,
             archive_url,
+            None,
         )
         .await,
     );
@@ -4699,6 +4976,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
         "install".to_owned(),
         first,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -4731,6 +5009,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
             command_id,
             "install".to_owned(),
             duplicate,
+            None,
             None,
         )
         .await,
@@ -4775,6 +5054,7 @@ async fn members_read_package_indexes_but_cannot_install_from_them() {
             "reports".to_owned(),
             "0".repeat(64),
             format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+            None,
         )
         .await,
     );
@@ -4815,6 +5095,7 @@ async fn an_index_that_cannot_be_read_is_reported() {
             "reports".to_owned(),
             "0".repeat(64),
             "http://127.0.0.1:1/packages/reports-1.2.0.tar.gz".to_owned(),
+            None,
         )
         .await,
     );
@@ -4836,6 +5117,7 @@ async fn an_index_that_cannot_be_read_is_reported() {
             "reports".to_owned(),
             "0".repeat(64),
             "https://other.example.com/packages/reports-1.2.0.tar.gz".to_owned(),
+            None,
         )
         .await,
     );
@@ -4923,6 +5205,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
             "context7".to_owned(),
             digest.clone(),
             official.to_owned(),
+            None,
         )
         .await,
     );
@@ -4946,6 +5229,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
                 "context7".to_owned(),
                 expected_digest,
                 expected_source,
+                None,
             )
             .await,
         );
@@ -4965,6 +5249,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         "context7".to_owned(),
         digest.clone(),
         official.to_owned(),
+        None,
     )
     .await
     .unwrap();
@@ -5016,6 +5301,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         "context7".to_owned(),
         digest,
         official.to_owned(),
+        None,
     )
     .await
     .unwrap();
@@ -5105,6 +5391,7 @@ async fn a_members_package_detail_hides_private_conflict_reports() {
         "context7".to_owned(),
         digest,
         official.to_owned(),
+        None,
     )
     .await
     .unwrap();
@@ -5275,6 +5562,7 @@ async fn disabling_the_official_directory_keeps_remote_indexes_working() {
             "context7".to_owned(),
             "0".repeat(64),
             official.to_owned(),
+            None,
         )
         .await,
     );

@@ -165,6 +165,7 @@ const en = {
   "plugins.manual.source.back": "Back to manual add",
   "plugins.manual.source.exists":
     "A package with this name is already added. Use its directory entry to update it.",
+  "plugins.manual.source.installed": "A package with this name is already added.",
   "plugins.install.unconfirmed": "Installed packages could not be confirmed. Try again shortly.",
   "plugins.memberAdd": "Added by an Admin",
   "plugins.add": "Add",
@@ -172,6 +173,8 @@ const en = {
   "plugins.updateAvailable": "Update available",
   "plugins.update.changed":
     "The plugin changed while this update was being prepared. Refresh and try again.",
+  "plugins.update.notNewer":
+    "The index does not declare a newer package version. Remove it or wait for a newer version.",
   "plugins.manage": "Manage",
   "plugins.packages": "Installed plugins",
   "plugins.installedVersion": "Installed {version}",
@@ -2207,12 +2210,14 @@ const zh: Record<MessageKey, string> = {
   "plugins.manual.source.review": "预览插件",
   "plugins.manual.source.back": "返回手动添加",
   "plugins.manual.source.exists": "同名包已存在；请通过目录条目更新。",
+  "plugins.manual.source.installed": "同名包已安装。",
   "plugins.install.unconfirmed": "无法确认已安装包，稍后重试。",
   "plugins.memberAdd": "由管理员添加",
   "plugins.add": "添加",
   "plugins.update": "更新",
   "plugins.updateAvailable": "有更新",
   "plugins.update.changed": "插件在准备更新期间发生变化，请刷新后重试。",
+  "plugins.update.notNewer": "索引声明的版本不是更新；请先移除或等待新版本。",
   "plugins.manage": "管理",
   "plugins.packages": "已安装插件",
   "plugins.installedVersion": "已安装 {version}",

@@ -21,6 +21,7 @@ import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { createCapabilities } from "./capabilities";
 import { browseBase } from "./selectors";
+import { isNewerVersion } from "./version";
 
 const SIGN_IN_POLL_MS = 1_000;
 const SIGN_IN_WINDOW_MS = 5 * 60 * 1_000;
@@ -729,6 +730,24 @@ export function createLibrary(deps: LibraryDeps) {
     if (installed === undefined) return null;
     const base = browseBase(entry, browseView());
     if (base === null || installSubmitInFlight) return null;
+    const origin = {
+      section: section(),
+      tab: tab(),
+      detailToken: packageDetailToken,
+      browseToken: browsePreviewToken,
+      sourceToken: sourcePreviewToken,
+    };
+    const stillCurrent = () =>
+      origin.section === section() &&
+      origin.tab === tab() &&
+      origin.detailToken === packageDetailToken &&
+      origin.browseToken === browsePreviewToken &&
+      origin.sourceToken === sourcePreviewToken;
+    const showError = (message: string) => {
+      if (!stillCurrent()) return;
+      setBrowseError(message);
+      setLibraryError(message);
+    };
     installSubmitInFlight = true;
     beginLibraryWork();
     setBrowseError(null);
@@ -739,6 +758,10 @@ export function createLibrary(deps: LibraryDeps) {
         { index: base, name: entry.name },
         INDEX_PACKAGE_TIMEOUT_MS,
       );
+      if (!isNewerVersion(preview.version, installed.version)) {
+        showError(t("plugins.update.notNewer"));
+        return null;
+      }
       const result = await commands.command<{ plugin: string }>(
         "plugin_install_index",
         {
@@ -746,6 +769,7 @@ export function createLibrary(deps: LibraryDeps) {
           name: entry.name,
           expected_digest: preview.digest,
           expected_source: preview.source,
+          expected_installed_digest: installed.digest,
         },
         INDEX_PACKAGE_TIMEOUT_MS,
       );
@@ -757,9 +781,7 @@ export function createLibrary(deps: LibraryDeps) {
       if (detail !== null && packageDetail()?.plugin === result.plugin) setPackageDetail(detail);
       return detail;
     } catch (reason) {
-      const message = updateRefusal(reason);
-      setBrowseError(message);
-      setLibraryError(message);
+      showError(updateRefusal(reason));
       return null;
     } finally {
       installSubmitInFlight = false;

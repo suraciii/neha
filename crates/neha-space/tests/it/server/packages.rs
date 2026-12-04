@@ -1699,6 +1699,7 @@ async fn members_read_the_official_directory_but_only_the_admin_installs_it() {
             name: "context7".to_owned(),
             expected_digest: preview["digest"].as_str().unwrap().to_owned(),
             expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
         },
     )
     .await;
@@ -1726,6 +1727,7 @@ async fn members_read_the_official_directory_but_only_the_admin_installs_it() {
             name: "context7".to_owned(),
             expected_digest: preview["digest"].as_str().unwrap().to_owned(),
             expected_source: official.to_owned(),
+            expected_installed_digest: None,
         },
         CommandCall::PluginRemove { plugin },
         CommandCall::PluginDisable { plugin },

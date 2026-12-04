@@ -229,7 +229,9 @@ export default function LibraryPage(props: LibraryPageProps) {
       ? t("plugins.install.unconfirmed")
       : installed
         ? source
-          ? t("plugins.manual.source.exists")
+          ? updateAvailable
+            ? t("plugins.manual.source.exists")
+            : t("plugins.manual.source.installed")
           : updateAvailable
             ? t("plugins.updateAvailable")
             : t("browse.installed")

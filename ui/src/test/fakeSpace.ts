@@ -637,6 +637,45 @@ function nextSkillId(): string {
   return `k${index}`;
 }
 
+type DeclaredServer = PackageView["servers"][number] & {
+  args?: string[];
+  cwd?: string | null;
+  data_cwd?: boolean;
+  env?: Record<string, string>;
+};
+
+function sameStrings(left: readonly string[] | undefined, right: readonly string[] | undefined) {
+  const a = left ?? [];
+  const b = right ?? [];
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function sameEnvironment(
+  left: Record<string, string> | undefined,
+  right: Record<string, string> | undefined,
+) {
+  const a = left ?? {};
+  const b = right ?? {};
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+function sameServerIdentity(existing: McpServer, declared: DeclaredServer): boolean {
+  if (existing.name !== declared.name) return false;
+  if (existing.transport === "stdio" || declared.transport === "stdio") {
+    return (
+      existing.transport === "stdio" &&
+      declared.transport === "stdio" &&
+      existing.command === declared.command &&
+      sameStrings(existing.args, declared.args) &&
+      (existing.cwd ?? null) === (declared.cwd ?? null) &&
+      (existing.data_cwd ?? false) === (declared.data_cwd ?? false) &&
+      sameEnvironment(existing.env, declared.env)
+    );
+  }
+  return existing.url === declared.url;
+}
+
 // The package and the MCP/Skill rows an install records. Updates reuse the
 // identifiers a package already holds, so Bot bindings and credentials remain
 // meaningful while its declared contents change.
@@ -644,13 +683,21 @@ function installPreview(
   entry: IndexEntryView,
   preview: PackageView,
   source: string,
+  origin: string,
 ): InstalledPackage {
   const previous = space.packages.find((known) => known.name === entry.name);
-  const plugin = previous?.plugin ?? `g${space.packages.length + 1}`;
+  const sameSource = previous !== undefined && space.packageOrigins[previous.plugin] === origin;
+  const plugin = sameSource ? previous.plugin : `g${space.packages.length + 1}`;
   const serverRows: McpServer[] = preview.servers.map((declared) => {
-    const old = previous?.servers.find((known) => known.name === declared.name);
-    const server = declared.server ?? old?.server ?? nextServerId();
-    const existing = space.servers.find((known) => known.server === server);
+    const old = sameSource
+      ? previous.servers.find((known) => known.name === declared.name)
+      : undefined;
+    const candidate = old ? space.servers.find((known) => known.server === old.server) : undefined;
+    const existing =
+      candidate && sameServerIdentity(candidate, declared as DeclaredServer)
+        ? candidate
+        : undefined;
+    const server = existing?.server ?? nextServerId();
     const state = existing
       ? { connected: existing.connected, reason: existing.reason }
       : (space.indexServerStates[`${entry.index} ${entry.name} ${declared.name}`] ?? {
@@ -664,6 +711,10 @@ function installPreview(
       transport: declared.transport as McpServer["transport"],
       url: declared.url,
       command: declared.command,
+      args: (declared as DeclaredServer).args ?? existing?.args ?? [],
+      cwd: (declared as DeclaredServer).cwd ?? existing?.cwd ?? null,
+      data_cwd: (declared as DeclaredServer).data_cwd ?? existing?.data_cwd ?? false,
+      env: (declared as DeclaredServer).env ?? existing?.env ?? {},
       scope: existing?.scope ?? "space",
       user: existing?.user ?? null,
       by: existing?.by ?? account.id,
@@ -675,9 +726,11 @@ function installPreview(
     };
   });
   const skillRows: Skill[] = preview.skills.map((declared) => {
-    const old = previous?.skills.find((known) => known.name === declared.name);
-    const id = declared.skill ?? old?.skill ?? nextSkillId();
-    const existing = space.skills.find((known) => known.id === id);
+    const old = sameSource
+      ? previous.skills.find((known) => known.name === declared.name)
+      : undefined;
+    const existing = old ? space.skills.find((known) => known.id === old.skill) : undefined;
+    const id = existing?.id ?? nextSkillId();
     return {
       ...existing,
       id,
@@ -692,16 +745,42 @@ function installPreview(
       plugin,
     };
   });
-  space.servers = [...space.servers.filter((server) => server.plugin !== plugin), ...serverRows];
-  space.skills = [...space.skills.filter((skill) => skill.plugin !== plugin), ...skillRows];
+  const keptServerIds = new Set(serverRows.map((server) => server.server));
+  const keptSkillIds = new Set(skillRows.map((skill) => skill.id));
+  const removedServerIds = new Set(
+    (previous?.servers ?? [])
+      .map((server) => server.server)
+      .filter((server) => !keptServerIds.has(server)),
+  );
+  const removedSkillIds = new Set(
+    (previous?.skills ?? [])
+      .map((skill) => skill.skill)
+      .filter((skill) => !keptSkillIds.has(skill)),
+  );
+  for (const known of [space.bot, space.otherBot, space.thirdBot, space.sharedBot]) {
+    known.mcps = (known.mcps ?? []).filter((server) => !removedServerIds.has(server));
+    known.skills = (known.skills ?? []).filter((skill) => !removedSkillIds.has(skill));
+  }
+  space.servers = [
+    ...space.servers.filter(
+      (server) => server.plugin !== previous?.plugin && !removedServerIds.has(server.server),
+    ),
+    ...serverRows,
+  ];
+  space.skills = [
+    ...space.skills.filter(
+      (skill) => skill.plugin !== previous?.plugin && !removedSkillIds.has(skill.id),
+    ),
+    ...skillRows,
+  ];
   const installed: InstalledPackage = {
     plugin,
     name: entry.name,
-    version: entry.version,
+    version: preview.version ?? entry.version,
     commit: preview.commit,
     digest: preview.digest,
     source,
-    enabled: previous?.enabled ?? true,
+    enabled: sameSource ? previous.enabled : true,
     servers: serverRows.map((server) => ({
       server: server.server,
       name: server.name,
@@ -712,6 +791,7 @@ function installPreview(
     skills: skillRows.map((skill) => ({ skill: skill.id, name: skill.name })),
   };
   space.packages = [...space.packages.filter((known) => known.name !== entry.name), installed];
+  space.packageOrigins[plugin] = origin;
   return installed;
 }
 
@@ -1366,6 +1446,7 @@ export const space = {
   // look like another index installed the same bytes; null records the source
   // the preview page stated.
   indexInstallSource: null as string | null,
+  packageOrigins: { g1: "https://index.example.com" } as Record<string, string>,
   removeCleanup: null as string | null,
   // What the newest started sign-in's next poll answers with. A finished
   // sign-in connects the server the start named, or registers the new one; a
@@ -1721,6 +1802,7 @@ export const space = {
     space.sourcePreviews = {};
     space.lostIndexInstalls = new Map();
     space.indexInstallSource = null;
+    space.packageOrigins = { g1: "https://index.example.com" };
     space.removeCleanup = null;
     space.signInState = "pending";
     space.signInSeq = 0;
@@ -3911,6 +3993,7 @@ export class FakeCommands {
           name: string;
           expected_digest: string;
           expected_source: string;
+          expected_installed_digest?: string;
         };
         space.sent.push(asked);
         const entry = browseEntry(asked.index, asked.name);
@@ -3930,10 +4013,20 @@ export class FakeCommands {
             "the package's source changed since it was previewed; review it again before installing",
           );
         }
+        if (asked.expected_installed_digest !== undefined) {
+          const current = space.packages.find((pkg) => pkg.name === asked.name);
+          if (current?.digest !== asked.expected_installed_digest) {
+            throw refuseCommand(
+              "invalid_argument",
+              "the installed package changed since this update was prepared",
+            );
+          }
+        }
         const installed = installPreview(
           entry,
           preview,
           space.indexInstallSource ?? preview.source,
+          asked.index,
         );
         // The entry is one the Space holds now, so the next browse answer marks
         // it as installed.
@@ -3999,6 +4092,7 @@ export class FakeCommands {
         const installed = installPreview(
           indexEntry({ name: preview.name, version: preview.version }),
           preview,
+          asked.source,
           asked.source,
         );
         return {
