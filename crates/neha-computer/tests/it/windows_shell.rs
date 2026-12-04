@@ -415,13 +415,7 @@ async fn a_windows_workspace_hard_link_is_refused() {
     let link = workspace.path().join("linked.txt");
     std::fs::write(&outside_file, "outside").unwrap();
     std::fs::hard_link(&outside_file, &link).unwrap();
-    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
-    let result = runtime
-        .execute(Action::Shell {
-            command: "exit 0".to_owned(),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).is_err());
     assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "outside");
 }
 

@@ -152,15 +152,15 @@ A Bot on a Hosted Computer starts in its own directory inside its Computer's Wor
 
 On a Local Computer, a Bot starts in its own directory inside its Computer's Workspace, and its default write range is that directory. It reads what the machine's user can read. [Design](design.md#isolation) hides the Computer's own configuration directory from a Bot with granted folders.
 
-A Windows Local Computer runs each shell under a restricted token at Low integrity. The shell writes and deletes only in the Bot's folder and its private temporary directory; the file tools keep their Workspace rules.
+A Windows Local Computer reads the machine with the machine user's rights. Its shell runs under a restricted token at Low integrity and writes and deletes only in the Bot's folder, the owner's grants, the run's directory, and a private temporary directory.
 
-The Computer's configuration directory is hidden from that shell by a mandatory read label. Grants, full access, and a run directory are unavailable in this mode.
+The Computer's configuration directory is hidden from that shell and from granted-mode file tools by a mandatory read label. Grants, full access, and a run directory use the same access model as Linux.
 
-A Windows Bot folder that contains a hard link, reparse point, or special file refuses shell actions until it is cleaned.
+A Windows Bot folder that contains a hard link, reparse point, or special file is refused until it is cleaned.
 
 On a Computer that several Bots share, one Bot at a time controls the keyboard and mouse.
 
-On a Linux Local Computer, the owner sets its access: granted folders, or full access. A Windows Local Computer keeps the managed write fence and has no such access model.
+On a Linux or Windows Local Computer, the owner sets its access: granted folders, or full access.
 
 A Local Computer states which access it supports, including granted folders, full access, and a run directory. A client offers only what the Computer states.
 

@@ -8,17 +8,20 @@
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
+use std::ffi::OsStr;
 #[cfg(unix)]
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 
 use crate::action::{ActionResult, ByteError, ToolOutput};
 use crate::output::{HEAD_BYTES, TAIL_BYTES, truncate};
 use neha::folder::{PathStyle, action_path_for, has_safe_components};
 
+#[cfg(windows)]
+use super::windows_fs as win;
 use super::{LocalRuntime, MAX_WRITE_BYTES, Mode, RuntimeError};
 
 const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
-const MAX_LIST_ENTRIES: usize = 1000;
+pub(super) const MAX_LIST_ENTRIES: usize = 1000;
 /// How many entries one Bot folder scan may visit.
 pub(super) const MAX_SCAN_ENTRIES: usize = 10_000;
 /// How many directories below the Bot folder one scan may descend.
@@ -54,16 +57,15 @@ impl LocalRuntime {
                 }
             }
         }
-        if !normalized.starts_with(&self.root) {
+        if !path_within(&normalized, &self.root) {
             return Err("the path escapes the workspace".to_owned());
         }
 
         // A symlink anywhere in the requested path is refused. Checking
         // `exists` would follow a dangling link, and a later write would
         // follow it too.
-        let relative = normalized
-            .strip_prefix(&self.root)
-            .map_err(|_| "the path escapes the workspace".to_owned())?;
+        let relative = relative_to(&normalized, &self.root)
+            .ok_or_else(|| "the path escapes the workspace".to_owned())?;
         let mut current = self.root.clone();
         for component in relative.components() {
             let Component::Normal(part) = component else {
@@ -182,28 +184,28 @@ impl LocalRuntime {
                     // through an opened descriptor and no-follow components, so
                     // a path is never re-resolved as a string. A relative path
                     // was resolved against the run's directory above.
-                    let relative = target
-                        .strip_prefix("/")
-                        .map_err(|_| ByteError::Failed("the path is not absolute".to_owned()))?;
-                    let root = std::fs::File::open("/").map_err(|error| {
+                    let root = machine_root(&target);
+                    let relative = relative_to(&target, &root)
+                        .ok_or_else(|| ByteError::Failed("the path is not absolute".to_owned()))?;
+                    let root = open_directory_path(&root).map_err(|error| {
                         ByteError::Failed(format!("cannot open the machine root: {error}"))
                     })?;
                     write_machine_file(&root, &relative.to_string_lossy(), bytes, mode)?;
                     return Ok(shown.to_owned());
                 }
-                let written = if let Ok(relative) = target.strip_prefix(&self.root) {
+                let written = if let Some(relative) = relative_to(&target, &self.root) {
                     let relative = relative.to_string_lossy();
                     write_machine_file(folder, &relative, bytes, mode)?;
                     shown.to_owned()
                 } else if let Some((root, write_root)) = self
                     .write_roots
                     .iter()
-                    .find(|(root, _)| target.starts_with(root))
+                    .find(|(root, _)| path_within(&target, root))
                 {
-                    let relative = target
-                        .strip_prefix(root)
-                        .map_err(|_| ByteError::Failed("the path left its write root".to_owned()))?
-                        .to_string_lossy();
+                    let relative = relative_to(&target, root).ok_or_else(|| {
+                        ByteError::Failed("the path left its write root".to_owned())
+                    })?;
+                    let relative = relative.to_string_lossy();
                     write_machine_file(write_root, &relative, bytes, mode)?;
                     shown.to_owned()
                 } else if path.is_absolute() {
@@ -221,22 +223,19 @@ impl LocalRuntime {
     }
 
     fn relative(&self, path: &Path) -> String {
-        path.strip_prefix(&self.root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned()
+        relative_to(path, &self.root)
+            .map(|relative| relative.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned())
     }
 
     /// Returns whether a path lies under one of this runtime's hidden roots.
     pub(super) fn is_hidden(&self, path: &Path) -> bool {
-        self.hidden.iter().any(|root| path.starts_with(root))
+        self.hidden.iter().any(|root| path_within(path, root))
     }
 
     /// Returns whether a path is denied for the file tools.
     pub(super) fn is_denied(&self, path: &Path) -> bool {
-        self.denied
-            .iter()
-            .any(|denied| path == denied || path.starts_with(denied))
+        self.denied.iter().any(|denied| path_within(path, denied))
     }
 
     /// Opens a file whose bytes this runtime may read.
@@ -366,9 +365,17 @@ impl LocalRuntime {
         Ok((file, metadata))
     }
 
-    /// Windows has no `/proc/self/fd`, and its managed runtime does not use
-    /// this method. Keep the match exhaustive with a clear refusal.
-    #[cfg(not(unix))]
+    /// Opens a Windows machine file through its verified handle.
+    #[cfg(windows)]
+    fn open_machine_read(&self, path: &Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
+        let (file, metadata) = win::open_machine_read(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        self.refuse_hidden(&file, path)?;
+        Ok((file, metadata))
+    }
+
+    /// A platform without machine-file descriptors refuses the read.
+    #[cfg(not(any(unix, windows)))]
     fn open_machine_read(&self, path: &Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
         Err(format!(
             "a real-machine read is not available on this platform: {}",
@@ -531,8 +538,17 @@ impl LocalRuntime {
         list_opened_directory(&directory, &self.relative(path))
     }
 
+    /// Lists a Windows machine directory through its verified handle.
+    #[cfg(windows)]
+    fn list_machine_directory(&self, path: &Path) -> Result<Vec<String>, String> {
+        let directory = win::open_directory_path(path)
+            .map_err(|error| format!("cannot list {}: {error}", self.relative(path)))?;
+        self.refuse_hidden(&directory, path)?;
+        win::list_opened_directory(&directory)
+    }
+
     /// Lists a directory on a system without real-drive descriptors.
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn list_machine_directory(&self, _path: &Path) -> Result<Vec<String>, String> {
         Err("a real Computer lists only on Unix".to_owned())
     }
@@ -640,7 +656,7 @@ fn is_reparse_point(_metadata: &std::fs::Metadata) -> bool {
 /// A file with more than one hard link may name an object outside the Bot's
 /// folder; the managed tools refuse it rather than write through it.
 #[cfg(windows)]
-fn is_hard_link(path: &std::path::Path, metadata: &std::fs::Metadata) -> bool {
+pub(super) fn is_hard_link(path: &std::path::Path, metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::io::AsRawHandle as _;
 
     use windows_sys::Win32::Storage::FileSystem::{
@@ -661,7 +677,7 @@ fn is_hard_link(path: &std::path::Path, metadata: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(unix)]
-fn is_hard_link(_path: &std::path::Path, metadata: &std::fs::Metadata) -> bool {
+pub(super) fn is_hard_link(_path: &std::path::Path, metadata: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt as _;
 
     metadata.is_file() && metadata.nlink() > 1
@@ -690,6 +706,66 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
+/// Returns whether `path` is `root` or lies below it, with the platform's
+/// component comparison rules.
+pub(super) fn path_within(path: &Path, root: &Path) -> bool {
+    relative_to(path, root).is_some()
+}
+
+/// Returns the relative part of `path` below `root`, comparing Windows
+/// components case-insensitively and always requiring a component boundary.
+pub(super) fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut remaining = path.components();
+        for expected in root.components() {
+            let Some(actual) = remaining.next() else {
+                return None;
+            };
+            if !actual
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy())
+            {
+                return None;
+            }
+        }
+        let mut relative = PathBuf::new();
+        for component in remaining {
+            match component {
+                Component::Normal(part) => relative.push(part),
+                Component::CurDir => {}
+                Component::ParentDir => return None,
+                Component::Prefix(_) | Component::RootDir => return None,
+            }
+        }
+        Some(relative)
+    }
+    #[cfg(not(windows))]
+    {
+        path.strip_prefix(root).ok().map(Path::to_path_buf)
+    }
+}
+
+/// Returns the filesystem root that contains one absolute machine path.
+pub(super) fn machine_root(_path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let mut root = PathBuf::new();
+        for component in _path.components() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => root.push(component),
+                _ => break,
+            }
+        }
+        root
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/")
+    }
+}
+
 /// The message a real-mode read or write returns for a hidden path.
 ///
 /// It names the path but never carries any of its bytes: a refused read must
@@ -711,8 +787,14 @@ pub(super) fn opened_path(opened: &std::fs::File) -> std::io::Result<PathBuf> {
     std::fs::read_link(format!("/proc/self/fd/{}", opened.as_raw_fd()))
 }
 
+/// Reads a Windows handle's final DOS path.
+#[cfg(windows)]
+pub(super) fn opened_path(opened: &std::fs::File) -> std::io::Result<PathBuf> {
+    win::opened_path(opened)
+}
+
 /// Refuses to guess an opened file's real path on a system without `/proc`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(super) fn opened_path(_opened: &std::fs::File) -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -892,6 +974,16 @@ fn folder_open_error(
     }
 }
 
+/// Creates and opens a Windows Bot folder below its verified workspace.
+#[cfg(windows)]
+pub(super) fn open_or_create_machine_folder(
+    workspace: &std::fs::File,
+    name: &OsStr,
+    folder_path: &Path,
+) -> Result<std::fs::File, RuntimeError> {
+    win::open_or_create_machine_folder(workspace, name, folder_path)
+}
+
 /// Scans a Bot's folder once, refusing links and special files.
 ///
 /// The scan is bounded: at most [`MAX_SCAN_ENTRIES`] entries and
@@ -904,6 +996,15 @@ pub(super) fn scan_bot_folder(
 ) -> Result<(), RuntimeError> {
     let mut budget = MAX_SCAN_ENTRIES;
     scan_directory(folder, folder_path, Path::new(""), 0, &mut budget)
+}
+
+/// Scans a Windows Bot folder for reparse points, hard links, and special files.
+#[cfg(windows)]
+pub(super) fn scan_bot_folder(
+    folder: &std::fs::File,
+    folder_path: &Path,
+) -> Result<(), RuntimeError> {
+    win::scan_bot_folder(folder, folder_path)
 }
 
 /// Scans one directory of a Bot folder, refusing what a write must not meet.
@@ -1094,8 +1195,14 @@ pub(super) fn open_directory_path(path: &Path) -> std::io::Result<std::fs::File>
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// Opens a Windows directory without following a reparse point.
+#[cfg(windows)]
+pub(super) fn open_directory_path(path: &Path) -> std::io::Result<std::fs::File> {
+    win::open_directory_path(path)
+}
+
 /// Opens a directory without following a symlink, on a system without them.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(super) fn open_directory_path(_path: &Path) -> std::io::Result<std::fs::File> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -1168,8 +1275,14 @@ pub(super) fn is_symlink_error(_error: &std::io::Error) -> bool {
     false
 }
 
+/// Opens a Windows write root through verified directory handles.
+#[cfg(windows)]
+pub(super) fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    win::open_write_root(directory)
+}
+
 /// A real Computer runs only on Unix, where a write root can be a descriptor.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(super) fn open_write_root(_directory: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -1229,12 +1342,20 @@ fn write_machine_file(
         .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))
 }
 
-/// Writes bytes to a relative path inside a real machine's folder.
-///
-/// A real Computer only exists on Unix, where its folder can be opened as a
-/// directory and stepped into; the constructor already refuses any other
-/// platform.
-#[cfg(not(unix))]
+/// Writes bytes through a Windows machine folder handle.
+#[cfg(windows)]
+fn write_machine_file(
+    folder: &std::fs::File,
+    input: &str,
+    bytes: &[u8],
+    mode: Option<u32>,
+) -> Result<(), ByteError> {
+    win::write_machine_file(folder, input, bytes, mode)
+}
+
+/// Writes bytes to a relative path inside a real machine's folder on a
+/// platform without machine-file handles.
+#[cfg(not(any(unix, windows)))]
 fn write_machine_file(
     _folder: &std::fs::File,
     _input: &str,

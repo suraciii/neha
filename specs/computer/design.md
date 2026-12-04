@@ -93,9 +93,15 @@ Bots assigned to one Computer share its files and logins. On a Local Computer th
 
 On a Local Computer with granted folders, a Bot's write range is its own directory inside the Computer's Workspace and the granted folders, and it reads with the machine user's rights. The file tools check every write path. On Linux, the shell runs in an operating-system sandbox that mounts the machine read-only except those write roots.
 
-On Windows, a Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder and a fresh daemon-created temporary directory outside it.
+On Windows, a Local Computer's shell runs under a `WRITE_RESTRICTED` token at Low integrity. The token carries the logon SID, Everyone, and deterministic capability SIDs for the Bot's folder, a fresh daemon-created temporary directory outside it, and the run's grants and working directory.
 
-Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check. ACL reads and writes use verified non-reparse handles, and the workspace scan refuses hard links, reparse points, special files, and trees beyond the managed limits.
+Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check.
+
+ACL reads and writes use verified non-reparse handles, and each write root is scanned for hard links, reparse points, special files, and trees beyond the managed limits.
+
+Windows machine file tools open directories with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` and compare hidden or denied paths by the opened handle's final path. Reparse points and hard links are refused.
+
+Windows comparisons ignore ASCII case and require a component boundary. A removed grant's capability ACE is revoked best-effort; a failed revoke is logged and remains inert to later tokens.
 
 The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. An extended startup attribute list limits inheritance to the three pipe handles.
 

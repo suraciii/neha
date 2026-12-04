@@ -57,6 +57,7 @@ const SCRIPT_DIR: &str = "/tmp/neha-script";
 #[cfg(target_os = "linux")]
 const SCRIPT_MEMFD_NAME: &std::ffi::CStr = c"neha-script";
 /// The system directories a shell searches for its commands.
+#[cfg(not(windows))]
 const SHELL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// The sandbox's own `/tmp`, which a fenced shell gets instead of the host's.
 const SANDBOX_TMPDIR: &str = "/tmp";
@@ -252,7 +253,7 @@ impl LocalRuntime {
                 ),
                 _temporary_files: vec![script, arguments_file, wrapper],
                 #[cfg(windows)]
-                sandboxed: true,
+                sandboxed: !self.full_access,
             };
             // The guards unlink all staged files when this future ends,
             // including when a channel drop cancels it.
@@ -412,12 +413,6 @@ impl LocalRuntime {
         script: Option<&SealedScript>,
     ) -> Result<PreparedShell, ActionResult> {
         #[cfg(windows)]
-        if self.hosted.is_some() || !matches!(&self.mode, Mode::Managed) {
-            return Err(ActionResult::failed(
-                "this Windows runtime cannot start a fenced or full-access shell",
-            ));
-        }
-        #[cfg(windows)]
         let mut temporary_script = None;
         let process = if let Some(bwrap) = &self.hosted {
             let mut arguments = hosted_sandbox_args(
@@ -471,16 +466,20 @@ impl LocalRuntime {
                 // started. Its wrapper ends every process the command leaves
                 // behind, including one that moved to its own process group.
                 Mode::Machine { .. } if self.full_access => {
+                    #[cfg(windows)]
+                    {
+                        let (process, script) = windows_shell(command, self.base())?;
+                        temporary_script = script;
+                        process
+                    }
+                    #[cfg(not(windows))]
                     full_access_shell_command(command, self.base())
                 }
                 #[cfg(windows)]
                 Mode::Machine { .. } => {
-                    // The guard above refuses every non-managed Windows
-                    // runtime before a command can be built without the
-                    // suspended/Job Object launch flags.
-                    return Err(ActionResult::failed(
-                        "this Windows runtime cannot start a fenced or full-access shell",
-                    ));
+                    let (process, script) = windows_shell(command, self.base())?;
+                    temporary_script = script;
+                    process
                 }
                 #[cfg(not(windows))]
                 Mode::Machine { bwrap, folder } => {
@@ -621,7 +620,7 @@ impl LocalRuntime {
             #[cfg(windows)]
             _temporary_files: temporary_script.into_iter().collect(),
             #[cfg(windows)]
-            sandboxed: true,
+            sandboxed: !self.full_access,
         })
     }
 
@@ -656,7 +655,16 @@ impl LocalRuntime {
         } else {
             let temporary = match &self.mode {
                 Mode::Managed => self.root.join(".tmp"),
-                Mode::Machine { .. } => PathBuf::from(SANDBOX_TMPDIR),
+                Mode::Machine { .. } => {
+                    #[cfg(windows)]
+                    {
+                        std::env::temp_dir()
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        PathBuf::from(SANDBOX_TMPDIR)
+                    }
+                }
             };
             (self.root.clone(), temporary)
         };
@@ -856,8 +864,18 @@ impl LocalRuntime {
         process.env("TMP", &temporary).env("TEMP", &temporary);
         let root = self.root.clone();
         let hidden = self.hidden.clone();
+        let write_roots = self
+            .write_roots
+            .iter()
+            .map(|(root, _)| root.clone())
+            .collect::<Vec<_>>();
         let sandbox = match tokio::task::spawn_blocking(move || {
-            super::windows_sandbox::WindowsSandbox::new(&root, &temporary, &hidden)
+            super::windows_sandbox::WindowsSandbox::new_with_write_roots(
+                &root,
+                &temporary,
+                &hidden,
+                &write_roots,
+            )
         })
         .await
         {
@@ -1354,6 +1372,7 @@ trap 'exit 143' TERM
 /// The wrapper needs `/proc` to find descendants that left the process group,
 /// and only Linux has the tracking that a timeout or a closed channel uses; on
 /// another Unix the command keeps the plain process-group rule.
+#[cfg(not(windows))]
 fn full_access_shell_command(command: &str, base: &Path) -> Command {
     let mut process = Command::new("sh");
     #[cfg(target_os = "linux")]

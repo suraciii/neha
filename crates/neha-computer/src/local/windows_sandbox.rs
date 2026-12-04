@@ -15,6 +15,7 @@
 
 #[cfg(feature = "test-support")]
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
@@ -33,8 +34,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo,
-    NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID,
-    TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo,
+    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
     ACL, ACL_REVISION, AddMandatoryAce, CONTAINER_INHERIT_ACE, CopySid, CreateRestrictedToken,
@@ -133,6 +134,17 @@ impl WindowsSandbox {
     /// reverse order. Hidden-label failures are reported without disabling the
     /// write fence; the caller probes and documents the effective read boundary.
     pub fn new(root: &Path, temporary: &Path, hidden: &[PathBuf]) -> Result<Self, Win32Error> {
+        Self::new_with_write_roots(root, temporary, hidden, &[])
+    }
+
+    /// Applies the Bot root, private temporary root, and this run's additional
+    /// write roots before creating the restricted token.
+    pub fn new_with_write_roots(
+        root: &Path,
+        temporary: &Path,
+        hidden: &[PathBuf],
+        write_roots: &[PathBuf],
+    ) -> Result<Self, Win32Error> {
         let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let expected_root_parent = root.parent().ok_or_else(|| {
             Win32Error::new("verify_path", 0, "the workspace has no parent directory")
@@ -182,8 +194,46 @@ impl WindowsSandbox {
         let mut rollback = Vec::new();
         let mut warnings = Vec::new();
         let mut read_hiding_complete = true;
+        let mut extra_paths = Vec::new();
+        let mut extra_sids = Vec::new();
+        let mut seen_roots = HashSet::new();
+        seen_roots.insert(root.path.to_string_lossy().to_lowercase());
+        seen_roots.insert(temporary.path.to_string_lossy().to_lowercase());
+        for path in write_roots {
+            let canonical = verified_directory_path(path)?;
+            if neha::folder::PathStyle::Windows.is_drive_root(&canonical.to_string_lossy()) {
+                return Err(Win32Error::new(
+                    "verify_path",
+                    0,
+                    "a write root cannot be a drive root",
+                ));
+            }
+            if !seen_roots.insert(canonical.to_string_lossy().to_lowercase()) {
+                continue;
+            }
+            if hidden
+                .iter()
+                .any(|hidden| super::fs::path_within(&canonical, hidden))
+                || hidden
+                    .iter()
+                    .any(|hidden| super::fs::path_within(hidden, &canonical))
+            {
+                return Err(Win32Error::new(
+                    "verify_path",
+                    0,
+                    "a write root overlaps a hidden path",
+                ));
+            }
+            let opened = OpenedPath::open(&canonical)?;
+            scan_write_root(&opened)?;
+            extra_sids.push(parse_sid(&workspace_write_sid(&canonical))?);
+            extra_paths.push(opened);
+        }
 
-        for (path, sid) in [(&root, &root_sid), (&temporary, &temporary_sid)] {
+        for (path, sid) in std::iter::once((&root, &root_sid))
+            .chain(std::iter::once((&temporary, &temporary_sid)))
+            .chain(extra_paths.iter().zip(extra_sids.iter()))
+        {
             match apply_write_root(path, sid, &low, &world) {
                 Ok(Some(snapshot)) => rollback.push(snapshot),
                 Ok(None) => {}
@@ -208,7 +258,10 @@ impl WindowsSandbox {
                 "forced token failure for the integration suite",
             ));
         }
-        match RestrictedToken::new(&root_sid, &temporary_sid, &low, &world) {
+        let additional = std::iter::once(&temporary_sid)
+            .chain(extra_sids.iter())
+            .collect::<Vec<_>>();
+        match RestrictedToken::new(&root_sid, &additional, &low, &world) {
             Ok(token) => Ok(Self {
                 token,
                 warnings,
@@ -561,7 +614,7 @@ struct RestrictedToken(usize);
 impl RestrictedToken {
     fn new(
         root_sid: &OwnedSid,
-        temporary_sid: &OwnedSid,
+        additional_sids: &[&OwnedSid],
         low: &SidBuffer,
         world: &SidBuffer,
     ) -> Result<Self, Win32Error> {
@@ -581,7 +634,7 @@ impl RestrictedToken {
         let mut restricted = std::ptr::null_mut();
         let result = (|| -> Result<Self, Win32Error> {
             let logon = find_logon_sid(current)?;
-            let restricting = [
+            let mut restricting = vec![
                 SID_AND_ATTRIBUTES {
                     Sid: logon.as_ptr(),
                     Attributes: 0,
@@ -594,11 +647,11 @@ impl RestrictedToken {
                     Sid: root_sid.as_ptr(),
                     Attributes: 0,
                 },
-                SID_AND_ATTRIBUTES {
-                    Sid: temporary_sid.as_ptr(),
-                    Attributes: 0,
-                },
             ];
+            restricting.extend(additional_sids.iter().map(|sid| SID_AND_ATTRIBUTES {
+                Sid: sid.as_ptr(),
+                Attributes: 0,
+            }));
             // SAFETY: `current` is the live daemon token, every restricting SID
             // points to a live SID allocation for the call, and `restricted`
             // receives the new owned token handle.
@@ -1188,6 +1241,60 @@ fn apply_write_root(
     Ok(Some(snapshot))
 }
 
+/// Removes one capability SID's ACE from a former write root.
+///
+/// The Low label and ambient-delete deny may remain: they do not grant the SID
+/// any access, and a later token that does not carry the SID cannot use them.
+pub fn revoke_write_root(path: &Path) -> Result<(), Win32Error> {
+    let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let canonical = verified_directory_path(path)?;
+    let opened = OpenedPath::open(&canonical)?;
+    let sid = parse_sid(&workspace_write_sid(&canonical))?;
+    let snapshot = read_security(&opened)?;
+    if !acl_has_sid(snapshot.dacl, sid.as_ptr()) {
+        return Ok(());
+    }
+    let entry = explicit_access(sid.as_ptr(), REVOKE_ACCESS, 0, 0);
+    let mut merged = std::ptr::null_mut();
+    // SAFETY: the entry and old ACL are live for the call; the returned ACL is
+    // a separate LocalAlloc allocation freed below.
+    let result = unsafe { SetEntriesInAclW(1, &entry, snapshot.dacl, &mut merged) };
+    if result != ERROR_SUCCESS || merged.is_null() {
+        if !merged.is_null() {
+            // SAFETY: a non-null merged ACL is owned by this call.
+            unsafe { LocalFree(merged.cast()) };
+        }
+        return Err(Win32Error::new(
+            "SetEntriesInAclW",
+            result,
+            format!("revoking {}", canonical.display()),
+        ));
+    }
+    // SAFETY: the verified object handle and merged ACL are live for the call;
+    // Windows copies the DACL before returning.
+    let applied = unsafe {
+        SetSecurityInfo(
+            opened.handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            merged,
+            std::ptr::null(),
+        )
+    };
+    // SAFETY: `merged` is the LocalAlloc ACL returned by SetEntriesInAclW.
+    unsafe { LocalFree(merged.cast()) };
+    if applied != ERROR_SUCCESS {
+        return Err(Win32Error::new(
+            "SetSecurityInfo",
+            applied,
+            format!("revoking {}", canonical.display()),
+        ));
+    }
+    Ok(())
+}
+
 fn apply_hidden_tree(
     path: &Path,
     rollback: &mut Vec<SecuritySnapshot>,
@@ -1437,6 +1544,41 @@ fn has_exact_entry(
                     return true;
                 }
             }
+        }
+        offset += ace_size;
+    }
+    false
+}
+
+fn acl_has_sid(acl: *const ACL, sid: windows_sys::Win32::Security::PSID) -> bool {
+    if acl.is_null() {
+        return false;
+    }
+    // SAFETY: the ACL pointer belongs to a live security descriptor; all reads
+    // are bounded by its recorded size.
+    let header = unsafe { &*acl };
+    let size = header.AclSize as usize;
+    if !(8..=1_048_576).contains(&size) {
+        return false;
+    }
+    let bytes = acl.cast::<u8>();
+    let mut offset = 8_usize;
+    for _ in 0..header.AceCount {
+        if offset + 8 > size {
+            return false;
+        }
+        // SAFETY: the ACE header and inline SID lie inside this ACL. The SID
+        // is DWORD-aligned by the ACL format.
+        let ace_size = unsafe {
+            u16::from_le_bytes([*bytes.add(offset + 2), *bytes.add(offset + 3)]) as usize
+        };
+        if ace_size < 8 || offset + ace_size > size {
+            return false;
+        }
+        let found_sid = unsafe { bytes.add(offset + 8).cast_mut().cast() };
+        // SAFETY: both pointers are live SIDs for this comparison.
+        if unsafe { EqualSid(found_sid, sid) } != 0 {
+            return true;
         }
         offset += ace_size;
     }

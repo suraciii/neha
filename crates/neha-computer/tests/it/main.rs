@@ -11,4 +11,6 @@ mod local;
 mod screen;
 
 #[cfg(windows)]
+mod windows_machine;
+#[cfg(windows)]
 mod windows_shell;

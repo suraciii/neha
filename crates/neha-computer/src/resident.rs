@@ -131,15 +131,19 @@ pub fn machine_base(
     match runtimes.entry(key) {
         Entry::Occupied(entry) => Ok(Arc::clone(entry.get())),
         Entry::Vacant(entry) => {
-            // Windows has no directory descriptors or bubblewrap. The managed
-            // runtime creates the Bot folder, keeps its file tools inside that
-            // folder, and supports the same actions.
+            // Windows keeps the Bot folder as a verified directory handle and
+            // uses the same machine read/write/access model as Unix.
             #[cfg(windows)]
             let runtime = {
-                let folder = folder_for(workspace, bot)?;
-                LocalRuntime::machine_with_hidden(&folder, hidden.to_vec())
-                    .map_err(|error| error.to_string())?
-                    .with_denied(denied.to_vec())
+                let root =
+                    LocalRuntime::open_workspace(workspace).map_err(|error| error.to_string())?;
+                if full_access {
+                    LocalRuntime::full_access(&root, bot).map_err(|error| error.to_string())?
+                } else {
+                    LocalRuntime::machine_at(&root, bot, hidden.to_vec())
+                        .map_err(|error| error.to_string())?
+                        .with_denied(denied.to_vec())
+                }
             };
             // Open the workspace root without following a symlink, then walk
             // the Bot's folder through descriptors: a swapped path component
