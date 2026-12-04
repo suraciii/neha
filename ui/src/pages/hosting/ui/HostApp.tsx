@@ -26,14 +26,7 @@ import {
   spaceReturnFromLocation,
   tookReturnAttempt,
 } from "../model/hostLocation";
-import type {
-  Account,
-  AdminAccount,
-  AdminSpace,
-  AdminTab,
-  Space,
-  SpaceMember,
-} from "../model/hostTypes";
+import type { Account, Space, SpaceMember } from "../model/hostTypes";
 import AdminView from "./AdminView";
 import JoinView from "./JoinView";
 import ResetView from "./ResetView";
