@@ -855,6 +855,22 @@ describe("HostApp Space invitation management", () => {
   const invitationUrl = "http://localhost:3000/space-invite#space-secret";
   const handoffUrl = "https://work.example.test/__auth?code=handoff-code";
 
+  it("shows a translated error when the generated link is empty", async () => {
+    mockHostApi({ account, quota: 1, spaces: [space], spaceInvitationUrl: "" });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const row = spaceRowByText(view.container, space.name);
+    flush(() =>
+      fireEvent.click(required(buttonByText(row, "Invite"), "the Invite action is missing")),
+    );
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("The deployment could not answer."),
+    );
+    expect(view.container.textContent).not.toContain("host.error.generic");
+  });
+
   it("generates, selects, copies, and dismisses a Space invitation URL", async () => {
     const writeText = mockClipboard();
     const fetchSpy = mockHostApi({

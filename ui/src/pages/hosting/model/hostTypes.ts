@@ -36,3 +36,34 @@ export interface SpaceMember {
   role: string;
   joined_at: number;
 }
+
+export interface Invitation {
+  id: string;
+  quota: number;
+  created_at: number;
+  expires_at: number;
+  used_at: number | null;
+  used_by: string | null;
+  expires?: boolean;
+}
+
+export interface CreatedInvitation {
+  url: string;
+  invitation: Invitation;
+}
+
+export interface SpaceInvitation {
+  id: string;
+  space_id: string;
+  created_by: string;
+  created_at: number;
+  expires_at: number;
+  used_at: number | null;
+  used_by: string | null;
+  revoked_at: number | null;
+}
+
+export interface CreatedSpaceInvitation {
+  url: string;
+  invitation: SpaceInvitation;
+}
