@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import HostApp from "./HostApp";
 
@@ -2223,6 +2223,8 @@ describe("HostApp password reset", () => {
 });
 
 describe("HostApp Space return", () => {
+  beforeEach(() => window.sessionStorage.clear());
+
   const account: TestAccount = {
     id: "account-1",
     email: "owner@example.test",
@@ -2321,6 +2323,37 @@ describe("HostApp Space return", () => {
       "/api/host/invitations",
       expect.objectContaining({ method: "GET" }),
     );
+  });
+
+  it("stops when a return was just attempted and the page came back", async () => {
+    window.history.replaceState(null, "", "/login?space=space-1");
+    window.sessionStorage.setItem("neha.return.space-1", String(Date.now()));
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("alert").textContent).toContain(
+      "The Space could not finish signing you in.",
+    );
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
+    ).toBe(false);
+    expect(window.location.search).toBe("");
+  });
+
+  it("stops after a failed handoff instead of entering the Space again", async () => {
+    window.history.replaceState(null, "", "/login?space=space-1&failed=1");
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("alert").textContent).toContain(
+      "The Space could not finish signing you in.",
+    );
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
+    ).toBe(false);
+    expect(window.location.search).toBe("");
   });
 
   it("loads Your Spaces normally after sign-in without a Space return parameter", async () => {

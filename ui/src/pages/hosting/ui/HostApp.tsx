@@ -198,6 +198,25 @@ function spaceReturnFromLocation(): string {
   return new URLSearchParams(window.location.search).get("space")?.trim() ?? "";
 }
 
+function spaceReturnFailedFromLocation(): boolean {
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (path !== "/" && path !== "/login") return false;
+  return new URLSearchParams(window.location.search).get("failed") === "1";
+}
+
+/** Whether this browser just tried the same automatic return. */
+function tookReturnAttempt(spaceId: string): boolean {
+  const key = `neha.return.${spaceId}`;
+  try {
+    const previous = Number(window.sessionStorage.getItem(key) ?? "0");
+    if (Number.isFinite(previous) && Date.now() - previous < 15_000) return true;
+    window.sessionStorage.setItem(key, String(Date.now()));
+  } catch {
+    // Storage can be unavailable; the server-side failure page still stops.
+  }
+  return false;
+}
+
 function hashTokenFromLocation(): string {
   const token = window.location.hash.slice(1);
   if (!token) return "";
@@ -889,6 +908,7 @@ export default function HostApp() {
   const [admin, setAdmin] = createSignal(isAdminLocation());
   const [resetting, setResetting] = createSignal(isResetLocation());
   const [returnSpaceId, setReturnSpaceId] = createSignal(spaceReturnFromLocation());
+  const [returnFailed, setReturnFailed] = createSignal(spaceReturnFailedFromLocation());
 
   const [token, setToken] = createSignal("");
   const [email, setEmail] = createSignal("");
@@ -1031,14 +1051,26 @@ export default function HostApp() {
 
   function clearSpaceReturn() {
     setReturnSpaceId("");
+    setReturnFailed(false);
     const url = new URL(window.location.href);
     url.searchParams.delete("space");
+    url.searchParams.delete("failed");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   }
 
   async function enterReturnSpace(value: Account) {
     const spaceId = returnSpaceId();
-    if (!spaceId) {
+    if (!spaceId || returnFailed()) {
+      const failed = returnFailed();
+      clearSpaceReturn();
+      setError(failed ? t("host.login.return_failed") : null);
+      await loadAccountData(value);
+      return;
+    }
+
+    if (tookReturnAttempt(spaceId)) {
+      clearSpaceReturn();
+      setError(t("host.login.return_failed"));
       await loadAccountData(value);
       return;
     }
@@ -2967,7 +2999,9 @@ export default function HostApp() {
               <h1>{t("host.login.title")}</h1>
               <p class="host__muted">{t("host.login.hint")}</p>
               <Show when={returnSpaceId()}>
-                <p class="host__muted">{t("host.login.return_hint")}</p>
+                <p class="host__muted">
+                  {t(returnFailed() ? "host.login.return_failed" : "host.login.return_hint")}
+                </p>
               </Show>
               <Show when={admin()}>
                 <p class="host__muted">{t("host.admin.login_hint")}</p>

@@ -99,7 +99,7 @@ const en = {
   "spaces.remove.aria": "Remove {label}",
   "spaces.remove.confirm": "Remove {label} from this app?",
   "spaces.remove.confirmText":
-    "This signs this computer out of the Space. It does not leave or delete the Space.",
+    "This only removes the Space from this app. It does not leave or delete the Space.",
   "spaces.remove.action": "Remove from this app",
   "spaces.remove.failed": "That Space could not be removed.",
   "spaces.add.button": "Add a Space…",
@@ -1437,6 +1437,7 @@ const en = {
   "host.login.title": "Sign in",
   "host.login.hint": "Use the email and password of your deployment account.",
   "host.login.return_hint": "After you sign in, you will return to the Space you opened.",
+  "host.login.return_failed": "The Space could not finish signing you in.",
   "host.login.return_unavailable":
     "This Space is not available to your Account. Choose one of your Spaces below.",
   "host.login.action": "Sign in",
@@ -1825,7 +1826,7 @@ const zh: Record<MessageKey, string> = {
   "spaces.remove": "移除",
   "spaces.remove.aria": "移除 {label}",
   "spaces.remove.confirm": "从这台应用移除 {label}？",
-  "spaces.remove.confirmText": "这会在这台计算机上登出该 Space。这不会离开或删除该 Space。",
+  "spaces.remove.confirmText": "这只会从这台应用移除该 Space。这不会离开或删除该 Space。",
   "spaces.remove.action": "从这台应用移除",
   "spaces.remove.failed": "无法移除那个 Space。",
   "spaces.add.button": "添加 Space…",
@@ -3132,6 +3133,7 @@ const zh: Record<MessageKey, string> = {
   "host.login.title": "登录",
   "host.login.hint": "使用部署账号的邮箱和密码。",
   "host.login.return_hint": "登录后将返回你打开的 Space。",
+  "host.login.return_failed": "该 Space 未能完成登录。请在下方选择其他 Space。",
   "host.login.return_unavailable": "这个 Space 不在你的账号可用范围内。请在下方选择其他 Space。",
   "host.login.action": "登录",
   "host.login.forgot": "重置密码？",

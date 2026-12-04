@@ -309,7 +309,9 @@ function createView(url, entry = null) {
     // consumed, the canonical host a loopback address redirected to.
     const shown = (_event, next) => notePage(entry, next);
     contents.on("did-navigate", shown);
-    contents.on("did-navigate-in-page", shown);
+    contents.on("did-navigate-in-page", (event, next, isMainFrame) => {
+      if (isMainFrame) shown(event, next);
+    });
     contents.on("did-fail-load", (_event, _code, _text, _url, isMainFrame) => {
       if (isMainFrame) setOnline(entry, false);
     });
@@ -321,15 +323,17 @@ function createView(url, entry = null) {
 function notePage(entry, url) {
   const shownOrigin = selection.originKey(url);
   // The root sign-in page is a page for this Space, but it is not the Space's
-  // origin. Keep cookies and sign-out bound to the Space until its own callback.
-  if (shownOrigin === entry.origin || selection.canonicalLocalRedirect(entry.origin, url)) {
-    entry.origin = shownOrigin;
-  }
+  // origin. Keep the saved address, its cookies, and its saved row bound to the
+  // Space; a root page must never settle into another entry.
+  const ownsPage =
+    shownOrigin === entry.origin || selection.canonicalLocalRedirect(entry.origin, url);
   // Only a navigation that committed reaches here: the error page a failed load
   // draws does not.
   setOnline(entry, true);
+  if (!ownsPage) return;
+  entry.origin = shownOrigin;
   const settled = selection.settledRemoteUrl(model, url);
-  if (settled) settleEntry(entry, settled);
+  if (settled && selection.originKey(settled) === shownOrigin) settleEntry(entry, settled);
 }
 
 /**
@@ -960,8 +964,12 @@ async function addRemoteSpace(input) {
   // Do not follow a redirect here: the Space may redirect to its browser host
   // (`*.localhost`), which Node cannot resolve on Windows. Chromium resolves it
   // when the window loads the address.
-  const response = await fetch(selection.probeUrl(key), {
+  const original = new URL(key);
+  const probe = new URL(selection.probeUrl(key));
+  const headers = probe.hostname !== original.hostname ? { host: original.host } : undefined;
+  const response = await fetch(probe, {
     redirect: "manual",
+    headers,
     signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok && !(response.status >= 300 && response.status < 400)) {
@@ -972,22 +980,12 @@ async function addRemoteSpace(input) {
   log(`opened the remote Space at ${key}`);
 }
 
-/** The session cookie this browser holds for one Space, if any. */
-async function sessionCookieFor(key) {
-  try {
-    const cookies = await session.defaultSession.cookies.get({ url: key });
-    return cookies.find((cookie) => cookie.name.startsWith("neha_session_")) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Signs out of one Space and forgets it here.
+ * Forgets one Space here.
  *
- * Removing a Space ends this browser's session there rather than leaving it to
- * expire: the Space's own account screen would otherwise list a client nobody
- * can find, and a shared machine would keep a door open.
+ * The browser keeps the deployment's root session, which every saved Space
+ * shares; ending it to remove one Space would sign out the others. Removing a
+ * Space never leaves it or deletes it.
  */
 async function removeSpace(key) {
   if (key === selection.LOCAL_KEY) {
@@ -998,18 +996,6 @@ async function removeSpace(key) {
   // address the User typed: a loopback address redirects to the Space's own
   // host, and that host holds the cookie.
   const origin = entry?.origin ?? key;
-  const cookie = await sessionCookieFor(origin);
-  if (cookie) {
-    try {
-      await fetch(`${spaceRoot(origin)}/api/logout`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${cookie.value}` },
-        signal: AbortSignal.timeout(5_000),
-      });
-    } catch (error) {
-      log("the Space did not answer the sign-out:", error.message);
-    }
-  }
   try {
     const cookies = await session.defaultSession.cookies.get({ url: origin });
     for (const cookie of cookies) await session.defaultSession.cookies.remove(origin, cookie.name);

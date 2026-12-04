@@ -143,7 +143,7 @@ describe("the Spaces picker", () => {
     expect(api.open).toHaveBeenCalledWith("https://acme.example");
   });
 
-  it("asks before removing a Space, and says it signs this computer out", async () => {
+  it("asks before removing a Space, and says what Remove leaves alone", async () => {
     const api = picker();
     const view = render(() => <SpacesMenu />);
     await waitFor(() => expect(rows(view)).toHaveLength(3));
@@ -156,7 +156,7 @@ describe("the Spaces picker", () => {
       "Remove Acme from this app?",
     );
     expect(confirm?.querySelector(".spacelist__confirm-text")?.textContent).toBe(
-      "This signs this computer out of the Space. It does not leave or delete the Space.",
+      "This only removes the Space from this app. It does not leave or delete the Space.",
     );
 
     flush(() => fireEvent.click(button(view, "Remove from this app")));

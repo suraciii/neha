@@ -432,6 +432,13 @@ pub(super) async fn space_page(
     root.set_query(None);
     root.set_fragment(None);
     root.query_pairs_mut().append_pair("space", space_id);
+    // A failed handoff must not bounce between the Space and the root forever.
+    if uri
+        .query()
+        .is_some_and(|query| query.split('&').any(|part| part == "auth=failed"))
+    {
+        root.query_pairs_mut().append_pair("failed", "1");
+    }
     (
         StatusCode::FOUND,
         [(axum::http::header::LOCATION, root.as_str())],

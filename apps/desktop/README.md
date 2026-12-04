@@ -60,10 +60,10 @@ other Spaces. Choosing it opens the Spaces page too.
 A Space's label is its host until the User renames it on this computer. The label
 stays in the app's own list and never changes the Space's record.
 
-**Remove from this app** asks first, then sends `POST /api/logout` with that
-Space's session cookie, removes the entry, and clears that origin's cookies. The
-Space ends the session when it answers; an unreachable Space keeps the session
-until it expires. The Local Space entry offers no Remove and no rename.
+**Remove from this app** asks first, removes the entry, and clears the cookies
+this app holds for that origin. It keeps the deployment root session that the
+other saved Spaces share, so it does not leave or delete the Space. The Local
+Space entry offers no Remove and no rename.
 
 The window title names the Space: `Acme — Neha`, and `(2) Acme — Neha` while two
 Bots in it wait on the User.

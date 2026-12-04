@@ -117,8 +117,11 @@ function rootOriginFor(value) {
   ) {
     return current.origin;
   }
-  if (current.protocol === "http:" && /^neha-[a-f0-9]+\.localhost$/.test(current.hostname)) {
+  if (current.protocol === "http:" && current.hostname.endsWith(".localhost")) {
     return `http://localhost${current.port ? `:${current.port}` : ""}`;
+  }
+  if (current.protocol === "http:" && current.hostname === "localhost") {
+    return current.origin;
   }
   if (current.protocol !== "https:") return null;
   const labels = current.hostname.split(".");

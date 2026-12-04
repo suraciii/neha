@@ -313,8 +313,18 @@ impl SpaceServer {
         } else {
             ""
         };
+        // The handoff returns from the deployment root, which a development
+        // HTTP deployment reaches as a different site (`localhost` to
+        // `work.localhost`). Strict would withhold the new cookie on that
+        // top-level return and loop back to sign-in. Lax still keeps mutations
+        // first-party, and HTTPS deployments keep Strict.
+        let same_site = if secure.is_empty() && self.auth_mode.is_delegated() {
+            "Lax"
+        } else {
+            "Strict"
+        };
         let cookie = format!(
-            "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE_SECONDS}{secure}",
+            "{}={token}; Path=/; HttpOnly; SameSite={same_site}; Max-Age={SESSION_MAX_AGE_SECONDS}{secure}",
             self.session_cookie
         );
         if let Ok(value) = axum::http::HeaderValue::from_str(&cookie) {

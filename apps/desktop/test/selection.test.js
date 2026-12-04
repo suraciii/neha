@@ -54,6 +54,8 @@ test("probes a localhost Space through loopback", () => {
 test("derives the deployment root from a local or hosted Space origin", () => {
   assert.equal(rootOriginFor("http://neha-abc123.localhost:7337/invite#secret"), "http://localhost:7337");
   assert.equal(rootOriginFor("http://neha-abc123.localhost"), "http://localhost");
+  assert.equal(rootOriginFor("http://work.localhost:7337"), "http://localhost:7337");
+  assert.equal(rootOriginFor("http://localhost:7337"), "http://localhost:7337");
   assert.equal(rootOriginFor("https://acme.example.com:8443/chat"), "https://example.com:8443");
   assert.equal(rootOriginFor("https://acme.example.com"), "https://example.com");
   assert.equal(rootOriginFor("http://127.0.0.1:7337/"), "http://127.0.0.1:7337");
@@ -63,7 +65,6 @@ test("derives the deployment root from a local or hosted Space origin", () => {
 test("a bare domain, unrelated IP, or malformed origin has no deployment root", () => {
   for (const value of [
     "https://example.com",
-    "http://localhost:7337",
     "http://127.0.0.2:7337",
     "http://[::1]:7337",
     "ftp://acme.example.com",
@@ -85,6 +86,10 @@ test("allows only the root login page carrying a Space for that deployment", () 
   );
   assert.equal(
     canonicalRootLogin("http://neha-abc.localhost:7337", "http://localhost:7337/login?space=space-123"),
+    true,
+  );
+  assert.equal(
+    canonicalRootLogin("http://work.localhost:7337", "http://localhost:7337/login?space=space-123"),
     true,
   );
   assert.equal(

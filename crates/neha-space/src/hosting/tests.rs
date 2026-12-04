@@ -3447,6 +3447,16 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         "a handoff without the deployment page must set no Space cookie"
     );
 
+    let failed = fixture.get("/?auth=failed", &space_host, None).await;
+    assert_eq!(failed.status(), StatusCode::FOUND);
+    assert_eq!(
+        failed
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("{ORIGIN}/login?space={space_id}&failed=1").as_str())
+    );
+
     let auth = fixture
         .get(&format!("/__auth?code={code}"), &space_host, None)
         .await;
