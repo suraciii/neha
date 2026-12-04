@@ -835,7 +835,7 @@ export default function HostApp() {
   }
 
   function generateSpaceInvitation(space: Space, event: MouseEvent) {
-    if (busy() || !ownsSpace(space) || space.status !== "active") return;
+    if (busy() || !managesSpace(space) || space.status !== "active") return;
     spaceInviteTrigger = event.currentTarget as HTMLButtonElement;
     setGeneratedSpaceInvitation(null);
     setSpaceInvitationCopied(false);

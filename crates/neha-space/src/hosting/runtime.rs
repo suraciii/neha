@@ -77,19 +77,14 @@ impl Hosting {
         }
     }
 
-    /// Makes the host directory current for one management action. An open
-    /// Space uses its runtime; a cold or disabled Space is read from its
-    /// durable Record without opening it.
+    /// Makes the host directory current for one management action from the
+    /// durable Record. It never waits for a Space runtime or its opening
+    /// entry, so an Owner cannot use the open window to act on a stale row.
     pub(super) async fn refresh_directory_for(
-        self: &Arc<Self>,
+        &self,
         space: &HostSpace,
     ) -> Result<(), HostingError> {
-        // The opening path will reconcile through its own runtime. Waiting on
-        // the Spaces lock here catches a caller that is still settling it.
-        if self.opening.lock().await.contains_key(&space.id) {
-            return Ok(());
-        }
-        self.sync_space(space).await
+        self.sync_directory_offline(space).await
     }
 
     /// Renames one Space the account owns.

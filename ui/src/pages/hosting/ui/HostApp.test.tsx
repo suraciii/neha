@@ -2035,7 +2035,7 @@ describe("HostApp Space members", () => {
       owner_email: "owner@example.test",
       role: "admin" as const,
     };
-    mockHostApi({ account: adminAccount, quota: 1, spaces: [adminSpace] });
+    const fetchSpy = mockHostApi({ account: adminAccount, quota: 1, spaces: [adminSpace] });
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
@@ -2047,6 +2047,18 @@ describe("HostApp Space members", () => {
     expect(buttonByText(row, "Delete")).toBeUndefined();
     expect(buttonByText(row, "Leave")).not.toBeNull();
     expect(row.textContent).toContain("Admin");
+
+    const invite = buttonByText(row, "Invite");
+    expect(invite).not.toBeNull();
+    fireEvent.click(invite as HTMLButtonElement);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) =>
+            String(url).endsWith("/api/host/spaces/space-1/invitations") && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
   });
 
   it("loads the roster, traps focus, and cancels removal before closing on Escape", async () => {

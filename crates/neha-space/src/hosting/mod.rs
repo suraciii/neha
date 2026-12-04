@@ -567,12 +567,10 @@ impl Hosting {
         }
         let Some(owner) = owner.or_else(|| {
             // A Space created and owned by the deployment root may not have a
-            // delegated local Account yet. Its host row is then the only
-            // mapping available; keep that binding until a delegated row
-            // exists.
-            roles
-                .iter()
-                .any(|(_, role)| role.owns())
+            // delegated local Account yet. Only when no Member mapped at all
+            // may its host row stand in; a partially mapped Record must not
+            // fall back to a stale Owner.
+            (directory.is_empty() && roles.iter().any(|(_, role)| role.owns()))
                 .then_some(space.owner_account_id)
         }) else {
             return Err(HostingError::Message(

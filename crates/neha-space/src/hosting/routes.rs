@@ -1058,6 +1058,7 @@ async fn revoke_space_invitation(
     let invitation_id: Id = invitation_id
         .parse()
         .map_err(|_| HostApiError::not_found("no such invitation"))?;
+    hosting.sync_space_id(id).await?;
     hosting
         .revoke_space_invitation(&authed.account, id, invitation_id)
         .await?;

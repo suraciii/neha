@@ -218,7 +218,54 @@ impl Hosting {
     ) -> Result<(), HostingError> {
         let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
         let _cleanup = cleanup_lock.lock().await;
-        let leave = if self_leave {
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .filter(|space| {
+                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        // Transfer and role changes take the Space role lock. Take the same
+        // lock across the host commit so a Member cannot become Owner between
+        // the host check and `UserTransferred`, or be removed after becoming
+        // the only Owner.
+        let leave = if space.status == "active" {
+            match self.open_runtime(&space.address).await {
+                Ok(runtime) => {
+                    let context = runtime.server.command_context();
+                    let _roles = context.roles.lock().await;
+                    if context
+                        .state
+                        .lock()
+                        .map_err(|_| {
+                            HostingError::Unavailable("the Space state is locked".to_owned())
+                        })?
+                        .users
+                        .get(&target_id)
+                        .is_some_and(|user| user.role.owns())
+                    {
+                        return Err(if self_leave {
+                            HostingError::Host(HostError::SpaceOwnerCannotLeave)
+                        } else {
+                            HostingError::Forbidden("the Space Owner cannot be removed")
+                        });
+                    }
+                    if self_leave {
+                        self.store.leave_space(space_id, target_id).await?
+                    } else {
+                        self.store.remove_space_member(space_id, target_id).await?
+                    }
+                }
+                Err(_) => {
+                    if self_leave {
+                        self.store.leave_space(space_id, target_id).await?
+                    } else {
+                        self.store.remove_space_member(space_id, target_id).await?
+                    }
+                }
+            }
+        } else if self_leave {
             self.store.leave_space(space_id, target_id).await?
         } else {
             self.store.remove_space_member(space_id, target_id).await?
@@ -410,9 +457,13 @@ impl Hosting {
         }
         let lifecycle_lock = self.member_lifecycle_lock(space.id, account.id).await;
         let _lifecycle = lifecycle_lock.lock().await;
-        let Some(role) = self.store.space_membership(space.id, account.id).await? else {
+        if !self
+            .store
+            .space_membership_exists(space.id, account.id)
+            .await?
+        {
             return Err(HostingError::NotFound("no such Space"));
-        };
+        }
         let runtime = self.space(&space.address).await.map_err(|status| {
             if status == StatusCode::NOT_FOUND {
                 HostingError::NotFound("no such Space")
@@ -422,15 +473,9 @@ impl Hosting {
         })?;
         // Leave uses the same lifecycle lock. Recheck after the potentially
         // slow open so provisioning can never cross a committed leave.
-        if self
-            .store
-            .space_membership(space.id, account.id)
-            .await?
-            .as_deref()
-            != Some(role.as_str())
-        {
+        let Some(role) = self.store.space_membership(space.id, account.id).await? else {
             return Err(HostingError::NotFound("no such Space"));
-        }
+        };
         let display_name = local_name.unwrap_or(account.display_name.as_str());
         if role == "owner" {
             runtime
