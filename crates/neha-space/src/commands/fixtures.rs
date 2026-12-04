@@ -363,22 +363,6 @@ pub(super) fn refused<T>(outcome: Result<T, super::ApiError>) -> super::ApiError
     }
 }
 
-/// The staging directories the Space's plugins directory still holds.
-///
-/// Only the Linux-only directory-install tests use it, so it is gated with
-/// them.
-#[cfg(target_os = "linux")]
-pub(super) fn staging_names(space: &TestSpace) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(space.home.plugins_dir()) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(".staging-"))
-        .collect()
-}
-
 /// One request the fake MCP server received: its JSON-RPC message and the
 /// headers it was sent with.
 #[derive(Clone)]

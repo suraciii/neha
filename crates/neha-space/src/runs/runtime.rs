@@ -1150,6 +1150,8 @@ pub(crate) enum McpDiscoveryFailure {
     Unreachable,
     /// The launch configuration or the server's answer was unusable.
     Failed,
+    /// The deployment refuses this transport with an actionable fixed reason.
+    Refused(&'static str),
 }
 
 impl McpDiscoveryFailure {
@@ -1159,7 +1161,18 @@ impl McpDiscoveryFailure {
             Self::AuthRequired => "auth_required",
             Self::Unreachable => "unreachable",
             Self::Failed => "failed",
+            Self::Refused(reason) => reason,
         }
+    }
+}
+
+/// Classifies one stdio process or protocol failure for tool discovery.
+fn stdio_discovery_failure(error: crate::stdio::StdioError) -> McpDiscoveryFailure {
+    match error {
+        crate::stdio::StdioError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
+        crate::stdio::StdioError::Unusable(_)
+        | crate::stdio::StdioError::SandboxUnavailable(_)
+        | crate::stdio::StdioError::Protocol(_) => McpDiscoveryFailure::Failed,
     }
 }
 
@@ -1221,29 +1234,32 @@ pub(crate) async fn discover_server_tools(
             Ok(DiscoveredMcpTools { tools, credential })
         }
         McpTransport::Stdio => {
-            let spec = capabilities
-                .stdio_spec(state, home, secrets, bot, acting, server)
-                .await
-                .map_err(|_| McpDiscoveryFailure::Failed)?;
-            let credential = spec.credential.clone();
-            let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async move {
-                let mut client = crate::stdio::StdioClient::start(spec).await?;
-                client.open().await?;
-                client.tools().await
+            // The Package fetch and extraction share the discovery budget with
+            // the process, handshake, and tool listing.
+            let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
+                let spec = capabilities
+                    .stdio_spec(state, home, secrets, bot, acting, server)
+                    .await
+                    .map_err(|reason| {
+                        if reason == crate::hosting::STDIO_REFUSAL {
+                            McpDiscoveryFailure::Refused(crate::hosting::STDIO_REFUSAL)
+                        } else {
+                            McpDiscoveryFailure::Failed
+                        }
+                    })?;
+                let credential = spec.credential.clone();
+                let mut client = crate::stdio::StdioClient::start(spec)
+                    .await
+                    .map_err(stdio_discovery_failure)?;
+                client.open().await.map_err(stdio_discovery_failure)?;
+                let tools = client.tools().await.map_err(stdio_discovery_failure)?;
+                Ok::<_, McpDiscoveryFailure>((tools, credential))
             })
             .await;
-            let tools = match listed {
-                Ok(Ok(list)) => list,
-                Ok(Err(crate::stdio::StdioError::Unreachable(_))) | Err(_) => {
-                    return Err(McpDiscoveryFailure::Unreachable);
-                }
-                Ok(Err(
-                    crate::stdio::StdioError::Unusable(_)
-                    | crate::stdio::StdioError::SandboxUnavailable(_)
-                    | crate::stdio::StdioError::Protocol(_),
-                )) => {
-                    return Err(McpDiscoveryFailure::Failed);
-                }
+            let (tools, credential) = match listed {
+                Ok(Ok(result)) => result,
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Err(McpDiscoveryFailure::Unreachable),
             };
             Ok(DiscoveredMcpTools { tools, credential })
         }

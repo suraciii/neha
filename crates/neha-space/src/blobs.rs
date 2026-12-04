@@ -1,4 +1,4 @@
-//! The bytes of Files.
+//! The bytes of Files and installed Plugin archives.
 //!
 //! A File's bytes live under their SHA-256, so the same bytes are stored once
 //! however many Files carry them. The record names a File by that digest.
@@ -10,20 +10,31 @@
 
 use std::path::{Path, PathBuf};
 
+use futures_util::StreamExt as _;
 use neha::file::is_sha256;
 use opendal::services::{Fs, S3};
 use opendal::{ErrorKind, Operator};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::config::{S3Storage, Storage};
 use crate::home::Home;
 
-/// A Space's content-addressed File bytes.
+/// The most compressed bytes one installed Plugin archive may contain.
+///
+/// A valid Package carries at most 4 MiB of files. This larger bound covers
+/// tar and gzip overhead while keeping a corrupt object from exhausting memory.
+pub(crate) const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A Space's File bytes and installed Plugin archives.
 pub struct Blobs {
     operator: Operator,
     backend: Backend,
+    #[cfg(test)]
+    plugin_archive_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    plugin_archive_stats: std::sync::atomic::AtomicUsize,
 }
 
 /// Where the bytes live.
@@ -53,11 +64,19 @@ impl Blobs {
                 Ok(Self {
                     operator,
                     backend: Backend::Local { root, scratch },
+                    #[cfg(test)]
+                    plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
+                    #[cfg(test)]
+                    plugin_archive_stats: std::sync::atomic::AtomicUsize::new(0),
                 })
             }
             Storage::S3(storage) => Ok(Self {
                 operator: s3_operator(storage)?,
                 backend: Backend::Remote,
+                #[cfg(test)]
+                plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                plugin_archive_stats: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
     }
@@ -97,6 +116,10 @@ impl Blobs {
         Ok(Self {
             operator,
             backend: Backend::Remote,
+            #[cfg(test)]
+            plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            plugin_archive_stats: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -114,6 +137,10 @@ impl Blobs {
         Ok(Self {
             operator,
             backend: Backend::Remote,
+            #[cfg(test)]
+            plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            plugin_archive_stats: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -143,6 +170,151 @@ impl Blobs {
         }
 
         Ok(sha256)
+    }
+
+    /// Stores one installed Plugin archive under its package digest.
+    ///
+    /// A Package digest names its file map, not the archive bytes, so this is a
+    /// named object rather than a content-addressed File. The key is
+    /// `plugins/<digest>.tar.gz` on both backends. An existing object is never
+    /// replaced: an identical archive is reused, and different bytes under the
+    /// same package digest are a conflict.
+    pub async fn put_plugin_archive(&self, digest: &str, bytes: &[u8]) -> Result<(), BlobsError> {
+        check_plugin_archive_size(bytes.len() as u64)?;
+        let key = plugin_key(digest)?;
+        match &self.backend {
+            Backend::Local { root, scratch } => {
+                local_put(root, scratch, &key, bytes).await?;
+                let stored = self.read_local_plugin_archive(&root.join(&key)).await?;
+                if stored != bytes {
+                    return Err(BlobsError::ObjectConflict);
+                }
+            }
+            Backend::Remote => {
+                let written = self
+                    .operator
+                    .write_with(&key, bytes.to_vec())
+                    .if_not_exists(true)
+                    .await;
+                match written {
+                    Ok(_) => {}
+                    // Another writer stored this package first. Identical
+                    // archives are idempotent; different bytes are not.
+                    Err(error) if error.kind() == ErrorKind::ConditionNotMatch => {
+                        let stored = self.read_remote_plugin_archive(&key).await?;
+                        if stored != bytes {
+                            return Err(BlobsError::ObjectConflict);
+                        }
+                    }
+                    Err(error) => return Err(BlobsError::Backend(error)),
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Reads one installed Plugin archive under its package digest.
+    pub async fn get_plugin_archive(&self, digest: &str) -> Result<Vec<u8>, BlobsError> {
+        let key = plugin_key(digest)?;
+        match &self.backend {
+            Backend::Local { root, .. } => self.read_local_plugin_archive(&root.join(&key)).await,
+            Backend::Remote => self.read_remote_plugin_archive(&key).await,
+        }
+    }
+
+    /// Returns whether one installed Plugin archive exists, without reading it.
+    pub async fn plugin_archive_exists(&self, digest: &str) -> Result<bool, BlobsError> {
+        #[cfg(test)]
+        self.plugin_archive_stats
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key = plugin_key(digest)?;
+        match self.operator.stat(&key).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    async fn read_local_plugin_archive(&self, path: &Path) -> Result<Vec<u8>, BlobsError> {
+        #[cfg(test)]
+        self.plugin_archive_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut file = tokio::fs::File::open(path).await?;
+        let metadata = file.metadata().await?;
+        check_plugin_archive_size(metadata.len())?;
+        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+        (&mut file)
+            .take(MAX_PLUGIN_ARCHIVE_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .await?;
+        check_plugin_archive_size(bytes.len() as u64)?;
+
+        Ok(bytes)
+    }
+
+    async fn read_remote_plugin_archive(&self, key: &str) -> Result<Vec<u8>, BlobsError> {
+        self.read_remote_plugin_archive_with_limit(key, MAX_PLUGIN_ARCHIVE_BYTES)
+            .await
+    }
+
+    /// Reads one remote archive without letting the client buffer past the
+    /// advertised length or the configured archive limit.
+    async fn read_remote_plugin_archive_with_limit(
+        &self,
+        key: &str,
+        limit: u64,
+    ) -> Result<Vec<u8>, BlobsError> {
+        #[cfg(test)]
+        self.plugin_archive_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let metadata = self.operator.stat(key).await.map_err(BlobsError::Backend)?;
+        let length = metadata.content_length();
+        if length > limit {
+            return Err(BlobsError::PluginArchiveTooLarge);
+        }
+        if length == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stream = self
+            .operator
+            .reader_with(key)
+            .content_length_hint(length)
+            .await
+            .map_err(BlobsError::Backend)?
+            .into_bytes_stream(0..length)
+            .await
+            .map_err(BlobsError::Backend)?;
+        let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+        let mut total = 0_u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(BlobsError::RemoteRead)?;
+            let next = total.saturating_add(chunk.len() as u64);
+            // Check before copying: a compatible endpoint may ignore Range and
+            // answer 200 with a body larger than HEAD advertised.
+            if next > limit || next > length {
+                return Err(BlobsError::PluginArchiveTooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
+            total = next;
+        }
+        if total != length {
+            return Err(BlobsError::PluginArchiveIncomplete);
+        }
+
+        Ok(bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plugin_archive_reads(&self) -> usize {
+        self.plugin_archive_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plugin_archive_stats(&self) -> usize {
+        self.plugin_archive_stats
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Reads the bytes stored under one digest of the record.
@@ -266,6 +438,24 @@ fn key(sha256: &str) -> Result<String, BlobsError> {
     Ok(format!("{}/{}", &sha256[..2], sha256))
 }
 
+/// Returns where an installed Plugin archive lives.
+fn plugin_key(digest: &str) -> Result<String, BlobsError> {
+    if !is_sha256(digest) {
+        return Err(BlobsError::MalformedDigest(digest.to_owned()));
+    }
+
+    Ok(format!("plugins/{digest}.tar.gz"))
+}
+
+/// Rejects one compressed archive before it is written or read whole.
+fn check_plugin_archive_size(bytes: u64) -> Result<(), BlobsError> {
+    if bytes > MAX_PLUGIN_ARCHIVE_BYTES {
+        return Err(BlobsError::PluginArchiveTooLarge);
+    }
+
+    Ok(())
+}
+
 /// Returns the digest the File store names one byte sequence by.
 #[must_use]
 pub fn digest(bytes: &[u8]) -> String {
@@ -287,9 +477,21 @@ pub enum BlobsError {
     /// A local blob could not be written.
     #[error("the blob store failed: {0}")]
     Local(#[from] std::io::Error),
+    /// A remote archive stream failed.
+    #[error("the blob store failed: {0}")]
+    RemoteRead(#[source] std::io::Error),
     /// A digest of the record is not a SHA-256.
     #[error("a File's digest is not a SHA-256: {0}")]
     MalformedDigest(String),
+    /// Different bytes already exist under one installed Package digest.
+    #[error("the installed package archive does not match its digest")]
+    ObjectConflict,
+    /// A compressed Plugin archive exceeds the bounded read limit.
+    #[error("the installed package archive is too large")]
+    PluginArchiveTooLarge,
+    /// A remote archive ended before its advertised length.
+    #[error("the installed package archive is incomplete")]
+    PluginArchiveIncomplete,
 }
 
 impl BlobsError {
@@ -300,7 +502,11 @@ impl BlobsError {
             Self::Open(_) => "open",
             Self::Backend(_) => "backend",
             Self::Local(_) => "local",
+            Self::RemoteRead(_) => "read",
             Self::MalformedDigest(_) => "digest",
+            Self::ObjectConflict => "conflict",
+            Self::PluginArchiveTooLarge => "too_large",
+            Self::PluginArchiveIncomplete => "incomplete",
         }
     }
 
@@ -311,10 +517,42 @@ impl BlobsError {
     pub fn is_unavailable(&self) -> bool {
         let error = match self {
             Self::Open(error) | Self::Backend(error) => error,
-            Self::Local(_) | Self::MalformedDigest(_) => return false,
+            Self::Local(_)
+            | Self::MalformedDigest(_)
+            | Self::ObjectConflict
+            | Self::PluginArchiveTooLarge
+            | Self::PluginArchiveIncomplete => return false,
+            Self::RemoteRead(error) => {
+                return error.get_ref().is_some_and(|source| {
+                    source
+                        .downcast_ref::<opendal::Error>()
+                        .is_some_and(|error| error.is_temporary())
+                });
+            }
         };
 
         error.is_temporary() || matches!(error.kind(), ErrorKind::RateLimited)
+    }
+
+    /// Returns whether the store has no object under the requested key.
+    pub(crate) fn is_missing(&self) -> bool {
+        match self {
+            Self::Backend(error) => error.kind() == ErrorKind::NotFound,
+            Self::Local(error) | Self::RemoteRead(error) => {
+                error.kind() == std::io::ErrorKind::NotFound
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns whether a Plugin archive exceeds the bounded read limit.
+    pub(crate) fn is_too_large(&self) -> bool {
+        matches!(self, Self::PluginArchiveTooLarge)
+    }
+
+    /// Returns whether a remote archive ended before its advertised length.
+    pub(crate) fn is_incomplete(&self) -> bool {
+        matches!(self, Self::PluginArchiveIncomplete)
     }
 }
 
@@ -529,6 +767,157 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn plugin_archives_use_named_keys_and_never_replace_an_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_home, blobs) = local_blobs(&dir);
+
+        blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
+        blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
+
+        assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
+        assert!(matches!(
+            blobs.put_plugin_archive(ABC, b"archive two").await,
+            Err(BlobsError::ObjectConflict)
+        ));
+        assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
+        assert!(blobs.get_plugin_archive(ABC).await.unwrap() != b"archive two");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_plugin_archive_is_refused_before_it_is_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, blobs) = local_blobs(&dir);
+        let stored = home
+            .blobs_dir()
+            .join("plugins")
+            .join(format!("{ABC}.tar.gz"));
+        std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stored)
+            .unwrap();
+        file.set_len(super::MAX_PLUGIN_ARCHIVE_BYTES + 1).unwrap();
+
+        assert!(matches!(
+            blobs.get_plugin_archive(ABC).await,
+            Err(BlobsError::PluginArchiveTooLarge)
+        ));
+        assert!(matches!(
+            blobs.put_plugin_archive(ABC, b"small").await,
+            Err(BlobsError::PluginArchiveTooLarge)
+        ));
+    }
+
+    #[test]
+    fn s3_plugin_archives_round_trip_and_reuse_their_named_object() {
+        test_s3::block_on(async {
+            let Some(storage) = test_s3::storage() else {
+                return;
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let home = Home::open(dir.path()).unwrap();
+            let blobs = Blobs::open(&home, &Storage::S3(storage.clone())).unwrap();
+
+            blobs.put_plugin_archive(ABC, b"archive").await.unwrap();
+            assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive");
+            blobs.put_plugin_archive(ABC, b"archive").await.unwrap();
+            assert!(matches!(
+                blobs.put_plugin_archive(ABC, b"different").await,
+                Err(BlobsError::ObjectConflict)
+            ));
+            assert_eq!(
+                test_s3::objects(&storage).await,
+                [(format!("plugins/{ABC}.tar.gz"), 7)]
+            );
+        });
+    }
+
+    #[test]
+    fn a_remote_reader_stops_before_buffering_a_body_larger_than_head() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use axum::Router;
+        use axum::body::{Body, Bytes};
+        use axum::http::{Method, StatusCode, header};
+        use axum::routing::any;
+
+        test_s3::block_on(async {
+            let release = Arc::new(tokio::sync::Notify::new());
+            let chunks = Arc::new(AtomicUsize::new(0));
+            let gate = release.clone();
+            let seen = chunks.clone();
+            let app = Router::new().fallback(any(move |method: Method| {
+                let gate = gate.clone();
+                let seen = seen.clone();
+                async move {
+                    if method == Method::HEAD {
+                        return axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_LENGTH, "4096")
+                            .header(header::ETAG, "\"fixture\"")
+                            .header(header::LAST_MODIFIED, "Wed, 21 Oct 2015 07:28:00 GMT")
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+                    let stream =
+                        futures_util::stream::unfold((gate, seen), |(gate, seen)| async move {
+                            let sent = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                            // The client must stop after the fifth 1 KiB chunk. If it
+                            // tries to collect the body, it waits here forever.
+                            if sent == 6 {
+                                gate.notified().await;
+                            }
+                            if sent > 8 {
+                                return None;
+                            }
+                            Some((
+                                Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 1024])),
+                                (gate, seen),
+                            ))
+                        });
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_LENGTH, "8192")
+                        .header(header::CONTENT_TYPE, "application/octet-stream")
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "fixture".to_owned(),
+                endpoint: format!("http://{address}"),
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let blobs = Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+
+            let read = tokio::time::timeout(
+                Duration::from_secs(2),
+                blobs.read_remote_plugin_archive_with_limit(&format!("plugins/{ABC}.tar.gz"), 4096),
+            )
+            .await
+            .expect("the client stops at the first chunk past the advertised length");
+
+            assert!(matches!(read, Err(BlobsError::PluginArchiveTooLarge)));
+            assert!(chunks.load(Ordering::SeqCst) <= 6);
+            release.notify_one();
+            task.abort();
+        });
+    }
+
     #[test]
     fn a_store_that_is_down_answers_unavailable() {
         test_s3::block_on(async {
@@ -547,6 +936,8 @@ mod tests {
 
             let error = blobs.put(b"abc").await.unwrap_err();
 
+            assert!(error.is_unavailable(), "{error}");
+            let error = blobs.get_plugin_archive(ABC).await.unwrap_err();
             assert!(error.is_unavailable(), "{error}");
         });
     }

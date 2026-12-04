@@ -500,6 +500,8 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let offered = offered_tools(
         state,
         home,
+        blobs,
+        plane.worker_runtime.is_some(),
         secrets,
         pending.bot.id,
         pending.acting,
@@ -798,6 +800,8 @@ pub(super) async fn finish_run_with(
 pub(crate) async fn offered_tools(
     state: &Mutex<State>,
     home: &Home,
+    blobs: &Blobs,
+    containerized: bool,
     secrets: &Secrets,
     bot: Id,
     acting: Id,
@@ -813,7 +817,10 @@ pub(crate) async fn offered_tools(
         acting,
         instructions_only,
         screens,
-        &CommandMcp,
+        &CommandMcp {
+            blobs,
+            containerized,
+        },
     )
     .await;
     let in_group = chat.is_some_and(|chat| {
@@ -829,9 +836,12 @@ pub(crate) async fn offered_tools(
     offered
 }
 
-pub(crate) struct CommandMcp;
+pub(crate) struct CommandMcp<'a> {
+    pub(crate) blobs: &'a Blobs,
+    pub(crate) containerized: bool,
+}
 
-impl RunMcpCapabilities for CommandMcp {
+impl RunMcpCapabilities for CommandMcp<'_> {
     fn selected_mcp_credential<'a>(
         &'a self,
         secrets: &'a Secrets,
@@ -850,6 +860,15 @@ impl RunMcpCapabilities for CommandMcp {
         acting: Id,
         server: &'a crate::state::McpServerView,
     ) -> StdioSpecFuture<'a> {
-        Box::pin(stdio_spec(state, home, secrets, bot, acting, server))
+        Box::pin(stdio_spec(
+            state,
+            home,
+            self.blobs,
+            self.containerized,
+            secrets,
+            bot,
+            acting,
+            server,
+        ))
     }
 }

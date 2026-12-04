@@ -291,6 +291,7 @@ fn fixture(mode: &str) -> Option<Fixture> {
         plugin_data: data.path().to_path_buf(),
         space_home: home.path().to_path_buf(),
         credential: Some("stdio-secret-token".to_owned()),
+        package_guard: None,
     };
     Some(Fixture {
         _root: root,

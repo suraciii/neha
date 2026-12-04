@@ -184,10 +184,11 @@ pub(crate) use oauth_sign_in::{
 };
 use oauth_sign_in::{mcp_sign_in_finish, mcp_sign_in_start, mcp_sign_in_status};
 use page::{page_delete, page_library, page_rename, page_sharing, page_show};
+pub(crate) use plugins::migrate_installed_packages;
 #[cfg(test)]
 use plugins::{
     MAX_REPORT_SKIPPED_LINE_BYTES, MAX_REPORT_SKIPPED_LINES, bound_skipped, install_read,
-    publish_package, read_index_package, staging_dir, view_outcome,
+    read_index_package, view_outcome,
 };
 use plugins::{
     plugin_browse, plugin_detail, plugin_install, plugin_install_index, plugin_list,
@@ -1105,7 +1106,7 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::PluginDetail { plugin } => plugin_detail(context, account, plugin),
+        CommandCall::PluginDetail { plugin } => plugin_detail(context, account, plugin).await,
         CommandCall::PluginPreview { source } => plugin_preview(context, account, source).await,
         CommandCall::PluginBrowse { refresh } => plugin_browse(context, account, refresh).await,
         CommandCall::PluginPreviewIndex { index, name } => {

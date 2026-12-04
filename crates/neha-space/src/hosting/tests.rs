@@ -27,6 +27,14 @@ mod invitations;
 mod membership;
 mod spaces;
 
+#[test]
+fn stdio_requires_a_local_or_non_containerized_standalone_space() {
+    assert!(super::stdio_allowed_for(false, false));
+    assert!(!super::stdio_allowed_for(true, false));
+    assert!(!super::stdio_allowed_for(false, true));
+    assert!(!super::stdio_allowed_for(true, true));
+}
+
 const DOMAIN: &str = "neha.test";
 const ORIGIN: &str = "https://neha.test";
 const CLIENT_RELEASE: &str = "hosting-test";

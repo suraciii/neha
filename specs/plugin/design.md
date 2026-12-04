@@ -60,7 +60,15 @@ A declaration this client cannot use is reported in the Package's skipped parts,
 
 A range this client cannot read, and the npm union and hyphen forms, are reported in the Package's skipped parts and ignored.
 
-Neha stores an installed Package's verified archive in the Space's File store keyed by its digest. A page of an installed Package reads that stored copy and checks its digest, so upstream changes do not alter the page and Cluster Space Pods need no local volume.
+Neha stores an installed Package's verified archive in the Space's File store under `plugins/<digest>.tar.gz`. The digest names the Package's file map, not the compressed archive bytes. Neha writes the archive before it records `neha.plugin.installed` or `neha.plugin.updated`.
+
+A page of an installed Package reads that stored copy, extracts it, and checks the file-map digest before it renders the page. Upstream changes do not alter the page, and Cluster Space Pods need no local volume.
+
+The archive has a deterministic entry order and fixed metadata. Neha never overwrites or deletes a stored Package archive. Removing a Package removes its contributions and credentials, not its archive.
+
+Neha bounds a compressed archive read to 64 MiB and refuses a larger object before it reads the object whole.
+
+A start imports an installed Package from a legacy `<home>/plugins/<name>@<digest>/` directory when its File store object is absent. New installs create no such directory. Normal reads never import or rewrite an object; a missing object stays missing.
 
 An install and a preview apply the same checks against the Space's current state, so a preview states what an install would bring then. A page states the report the install recorded.
 
@@ -127,7 +135,11 @@ An update preserves matching components' Vault credentials, Bot bindings, and Ap
 
 A `streamable-http` server runs elsewhere; the Space calls it over HTTPS, or over HTTP on loopback.
 
-A `stdio` server runs on the Space's machine in a sandbox that mounts the system read-only and the server's data directory read-write. On Linux that sandbox is bubblewrap. Multi-Space and Cluster deployments MUST NOT run `stdio` MCP servers.
+A `stdio` server runs on the Space's machine in a sandbox that mounts the system read-only and the server's data directory read-write. On Linux that sandbox is bubblewrap. Only a Local Space or a non-containerized Standalone Space MAY install or run a `stdio` MCP server.
+
+Multi-Space and Cluster deployments MUST refuse both installation and launch. A containerized Standalone deployment MUST refuse both.
+
+An allowed `stdio` launch extracts the stored Package archive into a temporary directory before it starts the process. The launch's client owns that directory and removes it after the process exits. `${PLUGIN_ROOT}` names the extraction; `${PLUGIN_DATA}` continues to name the Package's persistent data directory.
 
 On Windows an Admin allows an unsandboxed server with `NEHA_ALLOW_UNSANDBOXED_MCP=1`. Without it, Neha skips the server and reports why.
 
@@ -206,7 +218,3 @@ A Package declares its supported versions in `engines.neha`. The Space refuses t
 One Package's failure does not prevent another Package from contributing its valid components.
 
 A server that fails to connect or to answer leaves the other servers and the Skills of its Package usable.
-
-## Gaps
-
-- Installed Packages currently remain under `<home>/plugins/<name>@<digest>/` on local disk and are not yet stored in the File store for stateless Cluster Pods.

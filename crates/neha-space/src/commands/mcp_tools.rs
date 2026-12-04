@@ -132,7 +132,10 @@ pub(super) async fn mcp_tools(
         Id::new(),
         account.id,
         &view,
-        &CommandMcp,
+        &CommandMcp {
+            blobs: context.blobs,
+            containerized: context.workers,
+        },
     )
     .await;
     let discovered = match discovered {

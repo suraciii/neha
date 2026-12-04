@@ -379,6 +379,7 @@ impl SpaceServer {
         };
 
         let state = Arc::new(Mutex::new(state));
+        crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         let server = Self {
             _home_lock: Arc::new(home_lock),
             plane: Arc::new(crate::commands::plane::CommandPlane {

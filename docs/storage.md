@@ -1,12 +1,14 @@
 # Storage
 
-This guide shows where a Space keeps the bytes of its Files, and how to keep them in an S3-compatible bucket instead of the Space home. The record stays in the Space's database in both cases. `neha serve` prints where the Space stores its Files when it starts. The [Space design](../specs/space/design.md#storage) owns the contract, and [Send and receive Files](files.md) covers the File flow itself.
+This guide shows where a Space keeps the bytes of its Files and installed Plugin Packages, and how to keep them in an S3-compatible bucket instead of the Space home. The record stays in the Space's database in both cases. `neha serve` prints where the Space stores its Files when it starts. The [Space design](../specs/space/design.md#storage) owns the contract, and [Send and receive Files](files.md) covers the File flow itself.
 
 ## Local storage
 
 A Space keeps File bytes in `blobs` in its home (`NEHA_HOME`) by default. No configuration is needed.
 
 A Space keeps one copy of each content, however many Files carry it. The bytes are named by their content, so the name does not depend on the store.
+
+An installed Plugin Package is a separate named object under `plugins/<digest>.tar.gz`. Its digest names the Package's file map. The Space never overwrites or deletes that object, including when the Package is removed.
 
 To state the default in the file, set `backend = "local"`:
 
@@ -93,6 +95,8 @@ To move an existing Space to another store:
 
 For local storage the objects are the files under `<NEHA_HOME>/blobs`; for S3 they are the keys under the Space's prefix.
 
+This includes installed Plugin Package archives under `plugins/`. Copy those keys with the File objects.
+
 ## Credentials
 
 The Space reads credentials from the AWS default chain: environment variables first, then the shared AWS config and credentials files, then the role of the machine that runs the Space.
@@ -119,7 +123,7 @@ An empty `prefix` gives the Space the whole bucket. Use it only when the bucket 
 
 ## Backup
 
-A complete backup of a Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`.
+A complete backup of a Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin Package archives.
 
 A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own directory inside that root, `workspaces/<computer-id>/<bot-id>`, so one backup copies the root and with it every Bot's files.
 
@@ -138,7 +142,7 @@ Copy the Space home while the Space is stopped, so the record and the objects ag
 
 The Space never overwrites or deletes an object, so an object you copied once stays current. A later backup adds only new objects.
 
-Never delete an object from the prefix. The Space reads each recorded File from it.
+Never delete an object from the prefix. The Space reads each recorded File and each installed Plugin Package from it.
 
 To restore, put the Space home and the objects back, then start the Space with the same `config.toml`.
 
@@ -147,6 +151,18 @@ The master key must be the one the old Space used. A Space reads `NEHA_MASTER_KE
 The database contains Vault and auxiliary-secret ciphertext, not plaintext. A database copy without the matching master key cannot decrypt those values, even though its entries and metadata still replay.
 
 An S3 restore also needs read access to the bucket, and permission to decrypt with the KMS key when `sse_kms_key_id` is set.
+
+## Plugin packages
+
+An install writes the verified Package archive to `plugins/<digest>.tar.gz` before it records the installation. A detail page reads that object and checks the Package digest. The Space creates no `<home>/plugins/<name>@<digest>/` directory for a new install.
+
+Neha refuses a compressed Package archive larger than 64 MiB before it reads the object whole.
+
+A Local or non-containerized Standalone Space extracts a `stdio` server's Package into a temporary directory for that launch and removes it when the client exits. Multi-Space, containerized Standalone, and Cluster Spaces refuse `stdio` installation and launch.
+
+When an older Space starts, Neha imports a legacy installed Package directory when its archive object is absent. The legacy directory stays in place so a revert can still read it. Later reads use the File store object and never recreate a missing object.
+
+If startup reports `plugin.import_failed` or `plugin.store_unavailable` for `name@digest`, repair or restore the File store, then restart the Space to retry the import.
 
 A record without its objects loses the bytes of every File. Objects without the record lose the File names. Restore both.
 

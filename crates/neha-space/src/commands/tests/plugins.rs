@@ -128,9 +128,7 @@ async fn only_the_admin_offers_a_package() {
 async fn only_the_admin_removes_a_package_that_exists() {
     let space = TestSpace::open().await;
     let admin = account(true);
-    let (plugin, digest) = space.install_package(admin.id, "reports").await;
-    let package_dir = space.home.plugins_dir().join(format!("reports@{digest}"));
-    std::fs::create_dir_all(&package_dir).unwrap();
+    let (plugin, _digest) = space.install_package(admin.id, "reports").await;
     let context = space.context();
 
     let error = refused(
@@ -158,7 +156,10 @@ async fn only_the_admin_removes_a_package_that_exists() {
     assert_eq!(removed.result["name"], json!("reports"));
     assert!(removed.committed.is_some());
     assert!(space.state.lock().unwrap().plugins.is_empty());
-    assert!(!package_dir.exists(), "the package's bytes leave the Space");
+    assert!(
+        !space.home.plugins_dir().exists(),
+        "removal creates no package directory"
+    );
 
     // A retry answers from the record instead of removing twice.
     let again = plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
@@ -592,7 +593,9 @@ async fn the_package_page_states_the_installed_package_and_what_it_brought() {
     .unwrap();
     let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
 
-    let detail = super::super::plugin_detail(&context, &admin, plugin).unwrap();
+    let detail = super::super::plugin_detail(&context, &admin, plugin)
+        .await
+        .unwrap();
     let view = &detail.result;
 
     assert_eq!(view["plugin"], json!(plugin));
@@ -637,7 +640,9 @@ async fn the_package_page_states_the_installed_package_and_what_it_brought() {
         ),
     )
     .unwrap();
-    let again = super::super::plugin_detail(&context, &admin, plugin).unwrap();
+    let again = super::super::plugin_detail(&context, &admin, plugin)
+        .await
+        .unwrap();
     assert_eq!(again.result["description"], json!("Weekly reports."));
 }
 
@@ -662,10 +667,201 @@ async fn the_package_page_answers_not_found_when_the_pinned_copy_is_gone() {
     .unwrap();
     let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
     let digest = installed.result["digest"].as_str().unwrap().to_owned();
-    std::fs::remove_dir_all(space.home.plugins_dir().join(format!("reports@{digest}"))).unwrap();
+    std::fs::remove_file(
+        space
+            .home
+            .blobs_dir()
+            .join("plugins")
+            .join(format!("{digest}.tar.gz")),
+    )
+    .unwrap();
 
-    let error = refused(super::super::plugin_detail(&context, &admin, plugin));
+    let error = refused(super::super::plugin_detail(&context, &admin, plugin).await);
     assert_eq!(error.code(), ErrorCode::NotFound);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_package_page_rejects_an_archive_that_changed_under_its_digest() {
+    let mut space = TestSpace::open().await;
+    let (package, config) = page_source(&mut space, "^0.1.0");
+    space.plugins = config;
+    let context = space.context();
+    let admin = account(true);
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let digest = installed.result["digest"].as_str().unwrap().to_owned();
+    let mut files = crate::plugins::read_directory(&package, &mut Vec::new()).unwrap();
+    files.insert(
+        "plugin.json".to_owned(),
+        format!(
+            "{{\"$schema\":\"{}\",\"name\":\"reports\",\"description\":\"Changed.\"}}",
+            crate::plugins::PLUGIN_SCHEMA
+        )
+        .into_bytes(),
+    );
+    let tampered =
+        crate::plugins::encode_stored_archive(&files, &std::collections::BTreeSet::new()).unwrap();
+    std::fs::write(
+        space
+            .home
+            .blobs_dir()
+            .join("plugins")
+            .join(format!("{digest}.tar.gz")),
+        tampered,
+    )
+    .unwrap();
+
+    let error = refused(super::super::plugin_detail(&context, &admin, plugin).await);
+    assert_eq!(error.code(), ErrorCode::Internal);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_package_page_preserves_an_unavailable_file_store_error() {
+    let mut space = TestSpace::open().await;
+    let (package, config) = page_source(&mut space, "^0.1.0");
+    space.plugins = config;
+    let context = space.context();
+    let admin = account(true);
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let storage = crate::config::S3Storage {
+        bucket: "neha".to_owned(),
+        region: "us-east-1".to_owned(),
+        prefix: "offline".to_owned(),
+        endpoint: "http://127.0.0.1:1".to_owned(),
+        profile: None,
+        virtual_host: false,
+        sse_kms_key_id: None,
+    };
+    let remote = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+    let mut context = space.context();
+    context.blobs = &remote;
+
+    let error = refused(super::super::plugin_detail(&context, &admin, plugin).await);
+    assert_eq!(error.code(), ErrorCode::Unavailable);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_start_imports_a_legacy_package_but_a_later_missing_object_stays_missing() {
+    let mut space = TestSpace::open().await;
+    let (package, config) = page_source(&mut space, "^0.1.0");
+    space.plugins = config;
+    let context = space.context();
+    let admin = account(true);
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let digest = installed.result["digest"].as_str().unwrap().to_owned();
+    let object = space
+        .home
+        .blobs_dir()
+        .join("plugins")
+        .join(format!("{digest}.tar.gz"));
+    let archive = std::fs::read(&object).unwrap();
+    std::fs::remove_file(&object).unwrap();
+    let legacy = space.home.plugins_dir().join(format!("reports@{digest}"));
+    let files = crate::plugins::read_directory(&package, &mut Vec::new()).unwrap();
+    for (path, bytes) in files {
+        let target = legacy.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, bytes).unwrap();
+    }
+
+    super::super::migrate_installed_packages(&space.home, &space.state, &space.blobs).await;
+    assert_eq!(std::fs::read(&object).unwrap(), archive);
+    std::fs::remove_file(&object).unwrap();
+
+    let error = refused(super::super::plugin_detail(&context, &admin, plugin).await);
+    assert_eq!(error.code(), ErrorCode::NotFound);
+    assert!(
+        !object.exists(),
+        "a normal read never recreates a missing object"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_start_without_legacy_packages_reads_no_archive_bodies() {
+    let mut space = TestSpace::open().await;
+    let (package, config) = page_source(&mut space, "^0.1.0");
+    space.plugins = config;
+    let context = space.context();
+    let admin = account(true);
+    super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let reads = space.blobs.plugin_archive_reads();
+    let stats = space.blobs.plugin_archive_stats();
+
+    super::super::migrate_installed_packages(&space.home, &space.state, &space.blobs).await;
+
+    assert_eq!(space.blobs.plugin_archive_reads(), reads);
+    assert_eq!(space.blobs.plugin_archive_stats(), stats);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_start_checks_an_existing_legacy_candidate_by_metadata_only() {
+    let mut space = TestSpace::open().await;
+    let (package, config) = page_source(&mut space, "^0.1.0");
+    space.plugins = config;
+    let context = space.context();
+    let admin = account(true);
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let digest = installed.result["digest"].as_str().unwrap();
+    std::fs::create_dir_all(space.home.plugins_dir().join(format!("reports@{digest}"))).unwrap();
+    let reads = space.blobs.plugin_archive_reads();
+    let stats = space.blobs.plugin_archive_stats();
+
+    super::super::migrate_installed_packages(&space.home, &space.state, &space.blobs).await;
+
+    assert_eq!(space.blobs.plugin_archive_reads(), reads);
+    assert_eq!(space.blobs.plugin_archive_stats(), stats + 1);
 }
 
 #[cfg(target_os = "linux")]
@@ -730,7 +926,9 @@ async fn the_preview_states_what_the_install_would_skip() {
 
     // The page states the install's own report, not a second reading.
     let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
-    let detail = super::super::plugin_detail(&context, &admin, plugin).unwrap();
+    let detail = super::super::plugin_detail(&context, &admin, plugin)
+        .await
+        .unwrap();
     assert_eq!(detail.result["skipped"], installed.result["skipped"]);
     assert_eq!(detail.result["skills"], json!([]));
 }
@@ -827,7 +1025,9 @@ async fn a_page_does_not_link_a_homepage_that_is_too_long() {
     .unwrap();
     assert_eq!(installed.result["skipped"], preview.result["skipped"]);
     let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
-    let detail = super::super::plugin_detail(&context, &admin, plugin).unwrap();
+    let detail = super::super::plugin_detail(&context, &admin, plugin)
+        .await
+        .unwrap();
     assert_eq!(detail.result["homepage"], json!(null));
     assert_eq!(detail.result["skipped"], preview.result["skipped"]);
 }
@@ -922,7 +1122,9 @@ async fn a_member_cannot_preview_a_source_but_can_read_an_installed_package() {
     .await
     .unwrap();
     let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
-    let detail = super::super::plugin_detail(&context, &member, plugin).unwrap();
+    let detail = super::super::plugin_detail(&context, &member, plugin)
+        .await
+        .unwrap();
     assert_eq!(detail.result["name"], json!("reports"));
     assert_eq!(detail.result["digest"], installed.result["digest"]);
 
@@ -977,15 +1179,17 @@ async fn the_admin_installs_a_package_from_a_directory() {
     assert_eq!(installed.result["skills"][0]["name"], json!("summarize"));
     assert_eq!(installed.result["skipped"], json!([]));
     assert!(installed.committed.is_some());
-    // The package's bytes are where its record names them.
+    // The package's verified archive is where its record names it, and no
+    // local installed-package directory is created.
     assert!(
-        space
-            .home
-            .plugins_dir()
-            .join(format!("weekly.tools@{digest}"))
-            .join("plugin.json")
-            .is_file()
+        !space
+            .blobs
+            .get_plugin_archive(&digest)
+            .await
+            .unwrap()
+            .is_empty()
     );
+    assert!(!space.home.plugins_dir().exists());
 
     // The projection holds the package, its server with the package's
     // headers, and its skill with the script stored by digest.
@@ -1415,6 +1619,65 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn a_containerized_space_refuses_stdio_install_and_keeps_http_packages_working() {
+    let mut space = TestSpace::open().await;
+    let stdio = write_stdio_package_source(&space);
+    space.plugins = PluginsConfig {
+        sources: vec![format!("{}/", stdio.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+    };
+    let admin = account(true);
+    let mut context = space.context();
+    context.workers = true;
+
+    let preview =
+        refused(super::super::plugin_preview(&context, &admin, stdio.display().to_string()).await);
+    assert_eq!(preview.code(), ErrorCode::InvalidArgument);
+    assert!(
+        preview
+            .to_string()
+            .contains("Local or non-containerized Standalone")
+    );
+    let install = refused(
+        super::super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "install-stdio".to_owned(),
+            stdio.display().to_string(),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(install.code(), ErrorCode::InvalidArgument);
+    assert!(
+        install
+            .to_string()
+            .contains("Local or non-containerized Standalone")
+    );
+    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(space.store.last_seq().await.unwrap() == Seq::ZERO);
+
+    let http = write_package_source(&space, "1.0.0");
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install-http".to_owned(),
+        http.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        installed.result["servers"][0]["transport"],
+        json!("streamable-http")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn a_package_stdio_working_directory_is_checked_against_the_published_roots() {
     if !crate::stdio::sandbox_smoke() {
         eprintln!(
@@ -1510,8 +1773,7 @@ async fn a_package_stdio_working_directory_is_checked_against_the_published_root
     // The record keeps the symbolic expression, and resolving it with the
     // roots the install published starts the server inside the data
     // directory.
-    let digest = installed.result["digest"].as_str().unwrap().to_owned();
-    let plugin_root = space.home.plugins_dir().join(format!("cwd.tools@{digest}"));
+    let plugin_root = crate::plugins::planned_package_root();
     let plugin_data = space.home.plugin_data_dir("cwd.tools");
     let recorded = {
         let state = space.state.lock().unwrap();
@@ -1535,6 +1797,25 @@ fn mode_of(path: &std::path::Path) -> u32 {
     use std::os::unix::fs::PermissionsExt as _;
 
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// Extracts one installed archive exactly as a stdio launch does.
+#[cfg(target_os = "linux")]
+async fn materialized_package(
+    space: &TestSpace,
+    digest: &str,
+) -> (
+    std::path::PathBuf,
+    std::sync::Arc<crate::plugins::PackageExtraction>,
+) {
+    let bytes = space.blobs.get_plugin_archive(digest).await.unwrap();
+    let files = crate::plugins::decode_stored_archive(&bytes).unwrap();
+    let package = crate::plugins::validate(&files).unwrap();
+    crate::plugins::materialize_package(
+        &files,
+        &crate::plugins::package_executable_paths(&package.servers),
+    )
+    .unwrap()
 }
 
 /// Writes a package that carries an executable `bin/server.sh`, another
@@ -1590,7 +1871,7 @@ fn write_bundled_executable_package_source(
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn the_install_publishes_a_package_stdio_command_as_an_executable() {
+async fn the_install_stores_a_package_stdio_command_as_an_executable() {
     let mut space = TestSpace::open().await;
     let admin = account(true);
     let package = write_bundled_executable_package_source(&space, "exec.tools", "./bin/server.sh");
@@ -1612,10 +1893,7 @@ async fn the_install_publishes_a_package_stdio_command_as_an_executable() {
     .await
     .unwrap();
     let digest = installed.result["digest"].as_str().unwrap().to_owned();
-    let published = space
-        .home
-        .plugins_dir()
-        .join(format!("exec.tools@{digest}"));
+    let (published, _extraction) = materialized_package(&space, &digest).await;
     assert_eq!(
         mode_of(&published.join("bin").join("server.sh")),
         0o700,
@@ -1663,10 +1941,7 @@ async fn the_install_publishes_a_package_stdio_command_as_an_executable() {
     .await
     .unwrap();
     let digest = installed.result["digest"].as_str().unwrap().to_owned();
-    let published = space
-        .home
-        .plugins_dir()
-        .join(format!("bare.tools@{digest}"));
+    let (published, _extraction) = materialized_package(&space, &digest).await;
     for path in ["bin/server.sh", "bin/helper.sh"] {
         assert_eq!(
             mode_of(&published.join(path)),
@@ -1702,11 +1977,7 @@ async fn installing_a_package_again_replaces_it() {
     .unwrap();
     let first_plugin: Id = serde_json::from_value(first.result["plugin"].clone()).unwrap();
     let first_digest = first.result["digest"].as_str().unwrap().to_owned();
-    let first_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{first_digest}"));
-    assert!(first_dir.is_dir());
+    let first_archive = space.blobs.get_plugin_archive(&first_digest).await.unwrap();
 
     // The same package at a new version is a new digest: it replaces the
     // package the Space holds under that name.
@@ -1742,7 +2013,11 @@ async fn installing_a_package_again_replaces_it() {
         serde_json::from_value(first.result["skills"][0]["skill"].clone()).unwrap();
     assert_eq!(second.result["servers"][0]["server"], json!(first_server));
     assert_eq!(second.result["skills"][0]["skill"], json!(first_skill));
-    assert!(!first_dir.exists(), "the replaced package's bytes leave");
+    assert_eq!(
+        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
+        first_archive,
+        "the File store keeps the replaced package's immutable archive"
+    );
     {
         let state = space.state.lock().unwrap();
         assert_eq!(state.plugins.len(), 1, "a Space holds one package per name");
@@ -2252,10 +2527,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
             .unwrap();
     }
     let first_digest = first.result["digest"].as_str().unwrap().to_owned();
-    let first_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{first_digest}"));
+    let first_archive = space.blobs.get_plugin_archive(&first_digest).await.unwrap();
     let first_page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
     assert_eq!(
         first_page
@@ -2315,12 +2587,20 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     assert_ne!(fresh, legacy_skill);
     assert_eq!(second.result["skipped"], json!([]));
     let second_digest = second.result["digest"].as_str().unwrap().to_owned();
-    let second_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{second_digest}"));
-    assert!(!first_dir.exists(), "the old digest is cleaned");
-    assert!(second_dir.is_dir(), "the new digest stays");
+    assert_eq!(
+        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
+        first_archive,
+        "the old digest stays in the File store"
+    );
+    assert!(
+        !space
+            .blobs
+            .get_plugin_archive(&second_digest)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the new digest is stored"
+    );
 
     let (script_sha256, reference_sha256, asset_sha256) = {
         let state = space.state.lock().unwrap();
@@ -2505,7 +2785,15 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     );
     assert_eq!(skill_id(&third.result["skills"], "summarize"), summarize);
     assert_eq!(skill_id(&third.result["skills"], "fresh"), fresh);
-    assert!(!second_dir.exists(), "the previous digest is cleaned");
+    assert!(
+        !space
+            .blobs
+            .get_plugin_archive(&second_digest)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the previous digest stays in the File store"
+    );
     {
         let state = space.state.lock().unwrap();
         assert_eq!(
@@ -2560,10 +2848,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     // Uninstall reads the latest update, removes every current server's
     // credentials and all remaining rules, and a retry writes nothing.
     let third_digest = third.result["digest"].as_str().unwrap().to_owned();
-    let third_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{third_digest}"));
+    let third_archive = space.blobs.get_plugin_archive(&third_digest).await.unwrap();
     let remove_command = Id::new();
     let removed = super::super::plugin_remove(
         &context,
@@ -2575,7 +2860,10 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     .await
     .unwrap();
     assert!(removed.committed.is_some());
-    assert!(!third_dir.exists());
+    assert_eq!(
+        space.blobs.get_plugin_archive(&third_digest).await.unwrap(),
+        third_archive
+    );
     {
         let state = space.state.lock().unwrap();
         assert!(state.plugins.is_empty());
@@ -2839,15 +3127,12 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
+async fn a_new_command_retry_and_uninstall_clean_the_packages_full_credential_history() {
     let mut space = TestSpace::open().await;
     let admin = account(true);
     let (plugin, old_server, package) = install_one_server_package(&mut space, admin.id).await;
     let old_digest = space.state.lock().unwrap().plugins[0].digest.clone();
-    let old_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{old_digest}"));
+    let old_archive = space.blobs.get_plugin_archive(&old_digest).await.unwrap();
     space
         .secrets
         .store_mcp_credential(old_server, None, "old-token")
@@ -2867,7 +3152,10 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
     .await
     .unwrap();
     assert_eq!(upgraded.result["plugin"], json!(plugin));
-    assert!(!old_dir.exists());
+    assert_eq!(
+        space.blobs.get_plugin_archive(&old_digest).await.unwrap(),
+        old_archive
+    );
     assert_eq!(
         space
             .secrets
@@ -2877,16 +3165,15 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
         None
     );
     let current_digest = upgraded.result["digest"].as_str().unwrap().to_owned();
-    let current_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{current_digest}"));
+    let current_archive = space
+        .blobs
+        .get_plugin_archive(&current_digest)
+        .await
+        .unwrap();
 
     // Simulate a cleanup that stopped after the upgrade commit. A fresh
-    // command id installing the same bytes must still find the old digest and
-    // server in the stable plugin id's history.
-    std::fs::create_dir_all(&old_dir).unwrap();
-    std::fs::write(old_dir.join("plugin.json"), "{}").unwrap();
+    // command id installing the same bytes must still find the old server in
+    // the stable plugin id's history.
     space
         .secrets
         .store_mcp_credential(old_server, None, "old-token")
@@ -2903,9 +3190,9 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
     .await
     .unwrap();
     assert_eq!(retry.result["plugin"], json!(plugin));
-    assert!(
-        !old_dir.exists(),
-        "the new command id cleans the old digest"
+    assert_eq!(
+        space.blobs.get_plugin_archive(&old_digest).await.unwrap(),
+        old_archive
     );
     assert_eq!(
         space
@@ -2915,10 +3202,16 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
             .unwrap(),
         None
     );
-    assert!(current_dir.is_dir(), "the active digest stays");
+    assert_eq!(
+        space
+            .blobs
+            .get_plugin_archive(&current_digest)
+            .await
+            .unwrap(),
+        current_archive
+    );
 
     // Uninstall reads the same complete history, not only the latest update.
-    std::fs::create_dir_all(&old_dir).unwrap();
     space
         .secrets
         .store_mcp_credential(old_server, None, "old-token")
@@ -2927,8 +3220,18 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
     super::super::plugin_remove(&context, &admin, Id::new(), "remove".to_owned(), plugin)
         .await
         .unwrap();
-    assert!(!old_dir.exists());
-    assert!(!current_dir.exists());
+    assert_eq!(
+        space.blobs.get_plugin_archive(&old_digest).await.unwrap(),
+        old_archive
+    );
+    assert_eq!(
+        space
+            .blobs
+            .get_plugin_archive(&current_digest)
+            .await
+            .unwrap(),
+        current_archive
+    );
     assert_eq!(
         space
             .secrets
@@ -3425,7 +3728,7 @@ async fn a_broken_mcp_configuration_does_not_stop_a_packages_skills() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn an_install_publishes_from_staging_and_leaves_none_behind() {
+async fn an_install_stores_one_reusable_archive_and_no_local_package_directory() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
@@ -3449,19 +3752,14 @@ async fn an_install_publishes_from_staging_and_leaves_none_behind() {
     .await
     .unwrap();
     let digest = first.result["digest"].as_str().unwrap().to_owned();
-    let active = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{digest}"));
-    assert!(active.join("plugin.json").is_file());
     assert!(
-        staging_names(&space).is_empty(),
-        "{:?}",
-        staging_names(&space)
+        !space.home.plugins_dir().exists(),
+        "an install writes no package directory"
     );
+    let archive = space.blobs.get_plugin_archive(&digest).await.unwrap();
+    assert!(!archive.is_empty());
 
-    // The same bytes install again: the active directory already exists
-    // for the digest, so it is kept and the staging directory is removed.
+    // The same bytes install again: the named object is reused.
     let second = super::super::plugin_install(
         &context,
         &admin,
@@ -3473,51 +3771,16 @@ async fn an_install_publishes_from_staging_and_leaves_none_behind() {
     .await
     .unwrap();
     assert_eq!(second.result["digest"], json!(digest));
-    assert!(
-        active.join("plugin.json").is_file(),
-        "the active package is not written into or removed"
+    assert_eq!(
+        space.blobs.get_plugin_archive(&digest).await.unwrap(),
+        archive
     );
-    assert!(
-        staging_names(&space).is_empty(),
-        "{:?}",
-        staging_names(&space)
-    );
-
-    // A stopped attempt can leave its staging directory behind; replaying
-    // its command removes it before answering.
-    let command = Id::new();
-    let installed = super::super::plugin_install(
-        &context,
-        &admin,
-        command,
-        "third".to_owned(),
-        source.clone(),
-        None,
-    )
-    .await
-    .unwrap();
-    let stray = super::super::staging_dir(&space.home.plugins_dir(), command);
-    std::fs::create_dir_all(stray.join("leftover")).unwrap();
-    let replay =
-        super::super::plugin_install(&context, &admin, command, "third".to_owned(), source, None)
-            .await
-            .unwrap();
-    assert_eq!(replay.result, installed.result);
-    assert!(replay.events.is_empty(), "a replay appends nothing");
-    assert!(
-        !stray.exists(),
-        "a replay removes the staging directory it finds"
-    );
-    assert!(
-        staging_names(&space).is_empty(),
-        "{:?}",
-        staging_names(&space)
-    );
+    assert!(!space.home.plugins_dir().exists());
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_failed_publish_leaves_no_record_and_a_retry_installs() {
+async fn a_failed_archive_write_leaves_no_record_and_a_retry_installs() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
@@ -3529,16 +3792,12 @@ async fn a_failed_publish_leaves_no_record_and_a_retry_installs() {
     let admin = account(true);
     let context = space.context();
     let source = package.display().to_string();
-    // A file where the digest directory belongs makes the publish fail
-    // after the package is staged and before anything enters the record.
+    // A file where the archive namespace belongs makes the File store write
+    // fail before anything enters the record.
     let mut ignored = Vec::new();
     let files = crate::plugins::read_directory(&package, &mut ignored).unwrap();
-    let read = crate::plugins::validate(&files).unwrap();
     let digest = crate::plugins::digest(&files);
-    let blocked = space
-        .home
-        .plugins_dir()
-        .join(format!("{}@{digest}", read.manifest.name));
+    let blocked = space.home.blobs_dir().join("plugins");
     std::fs::write(&blocked, "not a directory").unwrap();
 
     let command = Id::new();
@@ -3556,14 +3815,10 @@ async fn a_failed_publish_leaves_no_record_and_a_retry_installs() {
     assert_eq!(error.code(), ErrorCode::Internal);
     assert!(
         space.store.command(command).await.unwrap().is_none(),
-        "a failed publish records no command"
+        "a failed archive write records no command"
     );
     assert!(space.state.lock().unwrap().plugins.is_empty());
-    assert!(
-        staging_names(&space).is_empty(),
-        "{:?}",
-        staging_names(&space)
-    );
+    assert!(!space.home.plugins_dir().exists());
 
     // With the blocking file gone, the same command installs.
     std::fs::remove_file(&blocked).unwrap();
@@ -3580,8 +3835,13 @@ async fn a_failed_publish_leaves_no_record_and_a_retry_installs() {
     assert!(installed.committed.is_some());
     assert_eq!(installed.result["digest"], json!(digest));
     assert!(
-        blocked.join("plugin.json").is_file(),
-        "the retry publishes the package's bytes"
+        !space
+            .blobs
+            .get_plugin_archive(&digest)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the retry stores the package's bytes"
     );
 }
 
@@ -3591,16 +3851,17 @@ async fn a_replayed_removal_finishes_the_cleanup_it_recorded() {
     let admin = account(true);
     let (plugin, digest, server) = space.install_package_with_server(admin.id, "reports").await;
     space
+        .blobs
+        .put_plugin_archive(&digest, b"archive")
+        .await
+        .unwrap();
+    space
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
-    let package_dir = space.home.plugins_dir().join(format!("reports@{digest}"));
-    std::fs::create_dir_all(&package_dir).unwrap();
-    std::fs::write(package_dir.join("plugin.json"), "{}").unwrap();
-
     // A removal that wrote its event and answer but stopped before it
-    // cleaned the Vault and the bytes: begin from what the record holds.
+    // cleaned the Vault: begin from what the record holds.
     let command = Id::new();
     let result = json!({"plugin": plugin, "name": "reports", "user": admin.id});
     space
@@ -3629,9 +3890,10 @@ async fn a_replayed_removal_finishes_the_cleanup_it_recorded() {
         None,
         "the Vault credential of a removed server leaves"
     );
-    assert!(
-        !package_dir.exists(),
-        "the package's bytes are deleted on the replay"
+    assert_eq!(
+        space.blobs.get_plugin_archive(&digest).await.unwrap(),
+        b"archive",
+        "the immutable package archive stays in the File store"
     );
 }
 
@@ -3714,23 +3976,21 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
     .unwrap();
     let first_plugin: Id = serde_json::from_value(first.result["plugin"].clone()).unwrap();
     let digest = first.result["digest"].as_str().unwrap().to_owned();
-    let package_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{digest}"));
+    let archive = space.blobs.get_plugin_archive(&digest).await.unwrap();
 
     let removal = Id::new();
     let removed =
         super::super::plugin_remove(&context, &admin, removal, "remove".to_owned(), first_plugin)
             .await
             .unwrap();
-    assert!(
-        !package_dir.exists(),
-        "the removal deletes the package's bytes"
+    assert_eq!(
+        space.blobs.get_plugin_archive(&digest).await.unwrap(),
+        archive,
+        "the removal keeps the package's immutable archive"
     );
 
     // The same bytes install again: a new package, with a new server and
-    // skill, under the directory name the old removal's record holds.
+    // skill, reusing the stored archive under the old removal's digest.
     let second = super::super::plugin_install(
         &context,
         &admin,
@@ -3747,7 +4007,10 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
         serde_json::from_value(second.result["servers"][0]["server"].clone()).unwrap();
     let second_skill: Id =
         serde_json::from_value(second.result["skills"][0]["skill"].clone()).unwrap();
-    assert!(package_dir.is_dir(), "the active package is published");
+    assert_eq!(
+        space.blobs.get_plugin_archive(&digest).await.unwrap(),
+        archive
+    );
 
     // Retrying the old removal answers what it recorded, and the active
     // package's bytes are not the old removal's to delete.
@@ -3757,9 +4020,10 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
             .unwrap();
     assert_eq!(replayed.result, removed.result);
     assert!(replayed.events.is_empty(), "a replay appends nothing");
-    assert!(
-        package_dir.is_dir(),
-        "the active package's bytes stay after the replayed removal"
+    assert_eq!(
+        space.blobs.get_plugin_archive(&digest).await.unwrap(),
+        archive,
+        "the active package's archive stays after the replayed removal"
     );
     {
         let state = space.state.lock().unwrap();
@@ -3783,9 +4047,11 @@ async fn a_removal_reports_a_credential_it_could_not_discard() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let (plugin, digest, server) = space.install_package_with_server(admin.id, "reports").await;
-    let package_dir = space.home.plugins_dir().join(format!("reports@{digest}"));
-    std::fs::create_dir_all(&package_dir).unwrap();
-    std::fs::write(package_dir.join("plugin.json"), "{}").unwrap();
+    space
+        .blobs
+        .put_plugin_archive(&digest, b"archive")
+        .await
+        .unwrap();
     // The Vault cannot discard the credential while its table is unavailable.
     // The stored value is one no answer may repeat.
     let credential = "space-token";
@@ -3823,9 +4089,9 @@ async fn a_removal_reports_a_credential_it_could_not_discard() {
         1,
         "the committed removal is not suppressed by the cleanup"
     );
-    assert!(
-        !package_dir.exists(),
-        "the cleanup it could do, it did: the bytes are gone"
+    assert_eq!(
+        space.blobs.get_plugin_archive(&digest).await.unwrap(),
+        b"archive"
     );
 
     // Once the obstacle is gone, a replay finishes the cleanup and answers
@@ -3843,91 +4109,6 @@ async fn a_removal_reports_a_credential_it_could_not_discard() {
     );
     assert!(replayed.events.is_empty(), "a replay appends nothing");
     assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-}
-
-#[tokio::test]
-async fn a_removal_reports_package_files_it_could_not_delete() {
-    let space = TestSpace::open().await;
-    let admin = account(true);
-    let (plugin, digest, _server) = space.install_package_with_server(admin.id, "reports").await;
-    let package_dir = space.home.plugins_dir().join(format!("reports@{digest}"));
-    // A plain file where the package directory belongs: it cannot be
-    // deleted as a directory, and the record already says the package is
-    // gone.
-    std::fs::write(&package_dir, "blocked").unwrap();
-
-    let context = space.context();
-    let command = Id::new();
-    let removed =
-        super::super::plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
-            .await
-            .expect("a cleanup that does not finish does not suppress the committed removal");
-
-    assert_eq!(removed.result["plugin"], json!(plugin));
-    assert_eq!(removed.result["name"], json!("reports"));
-    assert_eq!(removed.result["user"], json!(admin.id));
-    assert_eq!(
-        removed.result["cleanup"],
-        json!("incomplete: a package's files could not be deleted")
-    );
-    assert!(removed.committed.is_some());
-    assert_eq!(removed.events.len(), 1);
-    assert!(package_dir.is_file(), "the obstacle is still there");
-
-    // A CLI retry sends a new command id, so it cannot replay the removal.
-    // The record still names the removal; naming the package finishes its
-    // cleanup, and that path writes no event.
-    std::fs::remove_file(&package_dir).unwrap();
-    std::fs::create_dir_all(&package_dir).unwrap();
-    std::fs::write(package_dir.join("plugin.json"), "{}").unwrap();
-    let cursor = space.store.last_seq().await.unwrap();
-    let recovered =
-        super::super::plugin_remove(&context, &admin, Id::new(), "recover".to_owned(), plugin)
-            .await
-            .unwrap();
-    assert_eq!(
-        recovered.result,
-        json!({
-            "plugin": plugin,
-            "name": "reports",
-            "user": admin.id,
-            "cleanup": "finished",
-        })
-    );
-    assert!(
-        recovered.events.is_empty(),
-        "finishing a cleanup appends nothing"
-    );
-    assert!(recovered.committed.is_none());
-    assert_eq!(
-        space.store.last_seq().await.unwrap(),
-        cursor,
-        "finishing a cleanup writes no event"
-    );
-    assert!(!package_dir.exists(), "the retry deletes the bytes");
-
-    // The same command again is idempotent: the record still names the
-    // removal and its cleanup is already done.
-    let again = super::super::plugin_remove(
-        &context,
-        &admin,
-        Id::new(),
-        "recover again".to_owned(),
-        plugin,
-    )
-    .await
-    .unwrap();
-    assert_eq!(again.result, recovered.result);
-    assert!(again.events.is_empty());
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-
-    // A package the record never installed is still not found, whatever
-    // the command id.
-    let unknown = refused(
-        super::super::plugin_remove(&context, &admin, Id::new(), "unknown".to_owned(), Id::new())
-            .await,
-    );
-    assert_eq!(unknown.code(), ErrorCode::NotFound);
 }
 
 #[cfg(target_os = "linux")]
@@ -3958,11 +4139,7 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
     let first_digest = first.result["digest"].as_str().unwrap().to_owned();
     let first_server: Id =
         serde_json::from_value(first.result["servers"][0]["server"].clone()).unwrap();
-    let first_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{first_digest}"));
-    assert!(first_dir.is_dir());
+    let first_archive = space.blobs.get_plugin_archive(&first_digest).await.unwrap();
 
     // A new version replaces the package under that name.
     write_package_source(&space, "2.0.0");
@@ -3980,18 +4157,19 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
             .await
             .unwrap();
     let second_digest = second.result["digest"].as_str().unwrap().to_owned();
-    let second_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{second_digest}"));
+    let second_archive = space
+        .blobs
+        .get_plugin_archive(&second_digest)
+        .await
+        .unwrap();
     assert_eq!(second.result["servers"], json!([]));
-    assert!(!first_dir.exists(), "the replaced package's bytes leave");
-    assert!(second_dir.is_dir());
+    assert_eq!(
+        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
+        first_archive
+    );
 
-    // The Space stopped before it cleaned the replaced package. A replay of
-    // the install command finishes that and keeps the active package.
-    std::fs::create_dir_all(&first_dir).unwrap();
-    std::fs::write(first_dir.join("plugin.json"), "{}").unwrap();
+    // The Space stopped before it cleaned the replaced package's credential.
+    // A replay of the install command finishes that and keeps both archives.
     space
         .secrets
         .store_mcp_credential(first_server, None, "old-token")
@@ -4010,11 +4188,18 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
 
     assert_eq!(replay.result, second.result);
     assert!(replay.events.is_empty(), "a replay appends nothing");
-    assert!(
-        !first_dir.exists(),
-        "the replaced package's bytes leave on the replay"
+    assert_eq!(
+        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
+        first_archive
     );
-    assert!(second_dir.is_dir(), "the active package stays");
+    assert_eq!(
+        space
+            .blobs
+            .get_plugin_archive(&second_digest)
+            .await
+            .unwrap(),
+        second_archive
+    );
     assert_eq!(
         space
             .secrets
@@ -4028,7 +4213,7 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_replacing_install_reports_a_cleanup_it_could_not_finish() {
+async fn a_replacing_install_reports_a_credential_cleanup_it_could_not_finish() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
@@ -4052,20 +4237,28 @@ async fn a_replacing_install_reports_a_cleanup_it_could_not_finish() {
     .await
     .unwrap();
     let first_digest = first.result["digest"].as_str().unwrap().to_owned();
-    let first_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{first_digest}"));
-    assert!(first_dir.is_dir());
-    // A plain file where the replaced package's directory belongs: the
-    // cleanup cannot delete it as a directory.
-    std::fs::remove_dir_all(&first_dir).unwrap();
-    std::fs::write(&first_dir, "blocked").unwrap();
+    let first_server: Id =
+        serde_json::from_value(first.result["servers"][0]["server"].clone()).unwrap();
+    let first_archive = space.blobs.get_plugin_archive(&first_digest).await.unwrap();
+    space
+        .secrets
+        .store_mcp_credential(first_server, None, "old-token")
+        .await
+        .unwrap();
+    space.block_secrets().await;
 
     write_package_source(&space, "2.0.0");
+    std::fs::write(
+        package.join("mcp.json"),
+        format!(
+            "{{\"$schema\":\"{}\",\"mcpServers\":{{}}}}",
+            crate::plugins::MCP_SCHEMA
+        ),
+    )
+    .unwrap();
     let command = Id::new();
-    // The replacement changes the record, so it answers; the cleanup it
-    // could not finish is named in the answer instead of an error.
+    // The replacement changes the record, so it answers; the credential
+    // cleanup it could not finish is named instead of turning it into an error.
     let second =
         super::super::plugin_install(&context, &admin, command, "second".to_owned(), source, None)
             .await
@@ -4073,23 +4266,26 @@ async fn a_replacing_install_reports_a_cleanup_it_could_not_finish() {
     assert_eq!(second.result["version"], json!("2.0.0"));
     assert_eq!(
         second.result["cleanup"],
-        json!("incomplete: a package's files could not be deleted")
+        json!("incomplete: an MCP server's Vault credential could not be discarded")
     );
     assert!(
         !second.events.is_empty(),
         "the committed replacement is not suppressed by the cleanup"
     );
     let second_digest = second.result["digest"].as_str().unwrap().to_owned();
-    let second_dir = space
-        .home
-        .plugins_dir()
-        .join(format!("weekly.tools@{second_digest}"));
-    assert!(second_dir.is_dir(), "the active package is published");
-    assert!(first_dir.is_file(), "the obstacle is still there");
+    let second_archive = space
+        .blobs
+        .get_plugin_archive(&second_digest)
+        .await
+        .unwrap();
+    assert_eq!(
+        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
+        first_archive
+    );
 
-    // With the obstacle gone, a replay finishes the cleanup and answers what
+    // With the Vault available, a replay finishes the cleanup and answers what
     // the record holds; the recorded answer is what was recorded.
-    std::fs::remove_file(&first_dir).unwrap();
+    space.unblock_secrets().await;
     let replay = super::super::plugin_install(
         &context,
         &admin,
@@ -4106,38 +4302,17 @@ async fn a_replacing_install_reports_a_cleanup_it_could_not_finish() {
         replay.result.get("cleanup").is_none(),
         "a replay answers what the record holds"
     );
-    assert!(!first_dir.exists(), "the replay finishes the cleanup");
-    assert!(second_dir.is_dir(), "the active package stays");
-}
-
-#[test]
-fn a_published_package_keeps_the_directory_already_under_its_digest() {
-    let root = tempfile::tempdir().unwrap();
-    let final_dir = root.path().join("weekly.tools@abc");
-    let staging = root.path().join(".staging-1");
-    std::fs::create_dir_all(&staging).unwrap();
-    std::fs::write(staging.join("plugin.json"), "{\"v\":1}").unwrap();
-
-    super::super::publish_package(&staging, &final_dir).unwrap();
-
     assert_eq!(
-        std::fs::read_to_string(final_dir.join("plugin.json")).unwrap(),
-        "{\"v\":1}"
+        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
+        first_archive
     );
-    assert!(!staging.exists(), "the staging directory is renamed away");
-
-    // The same digest is already published: the second command's staging
-    // directory is removed and the published bytes are not written into.
-    let second = root.path().join(".staging-2");
-    std::fs::create_dir_all(&second).unwrap();
-    std::fs::write(second.join("plugin.json"), "changed").unwrap();
-    super::super::publish_package(&second, &final_dir).unwrap();
-
-    assert!(!second.exists());
     assert_eq!(
-        std::fs::read_to_string(final_dir.join("plugin.json")).unwrap(),
-        "{\"v\":1}",
-        "the published package is not written into"
+        space
+            .blobs
+            .get_plugin_archive(&second_digest)
+            .await
+            .unwrap(),
+        second_archive
     );
 }
 
@@ -4469,7 +4644,9 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
 
     // The page reads the installed bytes and names the archive they came
     // from.
-    let detail = super::super::plugin_detail(&context, &admin, plugin).unwrap();
+    let detail = super::super::plugin_detail(&context, &admin, plugin)
+        .await
+        .unwrap();
     assert_eq!(detail.result["source"], json!(archive_url));
     assert_eq!(detail.result["digest"], result["digest"]);
 
@@ -5607,14 +5784,18 @@ async fn a_members_package_detail_hides_private_conflict_reports() {
     );
     let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
 
-    let member_detail = super::super::plugin_detail(&context, &member, plugin).unwrap();
+    let member_detail = super::super::plugin_detail(&context, &member, plugin)
+        .await
+        .unwrap();
     assert_eq!(member_detail.result["skipped"], json!([]));
     assert!(
         !member_detail.result.to_string().contains("context7-mcp"),
         "{}",
         member_detail.result
     );
-    let admin_detail = super::super::plugin_detail(&context, &admin, plugin).unwrap();
+    let admin_detail = super::super::plugin_detail(&context, &admin, plugin)
+        .await
+        .unwrap();
     assert!(
         admin_detail.result["skipped"]
             .as_array()

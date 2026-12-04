@@ -40,7 +40,7 @@ const LOCK_FILE: &str = "space.lock";
 /// The database file an older build wrote, renamed when the home opens.
 const LEGACY_DATABASE_FILE: &str = "neha-1.sqlite3";
 
-const DIRECTORIES: [&str; 10] = [
+const DIRECTORIES: [&str; 9] = [
     "db",
     "secrets",
     "state",
@@ -49,7 +49,6 @@ const DIRECTORIES: [&str; 10] = [
     "logs",
     "workspaces",
     "blobs",
-    "plugins",
     "plugin-data",
 ];
 
@@ -217,7 +216,7 @@ impl Home {
         self.root.join("blobs")
     }
 
-    /// Returns the directory that holds installed packages.
+    /// Returns the legacy directory that held installed packages.
     #[must_use]
     pub fn plugins_dir(&self) -> PathBuf {
         self.root.join("plugins")

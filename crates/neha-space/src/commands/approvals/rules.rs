@@ -158,6 +158,8 @@ pub(crate) async fn rule_add(
                     offered_tools(
                         context.state,
                         context.home,
+                        context.blobs,
+                        context.workers,
                         context.secrets,
                         bot,
                         account.id,
@@ -230,6 +232,8 @@ pub(crate) async fn rule_add(
         let offered = offered_tools(
             context.state,
             context.home,
+            context.blobs,
+            context.workers,
             context.secrets,
             bot,
             account.id,

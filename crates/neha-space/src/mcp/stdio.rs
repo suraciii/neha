@@ -31,6 +31,7 @@ use std::ffi::OsStr;
 #[cfg(any(target_os = "linux", windows))]
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -42,6 +43,7 @@ use tokio::process::Command;
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
 use crate::mcp::{self, APP_MIME_TYPE, MAX_ANSWER_BYTES, McpAnswer, McpResource, McpTool};
+use crate::plugins::PackageExtraction;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -192,7 +194,7 @@ impl From<mcp::McpError> for StdioError {
 /// command name into an executable path. The environment values are the
 /// package's own, already expanded; the sandbox adds the Space's variables
 /// after them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct StdioSpec {
     /// The executable to start.
     pub command: PathBuf,
@@ -210,7 +212,25 @@ pub struct StdioSpec {
     pub space_home: PathBuf,
     /// The bearer token the server may use, when the Space has one.
     pub credential: Option<String>,
+    /// The temporary package copy owned by this launch. It is dropped after
+    /// the process, so the archive never becomes a persistent local install.
+    pub(crate) package_guard: Option<Arc<PackageExtraction>>,
 }
+
+impl PartialEq for StdioSpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.command == other.command
+            && self.args == other.args
+            && self.env == other.env
+            && self.cwd == other.cwd
+            && self.plugin_root == other.plugin_root
+            && self.plugin_data == other.plugin_data
+            && self.space_home == other.space_home
+            && self.credential == other.credential
+    }
+}
+
+impl Eq for StdioSpec {}
 
 /// The placeholder that stands for the plugin root in one launch value.
 const PLUGIN_ROOT_PLACEHOLDER: &str = "${PLUGIN_ROOT}";
@@ -557,6 +577,8 @@ pub struct StdioClient {
     handshake_timeout: Duration,
     /// How long one tool call or resource read may take.
     call_timeout: Duration,
+    /// Dropped after `process`: the package copy outlives no running server.
+    _package_guard: Option<Arc<PackageExtraction>>,
 }
 
 impl StdioClient {
@@ -598,6 +620,7 @@ impl StdioClient {
             failed: false,
             handshake_timeout: HANDSHAKE_TIMEOUT,
             call_timeout: CALL_TIMEOUT,
+            _package_guard: spec.package_guard,
         })
     }
 
@@ -1153,7 +1176,7 @@ fn check_launch_spec(spec: &StdioSpec) -> Result<(), StdioError> {
 
 /// Resolves the working directory inside the directory the sandbox mounts.
 ///
-/// A package-rooted working directory is published by the install and must
+/// A package-rooted working directory is present in the launch extraction and must
 /// already be there. A data-rooted one may be named by a first launch: missing
 /// components are then created one at a time. On Unix every step of that walk —
 /// the check, the creation, and the next step — is anchored to an opened
@@ -1183,7 +1206,7 @@ fn resolve_working_directory(spec: &StdioSpec, create: bool) -> Result<PathBuf, 
     walk_package_working_directory(&canonical_root, relative)
 }
 
-/// The package-rooted walk: the install published every component already.
+/// The package-rooted walk: the extraction created every component already.
 ///
 /// The path is resolved and checked against the canonical package root, so the
 /// server starts in the package and never outside it. Nothing is created: a

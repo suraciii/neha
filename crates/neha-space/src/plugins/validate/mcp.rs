@@ -343,12 +343,12 @@ fn read_stdio_server(
 /// Where the directory lands is not decided here. A placeholder stands for a
 /// root whose component count the text does not carry, and the real roots —
 /// `plugins/{name}@{digest}` and `plugin-data/{name}` under the Space's home —
-/// are not known until the install publishes the package. So the loader checks
+/// are not known until a launch extracts the package. So the loader checks
 /// only what the symbolic text alone establishes: the leading form names one
 /// root, the value is a bounded `/`-separated relative path with no backslash,
 /// control character, drive or stream separator, or absolute prefix, and a `..`
 /// that appears before any placeholder cannot remove the root itself. The
-/// install expands the stored expression against the roots it publishes and
+/// install expands the stored expression against the root shape a launch uses and
 /// skips a directory that leaves them; the launch repeats that decision with the
 /// roots it finds. Any other `${...}` text is not a placeholder the client
 /// expands, so it names a directory with that literal name and stays as written.
