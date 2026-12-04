@@ -97,6 +97,16 @@ async function openThreadsView(view: View): Promise<void> {
   await waitFor(() => expect(view.container.querySelector(".group-threads")).toBeTruthy());
 }
 
+// The roster's plus opens the New menu; an item there starts a Bot or a Group.
+function chooseNew(view: View, label: string): void {
+  flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".roster__new")));
+  const item = [...view.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!item) throw new Error(`no ${label} item in the New menu`);
+  flush(() => fireEvent.click(item));
+}
+
 function rowState(view: View): string {
   return rosterRow(view, "Launch").querySelector(".roster__state")?.textContent ?? "";
 }
@@ -106,8 +116,9 @@ describe("App Groups", () => {
     space.chats = [];
     space.extraBots = [];
     const view = renderApp();
-    await waitFor(() => expect(view.container.querySelector(".roster__new-group")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".roster__new-group")));
+    await waitFor(() => expect(view.container.querySelector(".roster__new")).toBeTruthy());
+    // A Space with no Bot to list still offers New Group from the plus.
+    chooseNew(view, "New Group");
     const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
     if (!sheet) throw new Error("no New Group sheet");
     flush(() =>
@@ -124,7 +135,7 @@ describe("App Groups", () => {
 
   it("creates a Group from the sheet and opens it", async () => {
     const view = await openChat();
-    flush(() => fireEvent.click(element(view, ".roster__new-group")));
+    chooseNew(view, "New Group");
     const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
     if (!sheet) throw new Error("no New Group sheet");
     expect(sheet.getAttribute("role")).toBe("dialog");

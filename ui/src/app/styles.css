@@ -551,6 +551,7 @@ code,
 }
 
 .input:focus-visible {
+  outline-offset: 0;
   border-color: var(--accent-2);
 }
 
@@ -902,25 +903,6 @@ code,
   color: var(--ink);
 }
 
-.roster__new-group {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: none;
-  min-height: 34px;
-  margin: 0 var(--sp-4) var(--sp-2);
-  padding: 4px 10px;
-  border-radius: var(--r-sm);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.roster__new-group:hover {
-  background: var(--ink-hover-soft);
-  color: var(--ink);
-}
-
 /* A bounded stack of the Group's actual User and Bot members. */
 .member-pictures {
   display: inline-flex;
@@ -1168,6 +1150,17 @@ code,
 .roster__account-wrap {
   position: relative;
   min-width: 0;
+}
+
+/* The plus sits at the row's end, and its New menu opens under it, aligned to
+   the plus rather than to the row. */
+.roster__new-wrap {
+  margin-inline-start: auto;
+}
+
+.roster__menu.roster__menu--end {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
 }
 
 .roster__account {
@@ -1566,6 +1559,7 @@ code,
 }
 
 .create-bot__colour {
+  position: relative;
   width: 22px;
   height: 22px;
   padding: 0;
@@ -1579,6 +1573,35 @@ code,
   box-shadow:
     0 0 0 2px var(--raised),
     0 0 0 3.5px var(--ink);
+}
+
+/* On a phone the New Bot form is a sheet that rises from the bottom: the fields
+   scroll on their own, and the actions stay in reach under them. The keyboard
+   lowers the viewport, so the sheet fills what is left of it. */
+.dialog.roster-create {
+  display: flex;
+  flex-direction: column;
+  height: auto;
+  max-height: 100%;
+  align-self: end;
+  overflow: hidden;
+}
+
+.roster-create__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-1) var(--sp-4) var(--sp-4);
+}
+
+.roster-create__foot {
+  flex: none;
+  padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + var(--safe-bottom));
+  border-top: 1px solid var(--line-soft);
+}
+
+.roster-create__foot .roster__form-actions {
+  justify-content: flex-end;
 }
 .side-empty {
   padding: 22px 18px;
@@ -5386,12 +5409,18 @@ textarea.library__script__content {
   .roster__sections {
     margin-inline: var(--sp-4);
   }
-  .roster__tab,
-  .roster__new-group {
-    min-height: 44px;
+  /* A finger needs 40px, so the swatches sit on a 40px pitch and each one's
+     hit area reaches 6px past its 28px dot. */
+  .create-bot__colours {
+    display: grid;
+    grid-template-columns: repeat(6, 28px);
+    gap: 12px;
+    justify-content: start;
   }
-  .roster__new-group {
-    width: 44px;
+  .create-bot__colour::before {
+    content: "";
+    position: absolute;
+    inset: -6px;
   }
   .member-pictures > * {
     border-color: var(--raised);

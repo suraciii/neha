@@ -1,3 +1,4 @@
+import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, createTrackedEffect, For, onSettled, Show } from "solid-js";
 import { computerLabel } from "@/pages/chat";
 import type {
@@ -16,8 +17,9 @@ import type {
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
+import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { timeOfDay } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
   type BotColour,
@@ -84,6 +86,9 @@ interface RosterProps {
   // Whether the Space has a Provider to work with: the client creates no Bot
   // before one exists.
   canCreateBot: boolean;
+  // Whether the viewport shows one surface at a time, so the New Bot form
+  // rises from the bottom as a sheet.
+  mobile: boolean;
   // Makes a Bot the caller's Primary Bot, or clears the slot when null.
   onPrimaryBot?: (bot: string | null) => Promise<boolean>;
   // Creates a Bot, and answers what the Space said when it made none.
@@ -157,8 +162,14 @@ const COLOUR_KEYS: Record<BotColour, MessageKey> = {
 // Roll again replaces it. The form owns what it is doing: an empty name sends
 // nothing, a refusal is the form's own to say, and a create that is on its way
 // cannot be taken back.
+//
+// On a wide viewport the form is the raised card inside the roster's list. On a
+// phone the roster's list is too short to hold it above the keyboard, so the
+// same fields rise from the bottom as a sheet: the fields scroll on their own,
+// and Cancel and Create stay in reach under them.
 function NewBotForm(props: {
   computers: Computer[];
+  mobile: boolean;
   onCreate: (
     name: string,
     computer?: string,
@@ -169,7 +180,7 @@ function NewBotForm(props: {
 }) {
   const [name, setName] = createSignal("");
   let nameInput: HTMLInputElement | undefined;
-  onSettled(() => nameInput?.focus());
+  let panel: HTMLFormElement | undefined;
   const [chosenColour, setChosenColour] = createSignal<BotColour | null>(null);
   const [roll, setRoll] = createSignal(rollD20());
   // A new Bot works on the owner's Space Computer unless the User gives it one
@@ -177,6 +188,34 @@ function NewBotForm(props: {
   const [computer, setComputer] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [refused, setRefused] = createSignal<string | null>(null);
+
+  // The sheet holds the keyboard the way the New Group sheet does: Escape and
+  // a focus that strays come back to it, and a create on its way cannot be
+  // left. The wide card stays in the roster's own tab order and takes no trap.
+  // The viewport may cross the breakpoint while the form is open, so the trap
+  // follows the sheet rather than the form's first render.
+  createTrackedEffect(() => {
+    const mobile = props.mobile;
+    queueMicrotask(() => nameInput?.focus());
+    if (!mobile) return;
+    // Escape is refused while a create is on its way, as Cancel and Close are.
+    // The keyboard layer is spent when it answers, so a refusal registers it
+    // again, and the cleanup removes whichever registration is current.
+    let remove = () => {};
+    const layer = (): ShortcutLayer => ({
+      id: "new-bot",
+      close: () => {
+        if (sending()) remove = openShortcutLayer(layer());
+        else props.onCancel();
+      },
+    });
+    remove = openShortcutLayer(layer());
+    const release = holdFocusIn({ panel: () => panel, fallback: () => nameInput });
+    return () => {
+      remove();
+      release();
+    };
+  });
 
   // The form opens on a fresh d20 roll. Once a name is typed, an untouched
   // colour follows the trimmed name exactly as the roster and create payload
@@ -197,6 +236,11 @@ function NewBotForm(props: {
 
   function reroll() {
     setRoll(rollD20());
+  }
+
+  function cancel() {
+    if (sending()) return;
+    props.onCancel();
   }
 
   async function submit(event: SubmitEvent) {
@@ -226,9 +270,16 @@ function NewBotForm(props: {
     setRefused(said);
   }
 
-  return (
-    <form class="roster__form roster__form--create" onSubmit={submit}>
-      <h2 class="create-bot__title">{t("bots.new.title")}</h2>
+  const refusedNote = () => (
+    <Show when={refused()}>
+      <p class="roster__form-error" role="alert">
+        {refused()}
+      </p>
+    </Show>
+  );
+
+  const fields = () => (
+    <>
       <div class="create-bot__identity">
         <div class="create-bot__preview">
           <BotAvatar
@@ -305,25 +356,65 @@ function NewBotForm(props: {
           <span class="field__hint">{t("bots.new.computer.offline")}</span>
         </Show>
       </Show>
+    </>
+  );
+
+  const actions = () => (
+    <>
       <div class="roster__form-actions">
-        <button
-          class="btn btn--quiet"
-          type="button"
-          disabled={sending()}
-          onClick={() => props.onCancel()}
-        >
+        <button class="btn btn--quiet" type="button" disabled={sending()} onClick={cancel}>
           {t("common.cancel")}
         </button>
         <button class="btn btn--primary" type="submit" disabled={sending() || blank()}>
           {t("setup.bot.create")}
         </button>
       </div>
-      <Show when={refused()}>
-        <p class="roster__form-error" role="alert">
-          {refused()}
-        </p>
+    </>
+  );
+
+  return (
+    <>
+      <Show when={props.mobile}>
+        <Portal>
+          <div class="dialog-layer">
+            <form
+              class="dialog roster-create"
+              ref={panel}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("bots.new.title")}
+              onSubmit={submit}
+            >
+              <header class="dialog__head">
+                <h2 class="dialog__title">{t("bots.new.title")}</h2>
+                <button
+                  class="dialog__close"
+                  type="button"
+                  aria-label={t("bots.new.close")}
+                  disabled={sending()}
+                  onClick={cancel}
+                >
+                  <Icon name="x" size="sm" />
+                </button>
+              </header>
+              <div class="roster-create__body">{fields()}</div>
+              <div class="roster-create__foot">
+                {actions()}
+                {refusedNote()}
+              </div>
+            </form>
+          </div>
+        </Portal>
       </Show>
-    </form>
+      <Show when={!props.mobile}>
+        <form class="roster__form roster__form--create" onSubmit={submit}>
+          <h2 class="create-bot__title">{t("bots.new.title")}</h2>
+          {fields()}
+          {actions()}
+          {refusedNote()}
+        </form>
+      </Show>
+    </>
   );
 }
 
@@ -334,7 +425,11 @@ export default function Roster(props: RosterProps) {
   const [naming, setNaming] = createSignal(false);
   const [newGroupOpen, setNewGroupOpen] = createSignal(false);
   let newButton: HTMLButtonElement | undefined;
-  let newGroupButton: HTMLButtonElement | undefined;
+  // The plus opens the New menu: New Bot and New Group are the two things a
+  // User makes from the roster, and one entry keeps the list's top to Search.
+  const [newMenuOpen, setNewMenuOpen] = createSignal(false);
+  let newWrap: HTMLDivElement | undefined;
+  let newMenu: HTMLDivElement | undefined;
   let list: HTMLDivElement | undefined;
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [botMenu, setBotMenu] = createSignal<string | null>(null);
@@ -546,8 +641,36 @@ export default function Roster(props: RosterProps) {
 
   function closeNewGroup() {
     setNewGroupOpen(false);
-    queueMicrotask(() => newGroupButton?.focus());
+    queueMicrotask(() => newButton?.focus());
   }
+
+  // Whether the plus has anything to offer: a Space without a Provider offers
+  // no New Bot, and one that cannot make Groups offers no New Group.
+  const newActions = () => (props.canCreateBot ? 1 : 0) + (props.onCreateGroup ? 1 : 0);
+
+  function closeNewMenu() {
+    setNewMenuOpen(false);
+    newButton?.focus();
+  }
+
+  function chooseNew(action: () => void) {
+    setNewMenuOpen(false);
+    action();
+  }
+
+  // The New menu is the account menu's kind of surface: Escape closes it and
+  // gives the focus back to the plus.
+  createTrackedEffect(() => {
+    if (!newMenuOpen()) return;
+    return openShortcutLayer({ id: "new-menu", close: closeNewMenu });
+  });
+  createEffect(
+    () => newMenuOpen(),
+    (open) => {
+      if (!open) return;
+      queueMicrotask(() => newMenu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+    },
+  );
 
   // The New Bot shortcut asks the roster for the form it owns.
   let requestedNewBot = 0;
@@ -606,8 +729,10 @@ export default function Roster(props: RosterProps) {
     setMenuOpen(false);
     accountButton?.focus();
   }
-  function onMenuKeydown(event: KeyboardEvent) {
-    const items = [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+  function onMenuKeydown(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
+    const items = [
+      ...(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []),
+    ];
     if (items.length === 0) return;
     const at = items.indexOf(document.activeElement as HTMLElement);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -627,6 +752,14 @@ export default function Roster(props: RosterProps) {
         !event.target.closest("[data-bot-menu]")
       ) {
         setBotMenu(null);
+      }
+      if (
+        newMenuOpen() &&
+        newWrap &&
+        event.target instanceof Node &&
+        !newWrap.contains(event.target)
+      ) {
+        setNewMenuOpen(false);
       }
       if (
         menuOpen() &&
@@ -722,18 +855,62 @@ export default function Roster(props: RosterProps) {
             </Show>
           </button>
         </Show>
-        <Show when={props.canCreateBot && !naming()}>
-          <button
-            class="roster__new"
-            type="button"
-            ref={newButton}
-            aria-label={t("bots.new")}
-            title={t("bots.new")}
-            aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
-            onClick={nameBot}
+        <Show when={newActions() > 0 && !naming()}>
+          <div
+            class="roster__account-wrap roster__new-wrap"
+            ref={newWrap}
+            onFocusOut={(event) => {
+              const next = event.relatedTarget;
+              if (!(next instanceof Node) || !event.currentTarget.contains(next))
+                setNewMenuOpen(false);
+            }}
           >
-            <Icon name="plus" />
-          </button>
+            <button
+              class="roster__new"
+              type="button"
+              ref={newButton}
+              aria-haspopup="menu"
+              aria-expanded={newMenuOpen() ? "true" : "false"}
+              aria-label={t("roster.new")}
+              title={t("roster.new")}
+              onClick={() => setNewMenuOpen(!newMenuOpen())}
+            >
+              <Icon name="plus" />
+            </button>
+            <Show when={newMenuOpen()}>
+              <div
+                class="roster__menu roster__menu--end"
+                role="menu"
+                aria-label={t("roster.new")}
+                ref={newMenu}
+                onKeyDown={onMenuKeydown}
+              >
+                <Show when={props.canCreateBot}>
+                  <button
+                    class="roster__menu-item"
+                    type="button"
+                    role="menuitem"
+                    aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
+                    onClick={() => chooseNew(nameBot)}
+                  >
+                    <Icon name="plus" size="sm" />
+                    {t("bots.new")}
+                  </button>
+                </Show>
+                <Show when={props.onCreateGroup}>
+                  <button
+                    class="roster__menu-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => chooseNew(openNewGroup)}
+                  >
+                    <Icon name="users" size="sm" />
+                    {t("group.new")}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </div>
         </Show>
       </header>
 
@@ -747,19 +924,6 @@ export default function Roster(props: RosterProps) {
       >
         <Icon name="search" size="sm" />
         <span class="roster__search-text">{t("search.open")}</span>
-      </button>
-
-      <button
-        class="roster__new-group"
-        type="button"
-        ref={newGroupButton}
-        aria-label={t("group.new")}
-        title={t("group.new")}
-        disabled={!props.onCreateGroup}
-        onClick={openNewGroup}
-      >
-        <Icon name="users" size="sm" />
-        <span>{t("group.new")}</span>
       </button>
 
       <nav class="roster__nav" aria-label={t("roster.nav")}>
@@ -785,6 +949,7 @@ export default function Roster(props: RosterProps) {
             fallback={
               <NewBotForm
                 computers={props.computers}
+                mobile={props.mobile}
                 onCreate={(name, computer, picture) => props.onCreateBot(name, computer, picture)}
                 onCancel={() => {
                   setNaming(false);
@@ -1008,7 +1173,7 @@ export default function Roster(props: RosterProps) {
           disabled={!props.onBoards}
           onClick={props.onBoards}
         >
-          <Icon name="server" size="sm" />
+          <Icon name="columns" size="sm" />
           {t("boards.title")}
         </button>
         <button

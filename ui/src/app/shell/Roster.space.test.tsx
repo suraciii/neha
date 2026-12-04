@@ -24,6 +24,7 @@ const base = {
   libraryOpen: false,
   computers: [],
   canCreateBot: false,
+  mobile: false,
   onCreateBot: async () => null,
   onChat: () => {},
   onStart: () => {},
@@ -225,5 +226,71 @@ describe("the roster's active Group", () => {
     expect(button?.textContent).toBe("Try again");
     flush(() => button && fireEvent.click(button));
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The plus opens the New menu, and the New Bot item opens the form: in the
+// roster's list on a wide viewport, as a sheet on a phone.
+describe("the New menu", () => {
+  const creating = { canCreateBot: true };
+
+  function chooseNewBot(view: ReturnType<typeof render>) {
+    flush(() => fireEvent.click(elementOf(view, ".roster__new")));
+    const item = [...view.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (known) => known.textContent?.trim() === "New Bot",
+    );
+    if (!item) throw new Error("no New Bot item");
+    flush(() => fireEvent.click(item));
+  }
+
+  function elementOf(view: ReturnType<typeof render>, selector: string) {
+    const found = view.container.querySelector<HTMLElement>(selector);
+    if (!found) throw new Error(`no ${selector}`);
+    return found;
+  }
+
+  it("lists New Bot alone when the Space cannot make Groups", () => {
+    const view = render(() => <Roster {...base} {...creating} />);
+    flush(() => fireEvent.click(elementOf(view, ".roster__new")));
+    expect(
+      [...view.container.querySelectorAll('[role="menuitem"]')].map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["New Bot"]);
+    expect(view.container.querySelector(".roster__new-group")).toBeNull();
+  });
+
+  it("keeps the New Bot form in the roster's list on a wide viewport", () => {
+    const view = render(() => <Roster {...base} {...creating} />);
+    chooseNewBot(view);
+    const form = view.container.querySelector<HTMLFormElement>(
+      ".roster__list .roster__form--create",
+    );
+    expect(form).not.toBeNull();
+    expect(form?.getAttribute("role")).toBeNull();
+    expect(document.querySelector(".dialog-layer")).toBeNull();
+  });
+
+  it("raises the New Bot form as a modal sheet on a phone", async () => {
+    const view = render(() => <Roster {...base} {...creating} mobile />);
+    chooseNewBot(view);
+    const sheet = document.querySelector<HTMLFormElement>(".roster-create");
+    expect(sheet?.getAttribute("role")).toBe("dialog");
+    expect(sheet?.getAttribute("aria-modal")).toBe("true");
+    expect(sheet?.querySelector(".dialog__title")?.textContent).toBe("Create new Bot");
+    expect(sheet?.querySelector(".roster-create__foot .btn--primary")?.textContent).toBe(
+      "Create Bot",
+    );
+    expect(sheet?.querySelectorAll(".create-bot__colour")).toHaveLength(11);
+    // The roster's own list holds no form while the sheet covers it.
+    expect(view.container.querySelector(".roster__form--create")).toBeNull();
+    // Cancel closes the sheet and gives the focus back to the plus.
+    const cancel = sheet?.querySelector<HTMLButtonElement>(".roster-create__foot .btn--quiet");
+    if (!cancel) throw new Error("no Cancel");
+    flush(() => fireEvent.click(cancel));
+    expect(document.querySelector(".roster-create")).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
+    );
   });
 });
