@@ -393,7 +393,7 @@ pub(super) async fn host_auth(
     let client = crate::identity::SessionClient::new("browser", "");
     match server.exchange_handoff(&query.code, client).await {
         Ok(sign_in) => {
-            let mut response = Redirect::to("/").into_response();
+            let mut response = Redirect::to("/?auth=ok").into_response();
             for (name, value) in server.session_headers(&sign_in.token) {
                 if let Some(name) = name {
                     response.headers_mut().append(name, value);
@@ -433,10 +433,11 @@ pub(super) async fn space_page(
     root.set_fragment(None);
     root.query_pairs_mut().append_pair("space", space_id);
     // A failed handoff must not bounce between the Space and the root forever.
-    if uri
-        .query()
-        .is_some_and(|query| query.split('&').any(|part| part == "auth=failed"))
-    {
+    if uri.query().is_some_and(|query| {
+        query
+            .split('&')
+            .any(|part| part == "auth=failed" || part == "auth=ok")
+    }) {
         root.query_pairs_mut().append_pair("failed", "1");
     }
     (

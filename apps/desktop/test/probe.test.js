@@ -22,6 +22,12 @@ test("a localhost Space is reached at loopback with its original Host", async ()
   }
 });
 
+test("an IPv6 loopback Space keeps its bracketed Host", () => {
+  const { options } = target("http://[::1]:7337/");
+  assert.equal(options.hostname, "::1");
+  assert.equal(options.headers.host, "[::1]:7337");
+});
+
 test("a Space with an ordinary host keeps it in the target", () => {
   const { options } = target("https://acme.example.com/chat");
   assert.equal(options.hostname, "acme.example.com");

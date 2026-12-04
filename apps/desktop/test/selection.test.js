@@ -10,6 +10,7 @@ const {
   nextAfterRemoval,
   normalizeRemoteUrl,
   probeUrl,
+  isSpaceCookie,
   readModel,
   rootOriginFor,
   rename,
@@ -49,6 +50,15 @@ test("refuses values that are not URLs", () => {
 test("probes a localhost Space through loopback", () => {
   assert.equal(probeUrl("http://neha-abc.localhost:7337"), "http://127.0.0.1:7337/");
   assert.equal(probeUrl("https://space.example.com"), "https://space.example.com/");
+});
+
+test("clears a Space cookie but never the deployment root cookie", () => {
+  for (const name of ["neha_session_abc", "neha_space_abc", "__Host-neha_space_abc"]) {
+    assert.equal(isSpaceCookie(name), true, name);
+  }
+  for (const name of ["neha_host", "__Host-neha_host", "other"]) {
+    assert.equal(isSpaceCookie(name), false, name);
+  }
 });
 
 test("derives the deployment root from a local or hosted Space origin", () => {

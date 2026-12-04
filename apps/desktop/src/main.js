@@ -188,11 +188,6 @@ function writeModel(next) {
   return model;
 }
 
-/** The Space's own root, with no trailing slash. */
-function spaceRoot(key) {
-  return selection.probeUrl(key).replace(/\/+$/, "");
-}
-
 function labelFor(key) {
   if (key === selection.LOCAL_KEY) return "This computer";
   const url = selection.addressOf(model, key);
@@ -995,7 +990,7 @@ async function removeSpace(key) {
     for (const cookie of cookies) {
       // The deployment's root sign-in cookie may also be visible here when the
       // root itself was saved. It belongs to every Space, so Remove keeps it.
-      if (!cookie.name.includes("neha_space_")) continue;
+      if (!selection.isSpaceCookie(cookie.name)) continue;
       await session.defaultSession.cookies.remove(origin, cookie.name);
     }
   } catch (error) {

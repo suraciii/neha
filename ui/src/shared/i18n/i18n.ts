@@ -3133,7 +3133,7 @@ const zh: Record<MessageKey, string> = {
   "host.login.title": "登录",
   "host.login.hint": "使用部署账号的邮箱和密码。",
   "host.login.return_hint": "登录后将返回你打开的 Space。",
-  "host.login.return_failed": "该 Space 未能完成登录。请在下方选择其他 Space。",
+  "host.login.return_failed": "该 Space 未能完成登录。",
   "host.login.return_unavailable": "这个 Space 不在你的账号可用范围内。请在下方选择其他 Space。",
   "host.login.action": "登录",
   "host.login.forgot": "重置密码？",

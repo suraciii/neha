@@ -18,7 +18,7 @@ function target(origin) {
     transport,
     options: {
       protocol: url.protocol,
-      hostname: loopback ? "127.0.0.1" : url.hostname,
+      hostname: loopback ? "127.0.0.1" : url.hostname.replace(/^\[|\]$/g, ""),
       port: url.port || (url.protocol === "https:" ? 443 : 80),
       path: `${url.pathname || "/"}${url.search}`,
       method: "GET",

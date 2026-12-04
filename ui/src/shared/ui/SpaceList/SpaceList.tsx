@@ -247,9 +247,9 @@ export default function SpaceList(props: SpaceListProps) {
         <For each={groups()}>
           {(group) => (
             <li class="spacelist__group">
-              <h2 class="spacelist__group-title" id={`${groupId}-${group.kind}`}>
+              <h3 class="spacelist__group-title" id={`${groupId}-${group.kind}`}>
                 {t(group.title)}
-              </h2>
+              </h3>
               <ul class="spacelist__rows" aria-labelledby={`${groupId}-${group.kind}`}>
                 <For each={group.entries}>{row}</For>
               </ul>

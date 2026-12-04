@@ -158,6 +158,15 @@ function canonicalRootLogin(spaceOrigin, nextUrl) {
   );
 }
 
+/** Whether a cookie belongs to a Space rather than the deployment root. */
+function isSpaceCookie(name) {
+  return (
+    name.startsWith("neha_session_") ||
+    name.startsWith("neha_space_") ||
+    name.startsWith("__Host-neha_space_")
+  );
+}
+
 /** The saved entry that `url` belongs to, or -1. */
 function remoteIndexOf(model, url) {
   const key = originKey(url);
@@ -420,6 +429,7 @@ module.exports = {
   normalizeRemoteUrl,
   originKey,
   probeUrl,
+  isSpaceCookie,
   readModel,
   remoteIndexOf,
   rename,
