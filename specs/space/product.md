@@ -160,7 +160,7 @@ A Space decides whether to deliver each Notification. It applies the User's mute
   Cleanup retries when the Space opens and in the background. A new invitation returns `409 membership_cleanup_pending` until the previous cleanup finishes.
 - A disabled Space is never opened just to clean up a departing Member.
 - Before Leave or Remove, the confirmation shows counts of the departing Member's Bots, shared Bots, other Members' Standing Work on those Bots, shared and private Pages, and Groups that need a successor. It never shows a title or other private content.
-- When a Bot deletion removes another Member's Standing Work, that creator gets a Notification in the Conversation; the notice names no Bot, Page, or Standing Work title.
+- When a Bot deletion removes another Member's Standing Work, that creator gets a Notification; the notice names no Bot, Page, or Standing Work title. A surviving Group also receives a Bot Message; a private Chat receives only the Notification.
 - A Space Owner MAY remove another Member from the Space. Removal ends that Member's access and sessions at once and disposes of their personal Space resources like leaving; it leaves their Account and other Spaces untouched.
 
   The Owner cannot be removed.

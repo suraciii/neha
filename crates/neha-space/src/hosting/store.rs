@@ -1323,6 +1323,23 @@ impl HostStore {
             .transpose()
     }
 
+    /// Returns whether one Account still has a current Membership row,
+    /// including a frozen Account whose Membership is otherwise inactive.
+    pub async fn space_member_present(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<bool, HostError> {
+        let present: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM space_members WHERE space_id = ? AND account_id = ? AND left_at IS NULL",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(present.is_some())
+    }
+
     /// Returns whether one Account still belongs to one active Space.
     pub async fn space_member_active(
         &self,

@@ -8669,8 +8669,23 @@ async fn departure_previews_count_the_members_resources_without_names() {
         assert!(!leave_text.contains(name), "the preview names {name}");
     }
 
+    server
+        .remove_delegated_member(&subject, 1)
+        .await
+        .expect("the Member cleanup");
     let state = server.state.lock().unwrap();
-    assert!(state.standing_work.contains_key(&work));
+    assert!(!state.standing_work.contains_key(&work));
+    let notice = state
+        .messages
+        .iter()
+        .find(|message| {
+            message.text.contains(
+                "A Standing Work you created stopped because its Bot's owner left this Space.",
+            )
+        })
+        .expect("the affected creator is told");
+    assert!(notice.mentions.contains(&owner_local.id));
+    assert_eq!(notice.chat, group);
 }
 
 #[tokio::test]

@@ -1184,6 +1184,7 @@ impl Hosting {
                 .iter()
                 .map(|(space, runtime)| (*space, Arc::clone(runtime)))
                 .collect::<Vec<_>>();
+            let mut failed = Vec::new();
             for (space, runtime) in open {
                 let subject = self.subject(space, account.id);
                 if let Err(error) = runtime.server.freeze_delegated_account(&subject).await {
@@ -1195,7 +1196,14 @@ impl Hosting {
                         error = %error,
                         "the Account is disabled; its open Space will gate new work"
                     );
+                    failed.push(space);
                 }
+            }
+            if !failed.is_empty() {
+                return Err(HostingError::Unavailable(format!(
+                    "the Account is disabled, but {} Space(s) could not cancel their Runs; retry the disable request",
+                    failed.len()
+                )));
             }
         } else if self.store.set_account_status(account.id, "active").await? {
             account.status = "active".to_owned();

@@ -116,21 +116,40 @@ pub(super) async fn run_now(
     if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let (creator, bot) = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .standing_work
+            .get(&work)
+            .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+        (view.creator, view.bot)
+    };
+    let bot_owner = context
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .bots
+        .get(&bot)
+        .map(|bot| bot.owner);
+    for user in std::iter::once(creator).chain(bot_owner) {
+        if !crate::commands::plane::member_active(context.identity, context.auth_mode, user).await?
+        {
+            return Err(ApiError::forbidden(
+                "the standing work owner is no longer active in this Space",
+            ));
+        }
+    }
     let mut result = ops(context)
         .run_now(account.id, command, fingerprint, work)
         .await?;
     result["user"] = json!(account.id);
-    let bot = context
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .standing_work
-        .get(&work)
-        .map(|work| work.bot);
     Ok(Outcome {
         committed: None,
         result,
-        queued: bot.into_iter().collect(),
+        queued: vec![bot],
         events: Vec::new(),
     })
 }

@@ -1394,6 +1394,17 @@ mod tests {
                 serde_json::json!({"work": Id::new(), "failures": 5}),
             )
             .acting(user),
+            EventKind::StandingWorkStopped => EventDraft::new(
+                kind,
+                Author::Bot(Id::new()),
+                serde_json::json!({
+                    "work": Id::new(),
+                    "bot": Id::new(),
+                    "creator": user,
+                    "conversation": Id::new(),
+                }),
+            )
+            .acting(user),
             EventKind::NotificationMuted => EventDraft::new(
                 kind,
                 Author::User(user),

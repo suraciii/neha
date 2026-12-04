@@ -77,6 +77,19 @@ pub(crate) async fn resume_run(
             "the acting User is no longer a Member of this Space",
         ));
     }
+    let owner = state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .bots
+        .get(&run.bot)
+        .map(|bot| bot.owner);
+    if let Some(owner) = owner.filter(|owner| *owner != run.acting)
+        && !plane.delegated_member_active(owner).await?
+    {
+        return Err(ApiError::forbidden(
+            "the Bot owner's Account is disabled or has left the Space",
+        ));
+    }
     if run.quiet {
         let pending = resume_pending(state, secrets, run).await?;
         return finish_quiet_run(

@@ -742,7 +742,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.state,
                             &deps.events,
                             &run,
-                            "the acting User left the Space",
+                            "the acting User is no longer active in this Space",
                             &deps.runs,
                         )
                         .await
@@ -759,6 +759,53 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             return;
                         }
                         continue;
+                    }
+                    let owner = deps
+                        .state
+                        .lock()
+                        .ok()
+                        .and_then(|state| state.bots.get(&run.bot).map(|bot| bot.owner));
+                    if let Some(owner) = owner.filter(|owner| *owner != run.acting) {
+                        let active = match deps.plane.delegated_member_active(owner).await {
+                            Ok(active) => active,
+                            Err(error) => {
+                                drop(admit);
+                                tracing::warn!(
+                                    target: "neha::runs",
+                                    event = "run.owner_check.failed",
+                                    run_id = %run.id,
+                                    error_message = scrub_error(&error.to_string()).as_str(),
+                                    "the Bot owner check failed; keeping the Run queued"
+                                );
+                                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                                continue;
+                            }
+                        };
+                        if !active {
+                            drop(admit);
+                            if let Err(failure) = fail_queued_run(
+                                &deps.store,
+                                &deps.state,
+                                &deps.events,
+                                &run,
+                                "the Bot owner's Account is disabled or has left the Space",
+                                &deps.runs,
+                            )
+                            .await
+                            {
+                                crate::metrics::install().store_error("fail_queued_run");
+                                tracing::error!(
+                                    target: "neha::store",
+                                    event = "store.fail",
+                                    operation = "fail_queued_run",
+                                    run_id = %run.id,
+                                    error_message = scrub_error(&failure.to_string()).as_str(),
+                                    "cannot fail queued run"
+                                );
+                                return;
+                            }
+                            continue;
+                        }
                     }
                     #[cfg(feature = "test-support")]
                     pause_before_start(bot).await;
@@ -837,7 +884,7 @@ async fn work(deps: RunDeps, bot: Id, wake: Arc<Notify>, mut stop: watch::Receiv
                             &deps.state,
                             &deps.events,
                             &run,
-                            "the acting User left the Space",
+                            "the acting User is no longer active in this Space",
                             &deps.runs,
                         )
                         .await

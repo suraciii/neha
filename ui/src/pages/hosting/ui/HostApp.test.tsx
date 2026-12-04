@@ -1851,7 +1851,7 @@ describe("HostApp Space leaving", () => {
 
     flush(() => fireEvent.click(required(buttonByText(dialog, "Try again"), "Retry is missing")));
     await waitFor(() =>
-      expect(dialog.textContent).toContain("No tracked resources will be affected."),
+      expect(dialog.textContent).toContain("No Bots, Pages, or Groups will be affected."),
     );
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave-impact")),
@@ -1948,7 +1948,7 @@ describe("HostApp Space leaving", () => {
     expect(dialog.textContent).toContain("共享 Page 将移交给 Space 所有者");
     expect(dialog.textContent).toContain("新的邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));
-    expect(dialog.textContent).toContain("不会影响任何资源");
+    expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");
   });
 });
 
@@ -2174,7 +2174,7 @@ describe("HostApp Space members", () => {
 
     flush(() => fireEvent.click(required(buttonByText(dialog, "Try again"), "Retry is missing")));
     await waitFor(() =>
-      expect(dialog.textContent).toContain("No tracked resources will be affected."),
+      expect(dialog.textContent).toContain("No Bots, Pages, or Groups will be affected."),
     );
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/remove-impact")),
@@ -2378,7 +2378,7 @@ describe("HostApp Space members", () => {
     expect(dialog.textContent).toContain("无法撤销");
     expect(dialog.textContent).toContain("新的邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("移除这名成员将影响："));
-    expect(dialog.textContent).toContain("不会影响任何资源");
+    expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");
   });
 });
 

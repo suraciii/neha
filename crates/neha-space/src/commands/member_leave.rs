@@ -467,24 +467,65 @@ pub(crate) async fn notify_affected_creators(
     account: Id,
     generation: i64,
 ) -> Result<(), ApiError> {
-    // Other Members may have built Standing Work on the departing Bots.
-    // Tell each creator before the Bot deletion removes that work, using a
-    // normal Bot Message in the work's Conversation so the existing
-    // notification and unread projections carry it. The text names no private
-    // resource of the departing Member.
-    for notice in affected_work_by_others(context, account) {
-        let draft = EventDraft::new(
-            EventKind::MessageAdded,
-            Author::Bot(notice.bot),
-            json!({
-                "message": Id::new(),
-                "chat": notice.conversation,
-                "text": "A Standing Work you created stopped because its Bot's owner left this Space.",
-                "mentions": [notice.creator],
-                "all_bots": false,
-            }),
-        )
-        .acting(notice.creator);
+    // A Bot owner may also own a Group that was already deleted. Its Standing
+    // Work is already invisible and no Message may be appended to that dead
+    // Conversation: a committed event that cannot replay corrupts the Space.
+    let conversations: Vec<Id> = affected_work_by_others(context, account)
+        .into_iter()
+        .map(|notice| notice.conversation)
+        .collect();
+    if conversations.is_empty() {
+        return Ok(());
+    }
+    // Group deletion takes the same Group lock, so the existence check and the
+    // append below cannot interleave with it.
+    let _groups = context.groups.lock_many(&conversations).await;
+    let mut notices = affected_work_by_others(context, account);
+    {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        notices.retain(|notice| state.groups.contains_key(&notice.conversation));
+    }
+    let groups = {
+        let state = context
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        notices
+            .iter()
+            .filter(|notice| state.groups.contains_key(&notice.conversation))
+            .map(|notice| notice.work)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    for notice in notices {
+        let draft = if groups.contains(&notice.work) {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(notice.bot),
+                json!({
+                    "message": Id::new(),
+                    "chat": notice.conversation,
+                    "text": "A Standing Work you created stopped because its Bot's owner left this Space.",
+                    "mentions": [notice.creator],
+                    "all_bots": false,
+                }),
+            )
+            .acting(notice.creator)
+        } else {
+            EventDraft::new(
+                EventKind::StandingWorkStopped,
+                Author::Bot(notice.bot),
+                json!({
+                    "work": notice.work,
+                    "bot": notice.bot,
+                    "creator": notice.creator,
+                    "conversation": notice.conversation,
+                }),
+            )
+            .acting(notice.creator)
+        };
         let appended = append(
             context.store,
             context.state,

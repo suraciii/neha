@@ -107,7 +107,7 @@ impl Hosting {
             if space.owner_account_id == caller {
                 return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
             }
-            if !self.store.space_membership_exists(id, target_id).await? {
+            if !self.store.space_member_active(id, target_id).await? {
                 return Err(HostingError::NotFound("no such Space"));
             }
         } else {
@@ -116,6 +116,9 @@ impl Hosting {
             }
             if target_id == space.owner_account_id {
                 return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
+            }
+            if !self.store.space_member_present(id, target_id).await? {
+                return Err(HostingError::NotFound("no such Member"));
             }
         }
         let runtime = self

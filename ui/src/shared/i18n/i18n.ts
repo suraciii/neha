@@ -1074,7 +1074,7 @@ const en = {
   "bot.standing.skip.paused": "Skipped because this Standing Work is paused",
   "bot.standing.skip.stale": "Skipped because the scheduled time was more than 24 hours ago",
   "bot.standing.skip.throttled": "Skipped because the Space's run limit was reached",
-  "bot.standing.skip.account_disabled": "Skipped because this Account is disabled",
+  "bot.standing.skip.account_disabled": "Skipped because the creator's Account is disabled",
   "bot.standing.run.failed": "Run failed",
   "bot.standing.run.cancelled": "Run cancelled",
   "bot.standing.run.succeeded": "Run succeeded",
@@ -1455,7 +1455,7 @@ const en = {
   "host.departure_impact.loading": "Loading impact…",
   "host.departure_impact.unavailable":
     "The impact is unknown. You can still continue, or try again.",
-  "host.departure_impact.empty": "No tracked resources will be affected.",
+  "host.departure_impact.empty": "No Bots, Pages, or Groups will be affected.",
   "host.departure_impact.owned_bots": "Owned Bots: {count}",
   "host.departure_impact.shared_bots": "Shared Bots other Members use: {count}",
   "host.departure_impact.affected_other_standing_work":
@@ -1574,7 +1574,8 @@ const en = {
   "host.admin.invitations.hint":
     "Invite people to this deployment and choose how many Spaces each Account may create.",
   "host.admin.accounts.title": "Accounts",
-  "host.admin.accounts.hint": "Disabling an Account signs it out and prevents sign-in.",
+  "host.admin.accounts.hint":
+    "Disabling an Account signs it out, cancels its Runs, and skips its Standing Work. Resuming does not back-fill missed triggers.",
   "host.admin.accounts.empty": "No Accounts yet.",
   "host.admin.accounts.id": "ID",
   "host.admin.accounts.email": "Email",
@@ -1594,7 +1595,8 @@ const en = {
   "host.admin.accounts.protected_self":
     "This is your Account. Operator Accounts cannot be disabled.",
   "host.admin.accounts.protected": "Operator Accounts cannot be disabled.",
-  "host.admin.accounts.disabled": "{email} was disabled.",
+  "host.admin.accounts.disabled":
+    "{email} was disabled. Its Runs were cancelled and its Standing Work is skipped until resumed.",
   "host.admin.accounts.resumed": "{email} was resumed.",
   "host.admin.spaces.title": "Spaces",
   "host.admin.spaces.hint":
@@ -3196,7 +3198,7 @@ const zh: Record<MessageKey, string> = {
   "host.spaces.rename_action": "保存",
   "host.departure_impact.loading": "正在加载影响范围…",
   "host.departure_impact.unavailable": "影响范围未知。你仍可继续，或重试加载。",
-  "host.departure_impact.empty": "不会影响任何资源。",
+  "host.departure_impact.empty": "不会影响任何 Bot、页面或群组。",
   "host.departure_impact.owned_bots": "成员的 Bot：{count}",
   "host.departure_impact.shared_bots": "共享给其他成员的 Bot：{count}",
   "host.departure_impact.affected_other_standing_work": "受影响的其他成员 Standing Work：{count}",
@@ -3305,7 +3307,8 @@ const zh: Record<MessageKey, string> = {
   "host.admin.invitations.title": "邀请",
   "host.admin.invitations.hint": "邀请他人加入这个部署，并为每个账号选择可创建的 Space 数量。",
   "host.admin.accounts.title": "账号",
-  "host.admin.accounts.hint": "停用账号会将其退出登录，并阻止再次登录。",
+  "host.admin.accounts.hint":
+    "停用账号会将其退出登录、取消其运行，并跳过其常设工作。恢复后不会重新执行错过的触发。",
   "host.admin.accounts.empty": "还没有账号。",
   "host.admin.accounts.id": "ID",
   "host.admin.accounts.email": "邮箱",
@@ -3324,7 +3327,7 @@ const zh: Record<MessageKey, string> = {
   "host.admin.accounts.resume_confirm_aria": "确认恢复账号 {email}",
   "host.admin.accounts.protected_self": "这是你的账号。Operator 账号不能被停用。",
   "host.admin.accounts.protected": "Operator 账号不能被停用。",
-  "host.admin.accounts.disabled": "已停用 {email}。",
+  "host.admin.accounts.disabled": "已停用 {email}；其运行已取消，常设工作会跳过，直到恢复。",
   "host.admin.accounts.resumed": "已恢复 {email}。",
   "host.admin.spaces.title": "Spaces",
   "host.admin.spaces.hint": "停用 Space 会将其停止，并在 Operator 恢复之前保持不可用。",

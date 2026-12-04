@@ -167,9 +167,9 @@ impl CommandPlane {
             .filter(|group| {
                 group.owner == account
                     && group.members.iter().any(|member| {
-                        !matches!(
+                        matches!(
                             member.member,
-                            neha::record::GroupMemberRef::User { id } if id == account
+                            neha::record::GroupMemberRef::User { id } if id != account
                         )
                     })
             })

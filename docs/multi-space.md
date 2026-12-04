@@ -353,7 +353,9 @@ root Sessions immediately, cancels its queued and running Runs in every open
 Space, and refuses its next sign-in; its Memberships and data stay. Standing
 Work the frozen Account created is skipped with reason `account_disabled` while
 it stays frozen. Resuming allows sign-in again and future schedules run
-normally, without back-filling triggers missed while frozen.
+normally. A trigger missed while a Space stayed open is skipped; if the Space
+was not open during the freeze, its first open after Resume may run the most
+recent due occurrence once.
 
 An Operator may freeze a Space. It stops answering and cannot be entered; its
 data, address, and Owner's Space quota stay. Resuming serves it again. The same
