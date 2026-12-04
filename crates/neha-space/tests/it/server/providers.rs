@@ -558,6 +558,7 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit() {
     use axum::Router;
+    use axum::response::IntoResponse;
     use axum::routing::get;
 
     let catalog_body = json!({
@@ -589,14 +590,26 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
     let catalog_task = tokio::spawn(async move {
         let _ = axum::serve(catalog_listener, catalog).await;
     });
+    let failing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let endpoint = Router::new().route(
         "/v1/models",
-        get(|| async {
-            axum::Json(json!({"data": [{
-                "id": "hybrid",
-                "context_window": 3456,
-                "max_output_tokens": 100,
-            }]}))
+        get({
+            let failing = failing.clone();
+            move || {
+                let failing = failing.clone();
+                async move {
+                    if failing.load(std::sync::atomic::Ordering::SeqCst) {
+                        (axum::http::StatusCode::SERVICE_UNAVAILABLE, "down").into_response()
+                    } else {
+                        axum::Json(json!({"data": [{
+                            "id": "hybrid",
+                            "context_window": 3456,
+                            "max_output_tokens": 100,
+                        }]}))
+                        .into_response()
+                    }
+                }
+            }
         }),
     );
     let endpoint_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -636,6 +649,33 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
         added["models"][0]["source"],
         json!({"kind": "catalog", "vendor": "fake", "model": "hybrid"})
     );
+
+    failing.store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelSet(ModelSet {
+            model,
+            overrides: ModelOverrides {
+                reads_images: Some(true),
+                ..ModelOverrides::default()
+            },
+        }),
+    )
+    .await;
+    assert!(matches!(refused, Err((ErrorCode::Unavailable, _))));
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let unchanged = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(
+        unchanged["context_limit"], 3456,
+        "the refused edit wrote nothing"
+    );
+    failing.store(false, std::sync::atomic::Ordering::SeqCst);
 
     command(
         &mut socket,

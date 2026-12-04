@@ -82,6 +82,8 @@ Legacy Models keep their replayed values until an explicit reset.
 
 A client that declares `MODEL_METADATA_CAPABILITY` (`model_metadata`) receives the new metadata fields. A client that does not receives the existing Provider and Model shape.
 
+A client that declares `MODEL_METADATA_FIELDS_CAPABILITY` (`model_metadata_fields`) also receives `metadata_unavailable` and per-field `field_sources`. A reader that declares only the first capability keeps the shape it was written for.
+
 For that older shape, `ProviderAdded` and `ProviderModelsUpdated` MUST omit these fields:
 
 | Scope | Omitted fields |
