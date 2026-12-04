@@ -122,7 +122,9 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     assert_eq!(listed["scripts/run.sh"]["mode"], 0o755);
     assert_eq!(listed["config/secret.env"]["mode"], 0o600);
     assert!(listed.contains_key(&format!("spaces/{SPACE_ID}/db/neha.sqlite3")));
-    assert!(listed.contains_key(&format!("spaces/{SPACE_ID}/state/workers/worker.token")));
+    assert!(listed.contains_key(&format!(
+        "spaces/{SPACE_ID}/state/workers/33333333-3333-7333-8333-333333333333.token"
+    )));
     assert_eq!(mode(&fixture.snapshot), 0o700);
     assert_eq!(mode(&fixture.snapshot.join("MANIFEST.json")), 0o600);
     assert_eq!(mode(&fixture.snapshot.join("config/secret.env")), 0o600);
@@ -177,7 +179,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
         !restored
             .join("spaces")
             .join(SPACE_ID)
-            .join("state/workers/worker.token")
+            .join("state/workers/33333333-3333-7333-8333-333333333333.token")
             .exists()
     );
 
@@ -209,6 +211,11 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     for table in SPACE_TABLES {
         assert_eq!(count(&mut space, table).await, 0, "Space {table}");
     }
+    assert_eq!(
+        count(&mut space, "space_secrets").await,
+        0,
+        "restored Worker secrets are cleared"
+    );
     assert_eq!(
         sqlx::query_scalar::<_, String>(
             "SELECT display_name FROM accounts WHERE id = 'space-account'"
@@ -672,6 +679,14 @@ async fn restore_ignores_credential_tables_that_do_not_exist() {
             .join("db/neha.sqlite3"),
     )
     .await;
+    sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .execute(&mut space)
+        .await
+        .expect("Space metadata");
+    sqlx::query("CREATE TABLE space_secrets (name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)")
+        .execute(&mut space)
+        .await
+        .expect("Space auxiliary secrets");
     sqlx::query("CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         .execute(&mut space)
         .await
@@ -716,6 +731,7 @@ async fn seeded_fixture() -> Fixture {
         fixture.data.join("runtime.sock"),
         fixture.data.join("server.pid"),
         fixture.data.join("spaces").join(SPACE_ID).join("db"),
+        fixture.data.join("spaces").join(SPACE_ID).join("secrets"),
         fixture
             .data
             .join("spaces")
@@ -748,7 +764,15 @@ async fn seeded_fixture() -> Fixture {
             .data
             .join("spaces")
             .join(SPACE_ID)
-            .join("state/workers/worker.token"),
+            .join("secrets/master.key"),
+        &[7_u8; 32],
+    );
+    write_private(
+        &fixture
+            .data
+            .join("spaces")
+            .join(SPACE_ID)
+            .join("state/workers/33333333-3333-7333-8333-333333333333.token"),
         WORKER_SECRET.as_bytes(),
     );
 
@@ -784,6 +808,9 @@ async fn seeded_fixture() -> Fixture {
     )
     .await;
     for statement in [
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE space_secrets (name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)",
+        "CREATE TABLE push_subscriptions (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, session_id TEXT, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)",
         "CREATE TABLE accounts (id TEXT PRIMARY KEY, display_name TEXT NOT NULL)",
         "CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL)",
         "INSERT INTO accounts VALUES ('space-account', 'Owner')",

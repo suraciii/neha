@@ -393,10 +393,12 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     space
         .secrets
         .store_mcp_credential(server, Some(reader.id), "personal-token")
+        .await
         .unwrap();
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
     let view = space
         .state
@@ -414,6 +416,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         reader.id,
         &view,
     )
+    .await
     .expect("the package's launch configuration resolves");
     assert_eq!(
         spec.command, executable,
@@ -470,18 +473,14 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         admin.id,
         &view,
     )
+    .await
     .unwrap();
     assert_eq!(spec.credential.as_deref(), Some("space-token"));
 
-    // A credential file the Vault cannot open is a read failure, not an
+    // A credential row the Vault cannot open is a read failure, not an
     // absent credential: the Space's slot must not fall through to a launch
     // with none, and the fixed reason names no credential.
-    let credentials = space
-        .home
-        .root()
-        .join("secrets")
-        .join(format!("mcp-{server}"));
-    std::fs::write(credentials.join("space.key"), b"not a sealed credential").unwrap();
+    space.corrupt_secret(&format!("mcp:{server}:space")).await;
     let error = super::super::stdio_spec(
         &space.state,
         &space.home,
@@ -490,21 +489,21 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         admin.id,
         &view,
     )
+    .await
     .expect_err("a Space credential that cannot be read is a failure");
     assert_eq!(error, "the MCP server's credential cannot be read");
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
 
-    // The acting User's slot is read first, so a personal file the Vault
+    // The acting User's slot is read first, so a personal row the Vault
     // cannot open is the same failure even when the Space's credential is
     // fine: the launch never falls back to another account's.
-    std::fs::write(
-        credentials.join(format!("user-{}.key", reader.id)),
-        b"not a sealed credential",
-    )
-    .unwrap();
+    space
+        .corrupt_secret(&format!("mcp:{server}:{}", reader.id))
+        .await;
     let error = super::super::stdio_spec(
         &space.state,
         &space.home,
@@ -513,6 +512,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         reader.id,
         &view,
     )
+    .await
     .expect_err("a personal credential that cannot be read is a failure");
     assert_eq!(error, "the MCP server's credential cannot be read");
 
@@ -520,8 +520,9 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
     // process decides whether it wants one.
     space
         .secrets
-        .discard_mcp_credential(server, Some(reader.id));
-    space.secrets.discard_mcp_credential(server, None);
+        .discard_mcp_credential(server, Some(reader.id))
+        .await;
+    space.secrets.discard_mcp_credential(server, None).await;
     let spec = super::super::stdio_spec(
         &space.state,
         &space.home,
@@ -530,6 +531,7 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         reader.id,
         &view,
     )
+    .await
     .unwrap();
     assert_eq!(spec.credential, None);
 
@@ -564,8 +566,34 @@ async fn a_stdio_launch_spec_resolves_roots_arguments_cwd_and_credential() {
         reader.id,
         &view,
     )
+    .await
     .expect_err("a package the Space no longer holds cannot launch");
     assert!(error.contains("no longer installed"), "{error}");
+}
+
+/// A pending legacy import freezes MCP reads, writes, and member cleanup.
+#[tokio::test]
+async fn a_pending_legacy_import_freezes_mcp_credential_paths() {
+    let space = TestSpace::open().await;
+    let server = Id::new();
+    let user = Id::new();
+    space.secrets.mark_legacy_import_pending();
+
+    assert_eq!(
+        super::super::selected_mcp_credential(&space.secrets, server, user).await,
+        Err("the MCP server's credential cannot be read")
+    );
+    assert!(matches!(
+        space
+            .secrets
+            .store_mcp_credential(server, Some(user), "token")
+            .await,
+        Err(crate::secrets::SecretsError::LegacyImportPending(_))
+    ));
+    assert!(matches!(
+        space.secrets.discard_mcp_server(server).await,
+        Err(crate::secrets::SecretsError::LegacyImportPending(_))
+    ));
 }
 
 /// A Vault read that fails is not an absent credential, whichever slot it
@@ -575,15 +603,9 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
     let space = TestSpace::open().await;
     let server = Id::new();
     let user = Id::new();
-    let credentials = space
-        .home
-        .root()
-        .join("secrets")
-        .join(format!("mcp-{server}"));
-
-    // No file at all is an absent credential.
+    // No row at all is an absent credential.
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user),
+        super::super::selected_mcp_credential(&space.secrets, server, user).await,
         Ok(None)
     );
 
@@ -592,23 +614,28 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
-    std::fs::write(
-        credentials.join(format!("user-{user}.key")),
-        b"not a sealed credential",
-    )
-    .unwrap();
+    space
+        .secrets
+        .store_mcp_credential(server, Some(user), "personal-token")
+        .await
+        .unwrap();
+    space.corrupt_secret(&format!("mcp:{server}:{user}")).await;
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user),
+        super::super::selected_mcp_credential(&space.secrets, server, user).await,
         Err("the MCP server's credential cannot be read")
     );
 
     // A Space credential the Vault cannot open is a failure too: only a
     // successfully read `None` means no credential.
-    space.secrets.discard_mcp_credential(server, Some(user));
-    std::fs::write(credentials.join("space.key"), b"not a sealed credential").unwrap();
+    space
+        .secrets
+        .discard_mcp_credential(server, Some(user))
+        .await;
+    space.corrupt_secret(&format!("mcp:{server}:space")).await;
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user),
+        super::super::selected_mcp_credential(&space.secrets, server, user).await,
         Err("the MCP server's credential cannot be read")
     );
 
@@ -616,9 +643,10 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
     assert_eq!(
-        super::super::selected_mcp_credential(&space.secrets, server, user),
+        super::super::selected_mcp_credential(&space.secrets, server, user).await,
         Ok(Some("space-token".to_owned()))
     );
 }
@@ -915,6 +943,7 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
         space
             .secrets
             .store_mcp_credential(server, None, "secret-token")
+            .await
             .unwrap();
         let row = super::super::mcp_view(&context, view, admin.id)
             .await
@@ -1273,12 +1302,13 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
         space
             .secrets
             .mcp_credential(server, Some(user.id))
+            .await
             .unwrap()
             .as_deref(),
         Some("user-token")
     );
     assert_eq!(
-        space.secrets.mcp_credential(server, None).unwrap(),
+        space.secrets.mcp_credential(server, None).await.unwrap(),
         None,
         "a User's credential is not the Space's"
     );
@@ -1336,6 +1366,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
         space
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("space-token")
@@ -1462,7 +1493,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert_eq!(
-        space.secrets.mcp_credential(server, None).unwrap(),
+        space.secrets.mcp_credential(server, None).await.unwrap(),
         None,
         "a refused attach stores no credential"
     );
@@ -1528,6 +1559,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         space
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("package-token")
@@ -1536,6 +1568,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         space
             .secrets
             .mcp_credential(server, Some(admin.id))
+            .await
             .unwrap(),
         None,
         "the credential belongs to the Space, not the Admin"
@@ -1576,6 +1609,7 @@ async fn the_admin_attaches_the_space_credential_to_a_package_stdio_server() {
         user.id,
         &view,
     )
+    .await
     .expect("the attached server resolves a launch");
     assert_eq!(
         spec.credential.as_deref(),
@@ -1623,6 +1657,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
     space
         .secrets
         .store_mcp_credential(server, None, "old-token")
+        .await
         .unwrap();
     let context = space.context();
     // The command's id is claimed while the rotation waits for the server's
@@ -1634,6 +1669,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
         while space
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref()
             != Some("new-token")
@@ -1682,6 +1718,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
         space
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("old-token"),
@@ -1769,6 +1806,7 @@ async fn a_replayed_mcp_removal_runs_the_cleanup_it_recorded() {
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
 
     // A removal that wrote its event and answer but stopped before it
@@ -1802,7 +1840,7 @@ async fn a_replayed_mcp_removal_runs_the_cleanup_it_recorded() {
         "a replay writes no event"
     );
     assert_eq!(
-        space.secrets.mcp_credential(server, None).unwrap(),
+        space.secrets.mcp_credential(server, None).await.unwrap(),
         None,
         "the replayed cleanup discards the credential"
     );
@@ -1820,22 +1858,16 @@ async fn a_failed_mcp_cleanup_is_reported_and_a_new_command_finishes_it() {
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
     space
         .secrets
         .store_mcp_credential(server, Some(admin.id), "user-token")
+        .await
         .unwrap();
-    // A plain file where the server's credential directory belongs: the
-    // Vault cannot discard it. The credentials the failed discard leaves
-    // are held aside and put back before the retry, where it finds them.
-    let blocked = space
-        .home
-        .root()
-        .join("secrets")
-        .join(format!("mcp-{server}"));
-    let held = space.home.root().join("secrets").join("held-credential");
-    std::fs::rename(&blocked, &held).unwrap();
-    std::fs::write(&blocked, "blocked").unwrap();
+    // The database cannot discard the credentials while its table is
+    // unavailable. The rows stay intact for the retry.
+    space.block_secrets().await;
 
     let context = space.context();
     let removed =
@@ -1889,12 +1921,12 @@ async fn a_failed_mcp_cleanup_is_reported_and_a_new_command_finishes_it() {
 
     // The obstacle is gone, and the credentials the failed discard left are
     // where the retry will find them.
-    std::fs::remove_file(&blocked).unwrap();
-    std::fs::rename(&held, &blocked).unwrap();
+    space.unblock_secrets().await;
     assert_eq!(
         space
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("space-token"),
@@ -1928,7 +1960,7 @@ async fn a_failed_mcp_cleanup_is_reported_and_a_new_command_finishes_it() {
         "finishing a cleanup writes no event"
     );
     assert_eq!(
-        space.secrets.mcp_credential(server, None).unwrap(),
+        space.secrets.mcp_credential(server, None).await.unwrap(),
         None,
         "the Space slot leaves"
     );
@@ -1936,6 +1968,7 @@ async fn a_failed_mcp_cleanup_is_reported_and_a_new_command_finishes_it() {
         space
             .secrets
             .mcp_credential(server, Some(admin.id))
+            .await
             .unwrap(),
         None,
         "the User slot leaves"
@@ -2019,6 +2052,7 @@ async fn only_an_account_that_could_remove_a_server_finishes_its_cleanup() {
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
     // The record says the Space's server left, and its credential is still
     // the Space's.
@@ -2049,6 +2083,7 @@ async fn only_an_account_that_could_remove_a_server_finishes_its_cleanup() {
         space
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("space-token"),
@@ -2425,6 +2460,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
     space
         .secrets
         .store_mcp_credential(server, Some(owner), "mcp-token")
+        .await
         .unwrap();
     let offered = super::super::offered_tools(
         &space.state,
@@ -3066,6 +3102,7 @@ async fn mcp_tools_filters_caches_and_invalidates_after_a_credential_change() {
     space
         .secrets
         .store_mcp_credential(server, Some(admin.id), "secret-token")
+        .await
         .unwrap();
     let context = space.context();
 

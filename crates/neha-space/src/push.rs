@@ -1,20 +1,15 @@
 //! Web Push delivery for the installed browser client.
 //!
 //! A browser subscription is a device, not a record event. This module keeps
-//! those devices in a private state file and delivers one notification for
+//! those devices in the database and delivers one notification for
 //! each event the notification contract names: a finished run, or an approval
 //! that waits for its User. The VAPID key is sealed with the Space's other
 //! secrets.
 
-use std::fs;
-use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::sync::Arc;
 #[cfg(feature = "test-support")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -34,10 +29,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
-use crate::home::Home;
-use crate::secrets::Secrets;
+use crate::secrets::{Secrets, SecretsError};
 use crate::server::SpaceServer;
 use crate::state::State;
+use crate::store::Store as DatabaseStore;
 
 const MAX_SUBSCRIPTIONS: usize = 10;
 const MAX_ENDPOINT_BYTES: usize = 2_048;
@@ -57,7 +52,7 @@ struct Subscription {
     session: Option<Id>,
 }
 
-/// The JSON state file beside the record.
+/// The in-memory view of the database's subscription set.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
@@ -139,10 +134,10 @@ impl reqwest::dns::Resolve for PublicResolver {
 
 /// The Space's push devices and signing key.
 pub(crate) struct Push {
-    path: PathBuf,
-    store: Mutex<Store>,
-    /// A read or parse failure. The file is left untouched until a human
-    /// repairs it; a successful write must not replace other devices' state.
+    database: Arc<DatabaseStore>,
+    store: tokio::sync::Mutex<Store>,
+    /// A database read or decode failure. Notifications stay disabled until a
+    /// later start can read the stored subscription set.
     storage_error: Option<String>,
     key: Option<[u8; 32]>,
     public: Option<String>,
@@ -151,7 +146,7 @@ pub(crate) struct Push {
     client: reqwest::Client,
     /// The last event whose notifications finished, for deterministic tests.
     pub(crate) processed: AtomicU64,
-    /// Forces account cleanup to fail without touching the real state file.
+    /// Forces account cleanup to fail without touching the stored subscriptions.
     #[cfg(feature = "test-support")]
     pub(crate) fail_account_cleanup: AtomicBool,
 }
@@ -159,50 +154,102 @@ pub(crate) struct Push {
 impl Push {
     /// Loads the subscriptions and the VAPID key.
     ///
-    /// Push is optional: a broken key or state file disables notifications
+    /// Push is optional: a broken key or database row disables notifications
     /// instead of refusing to open the Space.
-    pub(crate) fn open(home: &Home, secrets: &Secrets, contact: String) -> Arc<Self> {
-        let path = home.root().join("state").join("push.json");
-        let (store, storage_error) = match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(store) => (store, None),
+    pub(crate) async fn open(
+        database: Arc<DatabaseStore>,
+        secrets: &Secrets,
+        contact: String,
+    ) -> Arc<Self> {
+        let (store, storage_error, key) = if secrets.legacy_import_pending() {
+            let message = "legacy auxiliary import is pending; repair or remove secrets/vapid.key and the other legacy files".to_owned();
+            tracing::warn!(
+                target: "neha::push",
+                event = "push.disabled",
+                reason = "legacy_import_pending",
+                "web push is disabled; repair or remove secrets/vapid.key and the other legacy files"
+            );
+            (Store::default(), Some(message), None)
+        } else {
+            let (store, storage_error) = match database.push_subscriptions().await {
+                Ok(rows) => {
+                    let subscriptions = rows
+                        .into_iter()
+                        .map(|row| {
+                            Ok(Subscription {
+                                endpoint: row.endpoint,
+                                p256dh: row.p256dh,
+                                auth: row.auth,
+                                account: row.account_id.parse().map_err(|_| {
+                                    crate::store::StoreError::Corrupt(
+                                        "a push Account identifier is invalid".to_owned(),
+                                    )
+                                })?,
+                                session: row
+                                    .session_id
+                                    .map(|session| {
+                                        session.parse().map_err(|_| {
+                                            crate::store::StoreError::Corrupt(
+                                                "a push Session identifier is invalid".to_owned(),
+                                            )
+                                        })
+                                    })
+                                    .transpose()?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, crate::store::StoreError>>();
+                    match subscriptions {
+                        Ok(subscriptions) => (Store { subscriptions }, None),
+                        Err(error) => {
+                            let message =
+                                format!("the push subscriptions are not readable: {error}");
+                            tracing::warn!(
+                                target: "neha::push",
+                                event = "push.disabled",
+                                reason = "subscriptions_unreadable",
+                                error_kind = "database",
+                                "web push is disabled for this start"
+                            );
+                            (Store::default(), Some(message))
+                        }
+                    }
+                }
                 Err(error) => {
-                    let message = format!("the push subscriptions are not readable: {error}");
+                    let message = format!("the push subscriptions could not be read: {error}");
                     tracing::warn!(
                         target: "neha::push",
                         event = "push.disabled",
-                        reason = "subscriptions_unreadable",
-                        error_kind = "parse",
+                        reason = "subscriptions_read_failed",
+                        error_kind = "database",
                         "web push is disabled for this start"
                     );
                     (Store::default(), Some(message))
                 }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Store::default(), None),
-            Err(error) => {
-                let message = format!("the push subscriptions could not be read: {error}");
-                tracing::warn!(
-                    target: "neha::push",
-                    event = "push.disabled",
-                    reason = "subscriptions_read_failed",
-                    error_kind = "io",
-                    "web push is disabled for this start"
-                );
-                (Store::default(), Some(message))
-            }
-        };
-        let key = match secrets.vapid_private_key() {
-            Ok(key) => Some(key),
-            Err(_) => {
-                tracing::warn!(
-                    target: "neha::push",
-                    event = "push.disabled",
-                    reason = "vapid_key",
-                    error_kind = "secrets",
-                    "web push is disabled for this start"
-                );
-                None
-            }
+            };
+            let key = match secrets.vapid_private_key().await {
+                Ok(key) => Some(key),
+                Err(error) => {
+                    if matches!(error, SecretsError::LegacyImportPending(_)) {
+                        tracing::warn!(
+                            target: "neha::push",
+                            event = "push.disabled",
+                            reason = "legacy_import_pending",
+                            error = %error,
+                            "repair or remove the legacy VAPID key"
+                        );
+                    } else {
+                        tracing::warn!(
+                            target: "neha::push",
+                            event = "push.disabled",
+                            reason = "vapid_key",
+                            error_kind = "secrets",
+                            "web push is disabled for this start"
+                        );
+                    }
+                    None
+                }
+            };
+            (store, storage_error, key)
         };
         let public = key.as_ref().and_then(vapid_public);
         let client = reqwest::Client::builder()
@@ -218,8 +265,8 @@ impl Push {
             .expect("a push client");
 
         Arc::new(Self {
-            path,
-            store: Mutex::new(store),
+            database,
+            store: tokio::sync::Mutex::new(store),
             storage_error,
             key,
             public,
@@ -245,7 +292,7 @@ impl Push {
     /// A live-check prunes endpoints this account can no longer reach, and a
     /// legacy row without a session, so abandoned devices do not hold the ten
     /// slots forever.
-    pub(crate) fn subscribe(
+    pub(crate) async fn subscribe(
         &self,
         account: Id,
         session: Id,
@@ -256,7 +303,7 @@ impl Push {
     ) -> Result<(), SubscribeError> {
         self.writable()?;
         validate_subscription(&endpoint, &p256dh, &auth)?;
-        let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
+        let mut store = self.store.lock().await;
         let mut next = store.clone();
         // A row registered before sessions carried identifiers can never be
         // delivered, and an account's row whose session is gone is dead.
@@ -294,16 +341,20 @@ impl Push {
                 session: Some(session),
             }),
         }
-        self.save(&next).map_err(|_| SubscribeError::Store)?;
+        self.save(&next).await.map_err(|_| SubscribeError::Store)?;
         *store = next;
 
         Ok(())
     }
 
     /// Forgets one browser subscription.
-    pub(crate) fn unsubscribe(&self, account: Id, endpoint: &str) -> Result<(), SubscribeError> {
+    pub(crate) async fn unsubscribe(
+        &self,
+        account: Id,
+        endpoint: &str,
+    ) -> Result<(), SubscribeError> {
         self.writable()?;
-        let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
+        let mut store = self.store.lock().await;
         let mut next = store.clone();
         next.subscriptions.retain(|subscription| {
             subscription.endpoint != endpoint || subscription.account != account
@@ -311,27 +362,27 @@ impl Push {
         if next.subscriptions.len() == store.subscriptions.len() {
             return Ok(());
         }
-        self.save(&next).map_err(|_| SubscribeError::Store)?;
+        self.save(&next).await.map_err(|_| SubscribeError::Store)?;
         *store = next;
 
         Ok(())
     }
 
     /// Removes every push device belonging to one Account.
-    pub(crate) fn remove_account(&self, account: Id) -> Result<(), SubscribeError> {
+    pub(crate) async fn remove_account(&self, account: Id) -> Result<(), SubscribeError> {
         #[cfg(feature = "test-support")]
         if self.fail_account_cleanup.load(Ordering::Relaxed) {
             return Err(SubscribeError::Store);
         }
         self.writable()?;
-        let mut store = self.store.lock().map_err(|_| SubscribeError::Store)?;
+        let mut store = self.store.lock().await;
         let mut next = store.clone();
         next.subscriptions
             .retain(|subscription| subscription.account != account);
         if next.subscriptions.len() == store.subscriptions.len() {
             return Ok(());
         }
-        self.save(&next).map_err(|_| SubscribeError::Store)?;
+        self.save(&next).await.map_err(|_| SubscribeError::Store)?;
         *store = next;
 
         Ok(())
@@ -354,10 +405,13 @@ impl Push {
     /// Returns whether the test can still see a stored device for one Account.
     #[cfg(feature = "test-support")]
     #[allow(dead_code)]
-    pub(crate) fn has_account_subscription_for_test(&self, account: Id) -> bool {
+    pub(crate) async fn has_account_subscription_for_test(&self, account: Id) -> bool {
         self.store
             .lock()
-            .is_ok_and(|store| store.subscriptions.iter().any(|row| row.account == account))
+            .await
+            .subscriptions
+            .iter()
+            .any(|row| row.account == account)
     }
 
     fn writable(&self) -> Result<(), SubscribeError> {
@@ -381,26 +435,18 @@ impl Push {
             EventKind::StandingWorkStopped => stopped(event, state).into_iter().collect(),
             _ => Vec::new(),
         };
-        let Ok(store) = self.store.lock() else {
-            return Vec::new();
-        };
-        notices.retain(|notice| {
-            store
-                .subscriptions
-                .iter()
-                .any(|subscription| subscription.account == notice.account)
-                && !state.notification_muted(notice.account, notice.scope, notice.bot)
-        });
+        notices
+            .retain(|notice| !state.notification_muted(notice.account, notice.scope, notice.bot));
         notices
     }
 
     /// Addresses one notice to the live sessions of its User.
-    fn jobs(
+    async fn jobs(
         &self,
         notice: &Notice,
         live: &std::collections::HashSet<Id>,
     ) -> Option<(Vec<Subscription>, Vec<u8>)> {
-        let store = self.store.lock().ok()?;
+        let store = self.store.lock().await;
         let subscriptions: Vec<Subscription> = store
             .subscriptions
             .iter()
@@ -428,7 +474,7 @@ impl Push {
 
     /// Whether this exact device may still receive the notice. A mute stops
     /// every remaining device; a removed or re-subscribed device is skipped.
-    fn readiness(
+    async fn readiness(
         &self,
         notice: &Notice,
         sent: &Subscription,
@@ -438,9 +484,7 @@ impl Push {
         if self.storage_error.is_some() {
             return Readiness::Muted;
         }
-        let Ok(store) = self.store.lock() else {
-            return Readiness::Muted;
-        };
+        let store = self.store.lock().await;
         if suppressed {
             return Readiness::Muted;
         }
@@ -558,10 +602,8 @@ impl Push {
         }
     }
 
-    fn remove(&self, sent: &Subscription) {
-        let Ok(mut store) = self.store.lock() else {
-            return;
-        };
+    async fn remove(&self, sent: &Subscription) {
+        let mut store = self.store.lock().await;
         let mut next = store.clone();
         next.subscriptions.retain(|subscription| {
             !(subscription.endpoint == sent.endpoint
@@ -571,29 +613,26 @@ impl Push {
         if next.subscriptions.len() == store.subscriptions.len() {
             return;
         }
-        if self.save(&next).is_ok() {
+        if self.save(&next).await.is_ok() {
             *store = next;
         }
     }
 
-    fn save(&self, store: &Store) -> Result<(), std::io::Error> {
-        let bytes = serde_json::to_vec_pretty(store)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        let temporary = self.path.with_extension("json.tmp");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options.open(&temporary)?;
-        file.write_all(&bytes)?;
-        fs::rename(&temporary, &self.path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600))?;
-        }
-
-        Ok(())
+    async fn save(&self, store: &Store) -> Result<(), crate::store::StoreError> {
+        let now = neha::time::Timestamp::now().as_microseconds();
+        let subscriptions = store
+            .subscriptions
+            .iter()
+            .map(|subscription| crate::store::StoredPushSubscription {
+                endpoint: subscription.endpoint.clone(),
+                account_id: subscription.account.to_string(),
+                session_id: subscription.session.map(|session| session.to_string()),
+                p256dh: subscription.p256dh.clone(),
+                auth: subscription.auth.clone(),
+                created_at: now,
+            })
+            .collect();
+        self.database.save_push_subscriptions(subscriptions).await
     }
 }
 
@@ -658,7 +697,7 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         .await
         .map(|sessions| sessions.into_iter().map(|session| session.id).collect())
         .unwrap_or_default();
-    let Some((subscriptions, payload)) = server.push.jobs(notice, &live) else {
+    let Some((subscriptions, payload)) = server.push.jobs(notice, &live).await else {
         return;
     };
     // Sends are sequential: two notifications for one Chat must not race and
@@ -712,6 +751,7 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         match server
             .push
             .readiness(notice, &subscription, &live_now, suppressed)
+            .await
         {
             Readiness::Muted => {
                 if suppressed {
@@ -724,7 +764,7 @@ async fn process_notice(server: &Arc<SpaceServer>, notice: &Notice) {
         }
         match server.push.deliver(&subscription, &payload).await {
             Delivery::Sent => {}
-            Delivery::Gone => server.push.remove(&subscription),
+            Delivery::Gone => server.push.remove(&subscription).await,
             Delivery::Failed(status) => {
                 let host = endpoint_host(&subscription.endpoint);
                 tracing::warn!(
@@ -1171,7 +1211,7 @@ pub(crate) enum SubscribeError {
     Invalid(&'static str),
     /// The Space already holds its limit of devices.
     TooMany,
-    /// The state file could not be written.
+    /// The subscription set could not be written.
     Store,
 }
 

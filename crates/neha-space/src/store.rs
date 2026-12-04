@@ -4,6 +4,8 @@
 //! assigns sequence numbers; readers use a pool and resume from a cursor.
 
 use std::collections::HashMap;
+#[cfg(feature = "test-support")]
+use std::path::PathBuf;
 use std::time::Duration;
 
 use neha::event::EventClass;
@@ -22,6 +24,16 @@ use crate::schema::{self, SchemaError};
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
                       FROM events";
 const PAGE_SIZE: usize = 256;
+
+#[cfg(feature = "test-support")]
+static FAIL_LEGACY_MARKER: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(feature = "test-support")]
+fn legacy_marker_fails_for_test(path: &std::path::Path) -> bool {
+    FAIL_LEGACY_MARKER.lock().unwrap().contains(path)
+}
 
 /// A projection of the record, rebuilt by replaying events in order.
 pub trait Projection {
@@ -102,6 +114,34 @@ pub struct Confirmation {
     pub command: Id,
     /// The result to store.
     pub result: serde_json::Value,
+}
+
+/// One Web Push device as the database stores it.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredPushSubscription {
+    /// The push service's device endpoint.
+    pub(crate) endpoint: String,
+    /// The Account that registered the device.
+    pub(crate) account_id: String,
+    /// The Session that registered the device, when it has one.
+    pub(crate) session_id: Option<String>,
+    /// The browser's P-256 public key.
+    pub(crate) p256dh: String,
+    /// The browser's authentication secret.
+    pub(crate) auth: String,
+    /// When the device was first registered, in Unix microseconds.
+    pub(crate) created_at: i64,
+}
+
+/// One sealed auxiliary secret as the database stores it.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredSecret {
+    /// The stable secret name.
+    pub(crate) name: String,
+    /// AES-256-GCM `nonce || ciphertext || tag`.
+    pub(crate) ciphertext: Vec<u8>,
+    /// When the row was last written, in Unix microseconds.
+    pub(crate) updated_at: i64,
 }
 
 impl AppendRequest {
@@ -188,6 +228,36 @@ pub struct EventPage {
 }
 
 enum WriteRequest {
+    PutSecret {
+        name: String,
+        ciphertext: Vec<u8>,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    GetOrCreateSecret {
+        name: String,
+        ciphertext: Vec<u8>,
+        reply: oneshot::Sender<Result<Vec<u8>, StoreError>>,
+    },
+    DeleteSecret {
+        name: String,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    DeleteSecrets {
+        prefix: String,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    SavePushSubscriptions {
+        subscriptions: Vec<StoredPushSubscription>,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    ImportLegacyState {
+        secrets: Vec<StoredSecret>,
+        subscriptions: Vec<StoredPushSubscription>,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    InvalidateRestoredCredentials {
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
     Append {
         request: Box<AppendRequest>,
         reply: oneshot::Sender<Result<AppendResult, StoreError>>,
@@ -224,6 +294,10 @@ pub struct Store {
     writer: mpsc::Sender<WriteRequest>,
     reader: SqlitePool,
     writer_task: Option<tokio::task::JoinHandle<()>>,
+    /// The stable identity authenticated by every `space_secrets` row.
+    space_scope: String,
+    #[cfg(feature = "test-support")]
+    database_path: PathBuf,
     /// The append fingerprints a test makes the record refuse, under
     /// `test-support`.
     ///
@@ -236,6 +310,11 @@ pub struct Store {
 impl Store {
     /// Opens the record in a home, creating or migrating it as needed.
     pub async fn open(home: &Home) -> Result<Self, StoreError> {
+        Self::open_with_space(home, None).await
+    }
+
+    /// Opens the record, using a known hosted Space identity on first open.
+    pub async fn open_with_space(home: &Home, space_id: Option<&str>) -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::new()
             .filename(home.db_path())
             .create_if_missing(true)
@@ -245,6 +324,7 @@ impl Store {
 
         let mut writer = SqliteConnection::connect_with(&options).await?;
         schema::migrate(&mut writer).await?;
+        let space_scope = initialize_space_scope(&mut writer, space_id).await?;
 
         let reader = SqlitePoolOptions::new()
             .max_connections(4)
@@ -256,9 +336,197 @@ impl Store {
             writer,
             reader,
             writer_task: Some(writer_task),
+            space_scope,
+            #[cfg(feature = "test-support")]
+            database_path: home.db_path(),
             #[cfg(feature = "test-support")]
             refused_appends: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    /// Returns the stable scope bound into auxiliary-secret ciphertext.
+    #[must_use]
+    pub fn space_scope(&self) -> &str {
+        &self.space_scope
+    }
+
+    /// Stores one sealed auxiliary secret, replacing its previous value.
+    pub(crate) async fn put_secret(
+        &self,
+        name: String,
+        ciphertext: Vec<u8>,
+    ) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::PutSecret {
+                name,
+                ciphertext,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Returns the stored ciphertext for one auxiliary secret.
+    pub(crate) async fn secret(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let stored = sqlx::query_scalar("SELECT ciphertext FROM space_secrets WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.reader)
+            .await?;
+        Ok(stored)
+    }
+
+    /// Returns whether any master-key-encrypted table holds a row.
+    pub(crate) async fn has_encrypted_rows(&self) -> Result<bool, StoreError> {
+        let rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .fetch_all(&self.reader)
+            .await?;
+        let tables: std::collections::HashSet<String> = rows
+            .into_iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect();
+        for table in ["space_secrets", "vault_values", "authenticators"] {
+            if tables.contains(table) {
+                let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT EXISTS(SELECT 1 FROM {table})"
+                )))
+                .fetch_one(&self.reader)
+                .await?;
+                if exists {
+                    return Ok(true);
+                }
+            }
+        }
+
+        Ok(false)
+    }
+
+    /// Returns whether the one-time legacy auxiliary import committed.
+    pub(crate) async fn legacy_import_done(&self) -> Result<bool, StoreError> {
+        #[cfg(feature = "test-support")]
+        if legacy_marker_fails_for_test(&self.database_path) {
+            return Err(corrupt("legacy import marker read failed for a test"));
+        }
+        let done: Option<i64> = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'legacy_import_done')",
+        )
+        .fetch_one(&self.reader)
+        .await?;
+        Ok(done.unwrap_or(0) != 0)
+    }
+
+    /// Makes the legacy import marker read fail for one test database.
+    #[cfg(feature = "test-support")]
+    pub fn fail_legacy_import_done_for_test(path: &std::path::Path) {
+        FAIL_LEGACY_MARKER
+            .lock()
+            .unwrap()
+            .insert(path.to_path_buf());
+    }
+
+    /// Restores legacy import marker reads after a test failure injection.
+    #[cfg(feature = "test-support")]
+    pub fn reset_legacy_import_done_for_test(path: &std::path::Path) {
+        FAIL_LEGACY_MARKER.lock().unwrap().remove(path);
+    }
+
+    /// Inserts a sealed secret only when its name is absent, then returns the
+    /// winning ciphertext. The write reservation makes concurrent first uses
+    /// converge on one value.
+    pub(crate) async fn get_or_create_secret(
+        &self,
+        name: String,
+        ciphertext: Vec<u8>,
+    ) -> Result<Vec<u8>, StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::GetOrCreateSecret {
+                name,
+                ciphertext,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Removes one auxiliary secret. An absent row is already clean.
+    pub(crate) async fn delete_secret(&self, name: String) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::DeleteSecret { name, reply })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Removes every auxiliary secret whose name starts with `prefix`.
+    pub(crate) async fn delete_secrets(&self, prefix: String) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::DeleteSecrets { prefix, reply })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Returns every stored Web Push subscription.
+    pub(crate) async fn push_subscriptions(
+        &self,
+    ) -> Result<Vec<StoredPushSubscription>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT endpoint, account_id, session_id, p256dh, auth, created_at \
+             FROM push_subscriptions ORDER BY created_at, endpoint",
+        )
+        .fetch_all(&self.reader)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StoredPushSubscription {
+                    endpoint: row.try_get("endpoint")?,
+                    account_id: row.try_get("account_id")?,
+                    session_id: row.try_get("session_id")?,
+                    p256dh: row.try_get("p256dh")?,
+                    auth: row.try_get("auth")?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Replaces the complete Web Push subscription set in one transaction.
+    pub(crate) async fn save_push_subscriptions(
+        &self,
+        subscriptions: Vec<StoredPushSubscription>,
+    ) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::SavePushSubscriptions {
+                subscriptions,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    /// Imports legacy files without replacing rows the database already owns.
+    pub(crate) async fn import_legacy_state(
+        &self,
+        secrets: Vec<StoredSecret>,
+        subscriptions: Vec<StoredPushSubscription>,
+    ) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::ImportLegacyState {
+                secrets,
+                subscriptions,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
     }
 
     /// Makes the next append whose fingerprint starts with `prefix` fail,
@@ -538,38 +806,280 @@ impl Store {
 
     /// Clears credentials that must not survive an offline deployment restore.
     pub(crate) async fn invalidate_restored_credentials(&self) -> Result<(), StoreError> {
-        const TABLES: [&str; 8] = [
-            "sessions",
-            "computer_tokens",
-            "computer_codes",
-            "computer_tickets",
-            "device_logins",
-            "invitations",
-            "invitation_notices",
-            "tokens",
-        ];
-
-        let rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
-            .fetch_all(&self.reader)
-            .await?;
-        let existing: std::collections::BTreeSet<String> = rows
-            .into_iter()
-            .map(|row| row.get::<String, _>("name"))
-            .collect();
-        let mut transaction = self.reader.begin().await?;
-        for table in TABLES {
-            if existing.contains(table) {
-                sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
-                    .execute(&mut *transaction)
-                    .await?;
-            }
-        }
-        transaction.commit().await?;
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&self.reader)
-            .await?;
-        Ok(())
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::InvalidateRestoredCredentials { reply })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
     }
+}
+
+async fn initialize_space_scope(
+    connection: &mut SqliteConnection,
+    space_id: Option<&str>,
+) -> Result<String, StoreError> {
+    if let Some(space_id) = space_id
+        && (space_id.is_empty() || space_id.contains('\0'))
+    {
+        return Err(corrupt("the Space identity is not usable"));
+    }
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'space_scope'")
+            .fetch_optional(&mut *transaction)
+            .await?;
+    let scope = match existing {
+        Some(scope) => {
+            if space_id.is_some_and(|space_id| space_id != scope) {
+                return Err(corrupt(
+                    "the database belongs to a different Space identity",
+                ));
+            }
+            scope
+        }
+        None => {
+            let scope = space_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| Id::new().to_string());
+            sqlx::query("INSERT INTO meta (key, value) VALUES ('space_scope', ?)")
+                .bind(&scope)
+                .execute(&mut *transaction)
+                .await?;
+            scope
+        }
+    };
+    transaction.commit().await?;
+
+    Ok(scope)
+}
+
+async fn write_secret(
+    connection: &mut SqliteConnection,
+    name: String,
+    ciphertext: Vec<u8>,
+) -> Result<(), StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query(
+        "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
+         ON CONFLICT(name) DO UPDATE SET ciphertext = excluded.ciphertext, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(name)
+    .bind(ciphertext)
+    .bind(neha::time::Timestamp::now().as_microseconds())
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+
+    Ok(())
+}
+
+async fn get_or_create_secret(
+    connection: &mut SqliteConnection,
+    name: String,
+    ciphertext: Vec<u8>,
+) -> Result<Vec<u8>, StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query(
+        "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
+         ON CONFLICT(name) DO NOTHING",
+    )
+    .bind(&name)
+    .bind(ciphertext)
+    .bind(neha::time::Timestamp::now().as_microseconds())
+    .execute(&mut *transaction)
+    .await?;
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM space_secrets WHERE name = ?")
+        .bind(name)
+        .fetch_one(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+
+    Ok(stored)
+}
+
+async fn delete_secret(connection: &mut SqliteConnection, name: String) -> Result<(), StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query("DELETE FROM space_secrets WHERE name = ?")
+        .bind(name)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+
+    Ok(())
+}
+
+async fn delete_secrets(
+    connection: &mut SqliteConnection,
+    prefix: String,
+) -> Result<(), StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query("DELETE FROM space_secrets WHERE substr(name, 1, ?) = ?")
+        .bind(prefix.len() as i64)
+        .bind(prefix)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+
+    Ok(())
+}
+
+async fn save_push_subscriptions(
+    connection: &mut SqliteConnection,
+    subscriptions: Vec<StoredPushSubscription>,
+) -> Result<(), StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    let rows = sqlx::query("SELECT endpoint, created_at FROM push_subscriptions")
+        .fetch_all(&mut *transaction)
+        .await?;
+    let existing = rows
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.try_get::<String, _>("endpoint")?,
+                row.try_get::<i64, _>("created_at")?,
+            ))
+        })
+        .collect::<Result<HashMap<_, _>, sqlx::Error>>()?;
+    let endpoints: std::collections::HashSet<String> = subscriptions
+        .iter()
+        .map(|row| row.endpoint.clone())
+        .collect();
+    for endpoint in existing.keys() {
+        if !endpoints.contains(endpoint) {
+            sqlx::query("DELETE FROM push_subscriptions WHERE endpoint = ?")
+                .bind(endpoint)
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    for subscription in &subscriptions {
+        sqlx::query(
+            "INSERT INTO push_subscriptions \
+             (endpoint, account_id, session_id, p256dh, auth, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(endpoint) DO UPDATE SET account_id = excluded.account_id, \
+             session_id = excluded.session_id, p256dh = excluded.p256dh, \
+             auth = excluded.auth",
+        )
+        .bind(&subscription.endpoint)
+        .bind(&subscription.account_id)
+        .bind(&subscription.session_id)
+        .bind(&subscription.p256dh)
+        .bind(&subscription.auth)
+        .bind(
+            existing
+                .get(&subscription.endpoint)
+                .copied()
+                .unwrap_or(subscription.created_at),
+        )
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
+
+    Ok(())
+}
+
+async fn import_legacy_state(
+    connection: &mut SqliteConnection,
+    secrets: Vec<StoredSecret>,
+    subscriptions: Vec<StoredPushSubscription>,
+) -> Result<(), StoreError> {
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    for secret in secrets {
+        sqlx::query(
+            "INSERT OR IGNORE INTO space_secrets (name, ciphertext, updated_at) \
+             VALUES (?, ?, ?)",
+        )
+        .bind(secret.name)
+        .bind(secret.ciphertext)
+        .bind(secret.updated_at)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    for subscription in subscriptions {
+        sqlx::query(
+            "INSERT OR IGNORE INTO push_subscriptions \
+             (endpoint, account_id, session_id, p256dh, auth, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(subscription.endpoint)
+        .bind(subscription.account_id)
+        .bind(subscription.session_id)
+        .bind(subscription.p256dh)
+        .bind(subscription.auth)
+        .bind(subscription.created_at)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('legacy_import_done', ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(neha::time::Timestamp::now().as_microseconds().to_string())
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+
+    Ok(())
+}
+
+async fn invalidate_restored_credentials(
+    connection: &mut SqliteConnection,
+) -> Result<(), StoreError> {
+    const TABLES: [&str; 8] = [
+        "sessions",
+        "computer_tokens",
+        "computer_codes",
+        "computer_tickets",
+        "device_logins",
+        "invitations",
+        "invitation_notices",
+        "tokens",
+    ];
+
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    let rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .fetch_all(&mut *transaction)
+        .await?;
+    let existing: std::collections::BTreeSet<String> = rows
+        .into_iter()
+        .map(|row| row.get::<String, _>("name"))
+        .collect();
+    for table in TABLES {
+        if existing.contains(table) {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    sqlx::query("DELETE FROM space_secrets WHERE substr(name, 1, 7) = 'worker:'")
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *connection)
+        .await?;
+
+    Ok(())
 }
 
 fn spawn_writer(
@@ -580,6 +1090,45 @@ fn spawn_writer(
         let mut connection = connection;
         while let Some(message) = messages.recv().await {
             match message {
+                WriteRequest::PutSecret {
+                    name,
+                    ciphertext,
+                    reply,
+                } => {
+                    let _ = reply.send(write_secret(&mut connection, name, ciphertext).await);
+                }
+                WriteRequest::GetOrCreateSecret {
+                    name,
+                    ciphertext,
+                    reply,
+                } => {
+                    let _ =
+                        reply.send(get_or_create_secret(&mut connection, name, ciphertext).await);
+                }
+                WriteRequest::DeleteSecret { name, reply } => {
+                    let _ = reply.send(delete_secret(&mut connection, name).await);
+                }
+                WriteRequest::DeleteSecrets { prefix, reply } => {
+                    let _ = reply.send(delete_secrets(&mut connection, prefix).await);
+                }
+                WriteRequest::SavePushSubscriptions {
+                    subscriptions,
+                    reply,
+                } => {
+                    let _ =
+                        reply.send(save_push_subscriptions(&mut connection, subscriptions).await);
+                }
+                WriteRequest::ImportLegacyState {
+                    secrets,
+                    subscriptions,
+                    reply,
+                } => {
+                    let _ = reply
+                        .send(import_legacy_state(&mut connection, secrets, subscriptions).await);
+                }
+                WriteRequest::InvalidateRestoredCredentials { reply } => {
+                    let _ = reply.send(invalidate_restored_credentials(&mut connection).await);
+                }
                 WriteRequest::Append { request, reply } => {
                     let _ = reply.send(append(&mut connection, *request).await);
                 }

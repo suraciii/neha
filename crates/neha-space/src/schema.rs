@@ -8,7 +8,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -259,6 +259,16 @@ const VERSION_THIRTY_ONE_STATEMENTS: [&str; 0] = [];
 /// this version keeps its record and carries no name until its User names it.
 const VERSION_THIRTY_TWO_STATEMENTS: [&str; 1] = ["ALTER TABLE passkeys ADD COLUMN name TEXT"];
 
+/// Version 33 moves Web Push subscriptions and sealed auxiliary secrets into
+/// the database. Existing files are imported after the schema migration.
+const VERSION_THIRTY_THREE_STATEMENTS: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS push_subscriptions (\
+         endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, session_id TEXT, \
+         p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS space_secrets (\
+         name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)",
+];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -299,6 +309,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_THIRTY_STATEMENTS,
     &VERSION_THIRTY_ONE_STATEMENTS,
     &VERSION_THIRTY_TWO_STATEMENTS,
+    &VERSION_THIRTY_THREE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {

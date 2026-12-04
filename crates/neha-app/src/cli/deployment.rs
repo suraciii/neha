@@ -273,12 +273,19 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
     let file_permissions = extract_snapshot(&snapshot, &scan, &manifest, staging.path())?;
     invalidate_restored_credentials(staging.path()).await?;
     for (path, permissions) in file_permissions {
-        fs::set_permissions(&path, permissions).with_context(|| {
-            format!(
-                "cannot preserve restored file permissions at {}",
-                shown(&path)
-            )
-        })?;
+        match fs::set_permissions(&path, permissions) {
+            Ok(()) => {}
+            // Credential invalidation removes imported legacy secret files.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "cannot preserve restored file permissions at {}",
+                        shown(&path)
+                    )
+                });
+            }
+        }
     }
     for (relative, permissions) in scan.directories.iter().rev() {
         fs::set_permissions(staging.path().join(relative), permissions.clone())
@@ -755,7 +762,11 @@ async fn invalidate_restored_credentials(root: &Path) -> Result<()> {
         if !metadata.is_dir() {
             continue;
         }
-        neha_space::invalidate_restored_credentials(&space)
+        let space_id = entry.file_name();
+        let space_id = space_id
+            .to_str()
+            .context("a restored Space has no identifier")?;
+        neha_space::invalidate_restored_credentials(&space, Some(space_id))
             .await
             .with_context(|| format!("cannot invalidate restored Space {}", shown(&space)))?;
         remove_worker_tokens(&space.join("state").join("workers"))?;

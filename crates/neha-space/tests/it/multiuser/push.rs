@@ -140,6 +140,7 @@ async fn delivery_subscribe(fixture: &GroupFixture, token: &str, device: &PushDe
         PUSH_P256DH.to_owned(),
         PUSH_AUTH.to_owned(),
     )
+    .await
     .unwrap();
 }
 

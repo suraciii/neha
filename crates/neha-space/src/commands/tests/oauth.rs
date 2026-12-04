@@ -69,12 +69,13 @@ async fn a_user_connects_their_own_credential_to_a_server() {
         space
             .secrets
             .mcp_credential(server, Some(user.id))
+            .await
             .unwrap()
             .as_deref(),
         Some("user-token")
     );
     assert_eq!(
-        space.secrets.mcp_credential(server, None).unwrap(),
+        space.secrets.mcp_credential(server, None).await.unwrap(),
         None,
         "a User's credential is not the Space's"
     );
@@ -144,6 +145,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
         space
             .secrets
             .mcp_credential(server, Some(user.id))
+            .await
             .unwrap()
             .as_deref(),
         Some("user-token"),
@@ -215,6 +217,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
         space
             .secrets
             .mcp_credential(theirs, Some(user.id))
+            .await
             .unwrap()
             .as_deref(),
         Some("owner-token")
@@ -266,12 +269,13 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         space
             .secrets
             .mcp_credential(server, Some(user.id))
+            .await
             .unwrap()
             .as_deref(),
         Some("user-token")
     );
     assert_eq!(
-        space.secrets.mcp_credential(server, None).unwrap(),
+        space.secrets.mcp_credential(server, None).await.unwrap(),
         None,
         "a Member's sign-in never writes the Space's credential slot"
     );
@@ -335,6 +339,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
     space
         .secrets
         .store_mcp_credential(server, Some(user.id), "old-token")
+        .await
         .unwrap();
     let context = space.context();
     // The command's id is claimed while the connection waits for the
@@ -345,6 +350,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
         while space
             .secrets
             .mcp_credential(server, Some(user.id))
+            .await
             .unwrap()
             .as_deref()
             != Some("new-token")
@@ -388,6 +394,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
         space
             .secrets
             .mcp_credential(server, Some(user.id))
+            .await
             .unwrap()
             .as_deref(),
         Some("old-token"),
@@ -449,6 +456,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
     let row = super::super::mcp_view(&context, view(), user.id)
         .await
@@ -460,6 +468,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     space
         .secrets
         .store_mcp_credential(server, Some(user.id), "user-token")
+        .await
         .unwrap();
     let row = super::super::mcp_view(&context, view(), user.id)
         .await
@@ -520,6 +529,7 @@ async fn only_the_account_that_started_a_sign_in_reads_it() {
     space
         .secrets
         .store_mcp_credential(server, Some(user.id), "user-token")
+        .await
         .unwrap();
     {
         let mut signins = space.signins.lock().await;
@@ -686,6 +696,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
     space
         .secrets
         .store_mcp_credential(server, None, "old-token")
+        .await
         .unwrap();
     let sign_in = Id::new();
     let issuer = "https://auth.example.com";
@@ -743,6 +754,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
             space
                 .secrets
                 .mcp_credential(server, None)
+                .await
                 .unwrap()
                 .as_deref(),
             Some("old-token"),
@@ -779,6 +791,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
         space
             .secrets
             .mcp_credential(server, None)
+            .await
             .unwrap()
             .as_deref(),
         Some("cli-token"),

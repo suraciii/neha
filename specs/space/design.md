@@ -413,9 +413,11 @@ A Vault value lives in the `vault_values` table as `nonce || ciphertext || tag`.
 
 The value row and the Event that names it commit in one atomic transaction. A replacement upserts the same entry with its new owner, generation, and ciphertext; a removal deletes the row. A failed transaction leaves neither the Event nor the value change.
 
-Readers query only needed entries and require the row's owner and generation to match the projection. A missing or unreadable row needs attention; no older value is substituted. A start performs no Vault sweep or old-file import: `secrets/vault-*.key` stays in place and is reported once so affected entries can be refilled.
+Readers query only needed entries and require the row's owner and generation to match the projection. A missing or unreadable row needs attention; no older value is substituted. A start performs no Vault sweep: `secrets/vault-*.key` stays in place and is reported once so affected entries can be refilled.
 
-Each `space_secrets` row seals Provider keys, MCP credentials, VAPID keys, or Worker tokens with `space_id` and secret name bound into its associated data, preventing cross-Space or cross-entry substitution.
+A start imports any legacy Provider, MCP, VAPID, and Worker files and `state/push.json` into the database. The import is idempotent, keeps existing database rows, and removes each legacy file after the complete import commits. It keeps `secrets/master.key`.
+
+Each `space_secrets` row seals Provider keys, MCP credentials, VAPID keys, or Worker tokens with `b"neha/secret/v1\0" + space_scope + b"\0" + name` as its associated data, preventing cross-Space or cross-entry substitution. `space_scope` is the persistent per-Space identity in `meta`; a hosted Space uses its real `space_id` when that identity is first created.
 
 ## Who can read the record
 
@@ -424,6 +426,6 @@ A Space reads its record in clear. The Operator of a Space can read the record a
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
-- The PostgreSQL backend, `space_secrets`, `push_subscriptions`, `host_config`, envelope KEK encryption, Cluster startup refusal checks, `pg_try_advisory_xact_lock` singleton locking, and `neha migrate-db` are not yet implemented; the codebase currently uses SQLite with local `secrets/*`, `state/push.json`, `state/workers/*`, and `host/host.key` files.
+- The PostgreSQL backend, `host_config`, envelope KEK encryption, Cluster startup refusal checks, `pg_try_advisory_xact_lock` singleton locking, and `neha migrate-db` are not yet implemented; the codebase currently uses SQLite with a local `host/host.key` file.
 - Cluster placement (`cluster_nodes`, `space_leases`, `fencing_token`, Watchdog self-fencing, `space_snapshots`, passivation, `space_next_wakeups`), binary role flags, `SIGTERM` rate-limited draining, `neha-gateway`, cross-Pod administrative control requests, and `min_reader_version` expand-and-contract migrations are not yet implemented.
 - `NEHA_TRUSTED_PROXIES` currently resolves proxy hostnames once at startup rather than authenticating a dynamic Cluster Gateway fleet via CIDR plus signed internal headers or mTLS.

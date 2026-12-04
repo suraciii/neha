@@ -312,9 +312,11 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
         )
         .await
         .unwrap();
-    Secrets::load(&home)
+    Secrets::for_test(&home)
+        .await
         .unwrap()
         .store_provider_key(provider, "sk-test")
+        .await
         .unwrap();
     store.close().await.unwrap();
 

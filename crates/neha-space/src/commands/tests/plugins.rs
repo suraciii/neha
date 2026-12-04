@@ -1286,6 +1286,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
     space
         .secrets
         .store_mcp_credential(local.server, None, "old-stdio-token")
+        .await
         .unwrap();
     std::fs::write(
         package.join("mcp.json"),
@@ -1332,10 +1333,17 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
         assert!(!updated.data_cwd);
     }
     assert_eq!(
-        space.secrets.mcp_credential(local.server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(local.server, None)
+            .await
+            .unwrap(),
         None
     );
-    assert_eq!(space.secrets.mcp_credential(local_v2, None).unwrap(), None);
+    assert_eq!(
+        space.secrets.mcp_credential(local_v2, None).await.unwrap(),
+        None
+    );
     let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
     assert!(page.events.iter().any(|event| {
         event.kind == EventKind::McpServerRemoved && event.data["server"] == json!(local.server)
@@ -1351,6 +1359,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
     space
         .secrets
         .store_mcp_credential(local_v2, None, "second-stdio-token")
+        .await
         .unwrap();
     std::fs::write(
         package.join("mcp.json"),
@@ -1394,8 +1403,14 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
         assert_eq!(updated.cwd.as_deref(), Some("work"));
         assert!(updated.data_cwd);
     }
-    assert_eq!(space.secrets.mcp_credential(local_v2, None).unwrap(), None);
-    assert_eq!(space.secrets.mcp_credential(local_v3, None).unwrap(), None);
+    assert_eq!(
+        space.secrets.mcp_credential(local_v2, None).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        space.secrets.mcp_credential(local_v3, None).await.unwrap(),
+        None
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -2125,10 +2140,12 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         space
             .secrets
             .store_mcp_credential(server, None, "space-token")
+            .await
             .unwrap();
         space
             .secrets
             .store_mcp_credential(server, Some(user), "user-token")
+            .await
             .unwrap();
     }
     let first_digest = first.result["digest"].as_str().unwrap().to_owned();
@@ -2271,7 +2288,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     );
     for server in [reports, stable, legacy, reports_new, extra] {
         assert_eq!(
-            space.secrets.mcp_credential(server, None).unwrap(),
+            space.secrets.mcp_credential(server, None).await.unwrap(),
             if server == stable {
                 Some("space-token".to_owned())
             } else {
@@ -2279,7 +2296,11 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
             }
         );
         assert_eq!(
-            space.secrets.mcp_credential(server, Some(user)).unwrap(),
+            space
+                .secrets
+                .mcp_credential(server, Some(user))
+                .await
+                .unwrap(),
             if server == stable {
                 Some("user-token".to_owned())
             } else {
@@ -2405,19 +2426,31 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         }
     }
     assert_eq!(
-        space.secrets.mcp_credential(stable, None).unwrap(),
+        space.secrets.mcp_credential(stable, None).await.unwrap(),
         Some("space-token".to_owned())
     );
     assert_eq!(
-        space.secrets.mcp_credential(stable, Some(user)).unwrap(),
+        space
+            .secrets
+            .mcp_credential(stable, Some(user))
+            .await
+            .unwrap(),
         Some("user-token".to_owned())
     );
     assert_eq!(
-        space.secrets.mcp_credential(reports_new, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(reports_new, None)
+            .await
+            .unwrap(),
         None
     );
     assert_eq!(
-        space.secrets.mcp_credential(reports_latest, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(reports_latest, None)
+            .await
+            .unwrap(),
         None
     );
 
@@ -2452,9 +2485,16 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         }
     }
     for server in [reports, reports_new, reports_latest, stable, extra, legacy] {
-        assert_eq!(space.secrets.mcp_credential(server, None).unwrap(), None);
         assert_eq!(
-            space.secrets.mcp_credential(server, Some(user)).unwrap(),
+            space.secrets.mcp_credential(server, None).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            space
+                .secrets
+                .mcp_credential(server, Some(user))
+                .await
+                .unwrap(),
             None
         );
     }
@@ -2508,6 +2548,7 @@ async fn changing_a_package_source_replaces_every_component_identity() {
     space
         .secrets
         .store_mcp_credential(old_server, None, "old-source-token")
+        .await
         .unwrap();
 
     // The same bytes from a different source are a different contribution:
@@ -2545,11 +2586,19 @@ async fn changing_a_package_source_replaces_every_component_identity() {
         }
     }
     assert_eq!(
-        space.secrets.mcp_credential(old_server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(old_server, None)
+            .await
+            .unwrap(),
         None
     );
     assert_eq!(
-        space.secrets.mcp_credential(new_server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(new_server, None)
+            .await
+            .unwrap(),
         None
     );
     let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
@@ -2635,6 +2684,7 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
     space
         .secrets
         .store_mcp_credential(old_server, None, "legacy-token")
+        .await
         .unwrap();
 
     let context = space.context();
@@ -2663,11 +2713,19 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
         Some(identity.as_str())
     );
     assert_eq!(
-        space.secrets.mcp_credential(old_server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(old_server, None)
+            .await
+            .unwrap(),
         None
     );
     assert_eq!(
-        space.secrets.mcp_credential(new_server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(new_server, None)
+            .await
+            .unwrap(),
         None
     );
     let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
@@ -2690,6 +2748,7 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
     space
         .secrets
         .store_mcp_credential(old_server, None, "old-token")
+        .await
         .unwrap();
     write_upgrade_package_source(&space, "2.0.0", json!({}), &[]);
     let context = space.context();
@@ -2707,7 +2766,11 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
     assert_eq!(upgraded.result["plugin"], json!(plugin));
     assert!(!old_dir.exists());
     assert_eq!(
-        space.secrets.mcp_credential(old_server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(old_server, None)
+            .await
+            .unwrap(),
         None
     );
     let current_digest = upgraded.result["digest"].as_str().unwrap().to_owned();
@@ -2724,6 +2787,7 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
     space
         .secrets
         .store_mcp_credential(old_server, None, "old-token")
+        .await
         .unwrap();
     let retry = super::super::plugin_install(
         &context,
@@ -2741,7 +2805,11 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
         "the new command id cleans the old digest"
     );
     assert_eq!(
-        space.secrets.mcp_credential(old_server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(old_server, None)
+            .await
+            .unwrap(),
         None
     );
     assert!(current_dir.is_dir(), "the active digest stays");
@@ -2751,6 +2819,7 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
     space
         .secrets
         .store_mcp_credential(old_server, None, "old-token")
+        .await
         .unwrap();
     super::super::plugin_remove(&context, &admin, Id::new(), "remove".to_owned(), plugin)
         .await
@@ -2758,7 +2827,11 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_history() {
     assert!(!old_dir.exists());
     assert!(!current_dir.exists());
     assert_eq!(
-        space.secrets.mcp_credential(old_server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(old_server, None)
+            .await
+            .unwrap(),
         None
     );
 }
@@ -3417,6 +3490,7 @@ async fn a_replayed_removal_finishes_the_cleanup_it_recorded() {
     space
         .secrets
         .store_mcp_credential(server, None, "space-token")
+        .await
         .unwrap();
     let package_dir = space.home.plugins_dir().join(format!("reports@{digest}"));
     std::fs::create_dir_all(&package_dir).unwrap();
@@ -3448,7 +3522,7 @@ async fn a_replayed_removal_finishes_the_cleanup_it_recorded() {
     assert_eq!(replayed.result, result, "the recorded answer is the answer");
     assert!(replayed.events.is_empty(), "a replay appends nothing");
     assert_eq!(
-        space.secrets.mcp_credential(server, None).unwrap(),
+        space.secrets.mcp_credential(server, None).await.unwrap(),
         None,
         "the Vault credential of a removed server leaves"
     );
@@ -3462,15 +3536,9 @@ async fn a_replayed_removal_finishes_the_cleanup_it_recorded() {
 async fn a_replay_warns_again_while_the_cleanup_still_fails() {
     let space = TestSpace::open().await;
     let admin = account(true);
-    let (plugin, _digest, server) = space.install_package_with_server(admin.id, "reports").await;
-    // A plain file where the server's credential directory belongs: the
-    // Vault cannot discard it.
-    let blocked = space
-        .home
-        .root()
-        .join("secrets")
-        .join(format!("mcp-{server}"));
-    std::fs::write(&blocked, "space-token").unwrap();
+    let (plugin, _digest, _server) = space.install_package_with_server(admin.id, "reports").await;
+    // The Vault cannot discard the credential while its table is unavailable.
+    space.block_secrets().await;
 
     // A removal whose recorded answer already warned about its cleanup.
     let command = Id::new();
@@ -3507,7 +3575,7 @@ async fn a_replay_warns_again_while_the_cleanup_still_fails() {
     );
 
     // Once the cleanup finishes, the recorded answer is the answer.
-    std::fs::remove_file(&blocked).unwrap();
+    space.unblock_secrets().await;
     let replayed =
         super::super::plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
             .await
@@ -3615,16 +3683,15 @@ async fn a_removal_reports_a_credential_it_could_not_discard() {
     let package_dir = space.home.plugins_dir().join(format!("reports@{digest}"));
     std::fs::create_dir_all(&package_dir).unwrap();
     std::fs::write(package_dir.join("plugin.json"), "{}").unwrap();
-    // A plain file where the server's credential directory belongs: the
-    // Vault cannot discard the credential. It holds a value no answer may
-    // repeat.
+    // The Vault cannot discard the credential while its table is unavailable.
+    // The stored value is one no answer may repeat.
     let credential = "space-token";
-    let blocked = space
-        .home
-        .root()
-        .join("secrets")
-        .join(format!("mcp-{server}"));
-    std::fs::write(&blocked, credential).unwrap();
+    space
+        .secrets
+        .store_mcp_credential(server, None, credential)
+        .await
+        .unwrap();
+    space.block_secrets().await;
 
     let context = space.context();
     let command = Id::new();
@@ -3644,10 +3711,7 @@ async fn a_removal_reports_a_credential_it_could_not_discard() {
         "the answer names the cleanup it still owes"
     );
     assert!(
-        !removed.result["cleanup"]
-            .as_str()
-            .unwrap()
-            .contains(credential),
+        !removed.result.to_string().contains(credential),
         "the warning never repeats a credential"
     );
     assert!(removed.committed.is_some());
@@ -3663,7 +3727,7 @@ async fn a_removal_reports_a_credential_it_could_not_discard() {
 
     // Once the obstacle is gone, a replay finishes the cleanup and answers
     // what the record holds.
-    std::fs::remove_file(&blocked).unwrap();
+    space.unblock_secrets().await;
     let cursor = space.store.last_seq().await.unwrap();
     let replayed =
         super::super::plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
@@ -3828,6 +3892,7 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
     space
         .secrets
         .store_mcp_credential(first_server, None, "old-token")
+        .await
         .unwrap();
     let replay = super::super::plugin_install(
         &context,
@@ -3848,7 +3913,11 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
     );
     assert!(second_dir.is_dir(), "the active package stays");
     assert_eq!(
-        space.secrets.mcp_credential(first_server, None).unwrap(),
+        space
+            .secrets
+            .mcp_credential(first_server, None)
+            .await
+            .unwrap(),
         None,
         "the replaced package's server credential leaves on the replay"
     );

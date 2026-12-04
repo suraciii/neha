@@ -119,7 +119,7 @@ An empty `prefix` gives the Space the whole bucket. Use it only when the bucket 
 
 ## Backup
 
-A complete backup of a Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's encrypted Vault values, the encrypted Provider keys, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`.
+A complete backup of a Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`.
 
 A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own directory inside that root, `workspaces/<computer-id>/<bot-id>`, so one backup copies the root and with it every Bot's files.
 
@@ -142,9 +142,9 @@ Never delete an object from the prefix. The Space reads each recorded File from 
 
 To restore, put the Space home and the objects back, then start the Space with the same `config.toml`.
 
-The Vault's master key must be the one the old Space used. A Space reads `NEHA_MASTER_KEY` when it is set, and otherwise the `secrets/master.key` file in its home. When the old Space ran with `NEHA_MASTER_KEY`, set the same value before the restore starts; otherwise the key file comes back with the home.
+The master key must be the one the old Space used. A Space reads `NEHA_MASTER_KEY` when it is set, and otherwise the `secrets/master.key` file in its home. When the old Space ran with `NEHA_MASTER_KEY`, set the same value before the restore starts; otherwise the key file comes back with the home.
 
-The database contains Vault ciphertext, not plaintext. A database copy without the matching master key cannot decrypt those values, even though its entries and metadata still replay.
+The database contains Vault and auxiliary-secret ciphertext, not plaintext. A database copy without the matching master key cannot decrypt those values, even though its entries and metadata still replay.
 
 An S3 restore also needs read access to the bucket, and permission to decrypt with the KMS key when `sse_kms_key_id` is set.
 

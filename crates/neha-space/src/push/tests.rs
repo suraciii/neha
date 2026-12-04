@@ -1,6 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
-
 use neha::record::{Author, Event, EventKind, RunStatus};
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -14,11 +11,14 @@ const P256DH: &str =
     "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
 const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
 
-fn push() -> (tempfile::TempDir, Arc<Push>) {
+async fn push() -> (tempfile::TempDir, Arc<Push>) {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let secrets = Secrets::load(&home).unwrap();
-    let push = Push::open(&home, &secrets, "mailto:test@example.com".to_owned());
+    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+        .await
+        .unwrap();
+    let push = Push::open(store, &secrets, "mailto:test@example.com".to_owned()).await;
     (directory, push)
 }
 
@@ -125,8 +125,8 @@ fn event(kind: EventKind, acting: Id, data: serde_json::Value) -> Event {
     }
 }
 
-#[test]
-fn mute_scopes_cover_the_space_group_or_bot_without_changing_state() {
+#[tokio::test]
+async fn mute_scopes_cover_the_space_group_or_bot_without_changing_state() {
     use neha::record::NotificationScope::{Bot, Group, Space};
     let (state, user, bot, group, _) = state();
     let other = Id::new();
@@ -151,23 +151,20 @@ fn mute_scopes_cover_the_space_group_or_bot_without_changing_state() {
     assert!(!state.notification_muted(user, Group { group }, Some(Id::new())));
 }
 
-#[test]
-fn a_vapid_key_persists_and_is_private() {
+#[tokio::test]
+async fn concurrent_first_uses_keep_one_vapid_key_in_the_database() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let secrets = Secrets::load(&home).unwrap();
-    let first = secrets.vapid_private_key().unwrap();
-    let second = secrets.vapid_private_key().unwrap();
+    let secrets = Arc::new(Secrets::for_test(&home).await.unwrap());
+    let (first, second) = tokio::join!(secrets.vapid_private_key(), secrets.vapid_private_key());
+    let first = first.unwrap();
+    let second = second.unwrap();
     assert_eq!(first, second);
-    #[cfg(unix)]
-    {
-        let metadata = std::fs::metadata(home.root().join("secrets/vapid.key")).unwrap();
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-    }
+    assert!(!home.root().join("secrets/vapid.key").exists());
 }
 
-#[test]
-fn a_private_push_destination_is_refused() {
+#[tokio::test]
+async fn a_private_push_destination_is_refused() {
     for endpoint in [
         "https://127.0.0.1/push",
         "https://localhost/push",
@@ -218,8 +215,8 @@ async fn the_push_client_resolves_only_public_addresses() {
     );
 }
 
-#[test]
-fn the_address_policy_is_global_unicast() {
+#[tokio::test]
+async fn the_address_policy_is_global_unicast() {
     for address in [
         "127.0.0.1",
         "10.0.0.1",
@@ -253,34 +250,9 @@ fn the_address_policy_is_global_unicast() {
     }
 }
 
-#[test]
-fn a_corrupt_subscription_file_is_not_overwritten() {
-    let directory = tempfile::tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
-    let secrets = Secrets::load(&home).unwrap();
-    let path = home.root().join("state").join("push.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let corrupt = b"not a subscription file";
-    std::fs::write(&path, corrupt).unwrap();
-    let push = Push::open(&home, &secrets, "mailto:test@example.com".to_owned());
-    assert!(push.status().is_none());
-    assert!(
-        push.subscribe(
-            Id::new(),
-            Id::new(),
-            "https://push.example.com/a".to_owned(),
-            P256DH.to_owned(),
-            AUTH.to_owned(),
-            None,
-        )
-        .is_err()
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), corrupt);
-}
-
-#[test]
-fn a_subscription_survives_a_restart() {
-    let (directory, push) = push();
+#[tokio::test]
+async fn a_subscription_survives_a_restart() {
+    let (directory, push) = push().await;
     let account = Id::new();
     push.subscribe(
         account,
@@ -290,11 +262,15 @@ fn a_subscription_survives_a_restart() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     drop(push);
     let home = Home::open(directory.path()).unwrap();
-    let secrets = Secrets::load(&home).unwrap();
-    let reopened = Push::open(&home, &secrets, "mailto:test@example.com".to_owned());
+    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+        .await
+        .unwrap();
+    let reopened = Push::open(store, &secrets, "mailto:test@example.com".to_owned()).await;
     // Reopening keeps the key and the device.
     let before = reopened.status().unwrap().key;
     assert!(before.len() > 80);
@@ -302,21 +278,21 @@ fn a_subscription_survives_a_restart() {
         reopened
             .store
             .lock()
-            .unwrap()
+            .await
             .subscriptions
             .iter()
             .any(|subscription| subscription.endpoint == "https://push.example.com/a")
     );
 }
 
-#[test]
-fn a_new_subscription_reclaims_dead_slots() {
-    let (_directory, push) = push();
+#[tokio::test]
+async fn a_new_subscription_reclaims_dead_slots() {
+    let (_directory, push) = push().await;
     {
         // Ten rows a dispatch can never reach, as an upgraded Space may
         // hold: legacy rows without a session, and rows whose session is
         // gone.
-        let mut store = push.store.lock().unwrap();
+        let mut store = push.store.lock().await;
         store.subscriptions = (0..10)
             .map(|index| Subscription {
                 endpoint: format!("https://push.example.com/{index}"),
@@ -340,8 +316,9 @@ fn a_new_subscription_reclaims_dead_slots() {
         AUTH.to_owned(),
         Some(&live),
     )
+    .await
     .unwrap();
-    let store = push.store.lock().unwrap();
+    let store = push.store.lock().await;
     assert_eq!(
         store.subscriptions.len(),
         1,
@@ -350,13 +327,13 @@ fn a_new_subscription_reclaims_dead_slots() {
     assert_eq!(store.subscriptions[0].session, Some(session));
 }
 
-#[test]
-fn a_new_subscription_keeps_another_accounts_live_device() {
-    let (_directory, push) = push();
+#[tokio::test]
+async fn a_new_subscription_keeps_another_accounts_live_device() {
+    let (_directory, push) = push().await;
     let other_session = Id::new();
     let other_account = Id::new();
     {
-        let mut store = push.store.lock().unwrap();
+        let mut store = push.store.lock().await;
         store.subscriptions.push(Subscription {
             endpoint: "https://push.example.com/other".to_owned(),
             p256dh: P256DH.to_owned(),
@@ -385,8 +362,9 @@ fn a_new_subscription_keeps_another_accounts_live_device() {
         AUTH.to_owned(),
         Some(&live),
     )
+    .await
     .unwrap();
-    let store = push.store.lock().unwrap();
+    let store = push.store.lock().await;
     assert_eq!(store.subscriptions.len(), 2);
     assert!(
         store
@@ -396,8 +374,8 @@ fn a_new_subscription_keeps_another_accounts_live_device() {
     );
 }
 
-#[test]
-fn a_standing_work_result_is_addressed_only_to_its_creator() {
+#[tokio::test]
+async fn a_standing_work_result_is_addressed_only_to_its_creator() {
     let (mut state, user, bot, chat, run) = state();
     let work = Id::new();
     state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::StandingWork;
@@ -426,7 +404,7 @@ fn a_standing_work_result_is_addressed_only_to_its_creator() {
             last_failed_run: None,
         },
     );
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     push.subscribe(
         user,
         Id::new(),
@@ -435,6 +413,7 @@ fn a_standing_work_result_is_addressed_only_to_its_creator() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     let notice = push
         .notices(
@@ -464,10 +443,10 @@ fn a_standing_work_result_is_addressed_only_to_its_creator() {
     );
 }
 
-#[test]
-fn a_finished_run_names_its_chat_and_reply() {
+#[tokio::test]
+async fn a_finished_run_names_its_chat_and_reply() {
     let (state, user, _, chat, run) = state();
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     push.subscribe(
         user,
         Id::new(),
@@ -476,6 +455,7 @@ fn a_finished_run_names_its_chat_and_reply() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     let notice = push
         .notices(
@@ -499,11 +479,11 @@ fn a_finished_run_names_its_chat_and_reply() {
     assert!(notice.url.contains("message="));
 }
 
-#[test]
-fn the_next_send_rechecks_mute_and_the_subscription() {
+#[tokio::test]
+async fn the_next_send_rechecks_mute_and_the_subscription() {
     use Readiness::{Gone, Muted, Ready};
 
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     let account = Id::new();
     push.subscribe(
         account,
@@ -513,6 +493,7 @@ fn the_next_send_rechecks_mute_and_the_subscription() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     push.subscribe(
         account,
@@ -522,9 +503,10 @@ fn the_next_send_rechecks_mute_and_the_subscription() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     let (first, second, live) = {
-        let store = push.store.lock().unwrap();
+        let store = push.store.lock().await;
         let live = store
             .subscriptions
             .iter()
@@ -549,27 +531,27 @@ fn the_next_send_rechecks_mute_and_the_subscription() {
         tag: "chat-1".to_owned(),
     };
     assert!(matches!(
-        push.readiness(&notice, &first, &live, false),
+        push.readiness(&notice, &first, &live, false).await,
         Ready
     ));
-    push.unsubscribe(account, &second.endpoint).unwrap();
+    push.unsubscribe(account, &second.endpoint).await.unwrap();
     assert!(matches!(
-        push.readiness(&notice, &second, &live, false),
+        push.readiness(&notice, &second, &live, false).await,
         Gone
     ));
     assert!(matches!(
-        push.readiness(&notice, &first, &live, false),
+        push.readiness(&notice, &first, &live, false).await,
         Ready
     ));
     assert!(matches!(
-        push.readiness(&notice, &first, &live, true),
+        push.readiness(&notice, &first, &live, true).await,
         Muted
     ));
 }
 
-#[test]
-fn a_revoked_session_receives_no_notice() {
-    let (_directory, push) = push();
+#[tokio::test]
+async fn a_revoked_session_receives_no_notice() {
+    let (_directory, push) = push().await;
     let account = Id::new();
     let session = Id::new();
     push.subscribe(
@@ -580,6 +562,7 @@ fn a_revoked_session_receives_no_notice() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     let notice = Notice {
         account,
@@ -595,28 +578,28 @@ fn a_revoked_session_receives_no_notice() {
     };
     let dead = std::collections::HashSet::new();
     assert!(
-        push.jobs(&notice, &dead).is_none(),
+        push.jobs(&notice, &dead).await.is_none(),
         "a device whose session is gone receives nothing"
     );
-    let subscription = push.store.lock().unwrap().subscriptions[0].clone();
+    let subscription = push.store.lock().await.subscriptions[0].clone();
     assert!(matches!(
-        push.readiness(&notice, &subscription, &dead, false),
+        push.readiness(&notice, &subscription, &dead, false).await,
         Readiness::Gone
     ));
 
     let live = std::collections::HashSet::from([session]);
-    assert!(push.jobs(&notice, &live).is_some());
-    let subscription = push.store.lock().unwrap().subscriptions[0].clone();
+    assert!(push.jobs(&notice, &live).await.is_some());
+    let subscription = push.store.lock().await.subscriptions[0].clone();
     assert!(matches!(
-        push.readiness(&notice, &subscription, &live, false),
+        push.readiness(&notice, &subscription, &live, false).await,
         Readiness::Ready
     ));
 }
 
-#[test]
-fn a_muted_space_builds_no_notice() {
+#[tokio::test]
+async fn a_muted_space_builds_no_notice() {
     let (mut state, user, _, _, run) = state();
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     push.subscribe(
         user,
         Id::new(),
@@ -625,6 +608,7 @@ fn a_muted_space_builds_no_notice() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     state
         .notification_mutes
@@ -641,10 +625,10 @@ fn a_muted_space_builds_no_notice() {
     assert_eq!(push.notices(&finished, &state).len(), 1);
 }
 
-#[test]
-fn an_approval_names_its_chat_and_card() {
+#[tokio::test]
+async fn an_approval_names_its_chat_and_card() {
     let (state, user, bot, chat, _) = state();
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     push.subscribe(
         user,
         Id::new(),
@@ -653,6 +637,7 @@ fn an_approval_names_its_chat_and_card() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     let approval = Id::new();
     let notice = push
@@ -691,8 +676,8 @@ fn an_approval_names_its_chat_and_card() {
     assert_eq!(notice.url, format!("/?chat={chat}&approval={approval}"));
 }
 
-#[test]
-fn a_group_question_notices_its_acting_member() {
+#[tokio::test]
+async fn a_group_question_notices_its_acting_member() {
     let (mut state, user, bot, chat, _) = state();
     state.chats.clear();
     state.groups.insert(
@@ -715,7 +700,7 @@ fn a_group_question_notices_its_acting_member() {
             board_id: None,
         },
     );
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     push.subscribe(
         user,
         Id::new(),
@@ -724,6 +709,7 @@ fn a_group_question_notices_its_acting_member() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     let question = Id::new();
     let notice = push
@@ -754,10 +740,10 @@ fn a_group_question_notices_its_acting_member() {
     assert_eq!(notice.url, format!("/?chat={chat}&question={question}"));
 }
 
-#[test]
-fn a_credential_request_names_its_chat_and_card() {
+#[tokio::test]
+async fn a_credential_request_names_its_chat_and_card() {
     let (state, user, bot, chat, _) = state();
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     push.subscribe(
         user,
         Id::new(),
@@ -766,6 +752,7 @@ fn a_credential_request_names_its_chat_and_card() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     let request = Id::new();
     let notice = push
@@ -814,8 +801,8 @@ fn a_credential_request_names_its_chat_and_card() {
     assert_eq!(notice.tag, format!("chat-{chat}"));
 }
 
-#[test]
-fn a_stopped_standing_work_notice_survives_its_conversation() {
+#[tokio::test]
+async fn a_stopped_standing_work_notice_survives_its_conversation() {
     let (state, user, bot, _chat, _run) = state();
     let missing = Id::new();
     let stopped_event = event(
@@ -838,10 +825,10 @@ fn a_stopped_standing_work_notice_survives_its_conversation() {
     assert!(matches!(notice.scope, NotificationScope::Space));
 }
 
-#[test]
-fn progress_and_other_users_are_not_noticed() {
+#[tokio::test]
+async fn progress_and_other_users_are_not_noticed() {
     let (state, user, _, _, run) = state();
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     push.subscribe(
         user,
         Id::new(),
@@ -850,6 +837,7 @@ fn progress_and_other_users_are_not_noticed() {
         AUTH.to_owned(),
         None,
     )
+    .await
     .unwrap();
     assert!(
         push.notices(
@@ -882,8 +870,8 @@ fn progress_and_other_users_are_not_noticed() {
     );
 }
 
-#[test]
-fn group_audiences_follow_explicit_addresses_and_user_mentions() {
+#[tokio::test]
+async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     let (mut state, owner, bot, group, run) = state();
     let other = Id::new();
     state.chats.clear();
@@ -943,7 +931,7 @@ fn group_audiences_follow_explicit_addresses_and_user_mentions() {
         compacted: Some(false),
         compacted_summary: None,
     });
-    let (_directory, push) = push();
+    let (_directory, push) = push().await;
     for user in [owner, other] {
         push.subscribe(
             user,
@@ -953,6 +941,7 @@ fn group_audiences_follow_explicit_addresses_and_user_mentions() {
             AUTH.to_owned(),
             None,
         )
+        .await
         .unwrap();
     }
     let finished = event(
@@ -1002,8 +991,8 @@ fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     assert!(push.notices(&all, &state).is_empty());
 }
 
-#[test]
-fn the_push_client_ignores_proxy_environment() {
+#[tokio::test]
+async fn the_push_client_ignores_proxy_environment() {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "push::tests::proxy_probe_child", "--nocapture"])
         .env("ALL_PROXY", "http://127.0.0.1:9")
@@ -1044,7 +1033,7 @@ fn proxy_probe_child() {
             .await
             .unwrap();
         });
-        let (_directory, push) = push();
+        let (_directory, push) = push().await;
         let subscription = Subscription {
             endpoint: format!("http://{address}/push"),
             p256dh: P256DH.to_owned(),
@@ -1131,7 +1120,7 @@ fn a_push_request_has_a_vapid_and_encrypted_body() {
             .to_vec();
         let auth: [u8; 16] = rand::random();
         let payload = br#"{"kind":"finished"}"#;
-        let (_directory, push) = push();
+        let (_directory, push) = push().await;
         let subscription = Subscription {
             endpoint: format!("http://{address}/push"),
             p256dh: URL_SAFE_NO_PAD.encode(&ua_public),

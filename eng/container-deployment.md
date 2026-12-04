@@ -58,11 +58,10 @@ The Space home stays one directory on a host bind mount:
 
 ```text
 data/
-  db/                  SQLite record and encrypted Vault values
-  secrets/             master key and sealed Provider, MCP, and VAPID keys (target DB storage: Space design)
+  db/                  SQLite record, encrypted Vault values, push subscriptions, and sealed auxiliary secrets
+  secrets/             master key
   blobs/               local File store, when used
-  state/               private Space state
-  state/workers/       one Computer token per worker, mode 0600 (target DB storage: Space design)
+  state/               transient Space state
   workspaces/<computer-id>/        a Hosted Computer's Workspace root
     <bot-id>/                      one Bot's directory
 ```
@@ -125,7 +124,7 @@ The `auto` mode is a development and first-release default, not a per-destinatio
 A new Hosted Computer is provisioned in this order:
 
 1. The Space creates the Computer's Workspace root and records the Computer and any Bot it was created for.
-2. The lifecycle manager reads or creates one Computer token in `state/workers/` and records it in identity with `INSERT OR IGNORE`.
+2. The lifecycle manager reads or creates one sealed Computer token in `space_secrets` and records it in identity with `INSERT OR IGNORE`.
 3. The manager asks the Supervisor to ensure a worker container with the relative Workspace path and the token. The container is created stopped.
 4. When the Computer has queued, running, or waiting work, or when `NEHA_WORKER_ALWAYS_ON` is set, the manager starts the worker.
 5. The worker connects out, greets with its Computer id, and the Space marks the Computer online. A wake-up already waiting then starts.
@@ -134,7 +133,7 @@ The manager polls the record and the run queue once a second. A run on a worker-
 
 A worker with no queued, running, or waiting run is stopped after `NEHA_WORKER_IDLE_SECONDS` (default 600). `NEHA_WORKER_ALWAYS_ON=1` keeps it running. Work that arrives after a stop starts it again. A background process does not keep a Computer awake: it runs inside a tool call that the Space's action deadline bounds, and the lifecycle decision follows the run, not the process.
 
-A failure before step 3 leaves an offline Computer that the manager retries. A failure after step 3 leaves an offline Computer with a token and a stopped or unreachable container; the manager retries the start when work arrives. A space restart reuses the token file and asks the Supervisor to ensure the same container, so an existing worker is adopted rather than duplicated.
+A failure before step 3 leaves an offline Computer that the manager retries. A failure after step 3 leaves an offline Computer with a token and a stopped or unreachable container; the manager retries the start when work arrives. A space restart reuses the sealed token and asks the Supervisor to ensure the same container, so an existing worker is adopted rather than duplicated.
 
 Reset clears every Bot's directory in the Computer's Workspace, and only when the Computer has no queued, running, or waiting run. The worker may be running but idle during the clear; it opens files per run, so the reset races no open file. Removing a Bot removes its directory when that removal is implemented; the worker and Workspace root stay while another Bot uses them. Only the owner can delete an empty Hosted Computer other than the Space Computer. Deletion removes its worker and then attempts to remove its Workspace root.
 

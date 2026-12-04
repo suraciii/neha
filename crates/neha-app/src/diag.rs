@@ -256,7 +256,10 @@ pub fn startup_failure(error: &neha_space::ServerError) -> (&'static str, &'stat
             "home_lock",
             "the Space home cannot be locked".to_owned(),
         ),
-        ServerError::Home(_) => ("home", "home", "the Space home cannot be opened".to_owned()),
+        ServerError::Home(error) => {
+            let (_, message) = home_failure(error);
+            ("home", "home", message)
+        }
         ServerError::Store(_) => ("store", "store", "the record cannot be opened".to_owned()),
         ServerError::Expiry(_) => (
             "store",
@@ -328,6 +331,10 @@ pub fn home_failure(error: &neha_space::HomeError) -> (&'static str, String) {
     match error {
         HomeError::MissingEnv => ("home", "NEHA_HOME is not set".to_owned()),
         HomeError::Io(_) => ("home", "the Space home cannot be opened".to_owned()),
+        HomeError::Layout(_) => (
+            "home",
+            "the Space home layout is unsafe; check that `db`, `state`, and `secrets` are real directories and `master.key` is a regular file".to_owned(),
+        ),
     }
 }
 

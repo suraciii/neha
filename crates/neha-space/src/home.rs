@@ -151,6 +151,7 @@ impl Home {
     /// Startup calls this only after taking the home lock; `Home::open` does it
     /// for callers that own the home outright.
     fn prepare(&mut self) -> Result<(), HomeError> {
+        self.validate_layout()?;
         fs::create_dir_all(&self.root)?;
         for name in DIRECTORIES {
             fs::create_dir_all(self.root.join(name))?;
@@ -165,6 +166,35 @@ impl Home {
         }
         clear_dir(&self.root.join("tmp"))?;
         self.prepared = true;
+
+        Ok(())
+    }
+
+    /// Rejects symlinked or non-directory layout paths before Home preparation
+    /// reads, writes, or changes permissions below the root.
+    pub(crate) fn validate_layout(&self) -> Result<(), HomeError> {
+        for name in ["db", "state", "secrets"] {
+            let path = self.root.join(name);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+                Ok(_) => {
+                    return Err(HomeError::Layout(format!("{name} is not a real directory")));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(HomeError::Io(error)),
+            }
+        }
+        let master_key = self.root.join("secrets").join("master.key");
+        match fs::symlink_metadata(&master_key) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(HomeError::Layout(
+                    "secrets/master.key is not a regular file".to_owned(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(HomeError::Io(error)),
+        }
 
         Ok(())
     }
@@ -397,6 +427,9 @@ pub enum HomeError {
     /// The directory cannot be read or written.
     #[error("cannot use the home directory: {0}")]
     Io(#[from] std::io::Error),
+    /// A required layout path is a symlink or has the wrong file type.
+    #[error("the home layout is unsafe: {0}")]
+    Layout(String),
 }
 
 #[cfg(test)]

@@ -303,7 +303,7 @@ impl SpaceServer {
         let instructions_only = config.skills.instructions_only;
         let plugins = config.plugins.clone();
         let catalog = std::sync::Arc::new(CatalogStore::open(&home, &config.catalog));
-        let store = Store::open(&home).await?;
+        let store = Arc::new(Store::open_with_space(&home, auth_mode.space_id()).await?);
         let identity = Identity::open(&home).await?;
         let blobs = Blobs::open(&home, &storage)?;
         match blobs.check().await {
@@ -329,12 +329,24 @@ impl SpaceServer {
         } else {
             Some(Invite::generate())
         };
-        let secrets = Secrets::load(&home)?;
+        let secrets =
+            Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned()).await?;
+        if let Err(error) = crate::legacy::import(&home, &store, &secrets).await {
+            if !store.legacy_import_done().await.unwrap_or(false) {
+                secrets.mark_legacy_import_pending();
+            }
+            tracing::warn!(
+                target: "neha::startup",
+                event = "legacy.import_failed",
+                error = %error,
+                "legacy auxiliary state remains unresolved; repair or remove the named legacy files"
+            );
+        }
         warn_legacy_vault_files(&home);
         let push_contact = public_url
             .clone()
             .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
-        let push = crate::push::Push::open(&home, &secrets, push_contact);
+        let push = crate::push::Push::open(Arc::clone(&store), &secrets, push_contact).await;
         let model = ModelClient::new()?;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
@@ -351,7 +363,7 @@ impl SpaceServer {
             _home_lock: Arc::new(home_lock),
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 home,
-                store: Arc::new(store),
+                store: Arc::clone(&store),
                 identity,
                 blobs: Arc::new(blobs),
                 authenticators: crate::authenticator::Challenges::default(),

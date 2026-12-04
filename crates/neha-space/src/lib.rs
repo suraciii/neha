@@ -21,6 +21,7 @@ mod expiry;
 pub mod home;
 pub mod hosting;
 pub mod identity;
+mod legacy;
 pub mod mcp;
 mod memory;
 pub mod metrics;
@@ -92,6 +93,20 @@ pub mod test_support {
     /// The clock seam used by expiry integration tests.
     pub mod expiry {
         pub use super::super::expiry::{Clock, ManualClock};
+    }
+
+    pub mod legacy {
+        pub use super::super::legacy::{fail_cleanup_for_test, reset_cleanup_failure_for_test};
+    }
+
+    pub mod store {
+        pub fn fail_legacy_import_done_for_test(path: &std::path::Path) {
+            super::super::store::Store::fail_legacy_import_done_for_test(path);
+        }
+
+        pub fn reset_legacy_import_done_for_test(path: &std::path::Path) {
+            super::super::store::Store::reset_legacy_import_done_for_test(path);
+        }
     }
 
     /// The monotonic clock seam used by desktop presence tests.

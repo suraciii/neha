@@ -425,6 +425,7 @@ pub(crate) async fn complete_sign_in(
         Some(_) => writes
             .secrets
             .mcp_credential(server_id, user)
+            .await
             .map_err(|_| "the Space cannot read the credential".to_owned())?,
         None => None,
     };
@@ -435,6 +436,7 @@ pub(crate) async fn complete_sign_in(
     writes
         .secrets
         .store_mcp_credential(server_id, user, token)
+        .await
         .map_err(|_| "the Space cannot store the credential".to_owned())?;
     let Some(draft) = (match pending.server {
         Some(_) => Some(mcp_sign_in_updated(server_id, pending.account, scope)),
@@ -456,11 +458,12 @@ pub(crate) async fn complete_sign_in(
                 (Some(_), Some(previous)) => {
                     let _ = writes
                         .secrets
-                        .store_mcp_credential(server_id, user, previous);
+                        .store_mcp_credential(server_id, user, previous)
+                        .await;
                 }
-                (Some(_), None) => writes.secrets.discard_mcp_credential(server_id, user),
+                (Some(_), None) => writes.secrets.discard_mcp_credential(server_id, user).await,
                 (None, _) => {
-                    let _ = writes.secrets.discard_mcp_server(server_id);
+                    let _ = writes.secrets.discard_mcp_server(server_id).await;
                 }
             }
             writes.mcp_tools.invalidate();

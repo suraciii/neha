@@ -145,10 +145,9 @@ Every durable part of the deployment is under `deploy/data`:
 
 ```text
 data/
-  db/                 the SQLite record and encrypted Vault values
-  secrets/            the master key and sealed Provider, MCP, and VAPID keys
+  db/                 the SQLite record, encrypted Vault values, push subscriptions, and sealed Provider, MCP, VAPID, and Worker secrets
+  secrets/            the master key
   blobs/              local File bytes, when the Space uses local storage
-  state/workers/      one worker token per Computer, mode 0600
   workspaces/<computer-id>/<bot-id>/   each Bot's files
 ```
 
@@ -160,7 +159,7 @@ sudo tar -C data -czf /safe/neha-data.tgz .
 docker compose start supervisor space
 ```
 
-Restore by stopping the stack, replacing the contents of `data`, restoring ownership to UID 10001, and starting it again. Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps worker token files, so an existing worker container keeps its token. The deployment restore removes those files, so delete the old worker containers and let the Supervisor recreate them.
+Restore by stopping the stack, replacing the contents of `data`, restoring ownership to UID 10001, and starting it again. Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps the sealed Worker tokens, so an existing worker container keeps its token. The deployment restore clears those tokens, so delete the old worker containers and let the Supervisor recreate them.
 
 Back up the Caddy volumes too if you want to keep certificates across a rebuild:
 

@@ -1,15 +1,17 @@
 //! Credentials encrypted at rest.
 //!
-//! Vault values are sealed for SQLite. Provider keys, MCP credentials, and the
-//! VAPID key remain files in the Space's `secrets` directory. All use AES-256-GCM
-//! under a master key from `NEHA_MASTER_KEY`, or from a 0600 file the Space
-//! creates on first use.
+//! Vault values and auxiliary secrets use AES-256-GCM under one per-Space
+//! master key. The master key comes from `NEHA_MASTER_KEY`, or from a 0600 file
+//! the Space creates on first use. Auxiliary ciphertext lives in the database;
+//! legacy files are imported once and removed after a successful import.
 
 use std::fs;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -21,6 +23,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::home::Home;
+use crate::store::Store;
 
 const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
@@ -28,23 +31,94 @@ const VAPID_BYTES: usize = 32;
 
 /// The domain separator and field layout bound into every Vault value.
 const VAULT_AAD_PREFIX: &[u8] = b"neha/vault/v1\0";
+/// The domain separator bound into every auxiliary secret.
+const SECRET_AAD_PREFIX: &[u8] = b"neha/secret/v1\0";
 
 /// The Space's sealed credentials.
 pub struct Secrets {
     key: [u8; KEY_BYTES],
-    directory: PathBuf,
+    /// The stable per-Space identity authenticated by every auxiliary secret.
+    space_scope: String,
+    store: Arc<Store>,
+    /// Set when the one-time legacy import did not commit.
+    legacy_import_pending: AtomicBool,
+    /// Legacy paths consulted before generating a replacement secret.
+    legacy_vapid_path: PathBuf,
+    legacy_workers_root: PathBuf,
 }
 
 impl Secrets {
-    /// Loads the master key, creating it on first use.
-    pub fn load(home: &Home) -> Result<Self, SecretsError> {
+    /// Loads the master key and binds this handle to one Space database.
+    ///
+    /// The caller supplies the database's persistent `space_scope`; the secret
+    /// layer never derives it from a path or a Hosting configuration.
+    pub async fn load(
+        home: &Home,
+        store: Arc<Store>,
+        space_scope: String,
+    ) -> Result<Self, SecretsError> {
         let directory = home.root().join("secrets");
+        let master_key = directory.join("master.key");
         let key = match std::env::var("NEHA_MASTER_KEY") {
             Ok(text) => parse_master_key(&text)?,
-            Err(_) => load_or_create_master_key(&directory.join("master.key"))?,
+            Err(_) => {
+                if !master_key.exists() && store.has_encrypted_rows().await? {
+                    return Err(SecretsError::MissingMasterKey);
+                }
+                load_or_create_master_key(&master_key)?
+            }
         };
+        if space_scope.is_empty() || space_scope.contains('\0') {
+            return Err(SecretsError::Corrupt);
+        }
 
-        Ok(Self { key, directory })
+        Ok(Self {
+            key,
+            space_scope,
+            store,
+            legacy_import_pending: AtomicBool::new(false),
+            legacy_vapid_path: directory.join("vapid.key"),
+            legacy_workers_root: home.root().join("state").join("workers"),
+        })
+    }
+
+    /// Opens a secret store for a test that owns its Home.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn for_test(home: &Home) -> Result<Self, SecretsError> {
+        let store = Arc::new(Store::open(home).await?);
+        let scope = store.space_scope().to_owned();
+        Self::load(home, store, scope).await
+    }
+
+    /// Blocks replacement secrets after a failed legacy import.
+    pub fn mark_legacy_import_pending(&self) {
+        self.legacy_import_pending.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns whether a failed legacy import is still pending.
+    #[must_use]
+    pub fn legacy_import_pending(&self) -> bool {
+        self.legacy_import_pending.load(Ordering::SeqCst)
+    }
+
+    fn ensure_secrets_ready(&self) -> Result<(), SecretsError> {
+        if self.legacy_import_pending() {
+            return Err(SecretsError::LegacyImportPending(
+                "space_secrets".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn ensure_legacy_import_ready(&self, legacy_path: &Path) -> Result<(), SecretsError> {
+        let pending = self.legacy_import_pending()
+            || (legacy_path.exists() && !self.store.legacy_import_done().await?);
+        if pending {
+            return Err(SecretsError::LegacyImportPending(
+                legacy_path.to_string_lossy().into_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Returns a fingerprint of an identity command's payload that only this
@@ -63,15 +137,155 @@ impl Secrets {
         format!("v2:{}", URL_SAFE_NO_PAD.encode(hasher.finalize()))
     }
 
-    /// Seals a Provider's API key to its file.
-    pub fn store_provider_key(&self, provider: Id, api_key: &str) -> Result<(), SecretsError> {
-        let sealed = self.seal(api_key.as_bytes())?;
-        write_private(&self.directory.join(provider_file(provider)), &sealed)
+    /// Seals a Provider's API key in the database.
+    pub async fn store_provider_key(
+        &self,
+        provider: Id,
+        api_key: &str,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = provider_name(provider);
+        let sealed = self.seal_named(&name, api_key.as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        Ok(())
     }
 
     /// Removes a Provider key that no command recorded.
-    pub fn discard_provider_key(&self, provider: Id) {
-        let _ = fs::remove_file(self.directory.join(provider_file(provider)));
+    pub async fn discard_provider_key(&self, provider: Id) {
+        if let Err(error) = self.ensure_secrets_ready() {
+            tracing::warn!(target: "neha::secrets", error = %error, "Provider key removal is frozen");
+            return;
+        }
+        if let Err(error) = self.store.delete_secret(provider_name(provider)).await {
+            tracing::warn!(
+                target: "neha::secrets",
+                event = "secret.delete_failed",
+                error = %error,
+                "a Provider key could not be removed"
+            );
+        }
+    }
+
+    /// Opens a Provider's API key.
+    pub async fn provider_key(&self, provider: Id) -> Result<String, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = provider_name(provider);
+        let sealed = self
+            .store
+            .secret(&name)
+            .await?
+            .ok_or(SecretsError::NotFound)?;
+        let plain = self.open_named(&name, &sealed)?;
+        String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
+    }
+
+    /// Seals one MCP server's credential for the Space or one User.
+    ///
+    /// A server's credential is never in the record and never reaches a
+    /// Computer: only the Space reads it when it calls the server.
+    pub async fn store_mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+        credential: &str,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_name(server, user);
+        let sealed = self.seal_named(&name, credential.as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        Ok(())
+    }
+
+    /// Removes every credential of one MCP server.
+    ///
+    /// A server that holds no credential is already clean. A database failure is
+    /// reported: the caller's record may already say the server is gone, and
+    /// hiding a credential it could not delete would leave a secret behind.
+    pub async fn discard_mcp_server(&self, server: Id) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        self.store.delete_secrets(format!("mcp:{server}:")).await?;
+        Ok(())
+    }
+
+    /// Removes one MCP server's credential for the Space or one User.
+    pub async fn discard_mcp_credential(&self, server: Id, user: Option<Id>) {
+        if let Err(error) = self.ensure_secrets_ready() {
+            tracing::warn!(target: "neha::secrets", error = %error, "MCP credential removal is frozen");
+            return;
+        }
+        if let Err(error) = self.remove_mcp_credential(server, user).await {
+            tracing::warn!(
+                target: "neha::secrets",
+                event = "secret.delete_failed",
+                error = %error,
+                "an MCP credential could not be removed"
+            );
+        }
+    }
+
+    /// Removes one MCP credential slot and reports a database failure.
+    pub async fn remove_mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        self.store.delete_secret(mcp_name(server, user)).await?;
+        Ok(())
+    }
+
+    /// Opens one MCP server's credential, when one is stored.
+    pub async fn mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<Option<String>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_name(server, user);
+        let Some(sealed) = self.store.secret(&name).await? else {
+            return Ok(None);
+        };
+        let plain = self.open_named(&name, &sealed)?;
+        String::from_utf8(plain)
+            .map(Some)
+            .map_err(|_| SecretsError::Corrupt)
+    }
+
+    /// Returns the VAPID signing key, creating it on first use.
+    ///
+    /// The insert-only first use makes concurrent calls converge on one key.
+    /// A missing key is the only case that writes a new one, so rotation never
+    /// silently invalidates every browser subscription.
+    pub async fn vapid_private_key(&self) -> Result<[u8; VAPID_BYTES], SecretsError> {
+        self.ensure_legacy_import_ready(&self.legacy_vapid_path)
+            .await?;
+        let name = "vapid".to_owned();
+        let mut key = [0_u8; VAPID_BYTES];
+        loop {
+            rand::rng().fill_bytes(&mut key);
+            // A VAPID key is a P-256 scalar. Reject the vanishingly rare
+            // random value that is zero or above the curve order.
+            if p256::SecretKey::from_slice(&key).is_ok() {
+                break;
+            }
+        }
+        let candidate = self.seal_named(&name, &key)?;
+        let sealed = self.store.get_or_create_secret(name, candidate).await?;
+        let plain = self.open_named("vapid", &sealed)?;
+        plain.try_into().map_err(|_| SecretsError::Corrupt)
+    }
+
+    /// Returns the one token a Worker keeps, creating it on first use.
+    pub async fn worker_token(&self, computer: Id) -> Result<String, SecretsError> {
+        self.ensure_legacy_import_ready(
+            &self.legacy_workers_root.join(format!("{computer}.token")),
+        )
+        .await?;
+        let name = worker_name(computer);
+        let candidate = self.seal_named(&name, crate::ticket::secret().as_bytes())?;
+        let sealed = self.store.get_or_create_secret(name, candidate).await?;
+        let plain = self.open_named(&worker_name(computer), &sealed)?;
+        String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
     }
 
     /// Seals one Vault value for storage beside the record.
@@ -100,114 +314,25 @@ impl Secrets {
         String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
     }
 
-    /// Seals one MCP server's credential for the Space or one User.
-    ///
-    /// A server's credential is never in the record and never reaches a
-    /// Computer: only the Space reads it when it calls the server.
-    pub fn store_mcp_credential(
-        &self,
-        server: Id,
-        user: Option<Id>,
-        credential: &str,
-    ) -> Result<(), SecretsError> {
-        let directory = self.directory.join(mcp_directory(server));
-        if let Err(error) = fs::create_dir_all(&directory) {
-            return Err(SecretsError::Io(error));
-        }
-        let sealed = self.seal(credential.as_bytes())?;
-        write_private(&directory.join(mcp_file(user)), &sealed)
+    /// Seals one auxiliary value with its Space and row name authenticated.
+    pub(crate) fn seal_named(&self, name: &str, plaintext: &[u8]) -> Result<Vec<u8>, SecretsError> {
+        self.seal_with_aad(plaintext, &secret_aad(&self.space_scope, name))
     }
 
-    /// Removes every credential of one MCP server.
-    ///
-    /// A server that holds no credential is already clean, so a missing
-    /// directory is success. Any other failure is reported: the caller's
-    /// record may already say the server is gone, and hiding a credential it
-    /// could not delete would leave a secret behind.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SecretsError::Io`] when the server's directory exists but
-    /// cannot be removed.
-    pub fn discard_mcp_server(&self, server: Id) -> Result<(), SecretsError> {
-        match fs::remove_dir_all(self.directory.join(mcp_directory(server))) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(SecretsError::Io(error)),
-        }
+    /// Opens one auxiliary value only for its Space and row name.
+    pub(crate) fn open_named(&self, name: &str, sealed: &[u8]) -> Result<Vec<u8>, SecretsError> {
+        self.open_with_aad(sealed, &secret_aad(&self.space_scope, name))
     }
 
-    /// Removes one MCP server's credential for the Space or one User.
-    pub fn discard_mcp_credential(&self, server: Id, user: Option<Id>) {
-        let _ = self.remove_mcp_credential(server, user);
+    /// Opens a pre-v33 auxiliary file, which used no associated data.
+    pub(crate) fn open_legacy(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretsError> {
+        self.open_with_aad(sealed, &[])
     }
 
-    /// Removes one MCP credential slot and reports a filesystem failure.
-    pub fn remove_mcp_credential(&self, server: Id, user: Option<Id>) -> Result<(), SecretsError> {
-        match fs::remove_file(
-            self.directory
-                .join(mcp_directory(server))
-                .join(mcp_file(user)),
-        ) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(SecretsError::Io(error)),
-        }
-    }
-
-    /// Opens one MCP server's credential, when one is stored.
-    pub fn mcp_credential(
-        &self,
-        server: Id,
-        user: Option<Id>,
-    ) -> Result<Option<String>, SecretsError> {
-        let path = self
-            .directory
-            .join(mcp_directory(server))
-            .join(mcp_file(user));
-        let sealed = match fs::read(&path) {
-            Ok(sealed) => sealed,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(SecretsError::Io(error)),
-        };
-        let plain = self.open(&sealed)?;
-        String::from_utf8(plain)
-            .map(Some)
-            .map_err(|_| SecretsError::Corrupt)
-    }
-
-    /// Opens a Provider's API key.
-    pub fn provider_key(&self, provider: Id) -> Result<String, SecretsError> {
-        let sealed = fs::read(self.directory.join(provider_file(provider)))?;
-        let plain = self.open(&sealed)?;
-        String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
-    }
-
-    /// Returns the VAPID signing key, creating it on first use.
-    ///
-    /// The key is sealed under the Space's master key. Rotating it silently
-    /// would invalidate every browser subscription, so a missing key is the
-    /// only case that writes a new one.
-    pub fn vapid_private_key(&self) -> Result<[u8; VAPID_BYTES], SecretsError> {
-        let path = self.directory.join("vapid.key");
-        if path.exists() {
-            let sealed = fs::read(&path)?;
-            let plain = self.open(&sealed)?;
-            return plain.try_into().map_err(|_| SecretsError::Corrupt);
-        }
-        let mut key = [0_u8; VAPID_BYTES];
-        loop {
-            rand::rng().fill_bytes(&mut key);
-            // A VAPID key is a P-256 scalar. Reject the vanishingly rare
-            // random value that is zero or above the curve order.
-            if p256::SecretKey::from_slice(&key).is_ok() {
-                break;
-            }
-        }
-        let sealed = self.seal(&key)?;
-        write_private(&path, &sealed)?;
-
-        Ok(key)
+    /// Seals a pre-v33 test fixture with the former empty associated data.
+    #[cfg(feature = "test-support")]
+    pub fn seal_legacy_for_test(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretsError> {
+        self.seal(plaintext)
     }
 
     /// Seals a value only this Space can read back.
@@ -258,6 +383,15 @@ impl Secrets {
     }
 }
 
+fn secret_aad(space_scope: &str, name: &str) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(SECRET_AAD_PREFIX.len() + space_scope.len() + name.len() + 2);
+    aad.extend_from_slice(SECRET_AAD_PREFIX);
+    aad.extend_from_slice(space_scope.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(name.as_bytes());
+    aad
+}
+
 fn vault_aad(entry: Id, owner: Id, sealed: Id) -> Vec<u8> {
     let mut aad = Vec::with_capacity(VAULT_AAD_PREFIX.len() + 3 * 36);
     aad.extend_from_slice(VAULT_AAD_PREFIX);
@@ -269,24 +403,19 @@ fn vault_aad(entry: Id, owner: Id, sealed: Id) -> Vec<u8> {
     aad
 }
 
-fn provider_file(provider: Id) -> String {
-    format!("provider-{provider}.key")
+fn provider_name(provider: Id) -> String {
+    format!("provider:{provider}")
 }
 
-/// The directory that holds one MCP server's credentials.
-fn mcp_directory(server: Id) -> String {
-    format!("mcp-{server}")
-}
-
-/// The file that holds one credential of a server.
-///
-/// A User's credential and the Space's are separate files, so one never
-/// stands in for the other.
-fn mcp_file(user: Option<Id>) -> String {
+fn mcp_name(server: Id, user: Option<Id>) -> String {
     match user {
-        Some(user) => format!("user-{user}.key"),
-        None => "space.key".to_owned(),
+        Some(user) => format!("mcp:{server}:{user}"),
+        None => format!("mcp:{server}:space"),
     }
+}
+
+fn worker_name(computer: Id) -> String {
+    format!("worker:{computer}")
 }
 
 fn load_or_create_master_key(path: &PathBuf) -> Result<[u8; KEY_BYTES], SecretsError> {
@@ -337,7 +466,7 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<(), SecretsError> {
     Ok(())
 }
 
-/// A credential cannot be sealed or opened.
+/// A credential cannot be sealed, opened, or stored.
 #[derive(Debug, Error)]
 pub enum SecretsError {
     /// The secrets directory cannot be read or written.
@@ -352,143 +481,191 @@ pub enum SecretsError {
     /// Sealing failed.
     #[error("cannot seal the credential")]
     Encrypt,
-    /// Opening failed, most likely because the master key changed.
+    /// Opening failed, most likely because the key, scope, or row name changed.
     #[error("cannot open the credential")]
     Decrypt,
     /// A stored value does not decode.
-    #[error("the credential file is corrupt")]
+    #[error("the stored credential is corrupt")]
     Corrupt,
+    /// No row exists for the requested credential.
+    #[error("the credential is not present")]
+    NotFound,
+    /// Encrypted rows exist but their master key is absent.
+    #[error("the Space has encrypted values but no master key")]
+    MissingMasterKey,
+    /// A legacy file still owns this secret until its import is repaired.
+    #[error(
+        "cannot generate a replacement while {0} awaits legacy import; repair or remove the legacy file"
+    )]
+    LegacyImportPending(String),
+    /// The database cannot store or return the credential.
+    #[error("cannot use the credential database: {0}")]
+    Database(#[from] crate::store::StoreError),
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use neha::id::Id;
 
     use super::{Secrets, SecretsError};
     use crate::home::Home;
 
     #[tokio::test]
-    async fn seals_and_opens_a_provider_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::open(dir.path()).unwrap();
-        let secrets = Secrets::load(&home).unwrap();
-        let provider = Id::new();
-
-        secrets.store_provider_key(provider, "sk-secret").unwrap();
-        let opened = secrets.provider_key(provider).unwrap();
-
-        assert_eq!(opened, "sk-secret");
-        let raw = fs::read(
-            home.root()
-                .join("secrets")
-                .join(format!("provider-{provider}.key")),
-        )
-        .unwrap();
-        assert!(!raw.windows(9).any(|window| window == b"sk-secret"));
-    }
-
-    #[tokio::test]
-    async fn a_reopened_space_opens_the_same_key() {
+    async fn a_provider_key_survives_reopening_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let provider = Id::new();
-        Secrets::load(&home)
+        Secrets::for_test(&home)
+            .await
             .unwrap()
             .store_provider_key(provider, "sk-secret")
+            .await
             .unwrap();
 
-        let opened = Secrets::load(&home)
+        let opened = Secrets::for_test(&home)
+            .await
             .unwrap()
             .provider_key(provider)
+            .await
             .unwrap();
 
         assert_eq!(opened, "sk-secret");
     }
 
     #[tokio::test]
-    async fn two_spaces_have_different_master_keys() {
-        let directory = tempfile::tempdir().unwrap();
-        let first = Home::open(directory.path().join("first")).unwrap();
-        let second = Home::open(directory.path().join("second")).unwrap();
-        Secrets::load(&first).unwrap();
-        Secrets::load(&second).unwrap();
-        let first_key = fs::read(first.root().join("secrets").join("master.key")).unwrap();
-        let second_key = fs::read(second.root().join("secrets").join("master.key")).unwrap();
-        assert_ne!(first_key, second_key);
+    async fn swapping_secret_rows_makes_both_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let first = Id::new();
+        let second = Id::new();
+        secrets
+            .store_provider_key(first, "first-key")
+            .await
+            .unwrap();
+        secrets
+            .store_provider_key(second, "second-key")
+            .await
+            .unwrap();
+        let connection =
+            sqlx::SqlitePool::connect(&format!("sqlite://{}", home.db_path().display()))
+                .await
+                .unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("UPDATE space_secrets SET name = 'swapping' WHERE name = ?")
+            .bind(format!("provider:{first}"))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE space_secrets SET name = ? WHERE name = ?")
+            .bind(format!("provider:{first}"))
+            .bind(format!("provider:{second}"))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE space_secrets SET name = ? WHERE name = 'swapping'")
+            .bind(format!("provider:{second}"))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        connection.close().await;
+
+        assert!(matches!(
+            secrets.provider_key(first).await,
+            Err(SecretsError::Decrypt)
+        ));
+        assert!(matches!(
+            secrets.provider_key(second).await,
+            Err(SecretsError::Decrypt)
+        ));
     }
 
     #[tokio::test]
-    async fn a_different_master_key_cannot_open_the_file() {
-        let first = tempfile::tempdir().unwrap();
-        let first_home = Home::open(first.path()).unwrap();
+    async fn a_ciphertext_copied_to_another_space_cannot_be_opened() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let first_home = Home::open(first_dir.path()).unwrap();
+        let first = Secrets::for_test(&first_home).await.unwrap();
         let provider = Id::new();
-        Secrets::load(&first_home)
-            .unwrap()
-            .store_provider_key(provider, "sk-secret")
+        first
+            .store_provider_key(provider, "first-space-key")
+            .await
             .unwrap();
-        let sealed = fs::read(
-            first_home
-                .root()
-                .join("secrets")
-                .join(format!("provider-{provider}.key")),
-        )
-        .unwrap();
 
-        let second = tempfile::tempdir().unwrap();
-        let second_home = Home::open(second.path()).unwrap();
-        fs::write(
-            second_home
-                .root()
-                .join("secrets")
-                .join(format!("provider-{provider}.key")),
-            sealed,
-        )
-        .unwrap();
-        let error = Secrets::load(&second_home).unwrap().provider_key(provider);
+        let second_dir = tempfile::tempdir().unwrap();
+        let second_home = Home::open(second_dir.path()).unwrap();
+        let mut second = Secrets::for_test(&second_home).await.unwrap();
+        // Give both Spaces the same master key so only the persistent Space
+        // scope can reject the copied row.
+        second.key = first.key;
+        let first_database =
+            sqlx::SqlitePool::connect(&format!("sqlite://{}", first_home.db_path().display()))
+                .await
+                .unwrap();
+        let ciphertext: Vec<u8> =
+            sqlx::query_scalar("SELECT ciphertext FROM space_secrets WHERE name = ?")
+                .bind(format!("provider:{provider}"))
+                .fetch_one(&first_database)
+                .await
+                .unwrap();
+        first_database.close().await;
+        let second_database =
+            sqlx::SqlitePool::connect(&format!("sqlite://{}", second_home.db_path().display()))
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, 0)")
+            .bind(format!("provider:{provider}"))
+            .bind(ciphertext)
+            .execute(&second_database)
+            .await
+            .unwrap();
+        second_database.close().await;
 
-        assert!(matches!(error, Err(SecretsError::Decrypt)));
+        assert!(matches!(
+            second.provider_key(provider).await,
+            Err(SecretsError::Decrypt)
+        ));
     }
 
-    #[test]
-    fn a_missing_credential_directory_is_already_clean() {
+    #[tokio::test]
+    async fn concurrent_first_uses_keep_one_worker_token() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let secrets = Secrets::load(&home).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let computer = Id::new();
+        let (first, second) = tokio::join!(
+            secrets.worker_token(computer),
+            secrets.worker_token(computer)
+        );
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert_eq!(first, second);
+        assert!(!first.is_empty());
+        assert!(!home.root().join("state/workers").exists());
+    }
+
+    #[tokio::test]
+    async fn a_missing_mcp_credential_is_absent_and_removal_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
         let server = Id::new();
 
-        secrets.discard_mcp_server(server).unwrap();
-
+        assert_eq!(secrets.mcp_credential(server, None).await.unwrap(), None);
+        secrets.discard_mcp_server(server).await.unwrap();
         secrets
             .store_mcp_credential(server, None, "space-token")
+            .await
             .unwrap();
-        secrets.discard_mcp_server(server).unwrap();
-        assert_eq!(secrets.mcp_credential(server, None).unwrap(), None);
+        secrets.discard_mcp_server(server).await.unwrap();
+        assert_eq!(secrets.mcp_credential(server, None).await.unwrap(), None);
     }
 
-    #[test]
-    fn a_credential_directory_that_cannot_be_removed_is_an_error() {
+    #[tokio::test]
+    async fn a_vault_value_is_bound_to_its_entry_owner_and_generation() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let secrets = Secrets::load(&home).unwrap();
-        let server = Id::new();
-        // A plain file where the server's directory belongs: the removal fails,
-        // and a failure must not pass as a finished cleanup.
-        fs::write(
-            home.root().join("secrets").join(format!("mcp-{server}")),
-            "blocked",
-        )
-        .unwrap();
-
-        assert!(secrets.discard_mcp_server(server).is_err());
-    }
-
-    #[test]
-    fn a_vault_value_is_bound_to_its_entry_owner_and_generation() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::open(dir.path()).unwrap();
-        let secrets = Secrets::load(&home).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
         let entry = Id::new();
         let owner = Id::new();
         let sealed = Id::new();
@@ -520,14 +697,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_different_master_key_cannot_open_a_vault_value() {
+    #[tokio::test]
+    async fn a_different_master_key_cannot_open_a_vault_value() {
         let first = tempfile::tempdir().unwrap();
         let first_home = Home::open(first.path()).unwrap();
         let entry = Id::new();
         let owner = Id::new();
         let sealed = Id::new();
-        let bytes = Secrets::load(&first_home)
+        let bytes = Secrets::for_test(&first_home)
+            .await
             .unwrap()
             .seal_vault_value(entry, owner, sealed, "sk-vault-value")
             .unwrap();
@@ -535,7 +713,8 @@ mod tests {
         let second = tempfile::tempdir().unwrap();
         let second_home = Home::open(second.path()).unwrap();
         assert!(matches!(
-            Secrets::load(&second_home)
+            Secrets::for_test(&second_home)
+                .await
                 .unwrap()
                 .open_vault_value(entry, owner, sealed, &bytes),
             Err(SecretsError::Decrypt)

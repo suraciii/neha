@@ -545,7 +545,8 @@ impl Hosting {
             return Err(HostingError::DirectoryUnavailable);
         }
         let home = Home::resolve(path)?;
-        let store = crate::store::Store::open(&home).await?;
+        let store =
+            crate::store::Store::open_with_space(&home, Some(&space.id.to_string())).await?;
         let mut state = crate::state::State::default();
         store.replay(&mut state).await?;
         let roles = state

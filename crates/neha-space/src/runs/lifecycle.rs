@@ -230,7 +230,7 @@ pub async fn resume_pending(
     secrets: &Secrets,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
-    let (bot, model, provider, api_key, thinking, chat) = {
+    let (bot, model, provider, thinking, chat) = {
         let state = state.lock().map_err(|_| ApiError::internal("state lock"))?;
         if let Some(chat) = state.chats.get(&run.chat) {
             let bot = state
@@ -238,13 +238,11 @@ pub async fn resume_pending(
                 .get(&chat.bot)
                 .cloned()
                 .ok_or_else(|| ApiError::internal("the Chat has no Bot"))?;
-            let (bot, model, provider, api_key, thinking) =
-                crate::commands::preflight_bot(&state, secrets, bot)?;
+            let (bot, model, provider, thinking) = crate::commands::preflight_bot(&state, bot)?;
             (
                 bot,
                 model,
                 provider,
-                api_key,
                 thinking,
                 crate::state::ConversationView::Chat(chat.clone()),
             )
@@ -257,8 +255,7 @@ pub async fn resume_pending(
                 .get(&run.bot)
                 .cloned()
                 .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-            let (bot, model, provider, api_key, thinking) =
-                crate::commands::preflight_bot(&state, secrets, bot)?;
+            let (bot, model, provider, thinking) = crate::commands::preflight_bot(&state, bot)?;
             let group = state
                 .groups
                 .get(&run.chat)
@@ -268,12 +265,14 @@ pub async fn resume_pending(
                 bot,
                 model,
                 provider,
-                api_key,
                 thinking,
                 crate::state::ConversationView::Group(group),
             )
         }
     };
+    let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
+        ApiError::invalid_argument("the Provider key is missing; connect the Provider again")
+    })?;
 
     let computer = run.computer.unwrap_or(bot.computer);
     let access = resumed_access(run, &bot)?;

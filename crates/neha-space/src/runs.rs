@@ -68,11 +68,11 @@ pub(crate) use recovery::{
 };
 pub use runtime::Finished;
 pub(crate) use runtime::{
-    ActionScrubber, OfferedTools, RunActionRuntime, RunExecution, RunMcpCapabilities,
-    RunRecoveryPlanner, RunRuntime, bot_environment, compact_history, declaration_carries,
-    discover_tools, execute_run, finish_completion, finish_recovered_final,
-    load_resume_continuation, maybe_settle_legacy_command, mcp_tool_fits_run, replay_pictures,
-    run_access, screens_offered,
+    ActionScrubber, McpCredentialFuture, OfferedTools, RunActionRuntime, RunExecution,
+    RunMcpCapabilities, RunRecoveryPlanner, RunRuntime, StdioSpecFuture, bot_environment,
+    compact_history, declaration_carries, discover_tools, execute_run, finish_completion,
+    finish_recovered_final, load_resume_continuation, maybe_settle_legacy_command,
+    mcp_tool_fits_run, replay_pictures, run_access, screens_offered,
 };
 #[cfg(test)]
 pub(crate) use runtime::{

@@ -924,7 +924,8 @@ async fn restoring_a_deleted_space_invalidates_only_its_old_credentials_without_
     let handoff = reqwest::Url::parse(handoff["url"].as_str().expect("a handoff URL"))
         .expect("a handoff URL");
     let path = fixture._running.hosting.space_path(space_id);
-    let worker_token = path.join("state/workers/worker.token");
+    let computer = Id::new();
+    let worker_token = path.join("state/workers").join(format!("{computer}.token"));
     std::fs::create_dir_all(worker_token.parent().expect("the Worker directory"))
         .expect("the Worker directory");
     std::fs::write(&worker_token, "old-worker-token").expect("a Worker token");
@@ -1144,10 +1145,10 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
         StatusCode::NO_CONTENT
     );
     let path = fixture._running.hosting.space_path(space_id);
-    let blocked_token = path.join("state/workers/blocked.token");
+    let blocked_token = path.join("state/workers");
     std::fs::create_dir_all(blocked_token.parent().expect("the Worker directory"))
         .expect("the Worker directory");
-    std::fs::create_dir(&blocked_token).expect("make Worker token removal fail");
+    std::fs::write(&blocked_token, "blocked").expect("make legacy Worker import fail");
     let restore_path = format!("/api/host/admin/spaces/{id}/restore");
     assert_eq!(
         fixture
@@ -1183,7 +1184,7 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
         .expect("the cleared Space Sessions");
     assert_eq!(
         sessions, 0,
-        "Space credentials are cleared before Worker token removal"
+        "Space credentials are cleared before the failed Worker import is reported"
     );
     database.close().await;
 
@@ -1212,7 +1213,7 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
         std::fs::remove_file(&path).expect("remove the unsafe symlink");
     }
     std::fs::rename(&backup_path, &path).expect("repair the Space directory");
-    std::fs::remove_dir(&blocked_token).expect("repair Worker token removal");
+    std::fs::remove_file(&blocked_token).expect("repair legacy Worker import");
     assert_eq!(
         fixture
             .post(&restore_path, DOMAIN, Some(&root_cookie), json!({}))
@@ -1548,4 +1549,124 @@ async fn a_failed_purge_keeps_the_row_and_retries_after_the_path_is_repaired() {
             .await
             .expect("the permanent address reservation")
     );
+}
+
+#[tokio::test]
+async fn a_pending_legacy_import_rejects_mutations_before_append() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Pending Import").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let _ = fixture.enter_space(&root_cookie, space_id, address).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_key)
+        .cloned()
+        .expect("the open Space");
+    let server = &runtime.server;
+    let owner = server
+        .identity
+        .owner_account()
+        .await
+        .expect("the Owner identity")
+        .expect("the local Owner");
+    let provider = execute_test_command(
+        server,
+        &owner,
+        CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            base_url: "https://provider.example/v1".to_owned(),
+            api_key: "provider-key".to_owned(),
+            models: vec![neha::surface::ModelSpec {
+                name: "test-model".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+            }],
+            declarations: Vec::new(),
+            default_model: Some("test-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            metadata_vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+        }),
+    )
+    .await
+    .expect("the Provider");
+    let provider: Id = provider["provider"]
+        .as_str()
+        .expect("the Provider id")
+        .parse()
+        .expect("a Provider identifier");
+    let mcp = execute_test_command(
+        server,
+        &owner,
+        CommandCall::McpAdd(neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url: "https://mcp.example".to_owned(),
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: false,
+        }),
+    )
+    .await
+    .expect("the MCP server");
+    let mcp: Id = mcp["server"]
+        .as_str()
+        .expect("the MCP id")
+        .parse()
+        .expect("an MCP identifier");
+    server.secrets.mark_legacy_import_pending();
+    let before = server.store.last_seq().await.expect("the record cursor");
+
+    for command in [
+        CommandCall::ProviderRemove { provider },
+        CommandCall::McpConnect {
+            server: mcp,
+            credential: None,
+        },
+        CommandCall::McpRemove { server: mcp },
+    ] {
+        let error = execute_test_command(server, &owner, command)
+            .await
+            .expect_err("a pending import rejects the mutation");
+        assert_eq!(error.code(), neha::error::ErrorCode::Unavailable);
+        assert!(error.message().contains("legacy secret import is pending"));
+    }
+    assert_eq!(
+        server.store.last_seq().await.expect("the record cursor"),
+        before,
+        "a rejected mutation appends no event"
+    );
+    assert!(
+        server
+            .state
+            .lock()
+            .unwrap()
+            .providers
+            .contains_key(&provider)
+    );
+    assert!(
+        server
+            .state
+            .lock()
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|server| server.server == mcp)
+    );
+    execute_test_command(server, &owner, CommandCall::ProviderList)
+        .await
+        .expect("read commands remain available");
 }

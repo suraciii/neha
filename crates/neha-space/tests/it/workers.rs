@@ -120,12 +120,28 @@ async fn try_command(socket: &mut Socket, command: CommandCall) -> Result<Value,
 }
 
 async fn fake_supervisor() -> (String, Arc<Mutex<Vec<Call>>>, tokio::task::JoinHandle<()>) {
-    fake_supervisor_with(false).await
+    let (url, calls, task, _) = fake_supervisor_with(false).await;
+    (url, calls, task)
+}
+
+#[derive(Clone)]
+struct StartGates {
+    first_create_received: Arc<tokio::sync::Notify>,
+    release_first_create: Arc<tokio::sync::Notify>,
+    first_create_handled: Arc<tokio::sync::Notify>,
+    first_start_received: Arc<tokio::sync::Notify>,
+    release_first_start: Arc<tokio::sync::Notify>,
+    second_created: Arc<tokio::sync::Notify>,
 }
 
 async fn fake_supervisor_with(
     fail_first_start: bool,
-) -> (String, Arc<Mutex<Vec<Call>>>, tokio::task::JoinHandle<()>) {
+) -> (
+    String,
+    Arc<Mutex<Vec<Call>>>,
+    tokio::task::JoinHandle<()>,
+    StartGates,
+) {
     use axum::Json;
     use axum::Router;
     use axum::routing::{delete, post};
@@ -136,12 +152,26 @@ async fn fake_supervisor_with(
     let second = Arc::clone(&calls);
     let deleted = Arc::clone(&calls);
     let starts_for_action = Arc::clone(&starts);
+    let creates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let creates_for_create = Arc::clone(&creates);
+    let gates = StartGates {
+        first_create_received: Arc::new(tokio::sync::Notify::new()),
+        release_first_create: Arc::new(tokio::sync::Notify::new()),
+        first_create_handled: Arc::new(tokio::sync::Notify::new()),
+        first_start_received: Arc::new(tokio::sync::Notify::new()),
+        release_first_start: Arc::new(tokio::sync::Notify::new()),
+        second_created: Arc::new(tokio::sync::Notify::new()),
+    };
+    let gates_for_create = gates.clone();
+    let gates_for_action = gates.clone();
     let app = Router::new()
         .route(
             "/v1/workers",
             post(
                 move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
                     let recorded = Arc::clone(&recorded);
+                    let creates = Arc::clone(&creates_for_create);
+                    let gates = gates_for_create.clone();
                     async move {
                         recorded.lock().unwrap().push(Call {
                             path: "/v1/workers".to_owned(),
@@ -152,6 +182,15 @@ async fn fake_supervisor_with(
                                 .to_owned(),
                             body: Some(body),
                         });
+                        let create = creates.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if create == 0 && fail_first_start {
+                            gates.first_create_received.notify_one();
+                            gates.release_first_create.notified().await;
+                            gates.first_create_handled.notify_one();
+                        }
+                        if create == 1 {
+                            gates.second_created.notify_one();
+                        }
                         Json(json!({"container": "fake-worker"}))
                     }
                 },
@@ -167,6 +206,7 @@ async fn fake_supervisor_with(
                       headers: axum::http::HeaderMap| {
                     let recorded = Arc::clone(&second);
                     let starts = Arc::clone(&starts_for_action);
+                    let gates = gates_for_action.clone();
                     async move {
                         recorded.lock().unwrap().push(Call {
                             path: format!("/v1/workers/{computer}/{action}"),
@@ -181,6 +221,8 @@ async fn fake_supervisor_with(
                             && fail_first_start
                             && starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
                         {
+                            gates.first_start_received.notify_one();
+                            gates.release_first_start.notified().await;
                             return axum::http::StatusCode::BAD_GATEWAY;
                         }
                         axum::http::StatusCode::NO_CONTENT
@@ -215,7 +257,7 @@ async fn fake_supervisor_with(
         let _ = axum::serve(listener, app).await;
     });
 
-    (format!("http://{addr}"), calls, task)
+    (format!("http://{addr}"), calls, task, gates)
 }
 
 async fn fake_provider() -> (String, tokio::task::JoinHandle<()>) {
@@ -361,7 +403,7 @@ async fn a_worker_is_created_and_started_on_demand() {
         worker_home(&dir),
         0,
         Some(WorkerConfig::for_test(
-            supervisor,
+            supervisor.clone(),
             "supervisor-secret",
             false,
             Duration::from_secs(3600),
@@ -435,6 +477,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     let created = wait_for_call(&calls, "/v1/workers").await;
     assert_eq!(created.authorization, "Bearer supervisor-secret");
     let body = created.body.expect("the create call carries a body");
+    let first_token = body["token"].as_str().unwrap().to_owned();
     assert_eq!(body["computer"], json!(computer));
     assert_eq!(body["workspace"], json!(format!("workspaces/{computer}")));
     assert!(
@@ -475,31 +518,57 @@ async fn a_worker_is_created_and_started_on_demand() {
     let started = wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
     assert_eq!(started.authorization, "Bearer supervisor-secret");
 
-    // The token is private state beside the record, so a restart hands the
-    // same credential to the same worker.
-    let token_file = running
-        .test_fields()
-        .home
-        .root()
-        .join("state")
-        .join("workers")
-        .join(format!("{computer}.token"));
-    assert!(token_file.is_file());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
+    // The token is sealed in the database, so a restart hands the same
+    // credential to the same worker without a local token file.
+    let root = running.test_fields().home.root().to_path_buf();
+    assert!(!root.join("state").join("workers").exists());
     running.shutdown().await;
+    calls.lock().unwrap().clear();
+    let restarted = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor.clone(),
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let recreated = wait_for_call(&calls, "/v1/workers").await;
+    assert_eq!(
+        recreated.body.expect("the recreated worker body")["token"],
+        json!(first_token),
+        "a restart reuses the sealed Worker token"
+    );
+    let mut socket = open_socket(&restarted.url(), &token).await;
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "wake the restored worker".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+        }),
+    )
+    .await;
+    assert_eq!(sent["targets"][0]["kind"], "queued");
+    wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+    _provider_task.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_removed_outside_the_manager_is_created_again() {
     let dir = tempfile::tempdir().unwrap();
-    let (supervisor, calls, _supervisor_task) = fake_supervisor_with(true).await;
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(true).await;
     let running = start_with_worker_config(
         worker_home(&dir),
         0,
@@ -542,36 +611,57 @@ async fn a_worker_removed_outside_the_manager_is_created_again() {
     // The first start is refused, as when the container was removed while the
     // Space was running. The manager forgets its provisioning and creates the
     // worker again before starting it.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        gates.first_create_received.notified(),
+    )
+    .await
+    .expect("the Space created the worker");
     let created = wait_for_call(&calls, "/v1/workers").await;
     assert_eq!(created.authorization, "Bearer supervisor-secret");
-    let computer = created.body.unwrap()["computer"].clone();
+    let computer = created.body.as_ref().unwrap()["computer"].clone();
     let expected = computer.as_str().unwrap().to_owned();
+    let computer_id: Id = expected.parse().unwrap();
+    let first_token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    gates.release_first_create.notify_one();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        gates.first_create_handled.notified(),
+    )
+    .await
+    .expect("the first Worker create answered");
     // Make the recorded token unusable before the manager re-creates the
     // worker. The retry must replace it instead of failing on create_new.
-    let token_path = running
-        .test_fields()
-        .home
-        .root()
-        .join("state")
-        .join("workers")
-        .join(format!("{expected}.token"));
-    std::fs::write(&token_path, "").unwrap();
-    wait_for_call(&calls, &format!("/v1/workers/{expected}/start")).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while calls
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|call| call.path == "/v1/workers")
-        .count()
-        < 2
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the Space did not create the worker again"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let database = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        running.server_home().join("db/neha.sqlite3").display()
+    ))
+    .await
+    .unwrap();
+    let deleted = sqlx::query("DELETE FROM space_secrets WHERE name = ?")
+        .bind(format!("worker:{computer_id}"))
+        .execute(&database)
+        .await
+        .unwrap();
+    assert_eq!(
+        deleted.rows_affected(),
+        1,
+        "the stored Worker token was deleted"
+    );
+    database.close().await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        gates.first_start_received.notified(),
+    )
+    .await
+    .expect("the Space started the worker");
+    gates.release_first_start.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), gates.second_created.notified())
+        .await
+        .expect("the Space created the worker again");
     let second = calls
         .lock()
         .unwrap()
@@ -580,13 +670,28 @@ async fn a_worker_removed_outside_the_manager_is_created_again() {
         .nth(1)
         .cloned()
         .unwrap();
+    let second_token = second.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(
-        second.body.unwrap()["token"]
-            .as_str()
-            .is_some_and(|token| !token.is_empty()),
+        !second_token.is_empty(),
         "the retried worker got an empty token"
     );
-    assert!(!std::fs::read_to_string(&token_path).unwrap().is_empty());
+    assert_ne!(
+        second_token, first_token,
+        "the deleted Worker token was replaced"
+    );
+    let read_again = running
+        .test_fields()
+        .secrets
+        .worker_token(computer_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        read_again, second_token,
+        "the stored Worker token is stable"
+    );
 
     running.shutdown().await;
 }

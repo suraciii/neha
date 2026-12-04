@@ -671,7 +671,8 @@ async fn a_missing_provider_key_fails_the_next_run() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task) = fake_provider().await;
-    command(&mut socket, Id::new(), provider_base(base)).await;
+    let added = command(&mut socket, Id::new(), provider_base(base)).await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
     let bot = command(
         &mut socket,
         Id::new(),
@@ -686,13 +687,18 @@ async fn a_missing_provider_key_fails_the_next_run() {
     )
     .await;
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
-    let home = running.server_home();
-    for entry in std::fs::read_dir(home.join("secrets")).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name().to_string_lossy().starts_with("provider-") {
-            std::fs::remove_file(entry.path()).unwrap();
-        }
-    }
+    let database = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        running.server_home().join("db/neha.sqlite3").display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM space_secrets WHERE name = ?")
+        .bind(format!("provider:{provider}"))
+        .execute(&database)
+        .await
+        .unwrap();
+    database.close().await;
 
     // The Message is recorded; the Run fails before a Model call and the Bot
     // says why.

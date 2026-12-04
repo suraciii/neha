@@ -8,6 +8,7 @@ mod access;
 mod accounts;
 mod approval_records;
 mod approvals;
+mod auxiliary;
 mod bots;
 mod command_replay;
 mod compaction;

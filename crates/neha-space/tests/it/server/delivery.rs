@@ -133,6 +133,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
         P256DH.to_owned(),
         AUTH.to_owned(),
     )
+    .await
     .unwrap();
     {
         let mut state = running.test_fields().state.lock().unwrap();
@@ -331,6 +332,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
         P256DH.to_owned(),
         AUTH.to_owned(),
     )
+    .await
     .unwrap();
     neha_space::test_support::server::subscribe_push(
         &running,
@@ -340,6 +342,7 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
         P256DH.to_owned(),
         AUTH.to_owned(),
     )
+    .await
     .unwrap();
     {
         let mut state = running.test_fields().state.lock().unwrap();
@@ -540,6 +543,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
         P256DH.to_owned(),
         AUTH.to_owned(),
     )
+    .await
     .unwrap();
     neha_space::test_support::server::subscribe_push(
         &running,
@@ -549,6 +553,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
         P256DH.to_owned(),
         AUTH.to_owned(),
     )
+    .await
     .unwrap();
     {
         let mut state = running.test_fields().state.lock().unwrap();

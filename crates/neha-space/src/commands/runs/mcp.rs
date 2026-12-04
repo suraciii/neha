@@ -182,15 +182,15 @@ impl RedactingRuntime<'_> {
                 // Only a successfully read `None` means no credential: a Vault
                 // read that fails is not an absent one, so no request runs with
                 // another account's or with none claimed as absent.
-                let credential = match selected_mcp_credential(secrets, server.server, self.acting)
-                {
-                    Ok(credential) => credential,
-                    Err(_) => {
-                        return ActionResult::failed(
-                            "the MCP server's credential cannot be read, so nothing was sent",
-                        );
-                    }
-                };
+                let credential =
+                    match selected_mcp_credential(secrets, server.server, self.acting).await {
+                        Ok(credential) => credential,
+                        Err(_) => {
+                            return ActionResult::failed(
+                                "the MCP server's credential cannot be read, so nothing was sent",
+                            );
+                        }
+                    };
                 let Some(url) = server.url.as_deref() else {
                     return ActionResult::failed("the MCP server is not connected");
                 };
@@ -241,7 +241,9 @@ impl RedactingRuntime<'_> {
                     self.bot,
                     self.acting,
                     &server,
-                ) {
+                )
+                .await
+                {
                     Ok(spec) => spec,
                     Err(reason) => {
                         return self.refused(
