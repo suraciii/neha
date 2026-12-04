@@ -161,7 +161,7 @@ async fn restart_fixture(mut fixture: Fixture) -> Fixture {
     }
 }
 
-async fn group_member(fixture: &mut Fixture, group: Id, name: &str) -> (Socket, Id) {
+async fn group_member(fixture: &mut Fixture, group: Id, name: &str) -> (Socket, Id, String) {
     let invitation = command(
         &mut fixture.local.socket,
         Id::new(),
@@ -207,13 +207,14 @@ async fn group_member(fixture: &mut Fixture, group: Id, name: &str) -> (Socket, 
         },
     )
     .await;
+    let token = joined["token"].as_str().unwrap().to_owned();
     let socket = open_socket_with(
         &fixture.running,
-        joined["token"].as_str().unwrap(),
+        &token,
         &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY, VAULT_CAPABILITY],
     )
     .await;
-    (socket, id)
+    (socket, id, token)
 }
 
 async fn group_with_two_bots(fixture: &mut Fixture) -> (Id, Id) {
@@ -1367,7 +1368,7 @@ async fn a_group_writer_message_answers_the_question_and_addresses_another_bot()
     ])
     .await;
     let (group, second) = group_with_two_bots(&mut fixture).await;
-    let (mut member, _member_id) = group_member(&mut fixture, group, "Bob").await;
+    let (mut member, _member_id, _) = group_member(&mut fixture, group, "Bob").await;
     let sent = send_group(
         &mut fixture.local.socket,
         group,
@@ -1450,7 +1451,7 @@ async fn an_unaddressed_group_writer_message_answers_the_question() {
         },
     )
     .await;
-    let (mut member, _) = group_member(&mut fixture, group, "Bob").await;
+    let (mut member, _, _) = group_member(&mut fixture, group, "Bob").await;
     let answered =
         send_group_wire(&mut member, group, "Bob starts B", Vec::new(), Some(root)).await;
     assert!(
@@ -1510,9 +1511,15 @@ async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
         Some(first),
     )
     .await;
-    let (mut spectator, _) = group_member(&mut fixture, group, "Bob").await;
-    subscribe(&mut spectator).await;
-    wait_for_subscription(&mut spectator).await;
+    let (mut spectator, _, spectator_token) = group_member(&mut fixture, group, "Bob").await;
+    let mut spectator_events = open_socket_with(
+        &fixture.running,
+        &spectator_token,
+        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY, VAULT_CAPABILITY],
+    )
+    .await;
+    subscribe(&mut spectator_events).await;
+    wait_for_subscription(&mut spectator_events).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
     command(
         &mut spectator,
@@ -1526,7 +1533,12 @@ async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
         },
     )
     .await;
-    next_event(&mut spectator, EventKind::QuestionDecided, Some(first)).await;
+    next_event(
+        &mut spectator_events,
+        EventKind::QuestionDecided,
+        Some(first),
+    )
+    .await;
     assert!(
         try_command(
             &mut spectator,
@@ -1554,7 +1566,13 @@ async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
     .await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
     decide_question(&mut fixture, question, QuestionDecision::Skipped).await;
-    next_event(&mut spectator, EventKind::QuestionDecided, Some(second)).await;
+    next_event(
+        &mut spectator_events,
+        EventKind::QuestionDecided,
+        Some(second),
+    )
+    .await;
+    spectator_events.close(None).await.unwrap();
     spectator.close(None).await.unwrap();
     fixture.shutdown().await;
 }
@@ -1570,7 +1588,7 @@ async fn a_group_spectator_reads_question_expiry() {
     .await;
     let (group, _target, run, _requested) =
         unattended(&mut fixture, ("ask_user", json!({"text": "Continue?"}))).await;
-    let (mut spectator, _) = group_member(&mut fixture, group, "Bob").await;
+    let (mut spectator, _, _) = group_member(&mut fixture, group, "Bob").await;
     subscribe(&mut spectator).await;
     fixture.clock.advance(Duration::from_secs(31 * 60));
     next_event(&mut spectator, EventKind::QuestionExpired, Some(run)).await;

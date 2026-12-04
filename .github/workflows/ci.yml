@@ -157,10 +157,10 @@ jobs:
       - name: Run tests with evidence
         env:
           # The integration suites spend most of their time waiting on local
-          # servers, subprocesses, and S3. Eight threads use the four-core
-          # runner better than the default four. Set this on the step, not the
-          # job: rust-cache includes job env in its key, and changing it here
-          # would miss the cache saved on main.
+          # servers, subprocesses, and S3. On the four-core runner the Space
+          # suite measured 58.3s at eight threads against 102.5s at four. Set
+          # this on the step, not the job: rust-cache includes job env in its
+          # key, and changing it here would miss the cache saved on main.
           RUST_TEST_THREADS: '8'
         run: just verify "$RUNNER_TEMP/verification" test
 

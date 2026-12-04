@@ -10,7 +10,7 @@ The workflow is ready for a merge queue, but GitHub offers merge queue for publi
 
 CI uses GitHub-hosted runners by default. Set `CI_MAIN_SELF_HOSTED=true` to run the two Linux `main` jobs on a trusted runner labelled `neha-main`; that runner needs the workspace toolchain, Docker, bubblewrap, and the desktop test packages. Pull requests and merge-queue groups stay on hosted runners because a merge group contains unmerged pull-request code. Runner labels and event expressions are not an access boundary: a public pull request can edit the workflow to target a repository runner, so do not register a persistent self-hosted runner with this repository unless it is isolated and ephemeral (destroyed after each job).
 
-CI runs the test binaries with `RUST_TEST_THREADS=8`. The integration suites spend much of their time waiting on local servers, subprocesses, and S3, so the default four threads leave the four-core runner idle. The variable is set on the test step, not the job, because rust-cache includes job environment in its cache key. Local runs keep the default unless a developer sets the variable explicitly.
+The Linux Tests job runs its test binaries with `RUST_TEST_THREADS=8`. On the four-core hosted runner, the Space suite measured 58.3s at eight threads against 102.5s at four; the tests spend much of their time waiting on local servers, subprocesses, and S3. The variable is set on the test step, not the job, because rust-cache includes job environment in its cache key. Local runs keep the default unless a developer sets the variable explicitly.
 
 Pull-request and merge-group runs restore the Cargo cache; pnpm caching is enabled only on `main`. This avoids new pull-request-specific cache entries as concurrency rises.
 
