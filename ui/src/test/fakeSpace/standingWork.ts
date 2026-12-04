@@ -42,15 +42,7 @@ export function standingWorkState(): StandingWorkState {
 }
 
 export function resetStandingWork(state: StandingWorkState): void {
-  state.standingWorkSupported = true;
-  state.standingWork = [];
-  state.standingHistory = {};
-  state.standingUpdates = [];
-  state.standingRemoves = [];
-  state.standingRuns = [];
-  state.standingHistoryReads = [];
-  state.standingRunResult = null;
-  state.standingWorkPaused = false;
+  Object.assign(state, standingWorkState());
 }
 
 export function standingWorkList<T>(state: StandingWorkState, args: unknown): T {
