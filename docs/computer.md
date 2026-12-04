@@ -201,7 +201,9 @@ In granted mode on Linux a shell command runs in an operating-system sandbox: th
 
 On macOS the desktop app starts the paired Local Computer. A granted shell uses `/usr/bin/sandbox-exec` with a fresh Seatbelt profile for each command or skill script. It can write in the Bot folder, its accepted grants, the run's `--cwd`, and a private `TMPDIR`. Seatbelt denies access to the Computer configuration. File tools check opened descriptors with `F_GETPATH`. Full access runs directly as the machine user. Cancellation and timeout signal the shell's process group.
 
-Apple has deprecated `sandbox-exec`. Before connecting, the daemon checks that the installed version enforces the policy. If that check fails, `neha computer run` reports a fence error and stops. Record `sw_vers` and `uname -rm` when reporting a failure. Target-version and signed-desktop acceptance require the following checks on a Mac:
+Keep the Bot folder, grants, and run directory in place while a macOS command runs. Seatbelt grants access by path. If you replace a writable directory at the same path, the running command can write in its replacement.
+
+Apple has deprecated `sandbox-exec`. Before connecting, the daemon checks that the installed version enforces the policy. If that check fails, `neha computer run` reports a fence error and stops. Record `sw_vers` and `uname -rm` when reporting a failure. Check the following on each target Mac with the signed desktop app.
 
 | Check | What to verify |
 | --- | --- |

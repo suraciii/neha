@@ -95,6 +95,8 @@ On a Local Computer with granted folders, a Bot's write range is its own directo
 
 On macOS, a granted shell uses a Seatbelt filesystem policy. It permits writes within the run's write roots and a private temporary directory. Hidden configuration roots deny both reads and writes.
 
+Seatbelt grants write access by path. If a directory moves after the shell starts, a replacement at its original path can receive the same write access.
+
 Before connecting, the macOS daemon MUST verify that its policy permits a Bot folder write, blocks an outside write, and blocks a configuration read. A failed probe MUST stop the daemon.
 
 Linux's fenced PID namespace and Windows' assigned Job Object contain a command's descendants. On macOS the daemon ends the shell's process group and tracks observed descendants by PID and start time. A descendant can survive if it leaves the group and its parent exits before the daemon observes it.
