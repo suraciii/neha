@@ -210,6 +210,121 @@ describe("Plugins Discover", () => {
     expect(row(view, "search").querySelector("button.btn--primary")).toBeNull();
   });
 
+  it("queues a directory refresh when a package event arrives during the first read", async () => {
+    space.holdBrowse();
+    const view = renderApp();
+    try {
+      await openPlugins(view);
+      await waitFor(() => expect(space.asked).toContain("plugin_browse"));
+      const listReads = space.asked.filter((name) => name === "plugin_list").length;
+
+      space.removePackage("g1");
+      await waitFor(() =>
+        expect(space.asked.filter((name) => name === "plugin_list").length).toBeGreaterThan(
+          listReads,
+        ),
+      );
+      space.releaseBrowse();
+
+      await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+      expect(space.asked.filter((name) => name === "plugin_browse")).toHaveLength(2);
+    } finally {
+      space.releaseBrowse();
+    }
+  });
+
+  it("waits for the library to become writable before auto-enabling one Bot", async () => {
+    space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
+    const view = await boot();
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    click(button(view, "Install"));
+    click(button(view, "Confirm"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+        "connect",
+      ),
+    );
+
+    space.holdBrowse();
+    try {
+      click(button(view, "Use access token"));
+      const token = element<HTMLInputElement>(view, '[data-add-flow] input[type="password"]');
+      type(token, "search-token");
+      flush(() => fireEvent.submit(element(view, "[data-add-flow] form")));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+          "enable",
+        ),
+      );
+      expect(space.asked).not.toContain("bot_mcp_enable");
+
+      space.releaseBrowse();
+      await waitFor(() => expect(view.container.textContent).toContain("Enabled for Scout"));
+      const installed = space.packages.find((pkg) => pkg.name === "search");
+      const server = space.servers.find((known) => known.plugin === installed?.plugin);
+      expect(space.bot.mcps).toContain(server?.server);
+      expect(space.asked).toContain("bot_mcp_enable");
+
+      click(button(view, "Undo"));
+      await waitFor(() => expect(space.bot.mcps).not.toContain(server?.server));
+    } finally {
+      space.releaseBrowse();
+    }
+  });
+
+  it("keeps one install submit while the first detail read is in flight", async () => {
+    const view = await boot();
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    const release = space.holdCommand("plugin_detail");
+    try {
+      click(button(view, "Install"));
+      const confirm = button(view, "Confirm");
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
+      expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
+      expect(maybeButton(view, "Confirm")).toBeNull();
+
+      release();
+      await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
+      expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
+    } finally {
+      release();
+    }
+  });
+
+  it("does not close a later preview when an earlier install callback arrives", async () => {
+    const view = await boot();
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    const release = space.holdCommand("plugin_detail");
+    try {
+      click(button(view, "Install"));
+      click(button(view, "Confirm"));
+      await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
+
+      click(button(view, "Back to Discover"));
+      click(rowButton(row(view, "github"), "github"));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+          "Works with GitHub",
+        ),
+      );
+
+      release();
+      await waitFor(() => expect(space.asked).toContain("plugin_detail"));
+      await drain();
+      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+        "Works with GitHub",
+      );
+      expect(view.container.querySelector("[data-add-flow]")).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
   it("discards an install success that lands after the reader left its preview", async () => {
     const view = await boot();
     const release = space.holdCommand("plugin_install_index");

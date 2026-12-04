@@ -1348,6 +1348,7 @@ export const space = {
   // look like another index installed the same bytes; null records the source
   // the preview page stated.
   indexInstallSource: null as string | null,
+  removeCleanup: null as string | null,
   // What the newest started sign-in's next poll answers with. A finished
   // sign-in connects the server the start named, or registers the new one; a
   // newer start fails an older pending one with `signInReplacedReason`.
@@ -1700,6 +1701,7 @@ export const space = {
     space.sourcePreviews = {};
     space.lostIndexInstalls = new Map();
     space.indexInstallSource = null;
+    space.removeCleanup = null;
     space.signInState = "pending";
     space.signInSeq = 0;
     space.signIns = [];
@@ -3721,8 +3723,7 @@ export class FakeCommands {
         // indexes and their packages were configured.
         const asked = args as { refresh: boolean };
         space.sent.push(asked);
-        if (browseGate) await browseGate;
-        return {
+        const snapshot = {
           indexes: space.browse.indexes.map((known) => ({ ...known })),
           packages: space.browse.packages.map((known) => {
             const installed = space.packages.find((pkg) => pkg.name === known.name);
@@ -3737,7 +3738,9 @@ export class FakeCommands {
             };
           }),
           truncated: space.browse.truncated,
-        } as T;
+        };
+        if (browseGate) await browseGate;
+        return snapshot as T;
       }
       case "plugin_preview_index": {
         const asked = args as { index: string; name: string };
@@ -3910,7 +3913,12 @@ export class FakeCommands {
           );
         }
         emit("neha.plugin.removed", { plugin: asked.plugin });
-        return { plugin: asked.plugin, name: removed?.name ?? "package", user: account.id } as T;
+        return {
+          plugin: asked.plugin,
+          name: removed?.name ?? "package",
+          user: account.id,
+          cleanup: space.removeCleanup,
+        } as T;
       }
       case "user_list":
         // Like the Space's answer, each row is its own copy, in join order.

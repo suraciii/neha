@@ -133,6 +133,60 @@ describe("installed package details", () => {
     });
   });
 
+  it("keeps an Admin's user-scope server on the personal credential path", async () => {
+    space.servers = space.servers.map((server) =>
+      server.server === "s2" || server.server === "s3"
+        ? { ...server, scope: "user", user: "u1", by: "u1", by_name: "Ada" }
+        : server,
+    );
+    const view = renderApp();
+    await openDetails(view);
+    expect(view.container.querySelector('select[name="connection_scope"]')).toBeNull();
+
+    click(button(view, "Use access token"));
+    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "user-server-token");
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
+      credential: "user-server-token",
+    });
+    expect(space.asked).not.toContain("mcp_add");
+  });
+
+  it("lets a Member use their own account on an already connected shared server", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.servers = space.servers.map((server) =>
+      server.server === "s2"
+        ? { ...server, connected: true, credential: "space", reason: undefined }
+        : server,
+    );
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const view = renderApp();
+    await openDetails(view);
+
+    expect(view.container.querySelector('[data-connection-server="s2"]')?.textContent).toContain(
+      "Connected",
+    );
+    click(button(view, "Use my account"));
+    await waitFor(() => expect(space.asked).toContain("mcp_sign_in_start"));
+
+    await waitFor(() => expect(button(view, "Use access token").disabled).toBe(false));
+    click(button(view, "Use access token"));
+    type(
+      element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'),
+      "member-shared-token",
+    );
+    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
+      credential: "member-shared-token",
+    });
+  });
+
   it("refreshes mcp_list on Retry without sending a credential write", async () => {
     space.servers = space.servers.map((server) =>
       server.server === "s2" ? { ...server, connected: false, reason: "unreachable" } : server,
@@ -159,6 +213,7 @@ describe("installed package details", () => {
   it("names the affected Bots and credentials before an Admin removes a package", async () => {
     space.chats = [space.chat, space.otherChat];
     space.otherBot.mcps = ["s2"];
+    space.removeCleanup = "incomplete: locked file";
     const view = renderApp();
     await openDetails(view);
 
@@ -171,6 +226,7 @@ describe("installed package details", () => {
     await waitFor(() => expect(space.asked).toContain("plugin_remove"));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
     expect(space.packages.some((pkg) => pkg.plugin === "g1")).toBe(false);
+    expect(view.container.textContent).toContain("Some files could not be cleaned up");
   });
 
   it("enables and disables the package from its own page", async () => {

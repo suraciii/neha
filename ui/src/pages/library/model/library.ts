@@ -73,6 +73,8 @@ export function createLibrary(deps: LibraryDeps) {
   let sourcePreviewToken = 0;
   let browseLoaded = false;
   let browseReadInFlight = false;
+  let browseRefreshPending = false;
+  let installSubmitInFlight = false;
   let libraryWork = 0;
   let libraryRefreshTimer: number | null = null;
   let libraryRefreshInFlight = false;
@@ -127,6 +129,7 @@ export function createLibrary(deps: LibraryDeps) {
 
   onCleanup(() => {
     disposed = true;
+    browseRefreshPending = false;
     libraryRefreshInFlight = false;
     libraryRefreshAgain = false;
     if (libraryRefreshTimer !== null) window.clearTimeout(libraryRefreshTimer);
@@ -198,7 +201,10 @@ export function createLibrary(deps: LibraryDeps) {
 
   async function loadBrowse(refresh: boolean): Promise<void> {
     if (!refresh && browseLoaded) return;
-    if (browseReadInFlight) return;
+    if (browseReadInFlight) {
+      if (refresh) browseRefreshPending = true;
+      return;
+    }
     browseReadInFlight = true;
     setBrowseLoading(true);
     setBrowseError(null);
@@ -217,6 +223,10 @@ export function createLibrary(deps: LibraryDeps) {
       browseReadInFlight = false;
       setBrowseLoading(false);
       endLibraryWork();
+      if (!disposed && browseRefreshPending) {
+        browseRefreshPending = false;
+        void loadBrowse(true);
+      }
     }
   }
 
@@ -240,7 +250,7 @@ export function createLibrary(deps: LibraryDeps) {
             })
           : Promise.resolve(),
       ]);
-      if (browseLoaded) await loadBrowse(true);
+      if (browseLoaded || browseReadInFlight) await loadBrowse(true);
     } catch (reason) {
       setLibraryError(messageFor(reason));
     } finally {
@@ -274,8 +284,10 @@ export function createLibrary(deps: LibraryDeps) {
     setLibraryError(null);
     let accepted = false;
     try {
-      await run();
+      const result = await run();
       accepted = true;
+      const warning = cleanupWarning(result);
+      if (warning !== null) setLibraryError(warning);
     } catch (reason) {
       setLibraryError(messageFor(reason));
     } finally {
@@ -306,8 +318,9 @@ export function createLibrary(deps: LibraryDeps) {
 
   function connectServer(server: string, token: string, scope: "space" | "user"): Promise<boolean> {
     if (token === "") return Promise.resolve(false);
-    if (scope === "space") {
-      const known = servers().find((known) => known.server === server);
+    const known = servers().find((known) => known.server === server);
+    const effectiveScope = known?.scope === "space" ? scope : "user";
+    if (effectiveScope === "space") {
       if (!isAdmin() || known === undefined) return Promise.resolve(false);
       // mcp_add attaches a Space credential to an existing server. An empty URL
       // names the existing stdio server of that name.
@@ -505,7 +518,6 @@ export function createLibrary(deps: LibraryDeps) {
   }
 
   async function openBrowsePreview(entry: IndexEntryView): Promise<void> {
-    if (libraryBusy()) return;
     const token = ++browsePreviewToken;
     const view = await previewEntry(entry);
     if (!browsePreviewCurrent(token) || view === null) return;
@@ -529,6 +541,15 @@ export function createLibrary(deps: LibraryDeps) {
     return messageFor(reason);
   }
 
+  function cleanupWarning(result: unknown): string | null {
+    if (result === null || typeof result !== "object") return null;
+    const cleanup = (result as { cleanup?: unknown }).cleanup;
+    if (typeof cleanup !== "string" || !cleanup.startsWith("incomplete")) return null;
+    return t("plugins.cleanup.incomplete", {
+      detail: cleanup.replace(/^incomplete:\s*/, ""),
+    });
+  }
+
   // Installs exactly the digest and source the preview stated. A lost answer is
   // reconciled against the package list: a different digest that was already
   // installed before the command is not proof that this install finished.
@@ -538,53 +559,60 @@ export function createLibrary(deps: LibraryDeps) {
   ): Promise<PackageView | null> {
     if (!isAdmin() || libraryBusy()) return null;
     if (packages().some((known) => known.name === entry.name)) return null;
+    if (installSubmitInFlight) return null;
+    installSubmitInFlight = true;
     const base = browseBase(entry, browseView());
     if (base === null) return null;
     const before = packages().find((known) => known.name === entry.name) ?? null;
     beginLibraryWork();
     setBrowseError(null);
-    let failure: unknown = null;
-    let installed: { plugin: string } | null = null;
     try {
-      installed = await commands.command<{ plugin: string }>(
-        "plugin_install_index",
-        {
-          index: base,
-          name: entry.name,
-          expected_digest: preview.digest,
-          expected_source: preview.source,
-        },
-        INDEX_PACKAGE_TIMEOUT_MS,
+      let failure: unknown = null;
+      let installed: { plugin: string } | null = null;
+      try {
+        installed = await commands.command<{ plugin: string }>(
+          "plugin_install_index",
+          {
+            index: base,
+            name: entry.name,
+            expected_digest: preview.digest,
+            expected_source: preview.source,
+          },
+          INDEX_PACKAGE_TIMEOUT_MS,
+        );
+      } catch (reason) {
+        failure = reason;
+      }
+      if (failure === null && installed !== null) {
+        const warning = cleanupWarning(installed);
+        if (warning !== null) setLibraryError(warning);
+        await refreshLibraries();
+        return readPackage(installed.plugin);
+      }
+      const uncertain = failure instanceof ProtocolError && failure.certain === false;
+      if (!uncertain) {
+        setBrowseError(installRefusal(failure));
+        return null;
+      }
+      await refreshLibraries();
+      const known = packages().find(
+        (candidate) =>
+          candidate.name === entry.name &&
+          candidate.digest === preview.digest &&
+          candidate.source === preview.source,
       );
-    } catch (reason) {
-      failure = reason;
+      if (
+        known !== undefined &&
+        (before === null || before.digest !== preview.digest || before.source !== preview.source)
+      ) {
+        return readPackage(known.plugin);
+      }
+      setBrowseError(messageFor(failure));
+      return null;
     } finally {
+      installSubmitInFlight = false;
       endLibraryWork();
     }
-    if (failure === null && installed !== null) {
-      await refreshLibraries();
-      return readPackage(installed.plugin);
-    }
-    const uncertain = failure instanceof ProtocolError && failure.certain === false;
-    if (!uncertain) {
-      setBrowseError(installRefusal(failure));
-      return null;
-    }
-    await refreshLibraries();
-    const known = packages().find(
-      (candidate) =>
-        candidate.name === entry.name &&
-        candidate.digest === preview.digest &&
-        candidate.source === preview.source,
-    );
-    if (
-      known !== undefined &&
-      (before === null || before.digest !== preview.digest || before.source !== preview.source)
-    ) {
-      return readPackage(known.plugin);
-    }
-    setBrowseError(messageFor(failure));
-    return null;
   }
 
   async function installBrowsePreview(): Promise<PackageView | null> {
@@ -631,27 +659,34 @@ export function createLibrary(deps: LibraryDeps) {
     const preview = sourcePreview();
     if (preview === null || !isAdmin() || libraryBusy()) return null;
     if (packages().some((known) => known.name === preview.view.name)) return null;
+    if (installSubmitInFlight) return null;
+    installSubmitInFlight = true;
     beginLibraryWork();
     setBrowseError(null);
-    let failure: unknown = null;
-    let installed: { plugin: string } | null = null;
     try {
-      installed = await commands.command<{ plugin: string }>(
-        "plugin_install_pinned",
-        { source: preview.source, digest: preview.view.digest },
-        INDEX_PACKAGE_TIMEOUT_MS,
-      );
-    } catch (reason) {
-      failure = reason;
+      let failure: unknown = null;
+      let installed: { plugin: string } | null = null;
+      try {
+        installed = await commands.command<{ plugin: string }>(
+          "plugin_install_pinned",
+          { source: preview.source, digest: preview.view.digest },
+          INDEX_PACKAGE_TIMEOUT_MS,
+        );
+      } catch (reason) {
+        failure = reason;
+      }
+      if (failure === null && installed !== null) {
+        const warning = cleanupWarning(installed);
+        if (warning !== null) setLibraryError(warning);
+        await refreshLibraries();
+        return readPackage(installed.plugin);
+      }
+      setBrowseError(installRefusal(failure));
+      return null;
     } finally {
+      installSubmitInFlight = false;
       endLibraryWork();
     }
-    if (failure === null && installed !== null) {
-      await refreshLibraries();
-      return readPackage(installed.plugin);
-    }
-    setBrowseError(installRefusal(failure));
-    return null;
   }
 
   async function setPackageEnabled(plugin: string, enabled: boolean): Promise<boolean> {
@@ -667,7 +702,11 @@ export function createLibrary(deps: LibraryDeps) {
 
   async function removePackage(plugin: string): Promise<boolean> {
     const removed = await libraryCommand(() => commands.command("plugin_remove", { plugin }));
-    if (removed && packageDetail()?.plugin === plugin) closePackageDetail();
+    if (removed && packageDetail()?.plugin === plugin) {
+      const warning = libraryError();
+      closePackageDetail();
+      if (warning !== null) setLibraryError(warning);
+    }
     return removed;
   }
 

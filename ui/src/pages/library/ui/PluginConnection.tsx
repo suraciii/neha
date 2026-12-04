@@ -25,8 +25,10 @@ function run(action: () => Promise<void>) {
 export default function PluginConnection(props: PluginConnectionProps) {
   const [connecting, setConnecting] = createSignal<string | null>(null);
   const [token, setToken] = createSignal("");
-  const canChooseScope = () => props.isAdmin && props.members > 1;
-  const connectionScope = (): "space" | "user" => (canChooseScope() ? props.scope : "user");
+  const canChooseScope = () =>
+    props.isAdmin && props.members > 1 && props.servers.some((server) => server.scope === "space");
+  const connectionScope = (server: McpServer): "space" | "user" =>
+    server.scope === "space" && canChooseScope() ? props.scope : "user";
   const personal = (server: McpServer) =>
     server.credential === "user" || server.credential === "space-and-user";
   const connectable = (server: McpServer) =>
@@ -47,13 +49,13 @@ export default function PluginConnection(props: PluginConnectionProps) {
     setConnecting((current) => (current === server ? null : server));
   }
 
-  async function connect(event: SubmitEvent, server: string) {
+  async function connect(event: SubmitEvent, server: McpServer) {
     event.preventDefault();
     if (props.busy || token() === "") return;
     const credential = token();
     setToken("");
     try {
-      await props.onConnect(server, credential, connectionScope());
+      await props.onConnect(server.server, credential, connectionScope(server));
     } finally {
       setConnecting(null);
     }
@@ -112,7 +114,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
               <Show when={connecting() === server.server}>
                 <form
                   class="field-row plugin-connections__token"
-                  onSubmit={(event) => void connect(event, server.server)}
+                  onSubmit={(event) => void connect(event, server)}
                 >
                   <label class="field">
                     <span class="field__label">{t("integrations.token")}</span>
@@ -134,16 +136,25 @@ export default function PluginConnection(props: PluginConnectionProps) {
               </Show>
             </div>
             <div class="library__actions">
-              <Show when={connectable(server) && !server.connected && http(server)}>
+              <Show
+                when={
+                  connectable(server) &&
+                  http(server) &&
+                  (!server.connected ||
+                    (server.scope === "space" && !personal(server) && !props.isAdmin))
+                }
+              >
                 <button
                   class="btn btn--quiet"
                   type="button"
                   disabled={props.busy}
-                  onClick={() => run(() => props.onSignIn(server.server, connectionScope()))}
+                  onClick={() => run(() => props.onSignIn(server.server, connectionScope(server)))}
                 >
-                  {personal(server)
-                    ? t("plugins.connection.signInAgain")
-                    : t("integrations.signIn")}
+                  {server.connected && !personal(server)
+                    ? t("plugins.connection.useMyAccount")
+                    : personal(server)
+                      ? t("plugins.connection.signInAgain")
+                      : t("integrations.signIn")}
                 </button>
               </Show>
               <Show

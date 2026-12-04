@@ -99,7 +99,6 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             <button
               class="plugin-row__name"
               type="button"
-              disabled={props.busy}
               onClick={() => run(() => props.onDetails(entry))}
             >
               <span class="plugin-row__name-text">{entry.name}</span>

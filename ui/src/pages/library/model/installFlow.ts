@@ -12,6 +12,7 @@ export interface InstallFlowDeps {
   bots: Accessor<Bot[]>;
   servers: Accessor<McpServer[]>;
   members: Accessor<number>;
+  libraryBusy: Accessor<boolean>;
   error: Accessor<string | null>;
   previewEntry: (entry: IndexEntryView) => Promise<PackageView | null>;
   installEntry: (entry: IndexEntryView, preview: PackageView) => Promise<PackageView | null>;
@@ -150,9 +151,17 @@ export function createInstallFlow(deps: InstallFlowDeps) {
   );
 
   createEffect(
-    () => [step(), busy(), bots(), packageView()] as const,
-    ([currentStep, currentBusy, owned, page]) => {
-      if (currentStep !== "enable" || currentBusy || autoAttempted || page === null) return;
+    () => [step(), busy(), deps.libraryBusy(), bots(), packageView()] as const,
+    ([currentStep, currentBusy, libraryBusy, owned, page]) => {
+      if (
+        currentStep !== "enable" ||
+        currentBusy ||
+        libraryBusy ||
+        autoAttempted ||
+        page === null
+      ) {
+        return;
+      }
       if (owned.length !== 1) return;
       const [bot] = owned;
       if (bot === undefined) return;

@@ -48,6 +48,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     bots,
     servers: library.servers,
     members: () => props.members,
+    libraryBusy: library.libraryBusy,
     error: () => library.browseError() ?? library.libraryError(),
     previewEntry: actions.previewEntry,
     installEntry: actions.installEntry,
@@ -136,7 +137,6 @@ export default function LibraryPage(props: LibraryPageProps) {
     const installed = await actions.installBrowsePreview();
     if (installed === null) return;
     if (disposed || token !== navigationGeneration || library.browsePreview() !== preview) {
-      actions.closeBrowsePreview();
       return;
     }
     actions.closeBrowsePreview();
@@ -149,7 +149,6 @@ export default function LibraryPage(props: LibraryPageProps) {
     const installed = await actions.installSourcePreview();
     if (installed === null) return;
     if (disposed || token !== navigationGeneration || library.sourcePreview() !== preview) {
-      actions.closeSourcePreview();
       return;
     }
     actions.closeSourcePreview();
