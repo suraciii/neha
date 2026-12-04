@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::identity::Account;
 use crate::mcp::{HeaderClass, header_class};
+use crate::package_index::InstalledPackage;
 use crate::plugins::{
     Package, PackageAsset, PackageServerView, PackageSkillView, PackageView, Source,
     extract_archive, fetch_archive, neha_version, parse_source, read_authorized_directory,
@@ -294,13 +295,13 @@ pub(super) struct PackagePin<'a> {
 
 /// Reads one package an index names, checked against the index's digest.
 ///
-/// The index must be exactly one the Admin configured, and the name is one key
-/// of an install. The archive path is resolved below the index's base, fetched,
-/// and checked against the digest the index names before its bytes are read as
-/// a package. A fetch or check the caller cannot see the cause of is the
-/// Admin's to fix — an index is the operator's, not this Space's — so its
-/// reason is answered as an invalid argument and never as an internal failure.
-/// Reads one package an index names, and checks what a preview pinned.
+/// The index must be exactly one the Admin configured, or the enabled built-in
+/// official directory, and the name is one key of an install. A remote archive
+/// path is resolved below the index's base, fetched, and checked against the
+/// digest the index names before its bytes are read as a package. Built-in
+/// files come straight from the binary and take the same validation, naming,
+/// digest, and pin checks. A fetch or check the caller cannot see the cause of
+/// is answered as an invalid argument and never as an internal failure.
 ///
 /// The index entry and the package's manifest must name the same package. When
 /// the caller read the package before, the content digest it showed is a
@@ -312,7 +313,14 @@ pub(super) async fn read_index_package(
     name: &str,
     pin: Option<PackagePin<'_>>,
 ) -> Result<ReadPackage, ApiError> {
-    if !context
+    let builtin = index == crate::builtin_plugins::OFFICIAL;
+    if builtin {
+        if !context.plugins.builtin_index {
+            return Err(ApiError::invalid_argument(
+                "the index is not one an Admin allows",
+            ));
+        }
+    } else if !context
         .plugins
         .indexes
         .iter()
@@ -326,6 +334,49 @@ pub(super) async fn read_index_package(
         return Err(ApiError::invalid_argument(
             "a package name is 1 to 64 printable bytes",
         ));
+    }
+    if builtin {
+        let Some(builtin) = crate::builtin_plugins::find(name) else {
+            return Err(ApiError::not_found("the index offers no such package"));
+        };
+        // A built-in package has one source identity: the directory URI. An
+        // archive URL cannot pin it, even when its content digest is right.
+        if let Some(pin) = pin
+            && pin.source != crate::builtin_plugins::OFFICIAL
+        {
+            return Err(ApiError::invalid_argument(
+                "the package's source changed since it was previewed; review it again before installing",
+            ));
+        }
+        let files = crate::builtin_plugins::files(builtin);
+        let package = validate(&files).map_err(plugin_error)?;
+        if package.manifest.name != name {
+            return Err(ApiError::invalid_argument(format!(
+                "the index lists a package named `{name}`, and its archive names `{}`",
+                package.manifest.name
+            )));
+        }
+        let digest = crate::plugins::digest(&files);
+        if let Some(pin) = pin
+            && pin.digest != digest
+        {
+            return Err(ApiError::invalid_argument(
+                "the package changed since it was previewed; review it again before installing",
+            ));
+        }
+        let mut skipped = Vec::new();
+        skipped.extend(package.skipped.clone());
+        let version = record_version(package.manifest.version.as_deref(), &mut skipped);
+
+        return Ok(ReadPackage {
+            source: crate::builtin_plugins::OFFICIAL.to_owned(),
+            commit: None,
+            files,
+            package,
+            digest,
+            version,
+            skipped,
+        });
     }
     // The same read a browse would show, from the cache when it is fresh: an
     // index that answered a moment ago is the index an install reads.
@@ -660,14 +711,9 @@ fn plan_package(
 /// Reads one installed package and what it brought.
 pub(super) fn plugin_detail(
     context: &CommandContext<'_>,
-    account: &Account,
+    _account: &Account,
     plugin: Id,
 ) -> Result<Outcome, ApiError> {
-    if !account.is_admin {
-        return Err(ApiError::forbidden(
-            "only the Admin reads an installed package",
-        ));
-    }
     let (recorded, servers, skills) = {
         let state = context
             .state
@@ -780,7 +826,7 @@ pub(super) async fn plugin_preview(
     // The read's answer, refused or not, is the Admins' data. Ask again before
     // forwarding it: another Admin may have changed the role while it read.
     require_still_administers(context, account, "only the Admin previews a package")?;
-    preview_read(context, account, read?)
+    preview_read(context, read?)
 }
 
 /// Reads a package from an index without installing it.
@@ -790,28 +836,19 @@ pub(super) async fn plugin_preview(
 /// install would bring. Nothing is recorded and no package is written.
 pub(super) async fn plugin_preview_index(
     context: &CommandContext<'_>,
-    account: &Account,
+    _account: &Account,
     index: String,
     name: String,
 ) -> Result<Outcome, ApiError> {
-    if !account.is_admin {
-        return Err(ApiError::forbidden("only the Admin previews a package"));
-    }
     let read = read_index_package(context, &index, &name, None).await;
-    require_still_administers(context, account, "only the Admin previews a package")?;
-    preview_read(context, account, read?)
+    preview_read(context, read?)
 }
 
 /// Answers a preview of one package that was already read.
 ///
 /// The plan is the one an install would apply: it is made against the state the
 /// preview reads, and the install plans again against the state it writes to.
-fn preview_read(
-    context: &CommandContext<'_>,
-    account: &Account,
-    read: ReadPackage,
-) -> Result<Outcome, ApiError> {
-    require_still_administers(context, account, "only the Admin previews a package")?;
+fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outcome, ApiError> {
     let name = read.package.manifest.name.clone();
     let published_root = context
         .home
@@ -1287,39 +1324,40 @@ pub(super) async fn install_read(
     })
 }
 
-/// Lists the configured package indexes and the packages they offer.
+/// Lists the built-in official directory and configured package indexes.
 ///
 /// Every configured index is read concurrently, and an index that cannot be
 /// read is reported in its own view instead of hiding the others. A package the
 /// Space already holds is marked installed. Browsing reads only: no index entry
-/// and no package is recorded.
+/// and no package is recorded, so every Member may browse.
 pub(super) async fn plugin_browse(
     context: &CommandContext<'_>,
-    account: &Account,
+    _account: &Account,
     refresh: bool,
 ) -> Result<Outcome, ApiError> {
-    if !account.is_admin {
-        return Err(ApiError::forbidden(
-            "only the Admin browses package indexes",
-        ));
-    }
-    let installed_names: Vec<String> = {
+    let installed: Vec<InstalledPackage> = {
         let state = context
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state.plugins.iter().map(|view| view.name.clone()).collect()
+        state
+            .plugins
+            .iter()
+            .map(|view| InstalledPackage {
+                name: view.name.clone(),
+                version: view.version.clone(),
+                digest: view.digest.clone(),
+            })
+            .collect()
     };
     let mut view = crate::package_index::browse(
         &context.plugins.indexes,
         context.plugin_indexes,
-        &installed_names,
+        &installed,
+        context.plugins.builtin_index,
         refresh,
     )
     .await;
-    // The role that admitted the browse is asked again when the indexes' answer
-    // arrives: another Admin could have changed it while the reads were out.
-    require_still_administers(context, account, "only the Admin browses package indexes")?;
     // A browse answer rides one command frame like a package page. Drop a
     // quarter of the entries per pass rather than one at a time, and say that
     // the page is partial instead of hiding what it left out.
@@ -1348,13 +1386,8 @@ pub(super) async fn plugin_browse(
 /// Lists the packages the Space installed and what each brought.
 pub(super) fn plugin_list(
     context: &CommandContext<'_>,
-    account: &Account,
+    _account: &Account,
 ) -> Result<Outcome, ApiError> {
-    if !account.is_admin {
-        return Err(ApiError::forbidden(
-            "only the Admin lists installed packages",
-        ));
-    }
     read(context.state, |state| {
         let mut packages = Vec::with_capacity(state.plugins.len());
         for plugin in &state.plugins {

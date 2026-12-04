@@ -1104,7 +1104,19 @@ keywords: Array<string>,
 /**
  * Whether the Space holds a package under the same name.
  */
-installed: boolean, };
+installed: boolean, 
+/**
+ * The icon as a data URL for a built-in package; remote entries have none.
+ */
+icon: string | null, 
+/**
+ * The installed package's version under the same name, when it names one.
+ */
+installed_version: string | null, 
+/**
+ * Whether the entry is newer than the package the Space holds.
+ */
+update_available: boolean, };
 
 /**
  * The parameters of `mcp_add`.
@@ -1372,15 +1384,18 @@ thinking?: Thinking | null,
 thinking_levels?: Array<ThinkingLevel>, };
 
 /**
- * The configured indexes and the packages they offer, ordered as configured.
+ * The built-in directory and configured indexes, with the packages they offer.
+ *
+ * When enabled, the built-in directory comes first, followed by the configured
+ * indexes in their configured order.
  */
 export type PackageBrowseView = { 
 /**
- * One entry per configured index, in configured order.
+ * One entry per available directory or configured index, built-in first.
  */
 indexes: Array<PackageIndexView>, 
 /**
- * The packages of the indexes that answered, in configured order.
+ * The packages of the directories that answered, in the same order.
  */
 packages: Array<IndexEntryView>, 
 /**
@@ -1393,7 +1408,7 @@ truncated: boolean, };
  */
 export type PackageIndexView = { 
 /**
- * The configured base URL.
+ * The configured base URL, or the built-in official directory's URI.
  */
 url: string, 
 /**

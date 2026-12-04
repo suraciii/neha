@@ -16,7 +16,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Identity | Supporting | Who belongs to a Space, and which role they hold | Identity: Account (Authenticator), Invitation, Session, Local ticket, Pairing code |
 | Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
-| Plugin | Supporting | Extending or replacing a part of Neha, and distributing what builders make | Plugin: Plugin (the Space's Skills), MCP server, Package index |
+| Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing the Packages that provide them | Plugin: Package, Package index, the Space's Skills, MCP server |
 | Model access | Generic | Choosing what a Bot thinks with | Model access: Provider, Model |
 | Client, CLI | Generic | Reaching a Space from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
 
@@ -29,21 +29,22 @@ Each row reads from the downstream context to the one it depends on. Partners de
 | Downstream | Upstream | Relationship |
 | --- | --- | --- |
 | Every context | Space / Record | Depends on it for the Record |
-| Every context | Plugin | Defines the seams a Plugin may extend or replace; the Kernel is fixed |
 | Client, CLI, and a Bot's loop | Space / Record | Reach it through the Command surface; File bytes travel over HTTP and a Computer over its own channel |
 | Bot | Computer | Partners: a Bot's owner chooses its Computer; a Computer serves the Bots assigned to it |
 | Bot | Messaging | Partners: a Bot works in the Chats and Groups it is given; a Chat or Group opens on its Bots |
 | Bot | Model access | Depends: a Bot chooses a Model |
 | Bot | Vault | Depends: asks for and uses Vault entries |
+| Bot | Plugin | Depends: enabled Packages provide MCP servers and Skills |
 | Library | Bot, Space / Record, Messaging | Depends: the author, the bytes, the Page Card in a Message |
 | Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
 | Messaging | Space / Record | Depends: Record and File bytes |
 | Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and the Bots that run it |
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
-| Model access | Space / Record, Plugin | Depends: the Space holds Providers; an adapter is a Plugin |
-| Plugin | Space / Record, Vault | Depends: the Kernel defines the Event kinds it may write; MCP credentials |
+| Model access | Space / Record | Depends: the Space holds Providers and Models |
+| Plugin | Space / Record, Vault | Depends: Package installation writes Events; MCP credentials live in the Vault |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
+| Client | Plugin | Depends: the Plugins view reads Packages, MCP servers, and Skills |
 
 ### Shared kernel
 
@@ -118,11 +119,11 @@ The User who owns a Space: makes Admins, changes any other User's role, and tran
 _Avoid_: owner (of a Space), creator, founder
 
 **Admin**:
-A User who administers a Space: invites Users, connects its Providers, installs Plugins, and changes its Settings. The Space Owner is an Admin, and a Space has any number of Admins.
+A User who administers a Space: invites Users, connects its Providers, manages Packages, and changes its Settings. The Space Owner is an Admin, and a Space has any number of Admins.
 _Avoid_: manager
 
 **Member**:
-A User who belongs to a Space without administering it: uses the Space, reads its Settings, and owns their own Bots, Chats, and Computers.
+A User who belongs to a Space without administering it: uses the Space, reads its Settings and Plugins, and owns their own Bots, Chats, and Computers.
 _Avoid_: regular user, participant, non-admin
 
 **Operator**:
@@ -334,7 +335,7 @@ The token counts a Provider reports for Model calls, normalized as uncached inpu
 _Avoid_: cost, spend, billing, credits
 
 **MCP server**:
-A source of tools a Bot can call, reached over the Model Context Protocol. A Space or a User connects it with a credential the Bot never sees.
+A source of tools a Bot can call over the Model Context Protocol. A Space or User may connect it with a credential kept in the Vault; a public server needs none.
 _Avoid_: connector, integration, tool server
 
 **Chat**:
@@ -442,21 +443,21 @@ The standard output and exit code of a Watcher's command at one check, compared 
 _Avoid_: output hash, checksum
 
 **Skill**:
-A reusable set of instructions for how to do something. A Skill tells a Bot how and adds no authority. A Skill is an instruction kept in the Record, among a Space's Skills or a Bot's own; a Plugin distributes it.
+A reusable instruction kept in the Record for a Space or Bot. It tells a Bot how, adds no authority, and may carry scripts and read-only `references/` or `assets/`.
 _Avoid_: recipe, playbook, macro, workflow
 
 **Package**:
-What an installed Plugin comes as: the MCP servers, Skills, and Cards it brings. An Admin installs it from a source an Admin allows, and installing runs no code. Removing it removes the MCP servers and Skills it brought and leaves the Record as it was.
+The installable directory that carries a Plugin's MCP servers and Skills. An update keeps matching component identities, Vault credentials, Bot bindings, and Approval rules.
 _Avoid_: bundle (as the term), extension (as the term)
 
 **Package index**:
-A directory served over HTTPS that lists the packages a Space may browse. An Operator names the indexes a Space reads.
+A read-only directory of Packages that a Space can browse. The built-in index is embedded in Neha and enabled by default.
 _Avoid_: catalog, registry, store, marketplace
 
 **Kernel**:
-The fixed part of Neha that Plugins attach to: Accounts and authority, the Record, the composition of Plugins, the clock, and the Approval gate.
+The fixed part of Neha: Accounts and authority, the Record, Neha's built-in Bot loop, the clock, and the Approval gate.
 _Avoid_: core, platform, foundation, system
 
 **Plugin**:
-The unit by which a part of Neha is extended or replaced, and by which builders distribute what they make. Every part of Neha outside the Kernel — Model, tools, Bot loop, Group — is a Plugin, and a Plugin adds to it or replaces any of them without touching the Kernel. An Admin installs a Plugin as a Package that brings MCP servers, Skills, and Cards.
-_Avoid_: extension, addon, integration, connector
+A Package that adds MCP tools and Skills to Bots. An Admin installs it; Users connect their own credentials and enable its components for Bots they own.
+_Avoid_: addon, integration, connector

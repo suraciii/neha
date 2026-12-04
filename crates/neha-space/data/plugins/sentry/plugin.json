@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sentry",
+  "version": "1.0.0",
+  "description": "Inspect Sentry issues and events from Neha.",
+  "author": { "name": "Neha" },
+  "homepage": "https://docs.sentry.io/product/sentry-mcp/",
+  "keywords": ["sentry", "errors", "issues", "monitoring"],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=0.1, <1" }
+    }
+  }
+}

@@ -191,20 +191,20 @@ impl RedactingRuntime<'_> {
                         );
                     }
                 };
-                let Some(credential) = credential else {
-                    return ActionResult::failed(format!(
-                        "the MCP server {:?} is not connected",
-                        server.name
-                    ));
-                };
                 let Some(url) = server.url.as_deref() else {
                     return ActionResult::failed("the MCP server is not connected");
                 };
-                let Ok(client) = crate::mcp::McpClient::new(url, Some(&credential)) else {
+                let Ok(client) = crate::mcp::McpClient::new(url, credential.as_deref()) else {
                     return ActionResult::failed("the MCP server's address is not usable");
                 };
                 let mut client = client.with_headers(&server.headers);
                 if let Err(error) = client.open().await {
+                    if matches!(error, crate::mcp::McpError::NotConnected { .. }) {
+                        return ActionResult::failed(format!(
+                            "the MCP server {:?} is not connected",
+                            server.name
+                        ));
+                    }
                     return self.refused(
                         scrubbed,
                         format!("the MCP server {:?} did not answer: {error}", server.name),
@@ -228,7 +228,7 @@ impl RedactingRuntime<'_> {
                         );
                     }
                 };
-                (answer, Some(credential), McpCallClient::Http(client))
+                (answer, credential, McpCallClient::Http(client))
             }
             McpTransport::Stdio => {
                 // A stdio server may need a credential or may not: the process

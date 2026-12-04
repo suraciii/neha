@@ -83,7 +83,7 @@ serves the start page and the Spaces page from the client directory; no remote
 content is loaded there. Those two pages are the only trusted pages.
 
 A deployment root loads in a separate remote view. The root view is untrusted,
-gets no Space-list bridge, and creates no saved Space entry.
+gets no Space-list access, and creates no saved Space entry.
 
 Only a trusted page reads or changes the saved Space list. A Space page loads
 over its own origin with the same sandbox and no Node integration. It gets five
@@ -169,7 +169,7 @@ The client selects Settings behavior from `hosted` and MUST NOT infer it from
 the hostname. The Account shape and `/api/me` stay unchanged.
 
 When `your_spaces_url` is `null`, browser guidance states that Your Spaces is
-unavailable and renders no link. The desktop bridge MAY still open a root it
+unavailable and renders no link. The desktop shell MAY still open a root it
 derives for the saved Space.
 
 ## Sessions

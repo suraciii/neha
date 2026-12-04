@@ -623,6 +623,141 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
     );
 }
 
+/// Runs a local MCP endpoint that answers every request with one status.
+async fn mcp_status_server(
+    status: axum::http::StatusCode,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::routing::post;
+
+    let app = Router::new().route("/", post(move || async move { status }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (format!("http://{address}"), task)
+}
+
+#[tokio::test]
+async fn an_http_server_without_a_credential_connects_after_its_handshake() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let context = space.context();
+
+    let added = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "anonymous".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(added.result["connected"], json!(true));
+
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["credential"], json!("none"));
+    assert_eq!(row["connected"], json!(true));
+    assert!(
+        row.get("reason").is_none(),
+        "a connected row carries no reason: {row}"
+    );
+    let seen = log.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|received| received.message["method"] == "initialize"),
+        "the anonymous registration performed the handshake"
+    );
+    assert!(
+        seen.iter()
+            .all(|received| header(&received.headers, "authorization").is_none()),
+        "no credential means no authorization header"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_http_row_reports_auth_required_for_401_and_403() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+
+    for status in [
+        axum::http::StatusCode::UNAUTHORIZED,
+        axum::http::StatusCode::FORBIDDEN,
+    ] {
+        let (url, server_task) = mcp_status_server(status).await;
+        let server = space
+            .connect_server(admin.id, &format!("docs-{}", status.as_u16()), &url)
+            .await;
+        let view = space.state.lock().unwrap().mcp(server).cloned().unwrap();
+        let row = super::super::mcp_view(&context, view.clone(), admin.id)
+            .await
+            .unwrap();
+        assert_eq!(row["connected"], json!(false));
+        assert_eq!(row["reason"], json!("auth_required"));
+
+        // A credential the server refuses has the same fixed reason, and the
+        // row never repeats the credential or the server's answer.
+        space
+            .secrets
+            .store_mcp_credential(server, None, "secret-token")
+            .unwrap();
+        let row = super::super::mcp_view(&context, view, admin.id)
+            .await
+            .unwrap();
+        assert_eq!(row["connected"], json!(false));
+        assert_eq!(row["reason"], json!("auth_required"));
+        assert!(!row.to_string().contains("secret-token"), "{row}");
+        server_task.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let unreachable = space
+        .connect_server(admin.id, "unreachable", &format!("http://{address}"))
+        .await;
+    let view = space
+        .state
+        .lock()
+        .unwrap()
+        .mcp(unreachable)
+        .cloned()
+        .unwrap();
+    let row = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(row["connected"], json!(false));
+    assert_eq!(row["reason"], json!("unreachable"));
+
+    let (url, server_task) = mcp_status_server(axum::http::StatusCode::INTERNAL_SERVER_ERROR).await;
+    let failed = space.connect_server(admin.id, "failed", &url).await;
+    let view = space.state.lock().unwrap().mcp(failed).cloned().unwrap();
+    let row = super::super::mcp_view(&context, view, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(row["connected"], json!(false));
+    assert_eq!(row["reason"], json!("failed"));
+    server_task.abort();
+}
+
 /// Whether this machine's sandbox can start a sandboxed process.
 #[cfg(target_os = "linux")]
 fn sandboxed() -> bool {
@@ -1776,7 +1911,7 @@ async fn only_an_account_that_could_remove_a_server_finishes_its_cleanup() {
 }
 
 #[tokio::test]
-async fn discovery_sends_the_configured_headers_without_a_credential() {
+async fn discovery_and_calls_send_the_configured_headers_without_a_credential() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let (url, log, server_task) = fake_mcp_server().await;
@@ -1893,8 +2028,9 @@ async fn discovery_sends_the_configured_headers_without_a_credential() {
     }
     let sent = log.lock().unwrap().len();
 
-    // A call without a credential answers from the contract and sends no
-    // request at all.
+    // A call without a credential still performs its own handshake and tool
+    // call. This fake server answers only discovery, so the call fails as a
+    // protocol error after the request reaches it.
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     let runtime = super::super::RedactingRuntime {
@@ -1929,15 +2065,29 @@ async fn discovery_sends_the_configured_headers_without_a_credential() {
         answer
             .error
             .as_deref()
-            .is_some_and(|error| error.contains("is not connected")),
+            .is_some_and(|error| error.contains("did not answer")),
         "{:?}",
         answer.error
     );
-    assert_eq!(
-        log.lock().unwrap().len(),
-        sent,
-        "a call without a credential sends no request"
+    let seen = log.lock().unwrap();
+    assert!(
+        seen.iter()
+            .skip(sent)
+            .any(|received| received.message["method"] == "initialize"),
+        "the anonymous call performed its own handshake"
     );
+    assert_eq!(
+        seen.iter()
+            .skip(sent)
+            .filter(|received| received.message["method"] == "tools/call")
+            .count(),
+        1,
+        "the anonymous call reached the server"
+    );
+    for received in seen.iter().skip(sent) {
+        assert_eq!(header(&received.headers, "authorization"), None);
+        assert_eq!(header(&received.headers, "x-tenant"), Some("package-data"));
+    }
     server_task.abort();
 }
 

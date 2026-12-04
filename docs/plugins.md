@@ -1,13 +1,36 @@
 # Plugins
 
-A plugin package is a directory that follows version 1.0.0 of the Agent
-Plugins specification: a `plugin.json` manifest, skills under `skills/`, and
-MCP servers in `mcp.json`. Installing one is reading it. Nothing in a package
-runs while it is installed, and removing it leaves the record as it was.
+A plugin package adds MCP tools and Skills to Bots. It is a directory that
+follows version 1.0.0 of the Agent Plugins specification: a `plugin.json`
+manifest, skills under `skills/`, and MCP servers in `mcp.json`.
+
+Installing one is reading it. Nothing in a package runs while it is installed,
+and removing it leaves the record's history as it was.
+
+## Built-in official index
+
+Neha embeds a read-only official index with the identifier `builtin://official`.
+It needs no configuration and is enabled by default. Its initial entries are
+Context7, Linear, Notion, and Sentry.
+
+Each entry is an official first-party remote Streamable HTTP MCP server.
+Built-in entries use the same validation, digest, preview, and installation path
+as external entries. They need no network request, and external archive rules do
+not apply to them.
+
+To hide the built-in entries from discovery, add this setting and restart the
+Space:
+
+```toml
+[plugins]
+builtin_index = false
+```
+
+This setting leaves already installed packages unchanged.
 
 ## Allow a source
 
-A Space installs a package only from a source its Admin names in
+A Space installs an external package only from a source allowed in
 `<home>/config.toml`:
 
 ```toml
@@ -33,8 +56,8 @@ an allowed directory. Directory sources are supported on Linux only; on any
 other platform, macOS among them, the Space refuses one with an error, and a
 package must come from a repository there.
 
-With no `[plugins]` section, no source is allowed and every install is refused.
-The Space restarts with the new list.
+With no `[plugins]` section, no external source is allowed. The built-in index
+remains available. The Space restarts with the new list.
 
 ## Install
 
@@ -63,15 +86,18 @@ loads.
 A package can declare the Neha versions it supports. The Space refuses to
 install a package outside that range and prints the range.
 
-`neha plugin show <source>` prints the same report without installing anything.
-`neha plugin show <plugin-id>` prints the page of an installed package.
+`neha plugin show <source>` prints the same report without installing anything;
+only an Admin may read a source. `neha plugin show <plugin-id>` prints the page
+of an installed package.
 
 The Space keeps a package under `<home>/plugins/<name>@<digest>/`. The limits
 are 200 files, 256 KiB per file, 1024 entries in all (files and directories),
 and 4 MiB for the package; a package above any of them is refused with a
-report. Installing the same package again replaces the
-record of it with the new digest, and the servers and skills it brought are
-replaced with the new package's.
+report.
+
+Installing a package with an existing name updates it in place. Matching
+servers and Skills keep their identities, Vault credentials, Bot enablement,
+and Approval rules. Components removed by the new version are removed.
 
 ## What a package brings
 
@@ -88,13 +114,15 @@ generates (`Accept`, `Content-Type`, `MCP-Session-Id`, the protocol version,
 the Space's value always wins. The rest of the headers are sent with every
 request, including discovery.
 
-An HTTP server without a credential is still discovered, so its tools are
-offered; a call to an HTTP server made without a credential answers that it is
-not connected and sends no request. An Admin attaches a Space-wide token with
+An HTTP server without a credential is discovered with a handshake. A successful
+handshake connects it and offers its tools. HTTP 401 or 403 shows sign-in
+required; a network or protocol failure shows a fixed safe reason.
+
+An Admin attaches a Space-wide token with
 `NEHA_MCP_TOKEN=… target/debug/neha mcp add <server-name> <server-url>`, or
-signs in from the Integrations view in the browser; once it is attached, the
-token reaches the server with the configured headers. The token never comes
-from the package.
+signs in from the Plugins page in the browser. A User can connect their own
+credential there. Once attached, the token reaches the server with the
+configured headers and never comes from the package.
 
 A `stdio` server is a program on the Space's machine, and the install keeps its
 launch configuration as the package wrote it: the command, its arguments, the
@@ -112,7 +140,7 @@ a bubblewrap sandbox: the system directories and the package are mounted
 read-only, the package's data directory is writable, the network is shared,
 and no directory of the Space's home is mounted.
 `PLUGIN_ROOT` and `PLUGIN_DATA` are set, and a credential attached in the
-Integrations view or with `neha mcp add <name>` reaches the process as
+Plugins page or with `neha mcp add <name>` reaches the process as
 `NEHA_MCP_TOKEN`; the package's environment never holds one. A `./` command
 that names a package file is published executable. A call needs no credential: the process decides
 whether it wants one. A Linux machine without bubblewrap cannot run one;
@@ -123,6 +151,10 @@ a report instead of registering one that can never run.
 Each skill in `skills/` is added for the Space. Its name, its description,
 its body, and its scripts are recorded; its scripts run only as a Bot's
 action, after the same approvals a skill you add yourself gets.
+
+A Skill may carry `references/` and `assets/` as read-only companion files.
+The Bot's `skill` tool lists reference file names and reads reference text by
+file name.
 
 A Bot uses a package's servers and skills only when its owner enables them:
 
@@ -172,8 +204,8 @@ when its name looks like an identifier.
 
 ## Publish an index
 
-An operator may let Admins browse packages without naming a source. A package
-index is a directory served over HTTPS with an `index.json` at its base:
+An operator may let Users browse packages without naming an install source. A
+package index is a directory served over HTTPS with an `index.json` at its base:
 
 ```json
 {
@@ -206,8 +238,9 @@ reads the package. An index is served over HTTPS; a Space on this machine may
 read a loopback index over plain HTTP. At most eight indexes are read, and each
 base is named once.
 
-An Admin opens Integrations and the Browse tab to see the packages the indexes
-offer, to search them, and to install one after reading what it would bring.
+Any signed-in User opens Plugins → Discover to see the built-in and external
+packages, search them, and read what they would bring. An Admin installs one
+after reading its preview.
 
 ## Manage
 
@@ -224,6 +257,13 @@ and skills are offered to no run; the record keeps them until the package is
 removed. `plugin remove` removes the package, its servers, its skills, and the
 credentials stored for those servers, and leaves the record's history as it
 was.
+
+Any signed-in User can list and show installed packages. Only an Admin changes
+a package's installation or enabled state.
+
+The main `neha` CLI is for operating a Space. Its Plugin commands install,
+show, list, enable, disable, and remove Packages; it has no Plugin developer
+scaffolding.
 
 A removal can succeed while its cleanup did not finish: the package has left
 the record, but its directory or an MCP server's stored credential may remain.

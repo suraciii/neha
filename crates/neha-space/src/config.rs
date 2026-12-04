@@ -37,15 +37,27 @@ pub struct Config {
 
 /// The package sources and indexes a Space may read.
 ///
-/// An empty list allows none: the Admin names the repositories and directory
-/// prefixes a package may come from, and the package indexes the Admin may
-/// browse and install from.
-#[derive(Clone, Debug, Default)]
+/// An empty source list allows no repositories or directories. The built-in
+/// official directory is available unless `builtin_index` disables it; the
+/// Admin names any additional package indexes to browse and install from.
+#[derive(Clone, Debug)]
 pub struct PluginsConfig {
     /// Source prefixes a package may come from.
     pub sources: Vec<String>,
     /// Index base URLs, without their trailing slashes.
     pub indexes: Vec<String>,
+    /// Whether the built-in official directory is available.
+    pub builtin_index: bool,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            indexes: Vec::new(),
+            builtin_index: true,
+        }
+    }
 }
 
 /// What the Space does with the scripts a skill carries.
@@ -213,6 +225,7 @@ struct Document {
 struct PluginsSettings {
     sources: Option<Vec<String>>,
     indexes: Option<Vec<String>>,
+    builtin_index: Option<bool>,
 }
 
 impl PluginsSettings {
@@ -262,6 +275,7 @@ impl PluginsSettings {
         Ok(PluginsConfig {
             sources,
             indexes: normalized,
+            builtin_index: self.builtin_index.unwrap_or(true),
         })
     }
 }
@@ -1035,8 +1049,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
 
-        assert!(Config::load(&home).unwrap().plugins.indexes.is_empty());
-        assert!(PluginsConfig::default().indexes.is_empty());
+        let config = Config::load(&home).unwrap().plugins;
+        assert!(config.indexes.is_empty());
+        assert!(config.builtin_index);
+        assert!(PluginsConfig::default().builtin_index);
+    }
+
+    #[test]
+    fn the_builtin_index_defaults_on_and_can_be_disabled() {
+        for (document, expected) in [
+            (
+                "[plugins]\nindexes = [\"https://index.example.com\"]\n",
+                true,
+            ),
+            ("[plugins]\nbuiltin_index = true\n", true),
+            ("[plugins]\nbuiltin_index = false\n", false),
+        ] {
+            let (_dir, home) = home_with(document);
+
+            assert_eq!(plugins(&home).builtin_index, expected, "{document}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_plugins_key_is_still_refused() {
+        let (_dir, home) = home_with("[plugins]\nbuiltin = true\n");
+
+        let error = Config::load(&home).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+        assert!(error.to_string().contains("builtin"), "{error}");
     }
 
     #[test]

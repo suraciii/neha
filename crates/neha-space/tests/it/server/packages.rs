@@ -1298,3 +1298,102 @@ async fn a_member_refreshes_when_a_package_is_removed() {
     admin_socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_read_the_official_directory_but_only_the_admin_installs_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin_socket, _token) = admin(&running, &invite).await;
+    let member_token = add_joined_account(&running, "Grace").await;
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let browsed = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::PluginBrowse { refresh: false },
+    )
+    .await;
+    assert_eq!(browsed["indexes"][0]["url"], json!(official));
+    assert_eq!(browsed["indexes"][0]["state"], json!("ready"));
+    assert_eq!(
+        browsed["packages"].as_array().unwrap().len(),
+        neha_space::builtin_plugins::entries().len()
+    );
+    assert_eq!(
+        command(&mut member_socket, Id::new(), CommandCall::PluginList).await,
+        json!([])
+    );
+
+    // The index preview is a read: a Member can inspect the package without
+    // recording an installation or writing its files.
+    let preview = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "context7".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(preview["source"], json!(official));
+    assert_eq!(preview["plugin"], json!(null));
+    assert_eq!(preview["servers"][0]["name"], json!("context7-mcp"));
+    assert_eq!(
+        preview["servers"][0]["url"],
+        json!("https://mcp.context7.com/mcp")
+    );
+    assert_eq!(
+        command(&mut member_socket, Id::new(), CommandCall::PluginList).await,
+        json!([])
+    );
+
+    let installed = command(
+        &mut admin_socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "context7".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert_eq!(installed["source"], json!(official));
+    assert_eq!(installed["digest"], preview["digest"]);
+
+    let listed = command(&mut member_socket, Id::new(), CommandCall::PluginList).await;
+    assert_eq!(listed[0]["plugin"], json!(plugin));
+    assert_eq!(listed[0]["name"], json!("context7"));
+    assert_eq!(listed[0]["source"], json!(official));
+    let detail = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::PluginDetail { plugin },
+    )
+    .await;
+    assert_eq!(detail["plugin"], json!(plugin));
+    assert_eq!(detail["source"], json!(official));
+    assert_eq!(detail["digest"], preview["digest"]);
+
+    for call in [
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "context7".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: official.to_owned(),
+        },
+        CommandCall::PluginRemove { plugin },
+        CommandCall::PluginDisable { plugin },
+        CommandCall::PluginEnable { plugin },
+    ] {
+        let error = try_command(&mut member_socket, Id::new(), call)
+            .await
+            .expect_err("a Member cannot change the package registry");
+        assert_eq!(error.0, ErrorCode::Forbidden, "{}", error.1);
+    }
+
+    member_socket.close(None).await.unwrap();
+    admin_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

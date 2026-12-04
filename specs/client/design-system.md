@@ -29,6 +29,7 @@ Neutral monochrome: a white ground, black ink, and a neutral grotesk. The client
 - Chinese copy separates Latin product terms from surrounding text with a space.
 - A control names the action it takes.
 - A description is optional; do not restate a title, label, value, or action.
+- Plugin pages name connection states in the User's language; transport and digest stay in technical details.
 
 ## Design system
 
@@ -132,6 +133,7 @@ Sheets rise with rounded top corners, and every surface keeps its content out of
 | Default Model picker | Default Model trigger, search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
 | Roster | The desktop app's Space chip, the New menu behind the plus, Search entry, Chat rows followed by Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Roster row | Bot picture, name, time, and one line: the Chat's state or the latest Message's preview | Idle, selected, waiting, working, unread | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
+| Plugins view | Page head with Discover, Added, and quiet Manual add; search and category filters; hairline rows; collapsed technical details | Discover, added, update available, sign-in required, connection failed, Member read-only, Admin managing | [IntegrationsView.tsx](../../ui/src/pages/library/ui/IntegrationsView.tsx), [PackageDetailView.tsx](../../ui/src/pages/library/ui/PackageDetailView.tsx) |
 | Search entry | Magnifier, placeholder, field-shaped pill | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Account menu | Name, role, Settings, Sign out | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot details panel | Compact head with Back, Bot picture and name; six quiet tab pills; label-value rows with hairlines | Activity, Computer, Info, Rules & memory, Library, Standing Work; working, failed, loading | [BotPanel.tsx](../../ui/src/pages/chat/ui/BotPanel.tsx) |
@@ -279,7 +281,7 @@ The reference's roster values the client applies:
 | Roster type | A 14px medium name over one 13px line: the state at medium, or the preview in tertiary grey; the time in quaternary grey |
 | Search entry | A field-shaped pill, 34px tall (44px at 900px and narrower), 8px corner, `--sunken` fill, magnifier and placeholder in quaternary grey |
 | Roster top | One row with the account avatar at the left and the plus that opens the New menu at the right; the menu is the account menu's popover, aligned to the plus. The desktop Space chip sits between them. Search follows directly below |
-| Roster foot | Plugins is the only foot row |
+| Roster foot | Boards, All Tasks, and Plugins foot rows |
 
 The reference's phone composition values the client applies at 900px and narrower:
 
@@ -308,6 +310,8 @@ These patterns state composition; behavior is in [product.md](product.md).
 - In Search, the query field and Close share the top row. Filters wrap beneath them and stay in place while matches scroll.
 - Management: the Bot details header and tabs stay in place while the selected section scrolls. The Settings dialog holds the keyboard until it closes.
 - Settings: Personal rows precede Space rows, and Preferences is first. Each group is a flat list; the narrow sheet opens on the list, and its header keeps the full Personal or Space Computers title.
+- Plugins: Discover is the default, Added shares the page head, and Manual add stays quiet. Package rows use hairlines rather than nested cards.
+- Plugin details: connection and Bot controls precede read-only Tools and Skills. Technical details stay collapsed; personal credential and owned-Bot controls stay available to their owners.
 - Page: the Card stays a compact row in the stream; the viewer covers the main area with Back in its head. Owner actions sit in the head, and a private Card is text-only.
 - Mobile: 40px primary and row-action controls, including the screen's Take control and I'm done and the takeover Card's actions, 44px circles for navigation and attachment, a 44px attachment row, and safe-area padding.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus.

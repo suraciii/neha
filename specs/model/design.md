@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by model. It depends on [Space](../space/product.md) for the Providers a Space holds and on [Plugin](../plugin/product.md) for the adapter seam.
+Owned by model. It depends on [Space](../space/product.md) for the Providers a Space holds and on [Bot](../bot/product.md) for the built-in loop that calls a Model.
 
 ## Laws
 
@@ -14,7 +14,7 @@ Owned by model. It depends on [Space](../space/product.md) for the Providers a S
 4. Every run records the usage a Provider reports, in one normalized form.
 5. A step MAY carry provider-native continuation state to the next step. It is opaque, bound to the protocol, Provider, and Model that produced it, and never enters the Chat or another Provider's call.
 
-These Laws bind the built-in loop. A Bot whose loop is an outside harness waits for [Bot](../bot/design.md).
+These Laws bind every Bot's built-in loop.
 
 ## Protocols
 

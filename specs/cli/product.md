@@ -198,17 +198,23 @@ Only an Admin refreshes the catalog. The other catalog commands are reads.
 
 `neha mcp add <name> <url>` adds an MCP server under a name that follows the [Plugin](../plugin/design.md#tools) naming rule. `--scope user` adds it for the signed-in User alone; the default adds it for the Space, which only an Admin MAY do.
 
+A public HTTP server needs no credential.
+
 `neha mcp add <name>` without an address attaches the Space's credential to an existing package `stdio` server of that name, which only an Admin MAY do.
 
-The credential comes from `NEHA_MCP_TOKEN` or a sign-in the command opens in the browser, never from the command line. `neha mcp list` prints each server, its scope, who connected it, and whether it is connected.
+The credential, when one is needed, comes from `NEHA_MCP_TOKEN` or a sign-in the command opens in the browser, never from the command line. `neha mcp list` prints each server, its scope, who connected it, and whether it is connected.
 
-`neha plugin show <identifier|source>` prints what a package brings and changes nothing. An identifier names an installed package; a source is read as an install would read it.
+`neha plugin show <identifier>` prints an installed Package's page and changes nothing. Any signed-in User MAY run it.
 
-`neha plugin install <source>[@<commit>]` prints that report before it installs. The Space refuses a package outside the Neha versions it supports and reports the range.
+`neha plugin show <source>` reads a source as an install would read it. Only an Admin MAY run it.
+
+`neha plugin install <source>[@<commit>]` prints that report before it installs. Only an Admin MAY run it. The Space refuses a Package outside the Neha versions it supports and reports the range.
 
 A package that changed between the report and the install is refused, and an install that brings a different set than the report showed states the difference.
 
-`neha plugin list` prints each package, its commit, and what it brought.
+`neha plugin list` prints each Package, its commit, and what it brought. Any signed-in User MAY run it.
+
+These commands operate a Space; the CLI provides no Package authoring or publishing commands.
 
 `neha skill add <path> [--bot <bot>]` adds a skill for the Space or for a Bot. `neha bot mcp enable <bot> <server>` and `neha bot skill enable <bot> <skill>` give a Bot a server or a skill; `disable` takes it away.
 
@@ -403,7 +409,7 @@ A `neha chat send` that meets a waiting Credential request asks for the value wi
 
 `neha board update <id> [--name <name>] [--claimant <bot>...] [--tag <t>...]` changes its name, claimants, or persistent tag filter. `neha board delete <id>` deletes it and detaches its Groups.
 
-Board scheduling uses only built-in Bots. The CLI exposes no external-Agent claim, wait, or renew command.
+Board scheduling uses only Bots on Neha's built-in loop. The CLI exposes only the Board commands listed here.
 
 ## Pages
 

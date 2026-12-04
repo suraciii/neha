@@ -647,7 +647,7 @@ fn cached_document(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageIndexView {
-    /// The configured base URL.
+    /// The configured base URL, or the built-in official directory's URI.
     pub url: String,
     /// `"ready"` when the index was read, `"unavailable"` otherwise.
     pub state: String,
@@ -675,15 +675,35 @@ pub struct IndexEntryView {
     pub keywords: Vec<String>,
     /// Whether the Space holds a package under the same name.
     pub installed: bool,
+    /// The icon as a data URL for a built-in package; remote entries have none.
+    pub icon: Option<String>,
+    /// The installed package's version under the same name, when it names one.
+    pub installed_version: Option<String>,
+    /// Whether the entry is newer than the package the Space holds.
+    pub update_available: bool,
 }
 
-/// The configured indexes and the packages they offer, ordered as configured.
+/// What the Space holds under one package name, for Browse's derived fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledPackage {
+    /// The installed package's name.
+    pub name: String,
+    /// The version its record holds, when it names one.
+    pub version: Option<String>,
+    /// The digest of its installed content.
+    pub digest: String,
+}
+
+/// The built-in directory and configured indexes, with the packages they offer.
+///
+/// When enabled, the built-in directory comes first, followed by the configured
+/// indexes in their configured order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageBrowseView {
-    /// One entry per configured index, in configured order.
+    /// One entry per available directory or configured index, built-in first.
     pub indexes: Vec<PackageIndexView>,
-    /// The packages of the indexes that answered, in configured order.
+    /// The packages of the directories that answered, in the same order.
     pub packages: Vec<IndexEntryView>,
     /// Whether some package the indexes offer is not in `packages`.
     pub truncated: bool,
@@ -695,12 +715,15 @@ pub struct PackageBrowseView {
 /// not stop the others. The views keep the configured order, and the packages
 /// of the ready indexes follow in that same order, at most
 /// [`MAX_BROWSE_PACKAGES`] of them in all; a page that leaves packages out says
-/// so. A package is marked installed when the Space holds one under the same
-/// name.
+/// so. The optional built-in directory is embedded, needs no fetch, and comes
+/// first. A package is marked installed when the Space holds one under the same
+/// name. A remote entry has an update when both versions exist and differ; a
+/// built-in entry also has an update when its content digest differs.
 pub async fn browse(
     indexes: &[String],
     cache: &PackageIndexCache,
-    installed_names: &[String],
+    installed: &[InstalledPackage],
+    builtin: bool,
     refresh: bool,
 ) -> PackageBrowseView {
     let answers = join_all(indexes.iter().map(|base| async move {
@@ -709,10 +732,51 @@ pub async fn browse(
         (base.clone(), answer)
     }))
     .await;
-    let mut views = Vec::with_capacity(answers.len());
+    let mut views = Vec::with_capacity(answers.len() + usize::from(builtin));
     let mut packages = Vec::new();
     let mut truncated = false;
-    for (position, (base, answer)) in answers.into_iter().enumerate() {
+    let mut position = 0;
+    if builtin {
+        views.push(PackageIndexView {
+            url: crate::builtin_plugins::OFFICIAL.to_owned(),
+            state: "ready".to_owned(),
+            error: None,
+            fetched_at: None,
+        });
+        for package in crate::builtin_plugins::entries() {
+            if packages.len() >= MAX_BROWSE_PACKAGES {
+                truncated = true;
+                break;
+            }
+            let held = installed.iter().find(|held| held.name == package.name);
+            let digest = crate::plugins::digest(&crate::builtin_plugins::files(package));
+            let version_changed =
+                held.is_some_and(
+                    |held| match (Some(package.version), held.version.as_deref()) {
+                        (Some(offered), Some(current)) => offered != current,
+                        _ => false,
+                    },
+                );
+            packages.push(IndexEntryView {
+                index: position,
+                name: package.name.to_owned(),
+                version: Some(package.version.to_owned()),
+                description: Some(package.description.to_owned()),
+                category: Some(package.category.to_owned()),
+                keywords: package
+                    .keywords
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect(),
+                installed: held.is_some(),
+                icon: Some(package.icon.to_owned()),
+                installed_version: held.and_then(|held| held.version.clone()),
+                update_available: version_changed || held.is_some_and(|held| held.digest != digest),
+            });
+        }
+        position += 1;
+    }
+    for (base, answer) in answers {
         match answer {
             Ok((document, fetched_at)) => {
                 views.push(PackageIndexView {
@@ -726,11 +790,15 @@ pub async fn browse(
                         truncated = true;
                         break;
                     }
+                    let held = installed.iter().find(|held| held.name == package.name);
+                    let update_available =
+                        held.is_some_and(|held| match (&package.version, &held.version) {
+                            (Some(offered), Some(current)) => offered != current,
+                            _ => false,
+                        });
                     packages.push(IndexEntryView {
                         index: position,
-                        installed: installed_names
-                            .iter()
-                            .any(|installed| installed == &package.name),
+                        installed: held.is_some(),
                         name: package.name,
                         version: package.version,
                         description: package
@@ -738,6 +806,9 @@ pub async fn browse(
                             .map(|text| clip_chars(&text, MAX_VIEW_DESCRIPTION_CHARS)),
                         category: package.category,
                         keywords: package.keywords,
+                        icon: None,
+                        installed_version: held.and_then(|held| held.version.clone()),
+                        update_available,
                     });
                 }
             }
@@ -748,6 +819,7 @@ pub async fn browse(
                 fetched_at: None,
             }),
         }
+        position += 1;
     }
 
     PackageBrowseView {
@@ -776,9 +848,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CachedIndex, INDEX_CACHE_TTL, IndexDocument, MAX_BROWSE_PACKAGES, MAX_INDEX_PACKAGES,
-        PackageIndexCache, base_key, base_parts, browse, parse_base, parse_document,
-        resolve_archive,
+        CachedIndex, INDEX_CACHE_TTL, IndexDocument, InstalledPackage, MAX_BROWSE_PACKAGES,
+        MAX_INDEX_PACKAGES, PackageIndexCache, base_key, base_parts, browse, parse_base,
+        parse_document, resolve_archive,
     };
 
     /// A digest an index may name.
@@ -1157,7 +1229,12 @@ mod tests {
         let cache = cache_with(&[("a base no URL names", ready, Instant::now())]);
         let indexes = ["not a base".to_owned(), "a base no URL names".to_owned()];
 
-        let page = browse(&indexes, &cache, &["beta".to_owned()], false).await;
+        let installed = [InstalledPackage {
+            name: "beta".to_owned(),
+            version: Some("1.0.0".to_owned()),
+            digest: "a".repeat(64),
+        }];
+        let page = browse(&indexes, &cache, &installed, false, false).await;
 
         assert_eq!(page.indexes.len(), 2);
         assert_eq!(page.indexes[0].url, "not a base");
@@ -1195,12 +1272,141 @@ mod tests {
         ]);
         let indexes = ["first".to_owned(), "second".to_owned()];
 
-        let page = browse(&indexes, &cache, &[], false).await;
+        let page = browse(&indexes, &cache, &[], true, false).await;
 
         assert_eq!(page.packages.len(), MAX_BROWSE_PACKAGES);
         assert!(page.truncated, "a capped page says it left packages out");
+        let builtin = crate::builtin_plugins::entries().len();
         assert_eq!(page.packages[0].index, 0);
-        assert_eq!(page.packages[MAX_INDEX_PACKAGES].index, 1);
+        assert_eq!(page.packages[builtin].index, 1);
+        assert_eq!(page.packages[MAX_BROWSE_PACKAGES - 1].index, 2);
+    }
+
+    #[tokio::test]
+    async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
+        let mut same = package("same");
+        same["version"] = json!("1.2.0");
+        let mut unknown = package("unknown");
+        unknown.as_object_mut().unwrap().remove("version");
+        let ready = parse(1, vec![package("reports"), same, unknown]).unwrap();
+        let cache = cache_with(&[("remote", ready, Instant::now())]);
+        let linear_digest = crate::plugins::digest(&crate::builtin_plugins::files(
+            crate::builtin_plugins::find("linear").unwrap(),
+        ));
+        let sentry_digest = crate::plugins::digest(&crate::builtin_plugins::files(
+            crate::builtin_plugins::find("sentry").unwrap(),
+        ));
+        let installed = [
+            InstalledPackage {
+                name: "context7".to_owned(),
+                version: Some("1.0.0".to_owned()),
+                digest: "0".repeat(64),
+            },
+            InstalledPackage {
+                name: "linear".to_owned(),
+                version: Some("1.0.0".to_owned()),
+                digest: linear_digest,
+            },
+            InstalledPackage {
+                name: "sentry".to_owned(),
+                version: Some("0.9.0".to_owned()),
+                digest: sentry_digest,
+            },
+            InstalledPackage {
+                name: "reports".to_owned(),
+                version: Some("1.0.0".to_owned()),
+                digest: "a".repeat(64),
+            },
+            InstalledPackage {
+                name: "same".to_owned(),
+                version: Some("1.2.0".to_owned()),
+                digest: "a".repeat(64),
+            },
+            InstalledPackage {
+                name: "unknown".to_owned(),
+                version: None,
+                digest: "a".repeat(64),
+            },
+        ];
+
+        let page = browse(&["remote".to_owned()], &cache, &installed, true, false).await;
+
+        assert_eq!(page.indexes.len(), 2);
+        assert_eq!(page.indexes[0].url, crate::builtin_plugins::OFFICIAL);
+        assert_eq!(page.indexes[0].state, "ready");
+        assert_eq!(page.indexes[0].error, None);
+        assert_eq!(page.indexes[0].fetched_at, None);
+        assert_eq!(page.indexes[1].url, "remote");
+        assert!(page.indexes[1].fetched_at.is_some());
+        assert!(!page.truncated);
+
+        let entry = |name: &str| {
+            page.packages
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+        };
+        assert_eq!(page.packages[0].index, 0);
+        assert_eq!(page.packages[0].name, "linear");
+        assert!(
+            page.packages[0]
+                .icon
+                .as_ref()
+                .unwrap()
+                .starts_with("data:image/svg+xml;base64,")
+        );
+        assert!(entry("notion").icon.is_some());
+        assert!(!entry("notion").installed);
+        assert_eq!(entry("notion").installed_version, None);
+        assert!(!entry("notion").update_available);
+
+        assert!(entry("context7").installed);
+        assert_eq!(
+            entry("context7").installed_version.as_deref(),
+            Some("1.0.0")
+        );
+        assert!(
+            entry("context7").update_available,
+            "the same version at another digest is an update"
+        );
+        assert!(entry("linear").installed);
+        assert!(
+            !entry("linear").update_available,
+            "the same version and digest is current"
+        );
+        assert!(
+            entry("sentry").update_available,
+            "a different version is an update"
+        );
+
+        for name in ["reports", "same", "unknown"] {
+            assert_eq!(entry(name).index, 1);
+            assert_eq!(entry(name).icon, None, "a remote entry carries no icon");
+            assert!(entry(name).installed);
+        }
+        assert_eq!(entry("reports").installed_version.as_deref(), Some("1.0.0"));
+        assert!(entry("reports").update_available);
+        assert!(!entry("same").update_available);
+        assert_eq!(entry("unknown").installed_version, None);
+        assert!(
+            !entry("unknown").update_available,
+            "unknown versions cannot be compared"
+        );
+    }
+
+    #[tokio::test]
+    async fn disabling_the_builtin_directory_leaves_remote_indexes_in_place() {
+        let cache = cache_with(&[("remote", valid_package("reports"), Instant::now())]);
+
+        let page = browse(&["remote".to_owned()], &cache, &[], false, false).await;
+
+        assert_eq!(page.indexes.len(), 1);
+        assert_eq!(page.indexes[0].url, "remote");
+        assert_eq!(page.indexes[0].state, "ready");
+        assert_eq!(page.packages.len(), 1);
+        assert_eq!(page.packages[0].index, 0);
+        assert_eq!(page.packages[0].name, "reports");
+        assert_eq!(page.packages[0].icon, None);
     }
 
     #[test]

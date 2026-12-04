@@ -228,7 +228,7 @@ The New menu offers **New Bot** and **New Group**. A Space with no Provider, or 
 | Row | What it opens |
 | --- | --- |
 | A Bot | The Bot's Chat |
-| Plugins | The Integrations view, which reaches the Skills view |
+| Plugins | The unified Plugins view, with Discover selected by default |
 | The account menu | The User's name and role, Settings, and Sign out |
 
 The account menu signs this client out. Settings opens the Space's settings in a [dialog](#settings) that covers the client; its Close control and Escape leave it. The menu is a quiet popover over the roster: the User's name and role, then Settings and Sign out as quiet rows.
@@ -643,25 +643,61 @@ The Library tab lists the Pages the reader can read and the Files the Bot delive
 
 A Page row opens the Page viewer at its current version. A File row downloads the File. The tab offers no search, upload, rename, delete, or older Page version.
 
-## Integrations
+## Plugins
 
-The Integrations view lists the MCP servers the Space and the signed-in User hold, and the packages an Admin installed. Each server shows whether it is connected, who connected it, and the Bots that use it.
+The Plugins view is the one place to discover, add, connect, and enable MCP tools and Skills. Discover is the default; Added and Manual add share the same page.
 
-An Admin sees a Browse tab beside the installed packages. It lists the packages the Space's indexes offer, grouped by category, and searches names, descriptions, and keywords. A page that leaves packages out says so.
+Every signed-in User reads the view. [Plugin](../plugin/product.md) owns the role rules for its write controls.
 
-Selecting a browse entry reads the package and shows its page before the install, including what it would bring. Installing from it asks for confirmation and states that the package comes from an index an operator allows and that the Space runs no code while it installs.
+Old Integrations and Skills routes open this view.
 
-Selecting an installed package opens its page. The page shows its icon and preview image when it declares usable ones, and states its name, description, version, author, homepage, source, commit, digest, and state.
+### Discover
 
-The page lists the servers and skills the package brought, and the parts the install skipped, as the install reported them. An Admin enables or disables the package there.
+Discover lists the built-in official index before any configured external indexes. It searches names, descriptions, and keywords and groups entries by category.
 
-The page states the Neha version range the package supports, and whether the Space's version is inside it. The page links a homepage only when it is an HTTP or HTTPS address.
+Each row shows the Package's icon, name, description, and available action. An Admin sees Add or Update; another User sees that an Admin adds it.
 
-[Plugin](../plugin/product.md) states who adds or installs what. A server added with a sign-in opens the browser's sign-in, and the client never shows a credential after it is saved.
+Selecting a row opens a preview with the servers and Skills the Package would bring. A built-in Package installs without a second confirmation; another source asks before installation.
 
-## Skills
+### Added
 
-The Skills view lists the skills the Space holds and the skills of the User's Bots; adding and enabling follow [Plugin](../plugin/product.md#skills).
+Added lists installed Packages, custom MCP servers, and custom Skills when present. A Package row shows connection state and the number of Bots using it.
+
+Selecting a Package opens its details.
+
+### Manual add
+
+Manual add is a quiet action with choices for a custom MCP server, a custom Skill, and a repository or URL. Only an Admin installs a Package from a repository or URL.
+
+### Add, connect, and enable
+
+An Admin starts by adding the Package. The view then asks for connection only when an MCP server needs sign-in.
+
+The connection step offers browser sign-in or an access token. A public server connects after its handshake and skips this step.
+
+After connection, the Bot's owner enables the Package's components. With one Bot, the flow enables all the Package's components and offers Undo.
+
+With several Bots, the flow shows a switch for each Bot the User owns.
+
+### Package details
+
+Every signed-in User reads the details page. It shows the Package's icon, preview, name, version, description, author, homepage, and whether the Space offers it.
+
+A homepage link appears only for an HTTP or HTTPS address.
+
+For a Package with MCP servers, the connection section shows their state and offers sign-in, credential replacement, and retry as needed. A User manages only their own credential; an Admin MAY also manage the Space credential.
+
+The client never shows a credential after it is saved.
+
+The Bot section shows a switch for each Bot the reader owns. A switch enables or disables all the Package's MCP servers and Skills for that Bot.
+
+The Tools section lists a connected server's tools by name and description. Before connection, it explains how to connect the server.
+
+The Skills section shows each Skill's instructions, reference and asset file names, and scripts as read-only content. A custom Skill offers Edit to the User who is allowed to change it.
+
+An Admin sees Update when a newer version exists, plus Enable, Disable, and Remove. Removing uses an inline confirmation that names the affected Bots and credentials.
+
+Technical details collapse source address, commit, digest, supported Neha versions, whether the Space's version is supported, and skipped parts.
 
 ## Settings
 

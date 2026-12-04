@@ -2,12 +2,9 @@ use super::super::*;
 use super::test_support::*;
 
 #[tokio::test]
-async fn only_the_admin_lists_installed_packages() {
+async fn members_list_installed_packages() {
     let space = TestSpace::open().await;
     let context = space.context();
-
-    let error = refused(plugin_list(&context, &account(false)));
-    assert_eq!(error.code(), ErrorCode::Forbidden);
 
     let admin = account(true);
     let (plugin, _) = space.install_package(admin.id, "reports").await;
@@ -25,6 +22,10 @@ async fn only_the_admin_lists_installed_packages() {
             "servers": [],
             "skills": [],
         }])
+    );
+    assert_eq!(
+        plugin_list(&context, &account(false)).unwrap().result,
+        listed.result
     );
 }
 
@@ -257,6 +258,7 @@ fn page_source(space: &mut TestSpace, engines: &str) -> (std::path::PathBuf, Plu
     let config = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
+        builtin_index: true,
     };
     (package, config)
 }
@@ -671,19 +673,33 @@ fn a_page_drops_images_that_would_outgrow_its_frame() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_member_cannot_preview_or_read_a_package() {
+async fn a_member_cannot_preview_a_source_but_can_read_an_installed_package() {
     let mut space = TestSpace::open().await;
     let (package, config) = page_source(&mut space, "^0.1.0");
     space.plugins = config;
     let context = space.context();
+    let admin = account(true);
     let member = account(false);
+
+    let installed = super::super::plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let detail = super::super::plugin_detail(&context, &member, plugin).unwrap();
+    assert_eq!(detail.result["name"], json!("reports"));
+    assert_eq!(detail.result["digest"], installed.result["digest"]);
 
     let preview = refused(
         super::super::plugin_preview(&context, &member, package.display().to_string()).await,
     );
     assert_eq!(preview.code(), ErrorCode::Forbidden);
-    let detail = refused(super::super::plugin_detail(&context, &member, Id::new()));
-    assert_eq!(detail.code(), ErrorCode::Forbidden);
 }
 
 #[cfg(target_os = "linux")]
@@ -695,6 +711,7 @@ async fn the_admin_installs_a_package_from_a_directory() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -840,6 +857,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1011,6 +1029,7 @@ async fn a_package_stdio_working_directory_is_checked_against_the_published_root
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1138,6 +1157,7 @@ async fn the_install_publishes_a_package_stdio_command_as_an_executable() {
     space.plugins = PluginsConfig {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let context = space.context();
 
@@ -1225,6 +1245,7 @@ async fn installing_a_package_again_replaces_it() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1344,6 +1365,7 @@ async fn a_package_part_the_space_already_holds_is_skipped() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1409,6 +1431,7 @@ async fn a_package_header_that_carries_a_credential_skips_the_server() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1469,6 +1492,7 @@ async fn a_package_server_drops_a_header_the_client_generates() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1530,6 +1554,7 @@ async fn a_broken_mcp_configuration_does_not_stop_a_packages_skills() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1571,6 +1596,7 @@ async fn an_install_publishes_from_staging_and_leaves_none_behind() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1662,6 +1688,7 @@ async fn a_failed_publish_leaves_no_record_and_a_retry_installs() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -1838,6 +1865,7 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -2084,6 +2112,7 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -2165,6 +2194,7 @@ async fn a_replacing_install_reports_a_cleanup_it_could_not_finish() {
     space.plugins = PluginsConfig {
         sources,
         indexes: Vec::new(),
+        builtin_index: true,
     };
     let admin = account(true);
     let context = space.context();
@@ -2383,6 +2413,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         // One index answers and one does not: the page shows both.
         indexes: vec![server.base.clone(), "http://127.0.0.1:1".to_owned()],
     };
@@ -2485,6 +2516,7 @@ async fn an_archive_that_does_not_match_the_index_digest_is_refused() {
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
@@ -2521,6 +2553,7 @@ async fn the_admin_previews_a_package_from_an_index_without_installing_it() {
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
@@ -2569,6 +2602,7 @@ async fn an_index_entry_that_names_another_package_than_its_archive_is_refused()
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
@@ -2611,6 +2645,7 @@ async fn an_install_whose_preview_digest_is_stale_is_refused() {
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
@@ -2656,6 +2691,7 @@ async fn an_install_whose_previewed_source_changed_is_refused() {
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
@@ -2696,12 +2732,13 @@ async fn an_install_whose_previewed_source_changed_is_refused() {
 }
 
 #[tokio::test]
-async fn a_demoted_admin_reads_no_index_answer() {
+async fn a_demoted_admin_can_read_indexes_but_cannot_install_from_them() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
@@ -2729,80 +2766,63 @@ async fn a_demoted_admin_reads_no_index_answer() {
         );
     }
 
-    let errors = [
-        refused(super::super::plugin_browse(&context, &admin, false).await),
-        refused(
-            super::super::plugin_preview_index(
-                &context,
-                &admin,
-                server.base.clone(),
-                "reports".to_owned(),
-            )
-            .await,
-        ),
-        refused(
-            super::super::plugin_install_index(
-                &context,
-                &admin,
-                Id::new(),
-                "install".to_owned(),
-                server.base.clone(),
-                "reports".to_owned(),
-                package_digest,
-                format!("{}/packages/reports-1.2.0.tar.gz", server.base),
-            )
-            .await,
-        ),
-    ];
-    for error in errors {
-        assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
-    }
+    let browsed = super::super::plugin_browse(&context, &admin, false)
+        .await
+        .unwrap();
+    assert_eq!(browsed.result["packages"][0]["name"], json!("reports"));
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        server.base.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.result["name"], json!("reports"));
+    let archive_url = format!("{}/packages/reports-1.2.0.tar.gz", server.base);
+    let error = refused(
+        super::super::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "install".to_owned(),
+            server.base,
+            "reports".to_owned(),
+            package_digest,
+            archive_url,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
     assert!(space.state.lock().unwrap().plugins.is_empty());
     assert!(plugin_directories(&space).is_empty());
 }
 
 #[tokio::test]
-async fn a_demoted_admin_reads_no_index_refusal_either() {
+async fn a_member_gets_the_same_index_refusal_as_an_admin() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
-    let admin = account(true);
-    {
-        let mut state = space.state.lock().unwrap();
-        assert!(
-            state
-                .users
-                .insert(
-                    admin.id,
-                    crate::state::UserView {
-                        id: admin.id,
-                        display_name: "Admin".to_owned(),
-                        role: neha::role::Role::Member,
-                        authenticator: false,
-                    },
-                )
-                .is_none()
-        );
-    }
 
-    // The reader would answer Not Found; the role that no longer holds
-    // decides what leaves instead.
-    let error = refused(
-        super::super::plugin_preview_index(
-            &context,
-            &admin,
-            server.base.clone(),
-            "no-such-package".to_owned(),
-        )
-        .await,
-    );
-    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
-    assert!(!error.to_string().contains("no-such-package"));
+    for caller in [account(true), account(false)] {
+        let error = refused(
+            super::super::plugin_preview_index(
+                &context,
+                &caller,
+                server.base.clone(),
+                "no-such-package".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::NotFound, "{error}");
+        assert!(!error.to_string().contains("no-such-package"));
+    }
 }
 
 #[tokio::test]
@@ -2812,6 +2832,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
@@ -2869,45 +2890,45 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
 }
 
 #[tokio::test]
-async fn only_the_admin_reads_package_indexes() {
+async fn members_read_package_indexes_but_cannot_install_from_them() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
     let mut space = TestSpace::open().await;
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec![server.base.clone()],
     };
     let context = space.context();
     let member = account(false);
 
-    let errors = [
-        refused(super::super::plugin_browse(&context, &member, false).await),
-        refused(
-            super::super::plugin_preview_index(
-                &context,
-                &member,
-                server.base.clone(),
-                "reports".to_owned(),
-            )
-            .await,
-        ),
-        refused(
-            super::super::plugin_install_index(
-                &context,
-                &member,
-                Id::new(),
-                "install".to_owned(),
-                server.base.clone(),
-                "reports".to_owned(),
-                "0".repeat(64),
-                format!("{}/packages/reports-1.2.0.tar.gz", server.base),
-            )
-            .await,
-        ),
-    ];
-    for error in errors {
-        assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
-    }
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    assert_eq!(browsed.result["packages"][0]["name"], json!("reports"));
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &member,
+        server.base.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.result["name"], json!("reports"));
+    let error = refused(
+        super::super::plugin_install_index(
+            &context,
+            &member,
+            Id::new(),
+            "install".to_owned(),
+            server.base.clone(),
+            "reports".to_owned(),
+            "0".repeat(64),
+            format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
     assert!(space.state.lock().unwrap().plugins.is_empty());
 }
 
@@ -2917,6 +2938,7 @@ async fn an_index_that_cannot_be_read_is_reported() {
     // Nothing listens on the loopback port an unreachable index names.
     space.plugins = PluginsConfig {
         sources: Vec::new(),
+        builtin_index: false,
         indexes: vec!["http://127.0.0.1:1".to_owned()],
     };
     let context = space.context();
@@ -2972,4 +2994,219 @@ async fn an_index_that_cannot_be_read_is_reported() {
         error.to_string().contains("not one an Admin allows"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn members_read_the_official_directory_and_the_admin_installs_context7() {
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let member = account(false);
+    let admin = account(true);
+    let official = crate::builtin_plugins::OFFICIAL;
+
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    let view = &browsed.result;
+    assert_eq!(view["indexes"].as_array().unwrap().len(), 1);
+    assert_eq!(view["indexes"][0]["url"], json!(official));
+    assert_eq!(view["indexes"][0]["state"], json!("ready"));
+    assert_eq!(view["indexes"][0]["error"], json!(null));
+    assert_eq!(view["indexes"][0]["fetched_at"], json!(null));
+    assert_eq!(
+        view["packages"].as_array().unwrap().len(),
+        crate::builtin_plugins::entries().len()
+    );
+    for package in crate::builtin_plugins::entries() {
+        let entry = view["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == json!(package.name))
+            .unwrap();
+        assert_eq!(entry["index"], json!(0));
+        assert_eq!(entry["version"], json!(package.version));
+        assert_eq!(entry["description"], json!(package.description));
+        assert_eq!(entry["category"], json!(package.category));
+        assert_eq!(entry["keywords"], json!(package.keywords));
+        assert_eq!(entry["installed"], json!(false));
+        assert_eq!(entry["installed_version"], json!(null));
+        assert_eq!(entry["update_available"], json!(false));
+        assert!(
+            entry["icon"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/svg+xml;base64,")
+        );
+    }
+
+    let before_preview = space.store.last_seq().await.unwrap();
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &member,
+        official.to_owned(),
+        "context7".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.result["name"], json!("context7"));
+    assert_eq!(preview.result["source"], json!(official));
+    assert_eq!(preview.result["compatible"], json!(true));
+    assert_eq!(preview.result["servers"][0]["name"], json!("context7-mcp"));
+    assert_eq!(
+        preview.result["servers"][0]["url"],
+        json!("https://mcp.context7.com/mcp")
+    );
+    assert_eq!(preview.result["skipped"], json!([]));
+    assert_eq!(space.store.last_seq().await.unwrap(), before_preview);
+    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(plugin_directories(&space).is_empty());
+
+    let digest = preview.result["digest"].as_str().unwrap().to_owned();
+    let member_install = refused(
+        super::super::plugin_install_index(
+            &context,
+            &member,
+            Id::new(),
+            "member-install".to_owned(),
+            official.to_owned(),
+            "context7".to_owned(),
+            digest.clone(),
+            official.to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(member_install.code(), ErrorCode::Forbidden);
+
+    // Both halves of the preview pin are mandatory for a built-in package.
+    for (expected_digest, expected_source) in [
+        (
+            digest.clone(),
+            "https://example.com/context7.tar.gz".to_owned(),
+        ),
+        ("1".repeat(64), official.to_owned()),
+    ] {
+        let error = refused(
+            super::super::plugin_install_index(
+                &context,
+                &admin,
+                Id::new(),
+                "bad-pin".to_owned(),
+                official.to_owned(),
+                "context7".to_owned(),
+                expected_digest,
+                expected_source,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    }
+    assert_eq!(space.store.last_seq().await.unwrap(), before_preview);
+    assert!(space.state.lock().unwrap().plugins.is_empty());
+    assert!(plugin_directories(&space).is_empty());
+
+    let installed = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install".to_owned(),
+        official.to_owned(),
+        "context7".to_owned(),
+        digest.clone(),
+        official.to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.result["source"], json!(official));
+    assert_eq!(installed.result["digest"], json!(digest));
+    assert_eq!(
+        installed.result["servers"][0]["url"],
+        json!("https://mcp.context7.com/mcp")
+    );
+    let page = space.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let installation = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::PluginInstalled)
+        .unwrap();
+    assert_eq!(installation.data["source"], json!(official));
+    assert_eq!(installation.data["digest"], json!(digest));
+    let server = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::McpServerAdded)
+        .unwrap();
+    assert_eq!(server.data["url"], json!("https://mcp.context7.com/mcp"));
+
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    let entry = browsed.result["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == json!("context7"))
+        .unwrap();
+    assert_eq!(entry["installed"], json!(true));
+    assert_eq!(entry["installed_version"], json!("1.0.0"));
+    assert_eq!(entry["update_available"], json!(false));
+}
+
+#[tokio::test]
+async fn disabling_the_official_directory_keeps_remote_indexes_working() {
+    let archive = index_package();
+    let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+    let mut space = TestSpace::open().await;
+    space.plugins = PluginsConfig {
+        builtin_index: false,
+        indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
+    };
+    let context = space.context();
+    let admin = account(true);
+    let official = crate::builtin_plugins::OFFICIAL;
+
+    let browsed = super::super::plugin_browse(&context, &admin, false)
+        .await
+        .unwrap();
+    assert_eq!(browsed.result["indexes"].as_array().unwrap().len(), 1);
+    assert_eq!(browsed.result["indexes"][0]["url"], json!(server.base));
+    assert_eq!(browsed.result["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(browsed.result["packages"][0]["index"], json!(0));
+    assert_eq!(browsed.result["packages"][0]["name"], json!("reports"));
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        server.base.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.result["name"], json!("reports"));
+
+    let error = refused(
+        super::super::plugin_preview_index(
+            &context,
+            &admin,
+            official.to_owned(),
+            "context7".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    let error = refused(
+        super::super::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "install".to_owned(),
+            official.to_owned(),
+            "context7".to_owned(),
+            "0".repeat(64),
+            official.to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(space.state.lock().unwrap().plugins.is_empty());
 }

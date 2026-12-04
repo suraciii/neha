@@ -427,12 +427,13 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
             .expect("the server is connected")
     };
 
-    // No credential: nothing a call by either account would find.
+    // No credential: an anonymous handshake still connects the server.
     let row = super::super::mcp_view(&context, view(), user.id)
         .await
         .unwrap();
     assert_eq!(row["credential"], json!("none"));
-    assert_eq!(row["connected"], json!(false));
+    assert_eq!(row["connected"], json!(true));
+    assert!(row.get("reason").is_none());
     assert_eq!(row["by_name"], json!("Ada"));
     assert_eq!(row["plugin"], json!(null));
     assert_eq!(row["by"], json!(admin.id));
