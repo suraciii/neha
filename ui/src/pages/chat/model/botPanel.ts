@@ -12,11 +12,11 @@ import type {
 } from "@/shared/api";
 
 // How much thought a Model can give, cheapest first.
-export const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
+const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
 
 // The levels a Model offered before `off` existed. A Space that sends no
 // mapping keeps reading them, and only such a Space refuses `off`.
-export const LEGACY_LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max"];
+const LEGACY_LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max"];
 
 // What the panel holds while the User works on it. A draft only clears when
 // another Bot is opened, so a refresh never takes what the User typed.
@@ -47,7 +47,7 @@ export interface Draft {
 }
 
 // The Model the Space uses by default, when the catalog names one.
-export function defaultModel(models: Model[]): Model | undefined {
+function defaultModel(models: Model[]): Model | undefined {
   return models.find((model) => model.is_default);
 }
 
