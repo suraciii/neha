@@ -4270,6 +4270,12 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             .await
             .expect("the Member identity")
             .expect("the local Member");
+        let owner = server
+            .identity
+            .owner_account()
+            .await
+            .expect("the Owner identity")
+            .expect("the local Owner");
         let computer = Id::new();
         crate::commands::append(
             &server.store,
@@ -4335,14 +4341,30 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         )
         .await
         .expect("the queued Run");
+        let group = execute_test_command(
+            &server,
+            &local,
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Frozen group".to_owned(),
+                users: vec![owner.id],
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await
+        .expect("the Group")["group"]
+            .as_str()
+            .expect("the Group id")
+            .parse::<Id>()
+            .expect("a Group identifier");
         let work = server
             .standing_ops()
             .create(
                 Id::new(),
                 "freeze-standing".to_owned(),
                 bot,
-                chat,
-                local.id,
+                group,
+                owner.id,
                 "Frozen schedule".to_owned(),
                 neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
                     every_seconds: Some(300),
@@ -8749,7 +8771,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
                 )
             })
             .expect("the affected creator is told");
-        assert!(notice.mentions.contains(&owner_local.id));
+        assert!(notice.mentions.is_empty());
         assert_eq!(notice.chat, group);
     }
     let events = server
@@ -8758,10 +8780,12 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .await
         .expect("the record")
         .events;
-    assert!(events.iter().any(|event| {
-        event.kind == EventKind::StandingWorkStopped
-            && event.data["work"].as_str() == Some(&chat_work.to_string())
-    }));
+    for stopped in [work, chat_work] {
+        assert!(events.iter().any(|event| {
+            event.kind == EventKind::StandingWorkStopped
+                && event.data["work"].as_str() == Some(&stopped.to_string())
+        }));
+    }
 }
 
 #[tokio::test]

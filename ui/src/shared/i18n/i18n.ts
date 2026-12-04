@@ -1575,7 +1575,7 @@ const en = {
     "Invite people to this deployment and choose how many Spaces each Account may create.",
   "host.admin.accounts.title": "Accounts",
   "host.admin.accounts.freeze_incomplete":
-    "The Account is disabled, but some Spaces could not cancel its Runs. Retry Disable.",
+    "The Account is disabled, but some Spaces could not cancel its Runs. Resume it and Disable again, or retry from the CLI.",
   "host.admin.accounts.hint":
     "Disabling an Account signs it out, cancels its Runs, and skips its Standing Work. Resuming does not back-fill missed triggers.",
   "host.admin.accounts.empty": "No Accounts yet.",

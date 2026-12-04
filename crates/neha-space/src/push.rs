@@ -954,7 +954,10 @@ fn question(event: &Event, state: &State) -> Option<Notice> {
 
 fn stopped(event: &Event, state: &State) -> Option<Notice> {
     let data: StandingWorkStopped = serde_json::from_value(event.data.clone()).ok()?;
-    let group = state.groups.get(&data.conversation);
+    let group = state
+        .groups
+        .get(&data.conversation)
+        .filter(|_| state.user_in_group(data.conversation, data.creator));
     let (scope, url) = match group {
         Some(group) => (
             NotificationScope::Group { group: group.id },
@@ -966,7 +969,7 @@ fn stopped(event: &Event, state: &State) -> Option<Notice> {
         account: data.creator,
         // The Bot may already be deleted; its name is not part of the notice.
         actor: None,
-        bot: None,
+        bot: Some(data.bot),
         conversation: data.conversation,
         scope,
         attention: crate::presence::NoticeKind::Address,
@@ -2021,7 +2024,7 @@ mod tests {
         assert_eq!(notice.title, "Standing Work stopped");
         assert_eq!(notice.url, "/");
         assert!(notice.actor.is_none());
-        assert!(notice.bot.is_none());
+        assert_eq!(notice.bot, Some(bot));
         assert!(matches!(notice.scope, NotificationScope::Space));
     }
 

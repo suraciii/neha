@@ -490,27 +490,17 @@ pub(crate) async fn notify_affected_creators(
             .iter()
             .filter(|notice| {
                 state.groups.contains_key(&notice.conversation)
-                    && state.bots.contains_key(&notice.bot)
-                    && state.user_in_group(notice.conversation, notice.creator)
+                    && state.can_act_in_conversation(
+                        notice.conversation,
+                        notice.bot,
+                        notice.creator,
+                    )
             })
             .map(|notice| notice.work)
             .collect::<std::collections::HashSet<_>>()
     };
     for notice in notices {
-        let draft = if groups.contains(&notice.work) {
-            EventDraft::new(
-                EventKind::MessageAdded,
-                Author::Bot(notice.bot),
-                json!({
-                    "message": Id::new(),
-                    "chat": notice.conversation,
-                    "text": "A Standing Work you created stopped because its Bot's owner left this Space.",
-                    "mentions": [notice.creator],
-                    "all_bots": false,
-                }),
-            )
-            .acting(notice.creator)
-        } else {
+        let mut drafts = vec![
             EventDraft::new(
                 EventKind::StandingWorkStopped,
                 Author::Bot(notice.bot),
@@ -521,14 +511,30 @@ pub(crate) async fn notify_affected_creators(
                     "conversation": notice.conversation,
                 }),
             )
-            .acting(notice.creator)
-        };
+            .acting(notice.creator),
+        ];
+        if groups.contains(&notice.work) {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(notice.bot),
+                    json!({
+                        "message": Id::new(),
+                        "chat": notice.conversation,
+                        "text": "A Standing Work you created stopped because its Bot's owner left this Space.",
+                        "mentions": [],
+                        "all_bots": false,
+                    }),
+                )
+                .acting(notice.creator),
+            );
+        }
         let appended = append(
             context.store,
             context.state,
             command("notice", account, notice.work, generation),
             fingerprint("notice", account, notice.work, generation),
-            vec![draft],
+            drafts,
             Some(json!({"work": notice.work, "creator": notice.creator})),
             None,
         )

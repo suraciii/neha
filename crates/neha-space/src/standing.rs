@@ -444,20 +444,29 @@ impl<'a> StandingOps<'a> {
         // be followed by an unreplayable RunQueued event.
         let _gate = self.runs.gate(work.bot).await;
         let work = self.view(work_id)?;
-        if let Some(server) = self.server
-            && !server.delegated_member_active(work.creator).await?
-        {
-            return self
-                .skip(
-                    work_id,
-                    scheduled_at,
-                    manual,
-                    StandingSkipReason::AccountDisabled,
-                    command,
-                    fingerprint.clone(),
-                    result_user,
-                )
-                .await;
+        if let Some(server) = self.server {
+            let owner = self
+                .state
+                .lock()
+                .map_err(|_| ApiError::internal("state lock"))?
+                .bots
+                .get(&work.bot)
+                .map(|bot| bot.owner);
+            for user in std::iter::once(work.creator).chain(owner) {
+                if !server.delegated_member_active(user).await? {
+                    return self
+                        .skip(
+                            work_id,
+                            scheduled_at,
+                            manual,
+                            StandingSkipReason::AccountDisabled,
+                            command,
+                            fingerprint.clone(),
+                            result_user,
+                        )
+                        .await;
+                }
+            }
         }
         let now = self.expiry.clock().now();
         if !manual && is_stale(now, scheduled_at) {
