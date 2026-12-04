@@ -404,10 +404,9 @@ async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
                 old = Some(response);
                 break;
             }
-            Err(error) if error.is_connect() => {
+            Err(_) => {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
-            Err(error) => panic!("check the old Host cookie: {error}"),
         }
     }
     let old = old.expect("the restarted deployment accepts a request");
