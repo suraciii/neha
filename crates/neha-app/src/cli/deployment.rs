@@ -24,7 +24,7 @@ use super::escape_text;
 
 const MANIFEST: &str = "MANIFEST.json";
 const FORMAT: &str = "neha-deployment-backup/1";
-const HOST_DB: &str = "host/neha.sqlite3";
+const HOST_DB: &str = "host/host.db";
 const HOST_CREDENTIAL_TABLES: [&str; 7] = [
     "sessions",
     "space_sessions",
@@ -48,7 +48,7 @@ const SPACE_CREDENTIAL_TABLES: [&str; 7] = [
 pub(super) enum DeploymentCommand {
     /// Copy a stopped deployment into a verified snapshot.
     Backup {
-        /// The Hosting root that contains host/neha.sqlite3.
+        /// The Hosting root that contains host/host.db.
         #[arg(long)]
         data: PathBuf,
         /// The snapshot directory to create.
@@ -138,7 +138,7 @@ fn backup(data: &Path, to: &Path) -> Result<()> {
         fs::symlink_metadata(source.join(HOST_DB))
             .map(|metadata| metadata.is_file())
             .unwrap_or(false),
-        "data directory has no regular host/neha.sqlite3"
+        "data directory has no regular host/host.db"
     );
 
     let target = absolute_normalized(to)?;
@@ -413,7 +413,7 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
         .context("backup manifest has an invalid created_at timestamp")?;
     ensure!(
         manifest.files.iter().any(|file| file.path == HOST_DB),
-        "backup manifest does not include host/neha.sqlite3"
+        "backup manifest does not include host/host.db"
     );
     for file in &manifest.files {
         validate_relative_path(&file.path)?;
@@ -907,10 +907,9 @@ fn transient_restored_file(path: &str) -> bool {
     let Some(name) = Path::new(path).file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    ["-wal", "-shm", "-journal"].iter().any(|suffix| {
-        name.strip_suffix(suffix)
-            .is_some_and(|stem| stem.ends_with(".sqlite3"))
-    })
+    ["-wal", "-shm", "-journal"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 fn remove_directory_tree(path: &Path) {

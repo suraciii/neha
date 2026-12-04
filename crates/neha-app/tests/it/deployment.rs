@@ -100,7 +100,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     }
     for required in [
         "config/secret.env",
-        "host/neha.sqlite3",
+        "host/host.db",
         "runtime.sock",
         "server.pid",
     ] {
@@ -154,7 +154,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
             .exists()
     );
 
-    let mut host = connect(&restored.join("host/neha.sqlite3")).await;
+    let mut host = connect(&restored.join("host/host.db")).await;
     for table in HOST_TABLES {
         assert_eq!(count(&mut host, table).await, 0, "Host {table}");
     }
@@ -201,7 +201,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     space.close().await.expect("close the Space database");
 
     assert_eq!(mode(&restored), 0o700);
-    assert_eq!(mode(&restored.join("host/neha.sqlite3")), 0o600);
+    assert_eq!(mode(&restored.join("host/host.db")), 0o600);
     assert_eq!(mode(&restored.join("config/secret.env")), 0o600);
     assert_eq!(mode(&space_database), 0o600);
     assert_eq!(
@@ -214,7 +214,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
 async fn restore_handles_sqlite_wal_sidecars_without_restoring_stale_credentials() {
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.data.join("host")).expect("the Host directory");
-    let mut host = connect_new(&fixture.data.join("host/neha.sqlite3")).await;
+    let mut host = connect_new(&fixture.data.join("host/host.db")).await;
     sqlx::query_scalar::<_, String>("PRAGMA journal_mode=WAL")
         .fetch_one(&mut host)
         .await
@@ -232,12 +232,12 @@ async fn restore_handles_sqlite_wal_sidecars_without_restoring_stale_credentials
     }
 
     assert_success(&backup(&fixture.data, &fixture.snapshot));
-    assert!(fixture.snapshot.join("host/neha.sqlite3-wal").exists());
+    assert!(fixture.snapshot.join("host/host.db-wal").exists());
     host.close().await.expect("close the source database");
 
     let restored = fixture._root.path().join("restored");
     assert_success(&restore(&fixture.snapshot, &restored, false));
-    let mut host = connect(&restored.join("host/neha.sqlite3")).await;
+    let mut host = connect(&restored.join("host/host.db")).await;
     assert_eq!(count(&mut host, "sessions").await, 0);
     assert_eq!(count(&mut host, "accounts").await, 1);
 }
@@ -409,7 +409,7 @@ async fn restore_ignores_credential_tables_that_do_not_exist() {
     fs::create_dir_all(fixture.data.join("host")).expect("the Host directory");
     fs::create_dir_all(fixture.data.join("spaces").join(SPACE_ID).join("db"))
         .expect("the Space database directory");
-    let mut host = connect_new(&fixture.data.join("host/neha.sqlite3")).await;
+    let mut host = connect_new(&fixture.data.join("host/host.db")).await;
     sqlx::query("CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
         .execute(&mut host)
         .await
@@ -440,7 +440,7 @@ async fn restore_ignores_credential_tables_that_do_not_exist() {
     assert_success(&backup(&fixture.data, &fixture.snapshot));
     let restored = fixture._root.path().join("restored");
     assert_success(&restore(&fixture.snapshot, &restored, false));
-    let mut host = connect(&restored.join("host/neha.sqlite3")).await;
+    let mut host = connect(&restored.join("host/host.db")).await;
     assert_eq!(count(&mut host, "accounts").await, 1);
     host.close()
         .await
@@ -487,7 +487,7 @@ async fn seeded_fixture() -> Fixture {
         WORKER_SECRET.as_bytes(),
     );
 
-    let mut host = connect_new(&fixture.data.join("host/neha.sqlite3")).await;
+    let mut host = connect_new(&fixture.data.join("host/host.db")).await;
     for statement in [
         "CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)",
         "CREATE TABLE spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL)",
@@ -508,7 +508,7 @@ async fn seeded_fixture() -> Fixture {
         .expect("a Host credential table");
     }
     host.close().await.expect("close the Host database");
-    set_mode(&fixture.data.join("host/neha.sqlite3"), 0o600);
+    set_mode(&fixture.data.join("host/host.db"), 0o600);
 
     let mut space = connect_new(
         &fixture
