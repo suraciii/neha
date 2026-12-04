@@ -1291,7 +1291,11 @@ status?: string | null,
 /**
  * The day the metadata says the Model was released.
  */
-release_date?: string | null, };
+release_date?: string | null, 
+/**
+ * Whether at least one capability used the conservative fallback.
+ */
+metadata_unavailable?: boolean | null, };
 
 /**
  * The data of `neha.notification.muted`.

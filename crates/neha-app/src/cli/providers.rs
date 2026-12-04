@@ -69,9 +69,6 @@ pub(super) enum ProviderCommand {
         /// The protocol: chat-completions, openai-responses, or anthropic-messages.
         #[arg(long, default_value = "chat-completions", value_parser = parse_protocol)]
         protocol: ProviderProtocol,
-        /// A key used only for this discovery request; it is never saved.
-        #[arg(long, value_name = "KEY")]
-        api_key: Option<String>,
         /// The catalog vendor whose metadata the Models inherit.
         #[arg(long)]
         metadata_vendor: Option<String>,
@@ -105,6 +102,11 @@ pub(super) enum ProviderCommand {
     },
     /// Refresh a Provider's Models from its endpoint or the catalog.
     Refresh {
+        /// The Provider identifier.
+        provider: Id,
+    },
+    /// Remove a Provider, its Models, and its saved key.
+    Remove {
         /// The Provider identifier.
         provider: Id,
     },
@@ -272,7 +274,6 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
         ProviderCommand::Preview {
             base_url,
             protocol,
-            api_key,
             metadata_vendor,
             models,
             discover,
@@ -290,7 +291,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 CommandCall::ProviderPreview(ProviderPreview {
                     base_url,
                     protocol,
-                    api_key,
+                    api_key: discover.then(provider_key_optional).flatten(),
                     metadata_vendor,
                     models: declarations,
                     discover,
@@ -363,6 +364,10 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     text_of(model, "name")?
                 );
             }
+        }
+        ProviderCommand::Remove { provider } => {
+            client::command(&credential, CommandCall::ProviderRemove { provider }).await?;
+            println!("Removed Provider {provider}.");
         }
         ProviderCommand::List => {
             let result = client::command(&credential, CommandCall::ProviderList).await?;
@@ -468,8 +473,9 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 ),
                 None => println!("Default Model: none"),
             }
-            let wanted = settings["default_thinking"]
+            let wanted = settings["default_thinking_preference"]
                 .as_str()
+                .or_else(|| settings["default_thinking"].as_str())
                 .map(parse_thinking)
                 .transpose()?
                 .unwrap_or(ThinkingLevel::Medium);
@@ -739,7 +745,10 @@ fn model_markers(model: &Value) -> String {
     if model["status"].as_str() == Some("deprecated") {
         markers.push("deprecated".to_owned());
     }
-    if model_source(model) == "fallback" {
+    if model["metadata_unavailable"]
+        .as_bool()
+        .unwrap_or_else(|| model_source(model) == "fallback")
+    {
         markers.push("metadata unavailable".to_owned());
     }
     if let Some(display_name) = model["display_name"].as_str()
@@ -978,6 +987,14 @@ fn provider_key() -> Result<String> {
     }
 
     rpassword::prompt_password("Provider API key: ").context("cannot read the API key")
+}
+
+/// Reads a key from the environment, without a prompt or shell argument.
+fn provider_key_optional() -> Option<String> {
+    std::env::var("NEHA_PROVIDER_KEY")
+        .ok()
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
 }
 
 #[cfg(test)]

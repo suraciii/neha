@@ -908,6 +908,10 @@ status?: string | null,
  */
 release_date?: string | null, 
 /**
+ * Whether at least one capability uses the conservative fallback.
+ */
+metadata_unavailable?: boolean | null, 
+/**
  * Whether it is the Space's default.
  */
 is_default: boolean, };

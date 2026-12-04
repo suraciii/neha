@@ -61,10 +61,10 @@ export function badgeSource(
 }
 
 export function metadataUnavailable(
-  model: Pick<Model, "name" | "source">,
+  model: Pick<Model, "name" | "source" | "metadata_unavailable">,
   vendor?: string | null,
 ): boolean {
-  return sourceOf(model, vendor).kind === "fallback";
+  return model.metadata_unavailable ?? sourceOf(model, vendor).kind === "fallback";
 }
 
 export function deprecated(model: Pick<PreviewModel, "status"> | Pick<Model, "status">): boolean {

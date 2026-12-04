@@ -135,6 +135,8 @@ A Model whose name is unchanged keeps its identity and overrides. A removed Mode
 
 `neha provider list` prints each Provider's identifier, vendor, protocol, and address.
 
+`neha provider remove <provider>` removes the Provider, its Models, and its saved key. A Bot that chose one of its Models keeps that choice and fails on its next Run with the reason.
+
 ### Models
 
 `neha model list` prints a header and one row per Model. The header names the default Model, the Space's default thinking preference, and the level the default Model actually uses.

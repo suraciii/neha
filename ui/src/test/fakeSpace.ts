@@ -4067,6 +4067,7 @@ export class FakeCommands {
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
           default_thinking: space.defaultThinking,
+          default_thinking_preference: space.defaultThinking,
         } as T;
       case "space_update": {
         if (!space.account.is_admin) {
@@ -4086,6 +4087,7 @@ export class FakeCommands {
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
           default_thinking: space.defaultThinking,
+          default_thinking_preference: space.defaultThinking,
         } as T;
       }
       case "space_quotas_update": {

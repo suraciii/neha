@@ -1821,6 +1821,9 @@ pub struct ModelData {
     /// The day the metadata says the Model was released.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// Whether at least one capability used the conservative fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_unavailable: Option<bool>,
 }
 
 /// Models recorded before tools were a capability could call them.
