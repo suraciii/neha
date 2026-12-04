@@ -48,4 +48,12 @@ fn an_empty_model_add_accepts_the_shape_that_omitted_models() {
             .unwrap()
             .is_none()
     );
+
+    let mut subset = empty_add();
+    subset.selected_models.push("atlas".to_owned());
+    assert!(
+        alternate_provider_add_fingerprint(&subset)
+            .unwrap()
+            .is_none()
+    );
 }

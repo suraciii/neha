@@ -2647,6 +2647,7 @@ async fn a_legacy_custom_model_keeps_its_values_when_refresh_discovers_it() {
         .find(|candidate| candidate["id"] == json!(model))
         .unwrap();
     assert_eq!(reset["reads_images"], false);
+    assert_eq!(reset["field_sources"]["reads_images"], "fallback");
     assert_eq!(reset["context_limit"], 1000, "other fields stay legacy");
     assert_eq!(reset["tools"], true);
     assert_eq!(reset["thinks"], true);
@@ -2682,7 +2683,9 @@ async fn a_legacy_custom_model_keeps_its_values_when_refresh_discovers_it() {
         .find(|candidate| candidate["id"] == json!(model))
         .unwrap();
     assert_eq!(reset["context_limit"], 128_000);
+    assert_eq!(reset["field_sources"]["context_limit"], "fallback");
     assert_eq!(reset["reads_images"], true, "the other override survives");
+    assert_eq!(reset["field_sources"]["reads_images"], "custom");
     assert_eq!(reset["thinks"], true);
 
     socket.close(None).await.unwrap();

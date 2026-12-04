@@ -1096,6 +1096,53 @@ fn legacy_field_sources(model: &ModelView) -> ModelFieldSources {
     }
 }
 
+/// Keeps the sources a legacy record already published, marks the fields the
+/// edit states as custom, and turns a cleared override back into a legacy
+/// value. A field reset to fallback keeps that recorded fallback.
+fn legacy_edit_field_sources(
+    selected: &ModelView,
+    overrides: &ModelOverrides,
+) -> ModelFieldSources {
+    let mut sources = selected
+        .field_sources
+        .clone()
+        .unwrap_or_else(|| legacy_field_sources(selected));
+    let old = selected.overrides.as_ref();
+    let field = |source: &mut String, current: bool, previous: bool| {
+        if current {
+            *source = "custom".to_owned();
+        } else if previous && source == "custom" {
+            *source = "legacy".to_owned();
+        }
+    };
+    field(
+        &mut sources.context_limit,
+        overrides.context_limit.is_some(),
+        old.is_some_and(|old| old.context_limit.is_some()),
+    );
+    field(
+        &mut sources.max_output,
+        overrides.max_output.is_some(),
+        old.is_some_and(|old| old.max_output.is_some()),
+    );
+    field(
+        &mut sources.reads_images,
+        overrides.reads_images.is_some(),
+        old.is_some_and(|old| old.reads_images.is_some()),
+    );
+    field(
+        &mut sources.tools,
+        overrides.tools.is_some(),
+        old.is_some_and(|old| old.tools.is_some()),
+    );
+    field(
+        &mut sources.thinking,
+        overrides.thinking.is_some(),
+        old.is_some_and(|old| old.thinking.is_some()),
+    );
+    sources
+}
+
 async fn catalog_for(
     context: &CommandContext<'_>,
     provider: &ProviderView,
@@ -1441,7 +1488,7 @@ fn resolve_edit(
             }
             resolved.source = ModelSource::Legacy;
             resolved.display_name = selected.display_name.clone();
-            resolved.field_sources = legacy_field_sources(selected);
+            resolved.field_sources = legacy_edit_field_sources(selected, overrides);
             resolved
         }
         _ => {
