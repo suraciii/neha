@@ -40,6 +40,7 @@ function BoardFormSheet(props: {
   board?: BoardView;
   bots: Bot[];
   commands: Commands;
+  returnFocusTo: () => HTMLButtonElement | undefined;
   onClose: () => void;
   onSaved: (result: BoardFormResult) => void;
 }) {
@@ -51,7 +52,11 @@ function BoardFormSheet(props: {
   let input: HTMLInputElement | undefined;
   let panel: HTMLElement | undefined;
   onSettled(() => input?.focus());
-  onCleanup(holdFocusIn({ panel: () => panel, fallback: () => input }));
+  const releaseFocus = holdFocusIn({ panel: () => panel, fallback: () => input });
+  onCleanup(() => {
+    releaseFocus();
+    props.returnFocusTo()?.focus();
+  });
 
   function toggleClaimant(bot: string) {
     setClaimants((chosen) =>
@@ -115,6 +120,7 @@ function BoardFormSheet(props: {
               class="input"
               ref={input}
               type="text"
+              required
               value={name()}
               onInput={(event) => setName(event.currentTarget.value)}
             />
@@ -140,7 +146,7 @@ function BoardFormSheet(props: {
               class="input"
               type="text"
               value={tags()}
-              placeholder={t("boards.tagsHint")}
+              placeholder={t("boards.tagsPlaceholder")}
               onInput={(event) => setTags(event.currentTarget.value)}
             />
             <span class="field__hint">{t("boards.tagsHint")}</span>
@@ -156,7 +162,11 @@ function BoardFormSheet(props: {
             <button class="btn btn--quiet" type="button" disabled={busy()} onClick={props.onClose}>
               {t("common.cancel")}
             </button>
-            <button class="btn btn--primary" type="submit" disabled={busy()}>
+            <button
+              class="btn btn--primary"
+              type="submit"
+              disabled={busy() || name().trim() === ""}
+            >
               {busy() ? t("boards.saving") : props.board ? t("boards.save") : t("boards.create")}
             </button>
           </div>
@@ -182,6 +192,8 @@ export default function BoardsPage(props: BoardsPageProps) {
   const [confirmDelete, setConfirmDelete] = createSignal<string | null>(null);
   let boardGeneration = 0;
   let taskGeneration = 0;
+  let newBoardTrigger: HTMLButtonElement | undefined;
+  let formTrigger: HTMLButtonElement | undefined;
 
   const groupNames = createMemo(() =>
     Object.fromEntries(props.groups().map((group) => [group.id, group.name])),
@@ -320,10 +332,15 @@ export default function BoardsPage(props: BoardsPageProps) {
     }
   }
 
-  function savedBoard(result: BoardFormResult) {
-    setForm(null);
+  async function savedBoard(result: BoardFormResult) {
+    await loadBoards();
     setSelectedBoard(result.board);
-    void loadBoards();
+    setForm(null);
+  }
+
+  function openForm(next: { board?: BoardView }, trigger: HTMLButtonElement) {
+    formTrigger = trigger;
+    setForm(next);
   }
 
   return (
@@ -342,8 +359,13 @@ export default function BoardsPage(props: BoardsPageProps) {
             <Icon name="chevron-left" size="sm" />
           </button>
           <h1>{props.section() === "boards" ? t("boards.title") : t("all.title")}</h1>
-          <Show when={props.section() === "boards"}>
-            <button class="btn btn--primary" type="button" onClick={() => setForm({})}>
+          <Show when={props.section() === "boards" && boards().length > 0}>
+            <button
+              class="btn btn--primary"
+              type="button"
+              ref={newBoardTrigger}
+              onClick={(event) => openForm({}, event.currentTarget)}
+            >
               {t("boards.new")}
             </button>
           </Show>
@@ -373,7 +395,12 @@ export default function BoardsPage(props: BoardsPageProps) {
           <Show when={props.section() === "all-tasks" && !error() && !loading()}>
             <Show
               when={tasks().length > 0}
-              fallback={<p class="boards-page__empty">{t("all.empty")}</p>}
+              fallback={
+                <div class="boards-page__empty">
+                  <h2>{t("all.empty")}</h2>
+                  <p>{t("all.empty.text")}</p>
+                </div>
+              }
             >
               <TaskList
                 tasks={tasks()}
@@ -392,7 +419,11 @@ export default function BoardsPage(props: BoardsPageProps) {
                 <div class="boards-page__empty">
                   <h2>{t("boards.empty")}</h2>
                   <p>{t("boards.empty.text")}</p>
-                  <button class="btn btn--primary" type="button" onClick={() => setForm({})}>
+                  <button
+                    class="btn btn--primary"
+                    type="button"
+                    onClick={(event) => openForm({}, event.currentTarget)}
+                  >
                     {t("boards.new")}
                   </button>
                 </div>
@@ -434,7 +465,7 @@ export default function BoardsPage(props: BoardsPageProps) {
                             <button
                               class="btn btn--quiet"
                               type="button"
-                              onClick={() => setForm({ board: board() })}
+                              onClick={(event) => openForm({ board: board() }, event.currentTarget)}
                             >
                               {t("boards.edit")}
                             </button>
@@ -547,6 +578,7 @@ export default function BoardsPage(props: BoardsPageProps) {
               board={form().board}
               bots={props.bots()}
               commands={props.commands}
+              returnFocusTo={() => (formTrigger?.isConnected ? formTrigger : newBoardTrigger)}
               onClose={() => setForm(null)}
               onSaved={savedBoard}
             />

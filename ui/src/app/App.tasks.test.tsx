@@ -359,8 +359,24 @@ describe("App Tasks and Boards", () => {
     await waitFor(() =>
       expect(element(view, ".boards-page").textContent).toContain("No Boards yet"),
     );
-    flush(() => fireEvent.click(button(view, "New Board")));
-    const form = element<HTMLElement>(view, ".board-form");
+    expect(view.container.querySelector(".boards-page__head .btn--primary")).toBeNull();
+    const trigger = button(view, "New Board");
+    flush(() => fireEvent.click(trigger));
+    let form = element<HTMLElement>(view, ".board-form");
+    expect(form.querySelector<HTMLInputElement>('input[type="text"]')?.required).toBe(true);
+    expect(form.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    flush(() => fireEvent.keyDown(form, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".board-form")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    flush(() => fireEvent.click(trigger));
+    form = element<HTMLElement>(view, ".board-form");
+    flush(() => fireEvent.click(button(view, "Cancel")));
+    await waitFor(() => expect(view.container.querySelector(".board-form")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    flush(() => fireEvent.click(trigger));
+    form = element<HTMLElement>(view, ".board-form");
     const fields = form.querySelectorAll<HTMLInputElement>('input[type="text"]');
     flush(() => fireEvent.input(fields[0]!, { target: { value: "Delivery" } }));
     flush(() => fireEvent.input(fields[1]!, { target: { value: "design, launch" } }));
@@ -379,6 +395,7 @@ describe("App Tasks and Boards", () => {
     await waitFor(() =>
       expect(element(view, ".boards-page__board-row").textContent).toContain("Delivery"),
     );
+    expect(document.activeElement).toBe(button(view, "New Board"));
     flush(() =>
       fireEvent.change(element<HTMLSelectElement>(view, ".boards-page__attach select"), {
         target: { value: "g1" },
@@ -530,6 +547,9 @@ describe("App Tasks and Boards", () => {
     await waitFor(() =>
       expect(element(view, ".boards-page").textContent).toContain("No readable Tasks yet"),
     );
+    const empty = element(view, ".boards-page__empty");
+    expect(empty.textContent).toContain("Tasks come from Groups and Boards.");
+    expect(empty.querySelector("button")).toBeNull();
   });
 
   it("lets a non-admin Group manager detach a Board owned by someone else", async () => {

@@ -105,11 +105,17 @@ describe("App Groups", () => {
   it("opens a Users-only Group even when the Space lists no Bots", async () => {
     space.chats = [];
     space.extraBots = [];
+    space.users = space.users.filter((user) => user.id === space.account.id);
     const view = renderApp();
     await waitFor(() => expect(view.container.querySelector(".roster__new-group")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".roster__new-group")));
     const sheet = view.container.querySelector<HTMLElement>(".group-sheet");
     if (!sheet) throw new Error("no New Group sheet");
+    expect(
+      [...sheet.querySelectorAll(".group-sheet__legend")].some(
+        (legend) => legend.textContent === "Users",
+      ),
+    ).toBe(false);
     flush(() =>
       fireEvent.input(sheet.querySelector<HTMLInputElement>("input[type=text]")!, {
         target: { value: "People" },

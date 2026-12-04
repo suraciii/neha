@@ -269,13 +269,14 @@ describe("i18n", () => {
     expect(t("settings.rowAction", { action: "重命名", name: "Work" })).toBe("Work：重命名");
   });
 
-  it("names what search covers in both locales", () => {
-    expect(t("search.placeholder")).toBe("Search Messages, Files, Bots, and Groups");
+  it("keeps the phone search placeholder short in both locales", () => {
+    expect(t("search.placeholder")).toBe("Search");
+    expect(t("search.title")).toBe("Search");
     expect(t("search.kind.message")).toBe("Messages");
     expect(t("search.kind.group")).toBe("Groups");
     flush(() => setLocale("zh-CN"));
-    // The placeholder names the kinds the contract lists in Chinese.
-    expect(t("search.placeholder")).toBe("搜索消息、文件、Bot 和群组");
+    expect(t("search.placeholder")).toBe("搜索");
+    expect(t("search.title")).toBe("搜索");
     expect(t("search.kind.bot")).toBe("Bot");
     expect(t("search.kind.group")).toBe("群组");
     expect(t("search.empty", { query: "预算" })).toBe("没有匹配“预算”的结果。");

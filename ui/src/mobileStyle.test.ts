@@ -124,7 +124,7 @@ describe("the phone Chat header", () => {
     expect(declaration(name, "display")).toBe("flex");
     expect(declaration(name, "flex")).toBe("1");
     expect(declaration(name, "min-width")).toBe("0");
-    expect(declaration(name, "min-height")).toBe("0");
+    expect(declaration(name, "min-height")).toBe("44px");
     expect(declaration(name, "padding")).toBe("0 14px 0 6px");
     expect(declaration(name, "border-radius")).toBe("999px");
     const titles = media(chat, PHONE, ".chat__titles");

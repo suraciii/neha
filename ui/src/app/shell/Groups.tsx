@@ -116,6 +116,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
   const [error, setError] = createSignal<string | null>(null);
   let panel: HTMLDivElement | undefined;
   let input: HTMLInputElement | undefined;
+  const otherUsers = () => props.users.filter((known) => known.id !== props.account.id);
 
   onSettled(() => {
     input?.focus();
@@ -180,22 +181,24 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
             />
             <span>{t("group.new.public")}</span>
           </label>
-          <fieldset class="group-sheet__members">
-            <legend class="group-sheet__legend">{t("group.new.users")}</legend>
-            <For each={props.users.filter((known) => known.id !== props.account.id)}>
-              {(user) => (
-                <label class="group-sheet__choice">
-                  <input
-                    type="checkbox"
-                    checked={users().includes(user.id)}
-                    onChange={() => toggle(user.id, users(), setUsers)}
-                  />
-                  <Avatar name={user.display_name} small />
-                  <span>{user.display_name}</span>
-                </label>
-              )}
-            </For>
-          </fieldset>
+          <Show when={otherUsers().length > 0}>
+            <fieldset class="group-sheet__members">
+              <legend class="group-sheet__legend">{t("group.new.users")}</legend>
+              <For each={otherUsers()}>
+                {(user) => (
+                  <label class="group-sheet__choice">
+                    <input
+                      type="checkbox"
+                      checked={users().includes(user.id)}
+                      onChange={() => toggle(user.id, users(), setUsers)}
+                    />
+                    <Avatar name={user.display_name} small />
+                    <span>{user.display_name}</span>
+                  </label>
+                )}
+              </For>
+            </fieldset>
+          </Show>
           <fieldset class="group-sheet__members">
             <legend class="group-sheet__legend">{t("group.new.bots")}</legend>
             <For each={props.bots}>

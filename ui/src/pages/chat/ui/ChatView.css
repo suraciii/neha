@@ -1335,7 +1335,7 @@
     display: flex;
     flex: 1;
     min-width: 0;
-    min-height: 0;
+    min-height: 44px;
     padding: 0 14px 0 6px;
     border-radius: 999px;
   }
@@ -1458,7 +1458,7 @@
   }
 
   .chat__stream {
-    padding: 14px var(--chat-gutter) 6px;
+    padding: 28px var(--chat-gutter) 6px;
   }
 
   .chat__bubble {
