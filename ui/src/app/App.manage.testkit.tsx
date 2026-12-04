@@ -1,6 +1,6 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { expect, vi } from "vitest";
+import { expect } from "vitest";
 import type {
   CatalogPreview,
   CatalogVendor,
