@@ -1030,10 +1030,15 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
     };
 
     read(context.state, |state| {
+        let default_thinking = state
+            .models
+            .values()
+            .find(|model| model.is_default && model.thinks)
+            .and_then(|model| super::selected_default_thinking(model, state.default_thinking));
         Ok(json!({
             "welcome_bot": state.welcome_bot(),
             "standing_work_paused": state.standing_work_paused,
-            "default_thinking": state.default_thinking,
+            "default_thinking": default_thinking,
             "hosted": hosted,
             "your_spaces_url": your_spaces_url,
         }))

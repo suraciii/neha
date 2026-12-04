@@ -1,6 +1,7 @@
 //! Model selection, thinking and provider retirement CLI flows.
 
 use super::*;
+use std::path::Path;
 
 #[test]
 fn the_admin_changes_the_default_model_from_the_cli() {
@@ -270,15 +271,15 @@ fn a_provider_whose_default_cannot_think_leaves_the_bot_to_its_next_request() {
 }
 
 #[test]
-fn a_provider_refresh_that_retires_a_bots_model_leaves_the_choice() {
+fn a_named_provider_refresh_keeps_its_models_and_the_bots_choice() {
     let directory = tempfile::tempdir().unwrap();
     let (server, _url) = space_with_admin(directory.path(), None);
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
     let (endpoint, _served) = models_endpoint(r#"[{"id":"survivor"}]"#);
 
-    // A thinking Model the Bot picks explicitly; the endpoint will later
-    // stop offering it.
+    // A thinking Model the Bot picks explicitly. The endpoint lists a different
+    // Model, so a refresh that wrongly discovers would retire this one.
     run(
         &home,
         &credential,
@@ -344,7 +345,7 @@ fn a_provider_refresh_that_retires_a_bots_model_leaves_the_choice() {
     assert_eq!(before.len(), 1, "{listed}");
     assert!(before[0].starts_with(&plain), "{listed}");
 
-    // The refresh retires `thinker`: it succeeds and the Bot keeps its choice.
+    // A Named Provider refreshes its declarations without calling `/models`.
     let providers = run(&home, &credential, &["provider", "list"]);
     let provider = providers
         .lines()
@@ -353,7 +354,8 @@ fn a_provider_refresh_that_retires_a_bots_model_leaves_the_choice() {
         .expect("the first Provider is listed");
     run(&home, &credential, &["provider", "refresh", &provider]);
     let listed = run(&home, &credential, &["model", "list"]);
-    assert!(listed.contains("survivor"), "{listed}");
+    assert!(listed.contains("thinker"), "{listed}");
+    assert!(!listed.contains("survivor"), "{listed}");
     assert_eq!(defaults(&listed), before, "the default stays");
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(
@@ -362,18 +364,391 @@ fn a_provider_refresh_that_retires_a_bots_model_leaves_the_choice() {
     );
     assert!(shown.contains("thinking: high"), "{shown}");
 
-    // The next request fails before a Model call and names the Model.
-    let failed = cli(
+    drop(server);
+}
+
+/// Returns the `model list` row for one exact Model name.
+fn model_row<'a>(listing: &'a str, name: &str) -> &'a str {
+    listing
+        .lines()
+        .find(|line| line.split_whitespace().nth(1) == Some(name))
+        .unwrap_or_else(|| panic!("`{listing}` has no Model row for {name:?}"))
+}
+
+/// Serves the small catalog the metadata CLI tests resolve against.
+async fn fake_catalog() -> (String, tokio::task::JoinHandle<()>) {
+    let body = serde_json::json!({
+        "fake": {
+            "id": "fake",
+            "name": "Fake",
+            "npm": "@ai-sdk/openai-compatible",
+            "api": "http://127.0.0.1:9/v1",
+            "env": ["FAKE_KEY"],
+            "models": {
+                "catalog-tool": {
+                    "id": "catalog-tool",
+                    "name": "Catalog Tool",
+                    "reasoning": true,
+                    "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
+                    "modalities": {"input": ["text", "image"], "output": ["text"]},
+                    "tool_call": true,
+                    "limit": {"context": 1000, "output": 100},
+                    "release_date": "2026-01-01",
+                },
+                "catalog-plain": {
+                    "id": "catalog-plain",
+                    "name": "Catalog Plain",
+                    "status": "deprecated",
+                    "tool_call": false,
+                    "attachment": false,
+                    "limit": {"context": 1500, "output": 150},
+                    "release_date": "2025-01-01",
+                },
+            },
+        },
+    });
+    let app = Router::new().route(
+        "/api.json",
+        get(move || {
+            let body = body.clone();
+            async move { axum::Json(body) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/api.json"), task)
+}
+
+/// Reads the record cursor directly, so a read-only CLI command proves it wrote nothing.
+async fn record_last_seq(home: &Path) -> i64 {
+    use sqlx::Connection as _;
+
+    let database = home.join("db").join("neha.sqlite3");
+    let mut connection = sqlx::SqliteConnection::connect(database.to_string_lossy().as_ref())
+        .await
+        .unwrap();
+    let value: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    value.parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (catalog_url, catalog_task) = fake_catalog().await;
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[catalog]\nurl = \"{catalog_url}\"\nrefresh_hours = 0\n"),
+    )
+    .unwrap();
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    run(&home, &credential, &["catalog", "refresh"]);
+
+    let before = record_last_seq(&home).await;
+    let shown = run(&home, &credential, &["catalog", "show", "fake"]);
+    assert!(shown.contains("Protocol: chat_completions"), "{shown}");
+    assert!(shown.contains("Base URL: http://127.0.0.1:9/v1"), "{shown}");
+    assert!(shown.contains("Default Model: catalog-tool"), "{shown}");
+    let tool = shown
+        .lines()
+        .find(|line| line.trim_start().starts_with("catalog-tool  "))
+        .unwrap_or_else(|| panic!("the catalog preview lists catalog-tool:\n{shown}"));
+    assert!(tool.contains("context 1000  max output 100"), "{tool}");
+    assert!(tool.contains("source catalog"), "{tool}");
+    assert!(tool.contains("display_name Catalog Tool"), "{tool}");
+    assert!(tool.contains("  default"), "{tool}");
+    assert!(
+        shown
+            .lines()
+            .any(|line| line.contains("catalog-plain") && line.contains("deprecated")),
+        "{shown}"
+    );
+    assert_eq!(
+        record_last_seq(&home).await,
+        before,
+        "catalog show writes nothing"
+    );
+
+    let preview = run(
         &home,
         &credential,
-        &["chat", "send", "--bot", &bot, "hello"],
+        &[
+            "provider",
+            "preview",
+            "--base-url",
+            "http://127.0.0.1:8/v1",
+            "--metadata-vendor",
+            "fake",
+            "--model",
+            "catalog-tool",
+            "--model",
+            "catalog-plain",
+            "--default-thinking",
+            "max",
+        ],
     );
-    assert!(!failed.status.success());
-    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(preview.contains("Metadata vendor: fake"), "{preview}");
+    assert!(preview.contains("Discovery: named"), "{preview}");
     assert!(
-        stderr.contains("no longer available") && stderr.contains("thinker"),
-        "{stderr}"
+        preview.contains("Default thinking: max (runs at high)"),
+        "{preview}"
     );
+    assert!(
+        preview.contains("context 1000  max output 100"),
+        "{preview}"
+    );
+    assert!(preview.contains("display_name Catalog Tool"), "{preview}");
+    assert!(preview.contains("No Provider was connected."), "{preview}");
+    assert_eq!(
+        record_last_seq(&home).await,
+        before,
+        "provider preview writes nothing"
+    );
+
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:8/v1",
+            "--metadata-vendor",
+            "fake",
+            "--model",
+            "catalog-tool",
+            "--model",
+            "catalog-plain",
+        ],
+    );
+    let listed = run(&home, &credential, &["model", "list"]);
+    let tool = model_row(&listed, "catalog-tool");
+    assert!(tool.contains("context 1000  max output 100"), "{tool}");
+    assert!(tool.contains("  images  "), "{tool}");
+    assert!(tool.contains("thinks (off,low=low,high=high)"), "{tool}");
+    assert!(tool.contains("source catalog"), "{tool}");
+    assert!(tool.contains("display_name Catalog Tool"), "{tool}");
+    assert!(tool.contains("  default"), "{tool}");
+    assert!(
+        !tool.contains("custom"),
+        "empty declarations inherit: {tool}"
+    );
+    assert!(model_row(&listed, "catalog-plain").contains("deprecated"));
+    let model = first_word(tool);
+
+    let empty = cli(&home, &credential, &["model", "set", "catalog-tool"]);
+    assert!(!empty.status.success());
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).contains("at least one field"),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+
+    run(
+        &home,
+        &credential,
+        &["model", "set", "catalog-tool", "--context-limit", "4321"],
+    );
+    let listed = run(&home, &credential, &["model", "list"]);
+    let tool = model_row(&listed, "catalog-tool");
+    assert!(tool.contains("context 4321  max output 100"), "{tool}");
+    assert!(tool.contains("  custom  "), "{tool}");
+
+    run(
+        &home,
+        &credential,
+        &[
+            "model",
+            "set",
+            "catalog-tool",
+            "--level",
+            "low=minimal",
+            "--level",
+            "high=xhigh",
+        ],
+    );
+    let listed = run(&home, &credential, &["model", "list"]);
+    assert!(
+        model_row(&listed, "catalog-tool").contains("thinks (low=minimal,high=xhigh)"),
+        "{listed}"
+    );
+
+    run(
+        &home,
+        &credential,
+        &["model", "reset", "catalog-tool", "--field", "context_limit"],
+    );
+    let listed = run(&home, &credential, &["model", "list"]);
+    let tool = model_row(&listed, "catalog-tool");
+    assert!(tool.contains("context 1000  max output 100"), "{tool}");
+    assert!(
+        tool.contains("low=minimal"),
+        "the thinking override survives: {tool}"
+    );
+    assert!(tool.contains("  custom  "), "{tool}");
+
+    run(
+        &home,
+        &credential,
+        &["model", "reset", "catalog-tool", "--field", "thinking"],
+    );
+    let listed = run(&home, &credential, &["model", "list"]);
+    let tool = model_row(&listed, "catalog-tool");
+    assert!(tool.contains("thinks (off,low=low,high=high)"), "{tool}");
+    assert!(!tool.contains("custom"), "{tool}");
+
+    run(
+        &home,
+        &credential,
+        &["model", "set", "catalog-tool", "--no-thinking"],
+    );
+    assert!(
+        model_row(&run(&home, &credential, &["model", "list"]), "catalog-tool")
+            .contains("no thinking")
+    );
+    run(&home, &credential, &["model", "reset", "catalog-tool"]);
+    let listed = run(&home, &credential, &["model", "list"]);
+    let tool = model_row(&listed, "catalog-tool");
+    assert!(tool.contains("thinks (off,low=low,high=high)"), "{tool}");
+    assert!(!tool.contains("custom"), "{tool}");
+
+    let default = run(&home, &credential, &["model", "default", "catalog-tool"]);
+    assert!(
+        default.contains(&format!("{model} (catalog-tool)")),
+        "{default}"
+    );
+
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:7/v1",
+            "--model",
+            "catalog-tool",
+        ],
+    );
+    let listed = run(&home, &credential, &["model", "list"]);
+    let duplicate = listed
+        .lines()
+        .find(|line| {
+            line.split_whitespace().nth(1) == Some("catalog-tool") && first_word(line) != model
+        })
+        .map(first_word)
+        .expect("the second Provider adds another catalog-tool");
+    let ambiguous = cli(&home, &credential, &["model", "default", "catalog-tool"]);
+    assert!(!ambiguous.status.success());
+    let stderr = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(stderr.contains("ambiguous"), "{stderr}");
+    assert!(stderr.contains(&model), "{stderr}");
+    assert!(stderr.contains(&duplicate), "{stderr}");
+    let default = run(&home, &credential, &["model", "default", &model]);
+    assert!(
+        default.contains(&format!("{model} (catalog-tool)")),
+        "{default}"
+    );
+
+    catalog_task.abort();
+    drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_preview_and_discovery_need_no_write_and_old_flags_override() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+    let (endpoint, _served) = models_endpoint(r#"[{"id":"discovered"}]"#);
+
+    let before = record_last_seq(&home).await;
+    let preview = run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "preview",
+            "--base-url",
+            &endpoint,
+            "--discover",
+            "--default-thinking",
+            "low",
+        ],
+    );
+    assert!(preview.contains("Discovery: discover"), "{preview}");
+    assert!(preview.contains("discovered"), "{preview}");
+    assert!(preview.contains("source discovered"), "{preview}");
+    assert!(
+        preview.contains("Default thinking: low (runs at none)"),
+        "{preview}"
+    );
+    assert_eq!(
+        record_last_seq(&home).await,
+        before,
+        "a keyless discovery preview writes nothing"
+    );
+
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &endpoint,
+            "--discover",
+            "--select",
+            "discovered",
+        ],
+    );
+    let listed = run(&home, &credential, &["model", "list"]);
+    let discovered = model_row(&listed, "discovered");
+    assert!(
+        discovered.contains("context 128000  max output 8192"),
+        "{discovered}"
+    );
+    assert!(discovered.contains("source discovered"), "{discovered}");
+    assert!(!discovered.contains("custom"), "{discovered}");
+
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:6/v1",
+            "--model",
+            "old-flags",
+            "--context-limit",
+            "64000",
+            "--max-output",
+            "1234",
+            "--no-images",
+            "--thinks",
+        ],
+    );
+    let listed = run(&home, &credential, &["model", "list"]);
+    let old = model_row(&listed, "old-flags");
+    assert!(old.contains("context 64000  max output 1234"), "{old}");
+    assert!(old.contains("no images"), "{old}");
+    assert!(old.contains("thinks ("), "{old}");
+    assert!(old.contains("source fallback"), "{old}");
+    assert!(old.contains("metadata unavailable"), "{old}");
+    assert!(old.contains("  custom  "), "{old}");
 
     drop(server);
 }

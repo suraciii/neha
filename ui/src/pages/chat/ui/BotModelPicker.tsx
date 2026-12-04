@@ -5,6 +5,7 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Model, Provider, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 
@@ -18,6 +19,8 @@ interface BotModelPickerProps {
   // The name of the Model the Bot holds when the Space no longer lists it.
   modelName?: string;
   thinking: string;
+  // The Space's resolved default, when the Bot follows it.
+  defaultThinking?: ThinkingLevel | null;
   // The levels the effective Model accepts, cheapest first.
   levels: ThinkingLevel[];
   busy: boolean;
@@ -140,8 +143,16 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     const model =
       props.model === ""
         ? t("bot.model.default")
-        : (props.models.find((known) => known.id === props.model)?.name ?? props.model);
-    if (props.thinking === "") return model;
+        : (props.models.find((known) => known.id === props.model)?.display_name ??
+          props.models.find((known) => known.id === props.model)?.name ??
+          props.model);
+    if (props.thinking === "") {
+      return props.defaultThinking
+        ? `${model} · ${t("bot.model.thinking.runsAt", {
+            level: t(`level.${props.defaultThinking}`),
+          })}`
+        : model;
+    }
     return `${model} · ${t(`level.${props.thinking as ThinkingLevel}`)}`;
   }
 
@@ -249,8 +260,21 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                             onChange={() => chooseModel(model.id)}
                             onClick={() => chooseModel(model.id)}
                           />
-                          <span class="bot-model__name">{model.name}</span>
+                          <span class="bot-model__name">
+                            <span>{model.display_name ?? model.name}</span>
+                            <Show when={model.display_name && model.display_name !== model.name}>
+                              <span class="bot-model__id mono">{model.name}</span>
+                            </Show>
+                          </span>
                           <span class="bot-model__meta">{abilities(model)}</span>
+                          <span class="bot-model__marks">
+                            <Show when={deprecated(model)}>
+                              <span class="badge badge--warning">{t("model.deprecated")}</span>
+                            </Show>
+                            <Show when={metadataUnavailable(model)}>
+                              <span class="badge">{t("model.metadataUnavailable")}</span>
+                            </Show>
+                          </span>
                           <Show when={props.model === model.id}>
                             <Icon name="check" size="sm" />
                           </Show>
@@ -282,6 +306,13 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                   onClick={() => chooseThinking("")}
                 />
                 <span class="bot-model__name">{t("bot.model.thinking.follow")}</span>
+                <Show when={props.defaultThinking}>
+                  <span class="bot-model__meta">
+                    {t("bot.model.thinking.runsAt", {
+                      level: t(`level.${props.defaultThinking as ThinkingLevel}`),
+                    })}
+                  </span>
+                </Show>
                 <Show when={props.thinking === ""}>
                   <Icon name="check" size="sm" />
                 </Show>

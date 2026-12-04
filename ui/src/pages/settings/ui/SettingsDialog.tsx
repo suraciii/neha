@@ -3,6 +3,7 @@ import type {
   Account,
   AuthenticatorStart,
   Bot,
+  CatalogPreview,
   CatalogStatus,
   CatalogVendor,
   Computer,
@@ -10,7 +11,10 @@ import type {
   InFlightMode,
   Invitation,
   Model,
+  ModelOverrideField,
+  ModelOverrides,
   Provider,
+  ProviderPreviewResult,
   ProviderProtocol,
   Session,
   ThinkingLevel,
@@ -192,12 +196,18 @@ interface SettingsDialogProps {
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onRemove: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
-  // Replaces the values a manual Model sends for its thinking levels, or
-  // resets them to the protocol's defaults when the levels are null.
-  onThinking: (
-    model: string,
-    levels: { level: ThinkingLevel; api: string | null }[] | null,
-  ) => Promise<boolean>;
+  onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
+  onResetModel: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
+  onPreviewCatalog: (
+    vendor: string,
+    protocol: ProviderProtocol | null,
+  ) => Promise<CatalogPreview | null>;
+  onPreviewProvider: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    metadataVendor: string | null;
+  }) => Promise<ProviderPreviewResult | null>;
   onCatalog: () => Promise<boolean>;
   // Makes an invitation with an optional label and answers it once, so its link
   // and QR code show in the panel that creates them. The Space never reads the
@@ -447,7 +457,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onReplaceKey={props.onReplaceKey}
                   onRemove={props.onRemove}
                   onDefault={props.onDefault}
-                  onThinking={props.onThinking}
+                  onSet={props.onSet}
+                  onReset={props.onResetModel}
+                  onPreviewCatalog={props.onPreviewCatalog}
+                  onPreviewProvider={props.onPreviewProvider}
                   onCatalog={props.onCatalog}
                   onNote={showNote}
                 />

@@ -165,6 +165,7 @@ describe("record subscription", () => {
         "presence",
         "standing_work",
         "computer_changes",
+        "model_metadata",
       ],
     });
     await commands.close();
@@ -314,6 +315,7 @@ describe("record subscription", () => {
         "presence",
         "standing_work",
         "computer_changes",
+        "model_metadata",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({

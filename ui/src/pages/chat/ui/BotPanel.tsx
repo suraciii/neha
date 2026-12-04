@@ -1,4 +1,14 @@
-import { createSignal, createTrackedEffect, For, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createTrackedEffect,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import type {
   Account,
   Bot,
@@ -18,6 +28,7 @@ import type {
   Rule,
   RunActivity,
   Skill,
+  SpaceSettings,
   StandingWorkView,
   ThinkingLevel,
   User,
@@ -186,6 +197,7 @@ export default function BotPanel(props: BotPanelProps) {
   // so a refused write returns to the value the Bot really has.
   const [pendingPrimary, setPendingPrimary] = createSignal<boolean | null>(null);
   const [pendingManage, setPendingManage] = createSignal<boolean | null>(null);
+  const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
   const botNotifications = createNotificationMuteToggle({
     muted: () => props.bot !== null && props.notificationMuted({ kind: "bot", bot: props.bot.id }),
     busy: () => props.bot !== null && props.notificationBusy({ kind: "bot", bot: props.bot.id }),
@@ -212,6 +224,28 @@ export default function BotPanel(props: BotPanelProps) {
     setPendingPrimary(null);
     setPendingManage(null);
     if (!props.standing.supported) setTab("activity");
+  });
+
+  // The Space resolves the thinking level a following Bot actually uses. The
+  // panel reads it with the default Model so it can say "runs at Low" without
+  // changing the Bot's own absent choice.
+  let thinkingRequest = 0;
+  createEffect(
+    () => props.models.find((model) => model.is_default)?.id ?? null,
+    (_id) => {
+      const request = ++thinkingRequest;
+      void props.commands
+        .command<SpaceSettings>("space_settings")
+        .then((answer) => {
+          if (request === thinkingRequest) setDefaultThinking(answer.default_thinking ?? null);
+        })
+        .catch(() => {
+          // The Model choice still works when this optional display read fails.
+        });
+    },
+  );
+  onCleanup(() => {
+    thinkingRequest += 1;
   });
 
   // The panel takes focus when it opens, so a keyboard reader lands in the
@@ -247,6 +281,14 @@ export default function BotPanel(props: BotPanelProps) {
   const modelGone = () =>
     draft().model !== "" && !props.models.some((known) => known.id === draft().model);
   const needsDefault = () => draft().model === "" && !hasDefault();
+  const thinkingGap = createMemo(() => {
+    const wanted = (draft().thinking || defaultThinking()) as ThinkingLevel | null;
+    if (!wanted || !chosen() || levels().includes(wanted)) return null;
+    if (wanted === "off" && levels().length === 0) return null;
+    if (levels().length === 0) return { wanted, nearest: "off" as ThinkingLevel };
+    const nearest = nearestLevel(levels(), wanted);
+    return nearest ? { wanted, nearest } : null;
+  });
 
   function kindLabel(): string {
     if (props.computer === null) return t("common.loading");
@@ -384,7 +426,7 @@ export default function BotPanel(props: BotPanelProps) {
   // that follows the Space's default says so.
   function modelName(bot: Bot): string {
     const model = inUse(props.models, bot.model ?? "");
-    if (model !== undefined) return model.name;
+    if (model !== undefined) return model.display_name ?? model.name;
     if (bot.model !== null) {
       if (!isOwner()) return bot.model_name ?? t("bot.model.selected");
       return bot.model_name
@@ -396,7 +438,12 @@ export default function BotPanel(props: BotPanelProps) {
   }
 
   function thinkingName(bot: Bot): string {
-    return bot.thinking === null ? t("bot.model.default") : t(`level.${bot.thinking}`);
+    if (bot.thinking !== null) return t(`level.${bot.thinking}`);
+    return defaultThinking()
+      ? `${t("bot.model.default")} · ${t("bot.model.thinking.runsAt", {
+          level: t(`level.${defaultThinking() as ThinkingLevel}`),
+        })}`
+      : t("bot.model.default");
   }
 
   // The skills and MCP servers the Bot has enabled, named by the Space's lists.
@@ -1197,6 +1244,7 @@ export default function BotPanel(props: BotPanelProps) {
                         model={draft().model}
                         modelName={props.bot?.model_name ?? undefined}
                         thinking={draft().thinking}
+                        defaultThinking={defaultThinking()}
                         levels={levels()}
                         busy={props.busy}
                         onModel={(model) => void pickModel(model)}
@@ -1212,6 +1260,16 @@ export default function BotPanel(props: BotPanelProps) {
                   </Show>
                   <Show when={isOwner() && props.models.length > 0 && needsDefault()}>
                     <p class="field__hint field__hint--warn">{t("bot.model.noDefault.hint")}</p>
+                  </Show>
+                  <Show when={thinkingGap()}>
+                    {(gap) => (
+                      <p class="field__hint field__hint--warn">
+                        {t("bot.model.thinking.unavailable", {
+                          level: t(`level.${gap().wanted as ThinkingLevel}`),
+                          nearest: t(`level.${gap().nearest}`),
+                        })}
+                      </p>
+                    )}
                   </Show>
                   <Show when={!isOwner()}>
                     <div class="detail-list">

@@ -635,8 +635,14 @@ pub struct CatalogModel {
     pub reads_images: bool,
     /// The context window in tokens.
     pub context_limit: u32,
+    /// Whether the wire entry stated a positive context limit.
+    #[serde(default)]
+    pub(crate) context_limit_stated: bool,
     /// The largest output in tokens.
     pub max_output: u32,
+    /// Whether the wire entry stated a positive output limit.
+    #[serde(default)]
+    pub(crate) max_output_stated: bool,
     /// The reasoning options the vendor names, kept raw so a connection can
     /// derive the values its protocol accepts.
     pub(crate) reasoning_options: Vec<WireReasoningOption>,
@@ -914,6 +920,8 @@ impl WireModel {
         } = self;
         let id = if id.is_empty() { key } else { id };
         let name = if name.is_empty() { id.clone() } else { name };
+        let context_limit = limit.context.filter(|limit| *limit > 0);
+        let max_output = limit.output.filter(|limit| *limit > 0);
 
         CatalogModel {
             reasoning_options,
@@ -924,14 +932,10 @@ impl WireModel {
             reads_images: modalities
                 .map(|modalities| modalities.input.iter().any(|kind| kind == "image"))
                 .unwrap_or(false),
-            context_limit: limit
-                .context
-                .filter(|limit| *limit > 0)
-                .unwrap_or(DEFAULT_CONTEXT_LIMIT),
-            max_output: limit
-                .output
-                .filter(|limit| *limit > 0)
-                .unwrap_or(DEFAULT_MAX_OUTPUT),
+            context_limit: context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT),
+            context_limit_stated: context_limit.is_some(),
+            max_output: max_output.unwrap_or(DEFAULT_MAX_OUTPUT),
+            max_output_stated: max_output.is_some(),
             release_date: release_date.filter(|date| !date.is_empty()),
             status: status.filter(|status| !status.is_empty()),
         }

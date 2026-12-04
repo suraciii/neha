@@ -391,6 +391,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     command(
         &mut socket,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,

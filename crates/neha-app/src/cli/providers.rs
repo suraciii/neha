@@ -4,12 +4,13 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::{
-    CommandCall, ModelSpec, ProviderAdd, ProviderConnect, ProviderProtocol, ThinkingLevel,
-    ThinkingLevelInput,
+    CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ProviderAdd,
+    ProviderConnect, ProviderPreview, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingLevelInput, ThinkingOption, ThinkingOverride,
 };
 use serde_json::Value;
 
-use super::{id_of, parse_thinking, text_of};
+use super::{id_of, parse_thinking, text_of, visible_text};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -29,19 +30,28 @@ pub(super) enum ProviderCommand {
             required_unless_present = "discover"
         )]
         models: Vec<String>,
-        /// The Model's context window in tokens.
-        #[arg(long, default_value_t = 128_000)]
-        context_limit: u32,
-        /// The Model's largest reply in tokens.
-        #[arg(long, default_value_t = 8_192)]
-        max_output: u32,
-        /// The Model does not read images.
+        /// The catalog vendor whose metadata the Models inherit.
+        #[arg(long)]
+        metadata_vendor: Option<String>,
+        /// The default Model name; absent lets the Space choose.
+        #[arg(long)]
+        default_model: Option<String>,
+        /// A discovered Model to keep; repeat for more, or omit to keep all.
+        #[arg(long, value_name = "NAME", requires = "discover")]
+        select: Vec<String>,
+        /// The Model's context window in tokens (deprecated; prefers catalog metadata).
+        #[arg(long)]
+        context_limit: Option<u32>,
+        /// The Model's largest reply in tokens (deprecated; prefers catalog metadata).
+        #[arg(long)]
+        max_output: Option<u32>,
+        /// The Model does not read images (deprecated; prefers catalog metadata).
         #[arg(long)]
         no_images: bool,
-        /// The Model cannot call tools.
+        /// The Model cannot call tools (deprecated; prefers catalog metadata).
         #[arg(long)]
         no_tools: bool,
-        /// The Model can think before it answers.
+        /// The Model can think before it answers (deprecated; prefers catalog metadata).
         #[arg(long)]
         thinks: bool,
         /// The Space's default thinking level: off, minimal, low, medium, high, or max.
@@ -50,6 +60,34 @@ pub(super) enum ProviderCommand {
         /// Ask the endpoint for its Models instead of naming them.
         #[arg(long, conflicts_with = "models")]
         discover: bool,
+    },
+    /// Preview a custom Provider without connecting it or saving its key.
+    Preview {
+        /// The Provider's base URL, such as http://127.0.0.1:8000/v1.
+        #[arg(long)]
+        base_url: String,
+        /// The protocol: chat-completions, openai-responses, or anthropic-messages.
+        #[arg(long, default_value = "chat-completions", value_parser = parse_protocol)]
+        protocol: ProviderProtocol,
+        /// A key used only for this discovery request; it is never saved.
+        #[arg(long, value_name = "KEY")]
+        api_key: Option<String>,
+        /// The catalog vendor whose metadata the Models inherit.
+        #[arg(long)]
+        metadata_vendor: Option<String>,
+        /// A Model name at the Provider; repeat for more, or use --discover.
+        #[arg(
+            long = "model",
+            value_name = "NAME",
+            required_unless_present = "discover"
+        )]
+        models: Vec<String>,
+        /// Ask the endpoint for its Models instead of naming them.
+        #[arg(long, conflicts_with = "models")]
+        discover: bool,
+        /// Show the default Model's closest effective level for this preference.
+        #[arg(long, value_parser = parse_thinking)]
+        default_thinking: Option<ThinkingLevel>,
     },
     /// Connect a Provider the catalog knows.
     Connect {
@@ -78,6 +116,14 @@ pub(super) enum ProviderCommand {
 pub(super) enum CatalogCommand {
     /// List the Providers the catalog knows.
     List,
+    /// Show how a catalog vendor's Models resolve, without writing.
+    Show {
+        /// The catalog id of the Provider, such as openai or deepseek.
+        vendor: String,
+        /// Override the preset protocol.
+        #[arg(long, value_parser = parse_protocol)]
+        protocol: Option<ProviderProtocol>,
+    },
     /// Show the catalog cache state.
     Status,
     /// Fetch the catalog from models.dev.
@@ -90,10 +136,47 @@ pub(super) enum ModelCommand {
     List,
     /// Make a Model the Space's default Model.
     Default {
-        /// The Model the Space uses by default from now on.
-        model: Id,
+        /// The Model identifier or exact Model name.
+        model: String,
     },
-    /// Change the values a manual Model sends for its thinking levels.
+    /// Override only the stated fields of a Model.
+    Set {
+        /// The Model identifier or exact Model name.
+        model: String,
+        /// The Model's context window in tokens.
+        #[arg(long)]
+        context_limit: Option<u32>,
+        /// The Model's largest reply in tokens.
+        #[arg(long)]
+        max_output: Option<u32>,
+        /// The Model reads images.
+        #[arg(long, conflicts_with = "no_images")]
+        images: bool,
+        /// The Model does not read images.
+        #[arg(long, conflicts_with = "images")]
+        no_images: bool,
+        /// The Model can call tools.
+        #[arg(long, conflicts_with = "no_tools")]
+        tools: bool,
+        /// The Model cannot call tools.
+        #[arg(long, conflicts_with = "tools")]
+        no_tools: bool,
+        /// One LEVEL or LEVEL=API per level, replacing the whole mapping.
+        #[arg(long = "level", value_name = "LEVEL[=API]")]
+        levels: Vec<String>,
+        /// The Model does not think.
+        #[arg(long, conflicts_with = "levels")]
+        no_thinking: bool,
+    },
+    /// Clear stated overrides, or every override when no field is named.
+    Reset {
+        /// The Model identifier or exact Model name.
+        model: String,
+        /// The field to restore: context_limit, max_output, reads_images, tools, or thinking.
+        #[arg(long = "field", value_name = "FIELD", value_parser = parse_override_field)]
+        fields: Vec<ModelOverrideField>,
+    },
+    /// Change a Model's thinking mapping.
     Thinking {
         #[command(subcommand)]
         action: ModelThinkingCommand,
@@ -104,19 +187,19 @@ pub(super) enum ModelCommand {
 pub(super) enum ModelThinkingCommand {
     /// Replace the value each thinking level sends to the Provider API.
     Set {
-        /// The Model identifier.
-        model: Id,
+        /// The Model identifier or exact Model name.
+        model: String,
         /// One LEVEL or LEVEL=API per level, replacing the whole mapping: a
         /// level it does not name is removed. An empty API sends no value, and
         /// off sends none.
         #[arg(long = "level", value_name = "LEVEL[=API]", required = true)]
         levels: Vec<String>,
     },
-    /// Restore a Model that has a thinking mapping to its Provider
-    /// protocol's default values.
+    /// Clear a catalog Model's override, or restore a manual Model's
+    /// protocol defaults when it has a thinking mapping.
     Reset {
-        /// The Model identifier.
-        model: Id,
+        /// The Model identifier or exact Model name.
+        model: String,
     },
 }
 
@@ -127,6 +210,9 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             base_url,
             protocol,
             models,
+            metadata_vendor,
+            default_model,
+            select,
             context_limit,
             max_output,
             no_images,
@@ -136,29 +222,32 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             discover,
         } => {
             let api_key = provider_key()?;
-            let default = models.first().cloned();
+            let overrides = provider_add_overrides(
+                protocol,
+                context_limit,
+                max_output,
+                no_images,
+                no_tools,
+                thinks,
+            );
+            let declarations = models
+                .into_iter()
+                .map(|name| ModelDeclaration {
+                    name,
+                    overrides: overrides.clone(),
+                })
+                .collect();
             let result = client::command(
                 &credential,
                 CommandCall::ProviderAdd(ProviderAdd {
-                    declarations: Vec::new(),
-                    metadata_vendor: None,
+                    declarations,
+                    metadata_vendor,
                     protocol,
                     base_url: base_url.clone(),
                     api_key,
-                    models: models
-                        .into_iter()
-                        .map(|name| ModelSpec {
-                            name,
-                            context_limit,
-                            max_output,
-                            reads_images: !no_images,
-                            thinks,
-                            tools: !no_tools,
-                            thinking: None,
-                            thinking_levels: Vec::new(),
-                        })
-                        .collect(),
-                    default_model: default,
+                    models: Vec::new(),
+                    default_model,
+                    selected_models: select,
                     thinking,
                     vendor: None,
                     discover,
@@ -179,6 +268,54 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     text_of(model, "name")?
                 );
             }
+        }
+        ProviderCommand::Preview {
+            base_url,
+            protocol,
+            api_key,
+            metadata_vendor,
+            models,
+            discover,
+            default_thinking,
+        } => {
+            let declarations = models
+                .into_iter()
+                .map(|name| ModelDeclaration {
+                    name,
+                    overrides: ModelOverrides::default(),
+                })
+                .collect();
+            let result = client::command(
+                &credential,
+                CommandCall::ProviderPreview(ProviderPreview {
+                    base_url,
+                    protocol,
+                    api_key,
+                    metadata_vendor,
+                    models: declarations,
+                    discover,
+                }),
+            )
+            .await?;
+            print_resolved_provider(&result, "Provider preview")?;
+            if let Some(wanted) = default_thinking {
+                let effective = result["default_model"]
+                    .as_str()
+                    .and_then(|name| preview_model_named(&result, name))
+                    .and_then(|model| effective_thinking(model, wanted));
+                match effective {
+                    Some(level) => println!(
+                        "  Default thinking: {} (runs at {})",
+                        thinking_level_text(wanted),
+                        thinking_level_text(level)
+                    ),
+                    None => println!(
+                        "  Default thinking: {} (runs at none)",
+                        thinking_level_text(wanted)
+                    ),
+                }
+            }
+            println!("No Provider was connected.");
         }
         ProviderCommand::Connect {
             vendor,
@@ -266,6 +403,12 @@ pub(super) async fn catalog(command: CatalogCommand) -> Result<()> {
                 );
             }
         }
+        CatalogCommand::Show { vendor, protocol } => {
+            let title = format!("Catalog {vendor}");
+            let result =
+                client::command(&credential, CommandCall::CatalogShow { vendor, protocol }).await?;
+            print_resolved_provider(&result, &title)?;
+        }
         CatalogCommand::Status => {
             let status = client::command(&credential, CommandCall::CatalogStatus).await?;
             println!(
@@ -312,71 +455,123 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
     match command {
         ModelCommand::List => {
             let result = client::command(&credential, CommandCall::ModelList).await?;
-            for model in result.as_array().context("no Models in the answer")? {
+            let models = result.as_array().context("no Models in the answer")?;
+            let settings = client::command(&credential, CommandCall::SpaceSettings).await?;
+            let default = models
+                .iter()
+                .find(|model| model["is_default"].as_bool().unwrap_or(false));
+            match default {
+                Some(model) => println!(
+                    "Default Model: {} ({})",
+                    id_of(model, "id")?,
+                    visible_text(text_of(model, "name")?)
+                ),
+                None => println!("Default Model: none"),
+            }
+            let wanted = settings["default_thinking"]
+                .as_str()
+                .map(parse_thinking)
+                .transpose()?
+                .unwrap_or(ThinkingLevel::Medium);
+            match default {
+                Some(model) => match effective_thinking(model, wanted) {
+                    Some(level) => println!(
+                        "Default thinking: {} (runs at {})",
+                        thinking_level_text(wanted),
+                        thinking_level_text(level)
+                    ),
+                    None => println!(
+                        "Default thinking: {} (runs at none)",
+                        thinking_level_text(wanted)
+                    ),
+                },
+                None => println!("Default thinking: {}", thinking_level_text(wanted)),
+            }
+            for model in models {
                 let default = if model["is_default"].as_bool().unwrap_or(false) {
                     "  default"
                 } else {
                     ""
                 };
-                let images = if model["reads_images"].as_bool().unwrap_or(false) {
-                    "images"
-                } else {
-                    "no images"
-                };
-                let thinks = if model["thinks"].as_bool().unwrap_or(false) {
-                    match thinking_line(model.get("thinking").filter(|value| !value.is_null())) {
-                        text if text != "thinks" => text,
-                        _ => {
-                            // A record written before mappings existed names
-                            // its levels the old way.
-                            if let Some(levels) = model["thinking_levels"].as_array()
-                                && !levels.is_empty()
-                            {
-                                format!(
-                                    "thinks ({})",
-                                    levels
-                                        .iter()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join(",")
-                                )
-                            } else {
-                                "thinks".to_owned()
-                            }
-                        }
-                    }
-                } else {
-                    "no thinking".to_owned()
-                };
-                let tools = if model["tools"].as_bool().unwrap_or(true) {
-                    "tools"
-                } else {
-                    "no tools"
-                };
                 println!(
-                    "{}  {}  context {}  max output {}  {images}  {thinks}  {tools}{default}",
+                    "{}  {}  {}{}{}",
                     id_of(model, "id")?,
-                    text_of(model, "name")?,
-                    model["context_limit"].as_u64().unwrap_or_default(),
-                    model["max_output"].as_u64().unwrap_or_default()
+                    visible_text(text_of(model, "name")?),
+                    model_summary(model),
+                    model_markers(model),
+                    default
                 );
             }
         }
         ModelCommand::Default { model } => {
+            let model = resolve_model(&credential, &model).await?;
             let result = client::command(&credential, CommandCall::ModelDefault { model }).await?;
-            let name = result["models"]
-                .as_array()
-                .and_then(|models| {
-                    models
-                        .iter()
-                        .find(|view| view["id"] == serde_json::json!(model))
-                })
-                .and_then(|view| view["name"].as_str())
-                .unwrap_or_default();
-            println!("The default Model is now {model} ({name}).");
+            let selected =
+                response_model(&result, model).context("no default Model in the answer")?;
+            println!(
+                "The default Model is now {model} ({}).",
+                visible_text(text_of(selected, "name")?)
+            );
+        }
+        ModelCommand::Set {
+            model,
+            context_limit,
+            max_output,
+            images,
+            no_images,
+            tools,
+            no_tools,
+            levels,
+            no_thinking,
+        } => {
+            if context_limit.is_none()
+                && max_output.is_none()
+                && !images
+                && !no_images
+                && !tools
+                && !no_tools
+                && levels.is_empty()
+                && !no_thinking
+            {
+                bail!("model set needs at least one field to override");
+            }
+            let model = resolve_model(&credential, &model).await?;
+            let mut overrides = ModelOverrides {
+                context_limit,
+                max_output,
+                reads_images: stated_bool(images, no_images),
+                tools: stated_bool(tools, no_tools),
+                thinking: no_thinking.then_some(ThinkingOverride::Disabled),
+            };
+            if !levels.is_empty() {
+                let protocol = model_protocol(&credential, model).await?;
+                let options = levels
+                    .iter()
+                    .map(|value| {
+                        let input = parse_thinking_level(value)?;
+                        Ok(ThinkingOption {
+                            level: input.level,
+                            api: thinking_api_value(protocol, input.api)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                overrides.thinking = Some(ThinkingOverride::Mapping(Thinking { levels: options }));
+            }
+            let result = client::command(
+                &credential,
+                CommandCall::ModelSet(ModelSet { model, overrides }),
+            )
+            .await?;
+            print_model_update(&result, model)?;
+        }
+        ModelCommand::Reset { model, fields } => {
+            let model = resolve_model(&credential, &model).await?;
+            let result =
+                client::command(&credential, CommandCall::ModelReset { model, fields }).await?;
+            print_model_update(&result, model)?;
         }
         ModelCommand::Thinking { action } => {
-            let (model, levels) = match action {
+            let (reference, levels) = match action {
                 ModelThinkingCommand::Set { model, levels } => (
                     model,
                     Some(
@@ -388,18 +583,13 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 ),
                 ModelThinkingCommand::Reset { model } => (model, None),
             };
+            let model = resolve_model(&credential, &reference).await?;
             let result =
                 client::command(&credential, CommandCall::ModelThinkingSet { model, levels })
                     .await?;
-            let selected = result["models"].as_array().and_then(|models| {
-                models
-                    .iter()
-                    .find(|view| view["id"] == serde_json::json!(model))
-            });
-            let name = selected
-                .and_then(|view| view["name"].as_str())
-                .unwrap_or_default();
-            let thinking = selected.and_then(|view| view.get("thinking"));
+            let selected = response_model(&result, model).context("no Model in the answer")?;
+            let name = visible_text(text_of(selected, "name")?);
+            let thinking = selected.get("thinking");
             let sends = match thinking.and_then(thinking_mapping_text) {
                 Some(text) => format!("it sends {text}"),
                 None => "it sends no reasoning control".to_owned(),
@@ -409,6 +599,321 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Reads the Models the Space offers.
+async fn model_list(credential: &Credential) -> Result<Vec<Value>> {
+    let result = client::command(credential, CommandCall::ModelList).await?;
+    Ok(result
+        .as_array()
+        .context("no Models in the answer")?
+        .clone())
+}
+
+/// Resolves a Model id, or an exact name held by exactly one Model.
+async fn resolve_model(credential: &Credential, reference: &str) -> Result<Id> {
+    if let Ok(model) = reference.parse::<Id>() {
+        return Ok(model);
+    }
+    let models = model_list(credential).await?;
+    let matching = models
+        .iter()
+        .filter(|model| model["name"].as_str() == Some(reference))
+        .collect::<Vec<_>>();
+    match matching.as_slice() {
+        [model] => id_of(model, "id"),
+        [] => bail!("no Model is named {reference:?}"),
+        _ => {
+            let candidates = matching
+                .iter()
+                .map(|model| {
+                    let id = id_of(model, "id")?;
+                    let provider = id_of(model, "provider")?;
+                    Ok::<_, anyhow::Error>(format!("{id} (Provider {provider})"))
+                })
+                .collect::<Result<Vec<_>>>()?
+                .join(", ");
+            bail!("Model name {reference:?} is ambiguous; use a Model id. Candidates: {candidates}")
+        }
+    }
+}
+
+/// Finds one Model in a command answer.
+fn response_model(result: &Value, model: Id) -> Option<&Value> {
+    let wanted = model.to_string();
+    result["models"]
+        .as_array()?
+        .iter()
+        .find(|view| view["id"].as_str() == Some(wanted.as_str()))
+}
+
+/// Finds one named Model in a preview answer.
+fn preview_model_named<'a>(result: &'a Value, name: &str) -> Option<&'a Value> {
+    result["models"]
+        .as_array()?
+        .iter()
+        .find(|model| model["name"].as_str() == Some(name))
+}
+
+/// Reads the protocol of the Provider that offers one Model.
+async fn model_protocol(credential: &Credential, model: Id) -> Result<ProviderProtocol> {
+    let models = model_list(credential).await?;
+    let selected = models
+        .iter()
+        .find(|view| view["id"].as_str() == Some(model.to_string().as_str()))
+        .context("no such Model")?;
+    let provider = id_of(selected, "provider")?;
+    let result = client::command(credential, CommandCall::ProviderList).await?;
+    let selected = result
+        .as_array()
+        .context("no Providers in the answer")?
+        .iter()
+        .find(|view| view["id"].as_str() == Some(provider.to_string().as_str()))
+        .context("the Model has no Provider")?;
+    parse_protocol(text_of(selected, "protocol")?)
+}
+
+/// Prints the resolved fields shared by catalog and custom previews.
+fn print_resolved_provider(result: &Value, title: &str) -> Result<()> {
+    println!("{title}");
+    println!("  Protocol: {}", text_of(result, "protocol")?);
+    println!("  Base URL: {}", result["base_url"].as_str().unwrap_or("-"));
+    if let Some(vendor) = result["metadata_vendor"].as_str() {
+        println!("  Metadata vendor: {vendor}");
+    }
+    if let Some(mode) = result["discovery_mode"].as_str() {
+        println!("  Discovery: {mode}");
+    }
+    println!(
+        "  Default Model: {}",
+        result["default_model"].as_str().unwrap_or("none")
+    );
+    let default = result["default_model"].as_str();
+    for model in result["models"]
+        .as_array()
+        .context("no Models in the answer")?
+    {
+        let is_default = default == model["name"].as_str();
+        println!(
+            "  {}  {}{}{}",
+            visible_text(text_of(model, "name")?),
+            model_summary(model),
+            model_markers(model),
+            if is_default { "  default" } else { "" }
+        );
+    }
+    Ok(())
+}
+
+/// The capability fields and source printed for one resolved Model.
+fn model_summary(model: &Value) -> String {
+    let images = if model["reads_images"].as_bool().unwrap_or(false) {
+        "images"
+    } else {
+        "no images"
+    };
+    let tools = if model["tools"].as_bool().unwrap_or(true) {
+        "tools"
+    } else {
+        "no tools"
+    };
+    format!(
+        "context {}  max output {}  {images}  {}  {tools}  source {}",
+        model["context_limit"].as_u64().unwrap_or_default(),
+        model["max_output"].as_u64().unwrap_or_default(),
+        thinking_text(model),
+        model_source(model)
+    )
+}
+
+/// Stable markers that follow a Model's resolved fields.
+fn model_markers(model: &Value) -> String {
+    let mut markers = Vec::new();
+    if model.get("overrides").is_some_and(|value| {
+        value
+            .as_object()
+            .is_some_and(|overrides| !overrides.is_empty())
+    }) {
+        markers.push("custom".to_owned());
+    }
+    if model["status"].as_str() == Some("deprecated") {
+        markers.push("deprecated".to_owned());
+    }
+    if model_source(model) == "fallback" {
+        markers.push("metadata unavailable".to_owned());
+    }
+    if let Some(display_name) = model["display_name"].as_str()
+        && display_name != model["name"].as_str().unwrap_or_default()
+    {
+        markers.push(format!("display_name {}", visible_text(display_name)));
+    }
+    if markers.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", markers.join("  "))
+    }
+}
+
+/// The source marker of one Model; an older answer names a legacy Model.
+fn model_source(model: &Value) -> &'static str {
+    match model["source"]["kind"].as_str() {
+        Some("catalog") => "catalog",
+        Some("discovered") => "discovered",
+        Some("fallback") => "fallback",
+        Some("legacy") => "legacy",
+        None => "legacy",
+        _ => "unknown",
+    }
+}
+
+/// The thinking capabilities printed for one Model.
+fn thinking_text(model: &Value) -> String {
+    if !model["thinks"].as_bool().unwrap_or(false) {
+        return "no thinking".to_owned();
+    }
+    if let Some(thinking) = model.get("thinking").filter(|value| !value.is_null()) {
+        let text = thinking_line(Some(thinking));
+        if text != "thinks" {
+            return text;
+        }
+    }
+    // A record written before mappings existed names its levels the old way.
+    if let Some(levels) = model["thinking_levels"].as_array()
+        && !levels.is_empty()
+    {
+        return format!(
+            "thinks ({})",
+            levels
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
+    "thinks".to_owned()
+}
+
+/// The closest thinking level the default Model accepts.
+fn effective_thinking(model: &Value, wanted: ThinkingLevel) -> Option<ThinkingLevel> {
+    if !model["thinks"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let mut levels = model["thinking"]["levels"]
+        .as_array()
+        .map(|options| {
+            options
+                .iter()
+                .filter_map(|option| option["level"].as_str())
+                .filter_map(|level| parse_thinking(level).ok())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if levels.is_empty() {
+        levels = model["thinking_levels"]
+            .as_array()
+            .map(|levels| {
+                levels
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|level| parse_thinking(level).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    if levels.is_empty() {
+        levels = ThinkingLevel::ALL.to_vec();
+    }
+    levels
+        .into_iter()
+        .min_by_key(|level| i32::from(*level as u8).abs_diff(i32::from(wanted as u8)))
+}
+
+/// Prints the Model a set or reset command changed.
+fn print_model_update(result: &Value, model: Id) -> Result<()> {
+    let selected = response_model(result, model).context("no updated Model in the answer")?;
+    println!(
+        "Updated Model {model} ({}).",
+        visible_text(text_of(selected, "name")?)
+    );
+    Ok(())
+}
+
+/// Converts one stated pair of boolean flags to an override.
+fn stated_bool(yes: bool, no: bool) -> Option<bool> {
+    if yes { Some(true) } else { no.then_some(false) }
+}
+
+/// The stable CLI spelling of one thinking level.
+fn thinking_level_text(level: ThinkingLevel) -> &'static str {
+    match level {
+        ThinkingLevel::Off => "off",
+        ThinkingLevel::Minimal => "minimal",
+        ThinkingLevel::Low => "low",
+        ThinkingLevel::Medium => "medium",
+        ThinkingLevel::High => "high",
+        ThinkingLevel::Max => "max",
+    }
+}
+
+/// Builds the sparse overrides of a custom Provider declaration.
+fn provider_add_overrides(
+    protocol: ProviderProtocol,
+    context_limit: Option<u32>,
+    max_output: Option<u32>,
+    no_images: bool,
+    no_tools: bool,
+    thinks: bool,
+) -> ModelOverrides {
+    ModelOverrides {
+        context_limit,
+        max_output,
+        reads_images: no_images.then_some(false),
+        tools: no_tools.then_some(false),
+        thinking: thinks.then(|| ThinkingOverride::Mapping(Thinking::defaults(protocol))),
+    }
+}
+
+/// Converts a CLI thinking value to the typed value `model_set` carries.
+fn thinking_api_value(
+    protocol: ProviderProtocol,
+    api: Option<String>,
+) -> Result<Option<ThinkingApi>> {
+    let Some(value) = api
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    match protocol {
+        ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
+            Ok(Some(ThinkingApi::Text(value)))
+        }
+        ProviderProtocol::AnthropicMessages => {
+            let tokens = value.parse::<u32>().map_err(|_| {
+                anyhow::anyhow!(
+                    "an Anthropic Messages thinking value must be a token budget, such as 2048"
+                )
+            })?;
+            if tokens < 1024 {
+                bail!("an Anthropic Messages thinking budget must be at least 1024 tokens");
+            }
+            Ok(Some(ThinkingApi::Tokens(tokens)))
+        }
+    }
+}
+
+/// Parses one field accepted by `neha model reset --field`.
+fn parse_override_field(value: &str) -> Result<ModelOverrideField> {
+    match value {
+        "context_limit" => Ok(ModelOverrideField::ContextLimit),
+        "max_output" => Ok(ModelOverrideField::MaxOutput),
+        "reads_images" => Ok(ModelOverrideField::ReadsImages),
+        "tools" => Ok(ModelOverrideField::Tools),
+        "thinking" => Ok(ModelOverrideField::Thinking),
+        other => bail!(
+            "unknown Model field {other:?}; use context_limit, max_output, reads_images, tools, or thinking"
+        ),
+    }
 }
 
 /// Parses a protocol name.
@@ -473,4 +978,58 @@ fn provider_key() -> Result<String> {
     }
 
     rpassword::prompt_password("Provider API key: ").context("cannot read the API key")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_override_field;
+    use super::provider_add_overrides;
+    use neha::surface::{ModelOverrideField, ProviderProtocol, ThinkingOverride};
+
+    #[test]
+    fn a_provider_declaration_without_capability_flags_inherits_everything() {
+        let overrides = provider_add_overrides(
+            ProviderProtocol::ChatCompletions,
+            None,
+            None,
+            false,
+            false,
+            false,
+        );
+        assert!(overrides.is_empty(), "{overrides:?}");
+    }
+
+    #[test]
+    fn old_provider_capability_flags_become_explicit_sparse_overrides() {
+        let overrides = provider_add_overrides(
+            ProviderProtocol::ChatCompletions,
+            Some(64_000),
+            Some(1_234),
+            true,
+            true,
+            true,
+        );
+        assert_eq!(overrides.context_limit, Some(64_000));
+        assert_eq!(overrides.max_output, Some(1_234));
+        assert_eq!(overrides.reads_images, Some(false));
+        assert_eq!(overrides.tools, Some(false));
+        assert!(matches!(
+            overrides.thinking,
+            Some(ThinkingOverride::Mapping(_))
+        ));
+    }
+
+    #[test]
+    fn model_reset_fields_use_the_wire_names() {
+        for (name, field) in [
+            ("context_limit", ModelOverrideField::ContextLimit),
+            ("max_output", ModelOverrideField::MaxOutput),
+            ("reads_images", ModelOverrideField::ReadsImages),
+            ("tools", ModelOverrideField::Tools),
+            ("thinking", ModelOverrideField::Thinking),
+        ] {
+            assert_eq!(parse_override_field(name).unwrap(), field);
+        }
+        assert!(parse_override_field("context-limit").is_err());
+    }
 }

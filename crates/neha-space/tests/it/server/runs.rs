@@ -1653,6 +1653,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -1822,6 +1823,7 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,

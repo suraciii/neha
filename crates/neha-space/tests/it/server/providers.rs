@@ -399,13 +399,22 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
-            declarations: vec![ModelDeclaration {
-                name: "fake-tool".to_owned(),
-                overrides: ModelOverrides {
-                    context_limit: Some(2000),
-                    ..ModelOverrides::default()
+            declarations: vec![
+                ModelDeclaration {
+                    name: "fake-tool".to_owned(),
+                    overrides: ModelOverrides {
+                        context_limit: Some(2000),
+                        ..ModelOverrides::default()
+                    },
                 },
-            }],
+                ModelDeclaration {
+                    name: "unknown".to_owned(),
+                    overrides: ModelOverrides {
+                        context_limit: Some(12345),
+                        ..ModelOverrides::default()
+                    },
+                },
+            ],
             metadata_vendor: Some("fake".to_owned()),
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:9/v1".to_owned(),
@@ -415,11 +424,19 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
             thinking: None,
             vendor: None,
             discover: false,
+            selected_models: Vec::new(),
         }),
     )
     .await;
     let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
     let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    let unknown: Id = added["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["name"] == "unknown")
+        .map(|candidate| serde_json::from_value(candidate["id"].clone()).unwrap())
+        .unwrap();
     let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
     assert_eq!(providers[0]["metadata_vendor"], "fake");
     assert_eq!(providers[0]["discovery_mode"], "named");
@@ -502,6 +519,37 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
     assert!(reset["overrides"].is_null(), "the overrides are gone");
     assert_eq!(reset["provider"], json!(provider));
 
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let fallback = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(unknown))
+        .unwrap();
+    assert_eq!(fallback["context_limit"], 12345);
+    assert_eq!(fallback["source"], json!({"kind": "fallback"}));
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelReset {
+            model: unknown,
+            fields: vec![ModelOverrideField::ContextLimit],
+        },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let fallback = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(unknown))
+        .unwrap();
+    assert_eq!(
+        fallback["context_limit"], 128_000,
+        "reset restores the fallback, not the overridden value"
+    );
+    assert_eq!(fallback["source"], json!({"kind": "fallback"}));
+
     socket.close(None).await.unwrap();
     catalog_task.abort();
     running.shutdown().await;
@@ -577,6 +625,7 @@ async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh()
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: Some("fake".to_owned()),
             protocol: ProviderProtocol::ChatCompletions,
@@ -667,6 +716,86 @@ async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn discovery_adds_only_the_selected_model_names() {
+    use axum::Router;
+    use axum::routing::get;
+
+    let endpoint = Router::new().route(
+        "/v1/models",
+        get(|| async {
+            axum::Json(json!({"data": [
+                {"id": "m1", "context_window": 1000, "max_output_tokens": 100},
+                {"id": "m2", "context_window": 2000, "max_output_tokens": 200},
+                {"id": "m3", "context_window": 3000, "max_output_tokens": 300},
+            ]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, endpoint).await;
+    });
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{addr}/v1"),
+            api_key: String::new(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: true,
+            selected_models: vec!["m2".to_owned()],
+        }),
+    )
+    .await;
+    let names: Vec<&str> = added["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["m2"]);
+    assert_eq!(added["models"][0]["context_limit"], 2000);
+    assert_eq!(added["models"][0]["source"]["kind"], "discovered");
+
+    let unknown = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{addr}/v1"),
+            api_key: String::new(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: true,
+            selected_models: vec!["missing".to_owned()],
+        }),
+    )
+    .await;
+    assert!(
+        matches!(unknown, Err((ErrorCode::InvalidArgument, ref message))
+            if message.contains("missing")),
+        "{unknown:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    endpoint_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_provider_write_waits_for_the_bot_selection_lock() {
     use axum::Router;
     use axum::routing::get;
@@ -678,6 +807,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -740,6 +870,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             &mut provider_socket,
             Id::new(),
             CommandCall::ProviderAdd(ProviderAdd {
+                selected_models: Vec::new(),
                 declarations: Vec::new(),
                 metadata_vendor: None,
                 protocol: ProviderProtocol::ChatCompletions,
@@ -821,6 +952,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -857,6 +989,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
     // A second Provider's Model becomes the default; Scout keeps `high`, and
     // its next request is refused before a Model call.
     let plain = CommandCall::ProviderAdd(ProviderAdd {
+        selected_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -1181,6 +1314,7 @@ async fn a_provider_discovers_and_refreshes_its_models() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -2161,6 +2295,11 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
     store.close().await.unwrap();
 
     let running = crate::start(home, 0).await.unwrap();
+    running
+        .test_fields()
+        .secrets
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
     let token = sign_in(&running, "Ada").await;
     let mut socket = open_socket(&running, &token).await;
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -2237,6 +2376,104 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
     .await;
 
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_custom_model_keeps_its_values_when_refresh_discovers_it() {
+    use axum::Router;
+    use axum::routing::get;
+    use neha::record::EventKind;
+
+    let app = Router::new().route(
+        "/v1/models",
+        get(|| async { axum::Json(json!({"data": [{"id": "legacy"}]})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let provider = Id::new();
+    let model = Id::new();
+    let store = Store::open(&home).await.unwrap();
+    store
+        .append(AppendRequest::new(
+            Id::new(),
+            "legacy custom record",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ProviderAdded,
+                    Author::User(user),
+                    json!({
+                        "provider": provider,
+                        "protocol": "chat_completions",
+                        "base_url": format!("http://{addr}/v1"),
+                        "models": [{
+                            "id": model,
+                            "name": "legacy",
+                            "context_limit": 1000,
+                            "max_output": 100,
+                            "reads_images": true,
+                            "thinks": true,
+                            "thinking_levels": ["low", "high"],
+                        }],
+                        "default_model": model,
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let running = crate::start(home, 0).await.unwrap();
+    running
+        .test_fields()
+        .secrets
+        .store_provider_key(provider, "sk-test")
+        .unwrap();
+    let token = sign_in(&running, "Ada").await;
+    let mut socket = open_socket(&running, &token).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRefresh { provider },
+    )
+    .await;
+    let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let refreshed = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == json!(model))
+        .unwrap();
+    assert_eq!(refreshed["context_limit"], 1000);
+    assert_eq!(refreshed["max_output"], 100);
+    assert_eq!(refreshed["reads_images"], true);
+    assert_eq!(refreshed["thinks"], true);
+    assert_eq!(refreshed["tools"], true);
+    assert_eq!(
+        thinking_levels_of(refreshed),
+        vec![
+            ("low".to_owned(), Some("low".to_owned())),
+            ("high".to_owned(), Some("high".to_owned())),
+        ]
+    );
+    assert_eq!(refreshed["source"], json!({"kind": "legacy"}));
+
+    socket.close(None).await.unwrap();
+    endpoint.abort();
     running.shutdown().await;
 }
 
@@ -2728,6 +2965,7 @@ async fn a_catalog_vendors_thinking_values_can_be_overridden_and_reset() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::OpenAiResponses,
@@ -2832,6 +3070,7 @@ async fn a_manual_refresh_keeps_an_admins_thinking_values() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -3039,6 +3278,7 @@ async fn a_provider_without_discovery_is_declared_manually() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -3104,6 +3344,7 @@ async fn a_responses_provider_refreshes_its_discovered_models() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::OpenAiResponses,
@@ -3315,6 +3556,7 @@ async fn a_default_model_change_is_left_to_the_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,

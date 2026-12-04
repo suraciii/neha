@@ -742,6 +742,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,

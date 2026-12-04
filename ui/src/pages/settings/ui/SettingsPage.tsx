@@ -146,7 +146,10 @@ export default function SettingsPage(props: SettingsPageProps) {
         onRemove={settings.removeProvider}
         onRefresh={settings.refreshProviderModels}
         onDefault={settings.makeDefaultModel}
-        onThinking={settings.setModelThinking}
+        onSet={settings.setModelOverrides}
+        onResetModel={settings.resetModelFields}
+        onPreviewCatalog={settings.previewCatalog}
+        onPreviewProvider={settings.previewProvider}
         onCatalog={settings.refreshCatalog}
         onInvite={settings.createInvitation}
         onRevokeInvitation={settings.revokeInvitation}

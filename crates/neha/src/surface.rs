@@ -1211,7 +1211,7 @@ pub struct ProviderAdd {
     ///
     /// A client written before sparse declarations existed sends this list and
     /// every value in it is read as the Admin's explicit choice.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub models: Vec<ModelSpec>,
     /// The Models a current client declares, with only the fields the Admin
     /// states. It is mutually exclusive with `models` and `discover`.
@@ -1235,6 +1235,12 @@ pub struct ProviderAdd {
     /// Ask the Provider for its Models instead of naming them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discover: bool,
+    /// The discovered Models to add, by name; empty adds every discovered one.
+    ///
+    /// Only meaningful with `discover`; a name the endpoint does not offer is
+    /// refused rather than silently dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_models: Vec<String>,
 }
 
 /// The parameters of `provider_connect`.
@@ -2451,6 +2457,7 @@ mod tests {
     #[test]
     fn provider_add_carries_its_models() {
         let command = CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:9000/v1".to_owned(),
             api_key: "secret".to_owned(),

@@ -72,6 +72,7 @@ import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
+import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import {
   approvalAudience,
   approvalConversation,
@@ -3628,30 +3629,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  async function connectProvider(input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
-    model: string;
-    contextLimit: number;
-    maxOutput: number;
-  }): Promise<boolean> {
+  async function connectProvider(input: CustomProviderInput): Promise<boolean> {
     updateShell({ busy: true, error: null });
     try {
-      await commands.command<unknown>("provider_add", {
-        protocol: input.protocol,
-        base_url: input.baseUrl,
-        api_key: input.apiKey,
-        models: [
-          {
-            name: input.model,
-            context_limit: input.contextLimit,
-            max_output: input.maxOutput,
-            reads_images: false,
-          },
-        ],
-        default_model: input.model,
-      });
+      await commands.command<unknown>("provider_add", customProviderArguments(input));
       await refreshProvidersModels();
       return true;
     } catch (reason) {

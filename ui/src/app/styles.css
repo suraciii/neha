@@ -637,6 +637,16 @@ code,
   white-space: nowrap;
 }
 
+.badge--default {
+  border-color: var(--line-strong);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.badge--warning {
+  color: var(--danger);
+}
+
 .chip--button {
   height: 32px;
   padding: 0 var(--sp-3);
@@ -3786,6 +3796,25 @@ textarea.library__script__content {
   white-space: nowrap;
 }
 
+.bot-model__id {
+  display: block;
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bot-model__marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.bot-model__marks:empty {
+  display: none;
+}
+
 .bot-model__meta {
   max-width: 66%;
   margin-left: auto;
@@ -4492,6 +4521,25 @@ textarea.library__script__content {
   background: var(--ink-hover-soft);
 }
 
+.model-picker__name {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-picker__id {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.model-marks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 /* A provider row, closed and open, keeps one line for its name and actions. */
 .provider-line {
   display: flex;
@@ -4632,12 +4680,185 @@ textarea.library__script__content {
 
 .model-line__text {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--sp-3);
   flex: 1;
   min-width: 0;
   font-size: var(--text-md);
   overflow-wrap: anywhere;
+  flex-wrap: wrap;
+}
+
+.model-line__id {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.model-line__text .row-action {
+  margin-left: auto;
+}
+
+/* Resolved Model fields stay as quiet hairline rows. Opening a field is the
+   only state that adds an editor; the Model row itself writes nothing. */
+.model-metadata {
+  display: grid;
+  gap: var(--sp-3);
+  flex-basis: 100%;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line-soft);
+}
+
+.model-metadata__rows {
+  display: grid;
+}
+
+.model-metadata__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  padding: 10px 0;
+}
+
+.model-metadata__row + .model-metadata__row {
+  border-top: 1px solid var(--line-soft);
+}
+
+.model-metadata__value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-md);
+}
+
+.model-metadata__label {
+  min-width: 104px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.model-metadata__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.model-metadata__editor {
+  display: grid;
+  gap: var(--sp-3);
+  flex-basis: 100%;
+  padding: var(--sp-3);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: var(--sunken);
+}
+
+.model-metadata__editor > .input,
+.model-metadata__editor > .field {
+  width: 100%;
+  max-width: 320px;
+}
+
+.provider-model-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--sp-3);
+}
+
+.provider-model-entry .field {
+  flex: 1 1 220px;
+}
+
+.provider-model-entry__fetch {
+  min-height: 40px;
+  margin-bottom: 1px;
+}
+
+.provider-preview,
+.provider-preview-hint {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.provider-preview__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.provider-preview__title {
+  margin: 0 0 4px;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.provider-preview__list {
+  display: grid;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.provider-preview__row {
+  display: grid;
+  gap: 4px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.provider-preview__row--pick {
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  cursor: pointer;
+}
+
+.provider-preview__row--pick > input {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.provider-preview__row--pick > .provider-preview__meta {
+  grid-column: 2;
+}
+
+.provider-preview__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.provider-preview__id {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+}
+
+.provider-preview__meta {
+  color: var(--ink-4);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.provider-preview__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-3);
 }
 
 /* The add form is the next block of the section, opened in place under the
@@ -5689,6 +5910,17 @@ html[lang="zh-CN"] .library__name h3 {
   .model-thinking__row {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
+  }
+  .model-metadata__label {
+    min-width: 0;
+    flex-basis: 100%;
+  }
+  .model-metadata__actions {
+    flex-basis: 100%;
+  }
+  .bot-model__marks {
+    flex-basis: 100%;
+    margin-left: 0;
   }
   .library__script {
     grid-template-columns: minmax(0, 1fr) auto;
