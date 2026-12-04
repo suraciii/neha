@@ -7,6 +7,7 @@ import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
+import { ProtocolError } from "@/shared/api";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
   button,
@@ -129,15 +130,20 @@ describe("the mobile client", () => {
     await waitFor(() => expect(create()?.disabled).toBe(false));
     // A create the Space has taken cannot be left: Escape does nothing until
     // the Space has answered.
+    space.refuse.bot_create = new ProtocolError("failed_precondition", "connect a Provider first");
     space.holdCreates();
     flush(() => fireEvent.click(create() as HTMLButtonElement));
     await waitFor(() => expect(space.asked).toContain("bot_create"));
     fireEvent.keyDown(document, { key: "Escape" });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(sheet()).toBeTruthy();
+    // Once the Space has refused, the sheet can be left again: the refusal is
+    // named, Escape closes the sheet, and the plus takes the focus back.
     space.releaseCreates();
+    await waitFor(() => expect(sheet()?.querySelector('[role="alert"]')).toBeTruthy());
+    fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(sheet()).toBeNull());
-    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__new")));
   });
 
   it("moves an open New Bot form into the sheet when the viewport narrows", async () => {

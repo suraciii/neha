@@ -1,12 +1,5 @@
 import { Portal } from "@solidjs/web";
-import {
-  createEffect,
-  createSignal,
-  createTrackedEffect,
-  For,
-  onSettled,
-  Show,
-} from "solid-js";
+import { createEffect, createSignal, createTrackedEffect, For, onSettled, Show } from "solid-js";
 import { computerLabel } from "@/pages/chat";
 import type {
   Account,
@@ -26,7 +19,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { timeOfDay } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
   type BotColour,
@@ -205,12 +198,18 @@ function NewBotForm(props: {
     const mobile = props.mobile;
     queueMicrotask(() => nameInput?.focus());
     if (!mobile) return;
-    const remove = openShortcutLayer({
+    // Escape is refused while a create is on its way, as Cancel and Close are.
+    // The keyboard layer is spent when it answers, so a refusal registers it
+    // again, and the cleanup removes whichever registration is current.
+    let remove = () => {};
+    const layer = (): ShortcutLayer => ({
       id: "new-bot",
       close: () => {
-        if (!sending()) props.onCancel();
+        if (sending()) remove = openShortcutLayer(layer());
+        else props.onCancel();
       },
     });
+    remove = openShortcutLayer(layer());
     const release = holdFocusIn({ panel: () => panel, fallback: () => nameInput });
     return () => {
       remove();
