@@ -418,6 +418,7 @@ impl LocalRuntime {
         let shown = path.display();
         let real = opened_path(opened)
             .map_err(|error| format!("cannot verify what {shown} names: {error}"))?;
+        #[cfg(target_os = "linux")]
         let real = without_deleted_suffix(real);
         if self.is_hidden(&real) || self.is_denied(&real) {
             return Err(hidden_error(shown));
@@ -799,15 +800,26 @@ fn hidden_error(shown: impl std::fmt::Display) -> String {
 
 /// Resolves the real path of an opened file or directory.
 ///
-/// On Linux the descriptor itself names the file, so a path that changed
-/// between resolution and opening cannot hide what was actually opened. A
-/// machine without `/proc` cannot answer, and its reads are refused rather
-/// than checked against a name.
+/// Linux exposes the current path through procfs.
 #[cfg(target_os = "linux")]
 pub(super) fn opened_path(opened: &std::fs::File) -> std::io::Result<PathBuf> {
     use std::os::fd::AsRawFd as _;
 
     std::fs::read_link(format!("/proc/self/fd/{}", opened.as_raw_fd()))
+}
+
+/// Darwin obtains the current vnode path from the open descriptor.
+#[cfg(target_os = "macos")]
+pub(super) fn opened_path(opened: &std::fs::File) -> std::io::Result<PathBuf> {
+    use std::os::{fd::AsRawFd as _, unix::ffi::OsStrExt as _};
+
+    let mut path = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes into this buffer.
+    if unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let path = std::ffi::CStr::from_bytes_until_nul(&path).map_err(std::io::Error::other)?;
+    Ok(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
 }
 
 /// Reads a Windows handle's final DOS path.
@@ -817,7 +829,7 @@ pub(super) fn opened_path(opened: &std::fs::File) -> std::io::Result<PathBuf> {
 }
 
 /// Refuses to guess an opened file's real path on a system without `/proc`.
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(super) fn opened_path(_opened: &std::fs::File) -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -827,6 +839,7 @@ pub(super) fn opened_path(_opened: &std::fs::File) -> std::io::Result<PathBuf> {
 
 /// Drops the ` (deleted)` marker `/proc/self/fd` adds to an unlinked file, so
 /// a root that still names the file's place is still recognized.
+#[cfg(target_os = "linux")]
 fn without_deleted_suffix(path: PathBuf) -> PathBuf {
     let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
         return path;
@@ -1163,11 +1176,13 @@ fn clear_errno() {
 }
 
 /// Clears the thread's errno before `readdir`, which reports its end that way.
-///
-/// A real Computer runs only on Linux, where the helper above is compiled; on
-/// another Unix the scan never runs and a null `readdir` is treated as the
-/// end.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn clear_errno() {
+    // SAFETY: Darwin returns this thread's errno slot.
+    unsafe { *libc::__error() = 0 };
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn clear_errno() {}
 /// Stats one entry of a directory without following a symlink.
 #[cfg(unix)]
@@ -1243,6 +1258,7 @@ pub(super) fn open_directory_path(_path: &Path) -> std::io::Result<std::fs::File
 /// something else.
 #[cfg(unix)]
 pub(super) fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    #[cfg(not(target_os = "macos"))]
     use std::os::fd::AsRawFd as _;
 
     let path = normalize_path(Path::new(directory));
@@ -1278,11 +1294,14 @@ pub(super) fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, std:
         file = file.try_clone()?;
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     while file.as_raw_fd() == super::MOUNT_FD {
         file = file.try_clone()?;
     }
 
+    // Case-insensitive APFS can open a different spelling of a hidden root.
+    #[cfg(target_os = "macos")]
+    let path = opened_path(&file)?;
     Ok((path, file))
 }
 
@@ -1343,10 +1362,23 @@ fn write_machine_file(
     let mut directory = folder
         .try_clone()
         .map_err(|error| ByteError::Failed(format!("cannot use the Bot's folder: {error}")))?;
+    #[cfg(target_os = "macos")]
+    let verify = |file: &std::fs::File| {
+        _validate(
+            &opened_path(file)
+                .map_err(|error| ByteError::Failed(format!("cannot verify {shown}: {error}")))?,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    verify(&directory)?;
     for name in components {
         directory = open_or_create_directory(&directory, &name, &shown)?;
+        #[cfg(target_os = "macos")]
+        verify(&directory)?;
     }
     let mut file = open_target_file(&directory, &last, &shown, mode)?;
+    #[cfg(target_os = "macos")]
+    verify(&file)?;
     let metadata = file
         .metadata()
         .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))?;
@@ -1650,7 +1682,8 @@ fn open_target_file(
         Err(_) => {}
     }
     let name = c_name(name).map_err(ByteError::Failed)?;
-    let creation = mode.unwrap_or(super::FILE_MODE) as libc::mode_t;
+    // openat takes this through C varargs (Darwin's 16-bit mode_t is promoted).
+    let creation = mode.unwrap_or(super::FILE_MODE);
     let flags =
         libc::O_WRONLY | libc::O_CREAT | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `parent` is a live directory descriptor and `name` is

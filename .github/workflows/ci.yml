@@ -1,7 +1,7 @@
 name: CI
 
-# The gate runs as two jobs, Checks and Tests, so the fast half reports while the
-# tests still run. Pull requests run the Linux half only; a merge also checks
+# The Linux gate runs Checks and Tests separately. Pull requests also check the
+# macOS workspace and Local Computer. A merge additionally checks
 # Windows and the minimum supported Rust and runs the real-desktop tests.
 # Packaging runs in nightly.yml.
 on:
@@ -151,8 +151,28 @@ jobs:
           path: ${{ runner.temp }}/verification
           if-no-files-found: error
 
-  # Windows-only code does not compile on Linux. Check it after the merge so a
-  # pull request waits only for the Linux gate.
+  macos:
+    name: macOS check
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Record macOS version and Seatbelt availability
+        run: |
+          sw_vers
+          uname -rm
+          test -x /usr/bin/sandbox-exec
+      - name: Check the Rust workspace
+        run: cargo check --locked --workspace --all-targets --all-features
+      - name: Exercise the macOS Local Computer fence
+        run: 'cargo test --locked -p neha-computer --lib local::'
+
+  # Windows-only code is checked after merge.
   windows:
     name: Windows check
     if: github.event_name != 'pull_request'

@@ -115,6 +115,8 @@ pub(super) async fn run_running(
     let deadline = tokio::time::Instant::now() + timeout;
 
     let mut timed_out = false;
+    #[cfg(target_os = "macos")]
+    let wait = in_flight.tree.observe(wait);
     let status = match tokio::time::timeout_at(deadline, wait).await {
         Ok(Ok(status)) => Some(status),
         Ok(Err(error)) => {
@@ -191,6 +193,8 @@ pub(super) async fn run_running(
 pub(super) struct InFlight<'a> {
     slot: &'a AtomicU32,
     pid: u32,
+    #[cfg(target_os = "macos")]
+    tree: super::darwin_process::Tree,
     #[cfg(windows)]
     active: ActiveShell,
     #[cfg(windows)]
@@ -220,8 +224,15 @@ impl<'a> InFlight<'a> {
     #[cfg(not(windows))]
     pub(super) fn start(slot: &'a AtomicU32, pid: Option<u32>) -> Self {
         let pid = pid.unwrap_or(0);
+        #[cfg(target_os = "macos")]
+        let tree = super::darwin_process::Tree::new(pid);
         slot.store(pid, Ordering::SeqCst);
-        Self { slot, pid }
+        Self {
+            slot,
+            pid,
+            #[cfg(target_os = "macos")]
+            tree,
+        }
     }
 
     /// Closes this shell's job without disarming its in-flight slot.
@@ -263,6 +274,8 @@ impl<'a> InFlight<'a> {
     /// Returns true when cancellation won the in-flight slot, even if the
     /// child exited zero before the canceled flag was published.
     pub(super) fn finish(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        self.tree.finish();
         let disarmed = self.disarm();
         self.close_job();
         !disarmed || self.canceled()
@@ -283,6 +296,8 @@ impl Drop for InFlight<'_> {
             self.close_job();
             kill_tree(Some(self.pid));
         }
+        #[cfg(target_os = "macos")]
+        self.tree.finish();
     }
 }
 
@@ -518,7 +533,11 @@ pub(super) fn kill_tree(pid: Option<u32>) {
     };
     #[cfg(target_os = "linux")]
     let descendants = process_descendants(pid);
+    #[cfg(target_os = "macos")]
+    let mut descendants = super::darwin_process::Tree::new(pid);
     kill_group(Some(pid));
+    #[cfg(target_os = "macos")]
+    descendants.finish();
     #[cfg(target_os = "linux")]
     for (child, start_time) in descendants {
         if process_start_time(child) != Some(start_time) {

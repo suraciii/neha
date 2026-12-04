@@ -8,7 +8,7 @@ This guide pairs the machine that runs the Space through its local ticket, and a
 
 ## What you need
 
-- A Linux machine with the Neha CLI. [Building and verification](building.md) covers the build; the examples use `target/debug/neha`.
+- A machine with the Neha CLI. [Building and verification](building.md) covers the build. The examples use `target/debug/neha`.
 - `bubblewrap` on a Linux machine. A Local Computer runs each shell command in a sandbox it starts, unless the Bot has full access, and a Local Space needs it for a process-local Hosted Computer too; the file tools check their own paths. A Windows Local Computer uses its restricted-token write fence instead. A containerized Hosted Space uses its worker containers instead. [Building and verification](building.md#a-computer-sandbox) covers the install.
 - A Space the machine can reach: `http://127.0.0.1:7337` when the Space runs on the same machine, or the Space's public `https://` origin when it runs elsewhere.
 - A CLI signed in to the Space for commands such as `computer list`, `computer create`, and `bot create`, and for the HTTP fallback that asks for a ticket; pairing from a startup ticket file needs no sign-in. [Quick start](quickstart.md#join-as-the-space-owner-from-the-cli) covers `neha join`.
@@ -199,6 +199,19 @@ The same split reaches Files: in the shell, `neha file get` writes a File of the
 
 In granted mode on Linux a shell command runs in an operating-system sandbox: the machine is read-only, the Bot's own directory, its granted folders, and the run's `--cwd` directory are writable, and an empty tmpfs covers the Computer's configuration directory. A command also gets a fresh `/tmp` inside the sandbox; a write outside the writable roots, such as one in that `/tmp`, is gone when the command ends and never reaches the machine's own `/tmp`.
 
+On macOS the desktop app starts the paired Local Computer. A granted shell uses `/usr/bin/sandbox-exec` with a fresh Seatbelt profile for each command or skill script. It can write in the Bot folder, its accepted grants, the run's `--cwd`, and a private `TMPDIR`. Seatbelt denies access to the Computer configuration. File tools check opened descriptors with `F_GETPATH`. Full access runs directly as the machine user. Cancellation and timeout signal the shell's process group.
+
+Keep the Bot folder, grants, and run directory in place while a macOS command runs. Seatbelt grants access by path. If you replace a writable directory at the same path, the running command can write in its replacement.
+
+Apple has deprecated `sandbox-exec`. Before connecting, the daemon checks that the installed version enforces the policy. If that check fails, `neha computer run` reports a fence error and stops. Record `sw_vers` and `uname -rm` when reporting a failure. Check the following on each target Mac with the signed desktop app.
+
+| Check | What to verify |
+| --- | --- |
+| M-1 | Use a disposable file outside the allowed folders. A granted shell must refuse both overwriting and deleting it. Write in the Bot folder, a grant, and the run directory. Check timeout and cancellation with a long-running child. |
+| M-2 | A granted shell must refuse to read a marker in the configuration directory. The desktop app must still pair and reconnect. |
+| M-3 | Use a test environment with `sandbox-exec` unavailable. Starting the daemon must report the fence failure and leave the Computer offline. |
+| M-4 | Start the packaged desktop app and check the Local Computer connection. Record the Accessibility and Screen Recording permission status for the signed app. |
+
 On Windows the Local Computer starts each shell under a restricted token at Low integrity. The shell can write and delete only in the Bot's folder and a fresh private temporary directory outside it. The file tools read the whole machine and write through verified directory handles; grants and `--cwd` are file-tool write roots, but the Windows shell does not write them. The daemon probes that write fence before it serves and fails closed if the token or fence cannot start. A Bot folder containing a hard link, reparse point, or special file is refused until it is cleaned. Grants, full access, and `--cwd` use the same access model as Linux for file tools and the run's working directory.
 
 The Computer's configuration directories and their existing children carry a Medium `NO_READ_UP | NO_WRITE_UP` label so the Low-integrity shell cannot read them. The daemon probes a pre-existing marked file and a readable control. If Windows refuses the label or the probe can still read a marked file, the write fence stays active and the daemon reports that read hiding is unavailable; it does not claim the stronger boundary. `NEHA_ALLOW_UNSANDBOXED_COMPUTERS` remains only for older Windows binaries that report no fence.
@@ -251,7 +264,7 @@ If the Space itself stops while a run works, the next start continues the run fr
 
 A run recorded before the Space recorded the access it starts with continues with granted access only: no full access and no grants. A run whose record names a working directory from before the Space marked one writable does not continue: the Bot asks you to send the message again, and that directory is not made a write root.
 
-The machine ends the command it was running when the channel drops, so no action keeps running unattended.
+The machine ends the command it was running when the channel drops. macOS cleans up the process group and children it has observed. A child that leaves the group and loses its parent before an observation can remain running.
 
 ## Troubleshooting
 
@@ -290,13 +303,7 @@ The machine ends the command it was running when the channel drops, so no action
 - A Hosted Computer asks before only the first use of its screen; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent reviewer of approvals is not available.
 - The screen and process streams are not shown or carried by this channel yet.
-- A Local Computer runs on Linux under bubblewrap. On Windows it reads the
-  machine and runs shell commands under a restricted-token write fence; writes
-  stay in the Bot folder, grants, the run directory, and a private temporary
-  directory. Grants, full access, and a run directory are available on both.
-  macOS is not supported. The desktop app starts the Local Computer
-  on Linux and Windows only when **This computer** is chosen with the Local
-  Computer checkbox, and only after the local Space has a signed-in session.
+- The desktop app starts the Local Computer when you select **This computer** with the Local Computer checkbox and sign in to the Local Space. Startup requires a working [platform write fence](#the-local-computers-workspace-and-the-write-fence).
 
 ## File access and a run's directory
 

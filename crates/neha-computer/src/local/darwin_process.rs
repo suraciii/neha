@@ -1,0 +1,158 @@
+//! Track children that move out of the shell's process group. Darwin can
+//! reparent an unobserved child to launchd between samples.
+
+use std::collections::{HashMap, HashSet};
+use std::mem::{MaybeUninit, size_of_val};
+use std::time::Duration;
+
+type Birth = (u64, u64);
+
+fn identity(pid: i32) -> Option<(i32, Birth)> {
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let len = size_of_val(&info) as i32;
+    // SAFETY: the buffer is exactly the structure requested by PROC_PIDTBSDINFO.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            len,
+        )
+    };
+    if read != len {
+        return None;
+    }
+    // SAFETY: proc_pidinfo filled the complete structure.
+    let info = unsafe { info.assume_init() };
+    Some((
+        info.pbi_ppid as i32,
+        (info.pbi_start_tvsec, info.pbi_start_tvusec),
+    ))
+}
+
+fn children(parent: i32) -> Vec<i32> {
+    let mut pids = vec![0; 16];
+    loop {
+        // SAFETY: the buffer holds the supplied byte count. libproc returns
+        // the number of PIDs (not bytes) for proc_listchildpids.
+        let count = unsafe {
+            libc::proc_listchildpids(
+                parent,
+                pids.as_mut_ptr().cast(),
+                size_of_val(pids.as_slice()) as i32,
+            )
+        };
+        let count = count.max(0) as usize;
+        if count < pids.len() {
+            pids.truncate(count);
+            return pids;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+}
+
+pub(super) struct Tree {
+    root: i32,
+    known: HashMap<i32, Birth>,
+}
+
+impl Tree {
+    pub(super) fn new(pid: u32) -> Self {
+        let root = pid as i32;
+        let mut tree = Self {
+            root,
+            known: HashMap::new(),
+        };
+        if root > 0
+            && let Some((_, birth)) = identity(root)
+        {
+            tree.known.insert(root, birth);
+        }
+        tree.sample();
+        tree
+    }
+
+    fn sample(&mut self) {
+        self.known
+            .retain(|pid, birth| identity(*pid).is_some_and(|(_, now)| now == *birth));
+        let mut pending: Vec<_> = self.known.keys().copied().collect();
+        let mut seen = HashSet::new();
+        while let Some(pid) = pending.pop() {
+            if !seen.insert(pid) {
+                continue;
+            }
+            let pids = children(pid);
+            if identity(pid).map(|(_, birth)| birth) != self.known.get(&pid).copied() {
+                continue;
+            }
+            for child in pids {
+                if let Some((parent, birth)) = identity(child)
+                    && parent == pid
+                {
+                    self.known.insert(child, birth);
+                    pending.push(child);
+                }
+            }
+        }
+    }
+
+    pub(super) async fn observe<T>(&mut self, wait: impl Future<Output = T>) -> T {
+        let mut wait = std::pin::pin!(wait);
+        loop {
+            match tokio::time::timeout(Duration::from_millis(200), &mut wait).await {
+                Ok(result) => return result,
+                Err(_) => self.sample(),
+            }
+        }
+    }
+
+    /// Signal observed descendants individually, including children of a
+    /// reparented process. Never signal another job's process group.
+    pub(super) fn finish(&mut self) {
+        for _ in 0..2 {
+            self.sample();
+            for (&pid, &birth) in &self.known {
+                if pid != self.root && identity(pid).is_some_and(|(_, now)| now == birth) {
+                    // SAFETY: this positive PID still has the recorded birth time.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+        self.known.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn cleanup_reaches_an_observed_child_after_its_parent_exits() {
+        // The shell holds until we have observed its child in a distinct
+        // process group. The child's pipe reports its death without PID polling.
+        let mut parent = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"
+            /usr/bin/perl -e 'setpgrp(0,0) or die; $|=1; print "ready\n"; sleep 10; print "survived\n"' &
+            read barrier
+        "#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(parent.stdout.take().unwrap());
+        let mut ready = String::new();
+        output.read_line(&mut ready).unwrap();
+        assert_eq!(ready, "ready\n");
+        let mut tree = Tree::new(parent.id());
+        drop(parent.stdin.take());
+        parent.wait().unwrap();
+        tree.finish();
+        assert_eq!(output.read(&mut [0]).unwrap(), 0);
+    }
+}

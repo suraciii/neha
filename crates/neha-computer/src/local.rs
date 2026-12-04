@@ -7,8 +7,8 @@
 //! so a Space can give a Bot an isolated Computer on its own machine. In real
 //! mode it is one Bot's view of a real machine: reads reach what the machine
 //! user can read, writes reach the Bot's folder, the owner's grants, and the
-//! run's own directory, and the shell runs under bubblewrap or the Windows
-//! restricted-token fence. Hidden roots are the exception to both reads and
+//! run's own directory, and the shell runs under bubblewrap, macOS Seatbelt,
+//! or the Windows restricted-token fence. Hidden roots are the exception to both reads and
 //! writes: the Computer's own directory, which
 //! holds its channel credential, is passed that way so a Bot never reaches it.
 //!
@@ -28,8 +28,12 @@ use thiserror::Error;
 
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 
+#[cfg(target_os = "macos")]
+mod darwin_process;
 mod fs;
 mod process;
+#[cfg(target_os = "macos")]
+mod seatbelt;
 mod shell;
 #[cfg(windows)]
 mod windows_fs;
@@ -39,11 +43,11 @@ mod windows_sandbox;
 #[cfg(windows)]
 use process::ActiveShell;
 pub use process::DEFAULT_TIMEOUT;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(super) use shell::MOUNT_FD;
 #[cfg(target_os = "linux")]
 pub(super) use shell::SCRIPT_FD;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use shell::probe_bwrap;
 pub use shell::{MAX_COMMAND_BYTES, probe_hosted};
 use shell::{find_bwrap, validate_hosted_mounts};
@@ -147,11 +151,9 @@ pub struct LocalRuntime {
 enum Mode {
     /// A managed workspace: the root is also everything a read may reach.
     Managed,
-    /// A real machine, fenced by bubblewrap on Unix or a restricted token on
-    /// Windows.
+    /// A real machine using the platform's shell fence.
     Machine {
-        /// The resolved `bwrap` binary a fenced Unix shell starts. Windows and
-        /// full-access runtimes have none.
+        /// The resolved `bwrap` binary for Linux machine shells.
         bwrap: Option<PathBuf>,
         /// The Bot's folder, opened without following a symlink or reparse
         /// point and checked once. Every write and every listing starts from
@@ -450,15 +452,23 @@ impl LocalRuntime {
     /// A daemon calls this before it serves, so a machine that cannot start its
     /// platform's fence never accepts a Computer.
     pub fn probe_sandbox() -> Result<(), RuntimeError> {
-        #[cfg(windows)]
+        #[cfg(any(target_os = "macos", windows))]
         {
             Self::probe_sandbox_with_hidden(&[])
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let bwrap = find_bwrap().ok_or_else(no_sandbox)?;
             probe_bwrap(&bwrap, Path::new("/"), &[]).map_err(RuntimeError::NoSandbox)
         }
+    }
+
+    /// Checks the Seatbelt policy and the actual configuration roots before serving.
+    #[cfg(target_os = "macos")]
+    pub fn probe_sandbox_with_hidden(hidden: &[PathBuf]) -> Result<(), RuntimeError> {
+        seatbelt::probe_sandbox(hidden).map_err(|error| {
+            RuntimeError::NoSandbox(format!("macOS sandbox-exec fence probe failed: {error}"))
+        })
     }
 
     /// Proves the Windows restricted token can run and cannot escape its roots.
@@ -592,15 +602,18 @@ impl LocalRuntime {
             }
         }
         scan_bot_folder(&folder, &folder_path)?;
-        let bwrap = bwrap.ok_or_else(no_sandbox)?;
-        probe_bwrap(&bwrap, &folder_path, &hidden).map_err(RuntimeError::NoSandbox)?;
+        #[cfg(not(target_os = "macos"))]
+        let bwrap = {
+            let bwrap = bwrap.ok_or_else(no_sandbox)?;
+            probe_bwrap(&bwrap, &folder_path, &hidden).map_err(RuntimeError::NoSandbox)?;
+            Some(bwrap)
+        };
+        #[cfg(target_os = "macos")]
+        Self::probe_sandbox_with_hidden(&hidden)?;
 
         Ok(Self {
             root: folder_path,
-            mode: Mode::Machine {
-                bwrap: Some(bwrap),
-                folder,
-            },
+            mode: Mode::Machine { bwrap, folder },
             hosted: None,
             container: false,
             hidden,
