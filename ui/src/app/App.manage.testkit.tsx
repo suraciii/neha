@@ -1,0 +1,390 @@
+import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { expect, vi } from "vitest";
+import type {
+  CatalogPreview,
+  CatalogVendor,
+  MemoryEntry,
+  Model,
+  PreviewModel,
+  Rule,
+  ThinkingLevel,
+} from "@/shared/api";
+import { space } from "@/test/fakeSpace";
+import {
+  anyPanelText,
+  button,
+  drain,
+  element,
+  maybeButton,
+  openBotPanel,
+  openBotTab,
+  openChat,
+  openSettingsSection,
+  openSettingsSurface,
+  record,
+  renderApp,
+  rosterRow,
+  settingsSection,
+  useView,
+} from "@/test/view";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  Commands: (await import("@/test/fakeSpace")).FakeCommands,
+}));
+
+export type View = ReturnType<typeof renderApp>;
+
+// The mapping a Space records for a Model that thinks: every accepted level
+// sends its own name unless a test says otherwise.
+export function sends(...levels: ThinkingLevel[]): Model["thinking"] {
+  return {
+    levels: levels.map((level) => ({ level, api: level === "off" ? null : level })),
+  };
+}
+
+// A Model that thinks before it answers, and one that cannot call tools.
+export const thinker: Model = {
+  id: "m1",
+  provider: "v1",
+  name: "Atlas",
+  context_limit: 400_000,
+  max_output: 128_000,
+  reads_images: true,
+  thinks: true,
+  tools: true,
+  is_default: true,
+  thinking: sends("minimal", "medium", "high"),
+  thinking_levels: ["minimal", "medium", "high"],
+};
+
+// A Model that answers but never thinks.
+export const plain: Model = {
+  id: "m3",
+  provider: "v1",
+  name: "Atlas plain",
+  context_limit: 200_000,
+  max_output: 16_000,
+  reads_images: false,
+  thinks: false,
+  tools: true,
+  is_default: false,
+  thinking: null,
+  thinking_levels: [],
+};
+
+export const quiet: Model = {
+  id: "m2",
+  provider: "v1",
+  name: "Atlas mini",
+  context_limit: 100_000,
+  max_output: 8_000,
+  reads_images: false,
+  thinks: false,
+  tools: false,
+  is_default: false,
+  thinking: null,
+  thinking_levels: [],
+};
+
+export const openaiVendor: CatalogVendor = {
+  id: "openai",
+  name: "OpenAI",
+  protocol: "openai_responses",
+  selectable: true,
+  api: "https://api.openai.com/v1",
+  npm: "@ai-sdk/openai",
+  env: ["OPENAI_API_KEY"],
+  doc: null,
+  model_count: 12,
+};
+
+export function previewModel(overrides: Partial<PreviewModel> = {}): PreviewModel {
+  return {
+    name: "Atlas",
+    display_name: "Atlas Pro",
+    context_limit: 400_000,
+    max_output: 128_000,
+    reads_images: true,
+    thinks: true,
+    tools: true,
+    thinking: sends("low", "high"),
+    thinking_levels: ["low", "high"],
+    source: { kind: "catalog", vendor: "openai", model: "Atlas" },
+    status: null,
+    release_date: "2026-01-01",
+    ...overrides,
+  };
+}
+
+export function openaiPreview(): CatalogPreview {
+  return {
+    vendor: "openai",
+    protocol: "openai_responses",
+    base_url: "https://api.openai.com/v1",
+    default_model: "Atlas",
+    models: [
+      previewModel(),
+      previewModel({
+        name: "Atlas old",
+        display_name: "Atlas Old",
+        status: "deprecated",
+        reads_images: false,
+        tools: false,
+        thinking: null,
+        thinks: false,
+        thinking_levels: [],
+        source: { kind: "catalog", vendor: "openai", model: "Atlas old" },
+      }),
+    ],
+  };
+}
+
+// The field the test names, by its name. The Settings dialog overlays the
+// shell, so its own fields win over the setup form a first run shows behind it.
+export function field<T extends HTMLElement>(view: View, name: string): T {
+  const scope = view.container.querySelector(".settings") ?? view.container;
+  const found = scope.querySelector<T>(`[name="${name}"]`);
+  if (!found) throw new Error(`no [name="${name}"] in the view`);
+  return found;
+}
+
+// The value of one details row: the label says what the value is, so the test
+// reads the answer rather than every word the section holds.
+export function rowValue(view: View, heading: string, label: string): string {
+  const section = Array.from(
+    view.container.querySelectorAll<HTMLElement>(".bot-section, .settings-section, .panel"),
+  ).find((known) => known.querySelector("h2")?.textContent === heading);
+  if (!section) throw new Error(`no ${heading} section in the view`);
+  const row = Array.from(section.querySelectorAll<HTMLElement>(".detail-row")).find(
+    (known) => known.querySelector(".detail-row__label")?.textContent === label,
+  );
+  if (!row) throw new Error(`no ${label} row in the ${heading} section`);
+  return row.querySelector(".detail-row__value")?.textContent ?? "";
+}
+
+// Types into a field, and lets the page read it.
+export function type(view: View, name: string, value: string) {
+  flush();
+  fireEvent.input(field<HTMLInputElement>(view, name), { target: { value } });
+  flush();
+}
+
+// Chooses from a select, and lets the page read it. The drain before the change
+// lets an answer that is still on its way land first, so the page reads the
+// Space's word, not the one before it.
+export function choose(view: View, name: string, value: string) {
+  flush();
+  fireEvent.change(field<HTMLSelectElement>(view, name), { target: { value } });
+  flush();
+}
+
+// Presses a button. The page answers it, and the test waits for the answer
+// with `waitFor` when it reads the screen back. The Settings dialog's own
+// button wins over one with the same words behind it.
+export function press(view: View, text: string) {
+  const scope = view.container.querySelector(".settings") ?? view.container;
+  const found = Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === text,
+  );
+  if (!found) throw new Error(`no ${text} button in the view`);
+  fireEvent.click(found);
+}
+
+// The Bot page's one Model value and the chooser under it: the Model and its
+// thinking level are one choice, so the chooser holds both panes. These open
+// it and pick the row the test names.
+export function modelTrigger(view: View): HTMLButtonElement {
+  const trigger = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
+  if (!trigger) throw new Error("no Model value in the Bot page");
+  return trigger;
+}
+
+export function openModelPicker(view: View): HTMLElement {
+  flush(() => fireEvent.click(modelTrigger(view)));
+  const picker = view.container.querySelector<HTMLElement>(".bot-model__picker");
+  if (!picker) throw new Error("the Model chooser did not open");
+  return picker;
+}
+
+export function pickerRows(picker: HTMLElement, side: "models" | "thinking"): HTMLLabelElement[] {
+  return Array.from(
+    picker.querySelectorAll<HTMLLabelElement>(`.bot-model__list--${side} .bot-model__row`),
+  );
+}
+
+export function pickerRow(picker: HTMLElement, name: string): HTMLLabelElement {
+  const row = pickerRows(picker, "models")
+    .concat(pickerRows(picker, "thinking"))
+    .find((known) => known.querySelector(".bot-model__name")?.textContent?.trim() === name);
+  if (!row) throw new Error(`no ${name} row in the Model chooser`);
+  return row;
+}
+
+// The native radio the row's label wraps: a press on it is what chooses the
+// row, and its checked state is what the chooser shows.
+export function pickerRadio(row: HTMLElement): HTMLInputElement {
+  const radio = row.querySelector<HTMLInputElement>('input[type="radio"]');
+  if (!radio) throw new Error("the Model chooser row holds no radio");
+  return radio;
+}
+
+// Opens the chooser and picks a Model or a thinking level by its visible name.
+export function pickModel(view: View, name: string) {
+  flush(() => fireEvent.click(pickerRadio(pickerRow(openModelPicker(view), name))));
+}
+
+export function pickThinking(view: View, name: string) {
+  flush(() => fireEvent.click(pickerRadio(pickerRow(openModelPicker(view), name))));
+}
+
+// How many times one phrase appears in a text, so a test can see that a note
+// is said once rather than repeated.
+export function occurrences(text: string, phrase: string): number {
+  return text.split(phrase).length - 1;
+}
+
+// Opens the roster row the test names, which opens that Bot's Chat.
+export async function openBotChat(view: View, name: string) {
+  flush(() => fireEvent.click(rosterRow(view, name)));
+  await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(name));
+}
+
+// Opens one Bot's page from the Chat header, which is the page's only entry.
+// `which` names the Bot in the roster, so a test can start on a later one.
+export async function openBots(which = 0): Promise<View> {
+  const view = renderApp();
+  await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
+  const rows = () => view.container.querySelectorAll(".roster__row");
+  await waitFor(() => expect(rows().length).toBeGreaterThan(which));
+  const name = rows()[which]?.querySelector(".roster__name")?.textContent ?? space.bot.name;
+  if (which > 0) flush(() => fireEvent.click(rows()[which]!));
+  // The header's name is the entry once the Chat's reads name the Bot.
+  await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(name));
+  flush(() => fireEvent.click(element(view, ".chat__name")));
+  // The panel mounts while its read is in flight; its content is there once
+  // the Space answers.
+  await waitFor(() => expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(name));
+  return view;
+}
+
+// Opens the first Bot's page without waiting for it to finish reading: a test
+// holds one of the page's reads and acts while the page is still opening.
+export async function openBotLoading(): Promise<View> {
+  const view = renderApp();
+  // The Chat's reads name the Bot, and then the page's own reads follow.
+  await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+  await waitFor(() => expect(space.handlers).not.toBeNull());
+  flush(() => fireEvent.click(element(view, ".chat__name")));
+  return view;
+}
+
+// Opens the Settings surface on the section the test names: Models, Computers,
+// or Account.
+export async function openSettings(section = "Models", id?: string): Promise<View> {
+  const view = renderApp();
+  await openSettingsSection(view, section, id);
+  await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+  return view;
+}
+
+// Opens one Provider's row in the Model section: the row's own action opens it
+// in place, and the row is found by the name the section gives it.
+export function openProvider(view: View, name: string) {
+  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row")).find((known) =>
+    known.querySelector(".provider-line__name")?.textContent?.startsWith(name),
+  );
+  const action = Array.from(row?.querySelectorAll<HTMLButtonElement>(".row-action") ?? []).find(
+    (known) => known.textContent === "Edit" || known.textContent === "View",
+  );
+  if (!action) throw new Error(`no ${name} Provider row in the view`);
+  flush(() => fireEvent.click(action));
+}
+
+// Opens the Bot the test names: its Chat from the roster, then its page from
+// the Chat header.
+export async function openBotNamed(view: View, name: string) {
+  await openBotChat(view, name);
+  flush(() => fireEvent.click(element(view, ".chat__name")));
+  await waitFor(() => expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(name));
+}
+
+export async function openOtherBot(view: View) {
+  await openBotNamed(view, "Quill");
+}
+
+// The rule the Bot holds, which a test reads back.
+export function askRule(): Rule {
+  return {
+    rule: "rule1",
+    bot: "b1",
+    user: "u1",
+    seq: "1",
+    effect: "ask",
+    tool: "shell",
+    command_prefix: "git",
+    path_prefix: null,
+    screen: false,
+  };
+}
+
+// One memory entry as memory_list names it. A test may set the entry's text,
+// which decides its size, or the size alone for an entry the User does not
+// read: the Space answers an unreadable entry with no text.
+export function memoryOf(overrides: Partial<MemoryEntry> = {}): MemoryEntry {
+  const text = overrides.text ?? "";
+  const entry: MemoryEntry = {
+    memory: "mem1",
+    kind: "rule",
+    scope: "owner",
+    scope_id: null,
+    author: "u1",
+    author_bot: false,
+    source: "m1",
+    source_kind: "message",
+    size: new TextEncoder().encode(text).length,
+    readable: true,
+    text,
+    ...overrides,
+  };
+  if (!entry.readable) delete entry.text;
+  return entry;
+}
+
+// The Memory section of the Bot details on screen.
+export function memoryPanel(view: View): HTMLElement {
+  const panel = Array.from(view.container.querySelectorAll<HTMLElement>(".bot-section")).find(
+    (known) => known.querySelector("h2")?.textContent === "Memory",
+  );
+  if (!panel) throw new Error("no Memory panel in the view");
+  return panel;
+}
+
+// One row of the Memory panel, found by a word it holds, so a test reads the
+// entry it set rather than whichever row the list shows first.
+export function memoryRow(view: View, text: string): HTMLElement {
+  const row = Array.from(memoryPanel(view).querySelectorAll<HTMLElement>(".row")).find((known) =>
+    known.textContent?.includes(text),
+  );
+  if (!row) throw new Error(`no memory row holds ${text}`);
+  return row;
+}
+
+export {
+  anyPanelText,
+  button,
+  drain,
+  element,
+  maybeButton,
+  openBotPanel,
+  openBotTab,
+  openChat,
+  openSettingsSection,
+  openSettingsSurface,
+  record,
+  renderApp,
+  rosterRow,
+  settingsSection,
+  useView,
+};
