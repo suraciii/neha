@@ -288,6 +288,11 @@ impl From<HostingError> for HostApiError {
                 message,
             },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
+            HostingError::DirectoryUnavailable => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "space_directory_unavailable",
+                message: "the Space directory is unavailable; try again".to_owned(),
+            },
             other => {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -705,6 +710,7 @@ async fn admin_spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     let spaces = hosting.admin_spaces(&authed.account).await?;
     let spaces: Vec<Value> = spaces
         .iter()
@@ -789,6 +795,7 @@ async fn revoke_invitation(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -839,11 +846,25 @@ async fn spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     let spaces = hosting
         .store()
         .spaces_for_account(authed.account.id)
         .await?;
-    Ok(Json(json!({"spaces": spaces})))
+    let mut views = Vec::with_capacity(spaces.len());
+    for space in spaces {
+        hosting.sync_space(&space).await?;
+        let role = hosting
+            .store()
+            .space_role(space.id, authed.account.id)
+            .await?;
+        let mut value = json!(space);
+        if let Some(object) = value.as_object_mut() {
+            object.insert("role".to_owned(), json!(role));
+        }
+        views.push(value);
+    }
+    Ok(Json(json!({"spaces": views})))
 }
 
 async fn create_space(
@@ -866,6 +887,7 @@ async fn rename_space(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<RenameSpaceRequest>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -882,6 +904,7 @@ async fn enter(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -898,10 +921,12 @@ async fn leave_impact(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.sync_space_id(id).await?;
     let impact = hosting.leave_impact(&authed.account, id).await?;
     Ok(Json(json!(impact)))
 }
@@ -912,6 +937,7 @@ async fn remove_impact(
     authed: HostAuthed,
     AxumPath((id, account_id)): AxumPath<(String, String)>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -929,6 +955,7 @@ async fn leave(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -942,9 +969,11 @@ async fn list_space_members(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.sync_space_id(id).await?;
     let members = hosting.space_members(&authed.account, id).await?;
     Ok(Json(json!({"members": members})))
 }
@@ -955,6 +984,7 @@ async fn remove_space_member(
     authed: HostAuthed,
     AxumPath((id, account_id)): AxumPath<(String, String)>,
 ) -> Result<Response, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -962,6 +992,7 @@ async fn remove_space_member(
     let account_id: Id = account_id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Member"))?;
+    hosting.sync_space_id(id).await?;
     hosting
         .remove_space_member(&authed.account, id, account_id)
         .await?;
@@ -975,6 +1006,7 @@ async fn delete_space(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<DeleteSpaceRequest>,
 ) -> Result<Response, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -991,10 +1023,12 @@ async fn create_space_invitation(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.sync_space_id(id).await?;
     let (url, invitation) = hosting.create_space_invitation(&authed.account, id).await?;
     Ok(Json(json!({"url": url, "invitation": invitation})))
 }
@@ -1005,10 +1039,12 @@ async fn list_space_invitations(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    hosting.sync_space_id(id).await?;
     let invitations = hosting.list_space_invitations(&authed.account, id).await?;
     Ok(Json(json!({"invitations": invitations})))
 }
@@ -1019,6 +1055,7 @@ async fn revoke_space_invitation(
     authed: HostAuthed,
     AxumPath((id, invitation_id)): AxumPath<(String, String)>,
 ) -> Result<Response, HostApiError> {
+    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -1026,6 +1063,7 @@ async fn revoke_space_invitation(
     let invitation_id: Id = invitation_id
         .parse()
         .map_err(|_| HostApiError::not_found("no such invitation"))?;
+    hosting.sync_space_id(id).await?;
     hosting
         .revoke_space_invitation(&authed.account, id, invitation_id)
         .await?;

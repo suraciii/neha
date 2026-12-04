@@ -36,10 +36,38 @@ impl Hosting {
         if space.owner_account_id == account.id {
             return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
         }
+        // A disabled Space has no runtime to verify the Record later, so its
+        // directory must be readable now. An active Space is checked again
+        // under its role lock in `depart_member`; a failed read there returns
+        // `space_directory_unavailable` before any Host credential changes.
+        if space.status == "disabled" {
+            if !self.space_path(space.id).is_dir() {
+                return Err(HostingError::DirectoryUnavailable);
+            }
+            self.refresh_directory_for(&space).await?;
+            let space = self
+                .store
+                .space(id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Space"))?;
+            if space.owner_account_id == account.id {
+                return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
+            }
+        } else if let Ok(()) = self.refresh_directory_for(&space).await {
+            let space = self
+                .store
+                .space(id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Space"))?;
+            if space.owner_account_id == account.id {
+                return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
+            }
+        }
         if !self.store.space_membership_exists(id, account.id).await? {
             return Err(HostingError::NotFound("no such Space"));
         }
-        self.depart_member(id, account.id, true).await
+        self.depart_member(id, Some(account.id), account.id, true)
+            .await
     }
 
     /// Removes one active Member from a Space its Owner owns. The root Account
@@ -58,13 +86,21 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.owner_account_id != owner.id {
+        self.refresh_directory_for(&space).await?;
+        let caller_role = self.store.space_role(id, owner.id).await?;
+        if !matches!(caller_role.as_deref(), Some("owner" | "admin")) {
             return Err(HostingError::NotFound("no such Space"));
         }
         if target_id == space.owner_account_id {
             return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
         }
-        self.depart_member(id, target_id, false).await
+        if caller_role.as_deref() == Some("admin")
+            && self.store.space_role(id, target_id).await?.as_deref() != Some("member")
+        {
+            return Err(HostingError::Forbidden("an Admin removes only a Member"));
+        }
+        self.depart_member(id, Some(owner.id), target_id, false)
+            .await
     }
 
     /// Counts what a Member's own Leave would dispose.
@@ -100,6 +136,12 @@ impl Hosting {
             .await?
             .filter(|space| space.deleted_at.is_none() && space.status == "active")
             .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
         if self_leave {
             if target_id != caller {
                 return Err(HostingError::Forbidden("leave previews are self-only"));
@@ -111,7 +153,10 @@ impl Hosting {
                 return Err(HostingError::NotFound("no such Space"));
             }
         } else {
-            if space.owner_account_id != caller {
+            if !matches!(
+                self.store.space_role(id, caller).await?.as_deref(),
+                Some("owner" | "admin")
+            ) {
                 return Err(HostingError::NotFound("no such Space"));
             }
             if target_id == space.owner_account_id {
@@ -138,13 +183,13 @@ impl Hosting {
         Ok(runtime.server.departure_impact(local.id))
     }
 
-    /// Returns the active Members of a Space, but only to its Owner.
+    /// Returns the active Members of a Space, but only to its Owner or Admin.
     pub async fn space_members(
         &self,
         owner: &HostAccount,
         id: Id,
     ) -> Result<Vec<HostSpaceMember>, HostingError> {
-        let space = self
+        let _space = self
             .store
             .space(id)
             .await?
@@ -152,7 +197,10 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.owner_account_id != owner.id {
+        if !matches!(
+            self.store.space_role(id, owner.id).await?.as_deref(),
+            Some("owner" | "admin")
+        ) {
             return Err(HostingError::NotFound("no such Space"));
         }
         self.store.space_members(id).await.map_err(Into::into)
@@ -174,21 +222,139 @@ impl Hosting {
         lock
     }
 
+    /// Resolves a Host Account to this Space's local Account without trusting
+    /// the Host directory's role cache.
+    async fn delegated_local(
+        &self,
+        runtime: &SpaceRuntime,
+        space_id: Id,
+        account: Id,
+    ) -> Result<Option<Id>, HostingError> {
+        let subject = self.subject(space_id, account);
+        runtime
+            .server
+            .identity
+            .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+            .await
+            .map(|account| account.map(|account| account.id))
+            .map_err(HostingError::Identity)
+    }
+
     /// Commits one Membership departure, then disposes of its Space-local
     /// resources. Self-leave and Owner removal differ only in authorization and
     /// repeat semantics; both use the same lifecycle lock and cleanup retry.
     async fn depart_member(
         self: &Arc<Self>,
         space_id: Id,
+        caller_id: Option<Id>,
         target_id: Id,
         self_leave: bool,
     ) -> Result<(), HostingError> {
+        // Lock order is Space lifecycle, then Membership. Restore holds the
+        // lifecycle lock and may wait for a pending cleanup's Membership lock;
+        // taking the Membership lock first here would deadlock that pair.
+        let lifecycle = self.restore_lifecycle_lock(space_id).await;
+        let _lifecycle = lifecycle.lock().await;
         let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
         let _cleanup = cleanup_lock.lock().await;
-        let leave = if self_leave {
-            self.store.leave_space(space_id, target_id).await?
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .filter(|space| {
+                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        // Transfer and role changes take the Space role lock. Take the same
+        // lock across the host commit so a Member cannot become Owner between
+        // the host check and `UserTransferred`, or be removed after becoming
+        // the only Owner.
+        let leave = if space.status == "active" {
+            let runtime = self
+                .open_runtime(&space.address)
+                .await
+                .map_err(|_| HostingError::DirectoryUnavailable)?;
+            let context = runtime.server.command_context();
+            let _roles = context.roles.lock().await;
+            let target_local = self.delegated_local(&runtime, space_id, target_id).await?;
+            let caller_local = match caller_id {
+                Some(caller) => Some(
+                    self.delegated_local(&runtime, space_id, caller)
+                        .await?
+                        .ok_or(HostingError::Forbidden(
+                            "only a Space Member can remove another Member",
+                        ))?,
+                ),
+                None => target_local,
+            };
+            let (target_owns, caller_role) = {
+                let state = context.state.lock().map_err(|_| {
+                    HostingError::Unavailable("the Space state is locked".to_owned())
+                })?;
+                (
+                    target_local
+                        .and_then(|id| state.users.get(&id).map(|user| user.role.owns()))
+                        .unwrap_or(false),
+                    caller_local.and_then(|id| state.users.get(&id).map(|user| user.role)),
+                )
+            };
+            if target_owns {
+                return Err(if self_leave {
+                    HostingError::Host(HostError::SpaceOwnerCannotLeave)
+                } else {
+                    HostingError::Forbidden("the Space Owner cannot be removed")
+                });
+            }
+            if !self_leave {
+                match caller_role {
+                    Some(neha::role::Role::Owner) => {}
+                    Some(neha::role::Role::Admin)
+                        if target_local
+                            .and_then(|id| {
+                                context
+                                    .state
+                                    .lock()
+                                    .ok()?
+                                    .users
+                                    .get(&id)
+                                    .map(|user| user.role)
+                            })
+                            .is_some_and(|role| role == neha::role::Role::Member) => {}
+                    _ => {
+                        return Err(HostingError::Forbidden("an Admin removes only a Member"));
+                    }
+                }
+            }
+            if self_leave {
+                self.store.leave_space(space_id, target_id).await?
+            } else {
+                self.store.remove_space_member(space_id, target_id).await?
+            }
         } else {
-            self.store.remove_space_member(space_id, target_id).await?
+            // A Space may have frozen after the caller read `active`. Verify
+            // the durable Record now; a missing home or mismatched Owner must
+            // never revoke the last Owner's credentials.
+            if !self.space_path(space_id).is_dir() {
+                return Err(HostingError::DirectoryUnavailable);
+            }
+            self.sync_directory_offline(&space).await?;
+            let current = self
+                .store
+                .space(space_id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Space"))?;
+            if current.owner_account_id == target_id {
+                return Err(if self_leave {
+                    HostingError::Host(HostError::SpaceOwnerCannotLeave)
+                } else {
+                    HostingError::Forbidden("the Space Owner cannot be removed")
+                });
+            }
+            if self_leave {
+                self.store.leave_space(space_id, target_id).await?
+            } else {
+                self.store.remove_space_member(space_id, target_id).await?
+            }
         };
         if leave.cleaned {
             return Ok(());
@@ -377,9 +543,13 @@ impl Hosting {
         }
         let lifecycle_lock = self.member_lifecycle_lock(space.id, account.id).await;
         let _lifecycle = lifecycle_lock.lock().await;
-        let Some(role) = self.store.space_membership(space.id, account.id).await? else {
+        if !self
+            .store
+            .space_membership_exists(space.id, account.id)
+            .await?
+        {
             return Err(HostingError::NotFound("no such Space"));
-        };
+        }
         let runtime = self.space(&space.address).await.map_err(|status| {
             if status == StatusCode::NOT_FOUND {
                 HostingError::NotFound("no such Space")
@@ -389,15 +559,9 @@ impl Hosting {
         })?;
         // Leave uses the same lifecycle lock. Recheck after the potentially
         // slow open so provisioning can never cross a committed leave.
-        if self
-            .store
-            .space_membership(space.id, account.id)
-            .await?
-            .as_deref()
-            != Some(role.as_str())
-        {
+        let Some(role) = self.store.space_membership(space.id, account.id).await? else {
             return Err(HostingError::NotFound("no such Space"));
-        }
+        };
         let display_name = local_name.unwrap_or(account.display_name.as_str());
         if role == "owner" {
             runtime

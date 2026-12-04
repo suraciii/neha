@@ -25,6 +25,7 @@ interface TestAdminSpace {
   name: string;
   owner_email: string;
   status: string;
+  role?: "owner" | "admin" | "member";
   deleted_at?: number;
 }
 
@@ -2026,6 +2027,40 @@ describe("HostApp Space members", () => {
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/members"))).toBe(false);
   });
 
+  it("lets an Admin manage Members and invitations without Owner-only controls", async () => {
+    const adminAccount = { ...account, id: "admin-1", display_name: "Admin" };
+    const adminSpace = {
+      ...space,
+      owner_account_id: "owner-1",
+      owner_email: "owner@example.test",
+      role: "admin" as const,
+    };
+    const fetchSpy = mockHostApi({ account: adminAccount, quota: 1, spaces: [adminSpace] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const row = spaceRowByText(view.container, adminSpace.name);
+    expect(buttonByText(row, "Members")).not.toBeNull();
+    expect(buttonByText(row, "Invitations")).not.toBeNull();
+    expect(buttonByText(row, "Invite")).not.toBeNull();
+    expect(buttonByText(row, "Rename")).toBeUndefined();
+    expect(buttonByText(row, "Delete")).toBeUndefined();
+    expect(buttonByText(row, "Leave")).not.toBeNull();
+    expect(row.textContent).toContain("Admin");
+
+    const invite = buttonByText(row, "Invite");
+    expect(invite).not.toBeNull();
+    fireEvent.click(invite as HTMLButtonElement);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) =>
+            String(url).endsWith("/api/host/spaces/space-1/invitations") && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+  });
+
   it("loads the roster, traps focus, and cancels removal before closing on Escape", async () => {
     let release: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => {
@@ -2291,7 +2326,7 @@ describe("HostApp Space members", () => {
     {
       name: "403",
       options: { spaceMemberRemoveStatus: 403 },
-      message: "Only the Space Owner can remove members.",
+      message: "Only the Space Owner or an Admin can remove a Member.",
     },
     {
       name: "404",
@@ -2644,7 +2679,7 @@ describe("HostApp Space invitations", () => {
     {
       name: "403",
       options: { spaceInviteRevokeStatus: 403 },
-      message: "Only the Space Owner can revoke invitations.",
+      message: "Only the Space Owner or an Admin can revoke invitations.",
     },
     {
       name: "404",

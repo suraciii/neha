@@ -25,8 +25,8 @@ export default function MembersSection(
 ) {
   const { armedTransfer, setArmedTransfer, armedAuthenticatorReset, setArmedAuthenticatorReset } =
     props.state;
-  // The dialog grants management only on a Local Space. Only its Owner changes
-  // a role or transfers the Space; a Hosted roster stays read-only.
+  // Only the Space Owner changes a role or transfers the Space. A Hosted
+  // roster follows the same Record as a Local one.
   const owns = () => props.canManage && props.account.role === "owner";
   // The invitation whose revoke the Owner or an Admin armed with a first press,
   // and the User a transfer was armed for. Deleting and transferring change who
@@ -130,7 +130,12 @@ export default function MembersSection(
                   {/* A User removes their own with a code in Account; a
                       reset is for another User's. */}
                   <Show
-                    when={props.canManage && user.authenticator && user.id !== props.account.id}
+                    when={
+                      props.canManage &&
+                      props.hosted === false &&
+                      user.authenticator &&
+                      user.id !== props.account.id
+                    }
                   >
                     <InlineConfirm
                       armed={armedAuthenticatorReset() === user.id}

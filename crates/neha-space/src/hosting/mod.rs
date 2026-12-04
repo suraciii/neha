@@ -185,6 +185,7 @@ pub struct Hosting {
     trusted_proxies: Option<TrustedProxies>,
     password_work: Arc<tokio::sync::Semaphore>,
     account_changes: tokio::sync::Mutex<()>,
+    directory_sync: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
     max_spaces: Option<u32>,
 }
@@ -390,6 +391,7 @@ impl Hosting {
             trusted_proxies,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
+            directory_sync: tokio::sync::Mutex::new(()),
             mail_http,
             max_spaces,
         });
@@ -444,6 +446,172 @@ impl Hosting {
             task,
             maintenance,
         })
+    }
+
+    /// Reconciles the host's cached Space directory from every open Space's
+    /// Record. A hosted role change or ownership transfer is authoritative in
+    /// the Record, so each host read refreshes the rows it authorizes from.
+    pub(crate) async fn sync_open_directories(&self) -> Result<(), HostingError> {
+        let runtimes = self
+            .spaces
+            .lock()
+            .await
+            .iter()
+            .map(|(space, runtime)| (*space, Arc::clone(runtime)))
+            .collect::<Vec<_>>();
+        for (space, runtime) in runtimes {
+            self.sync_directory(space, &runtime.server).await?;
+        }
+        Ok(())
+    }
+
+    /// Writes one Space's current Owner and roles from its Record into the
+    /// host database. The delegated subject is the only local-to-host key.
+    async fn sync_directory(
+        &self,
+        space: Id,
+        server: &Arc<crate::server::SpaceServer>,
+    ) -> Result<(), HostingError> {
+        // A slow older snapshot must not overwrite a newer role or Owner.
+        let _serial = self.directory_sync.lock().await;
+        let roles = {
+            let state = server
+                .state
+                .lock()
+                .map_err(|_| HostingError::Message("the Space state is unavailable".to_owned()))?;
+            state
+                .users
+                .values()
+                .map(|user| (user.id, user.role))
+                .collect::<Vec<_>>()
+        };
+        // The Record is authoritative. A role append could have committed
+        // while the identity write failed; repair that local copy before the
+        // host directory is built from it.
+        for (account, role) in &roles {
+            server
+                .identity
+                .set_role(*account, *role)
+                .await
+                .map_err(HostingError::Identity)?;
+        }
+        let accounts = self.store.all_accounts().await?;
+        let mut directory = Vec::new();
+        let mut owner = None;
+        for account in accounts {
+            let subject = self.subject(space, account.id);
+            let Some(local) = server
+                .identity
+                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .await?
+            else {
+                continue;
+            };
+            let Some((_, role)) = roles.iter().find(|(id, _)| *id == local.id) else {
+                continue;
+            };
+            if role.owns() {
+                owner = Some(account.id);
+            }
+            directory.push((account.id, role.as_str()));
+        }
+        let Some(owner) = owner else {
+            return Err(HostingError::Message(
+                "the Space Record has no Owner".to_owned(),
+            ));
+        };
+        self.store
+            .apply_space_directory(space, owner, &directory)
+            .await?;
+        Ok(())
+    }
+
+    /// Rebuilds one Space's directory from its durable Record without opening
+    /// the Space. This covers a cold or disabled Space after a role change or
+    /// transfer, where no runtime is available to reconcile from.
+    async fn sync_directory_offline(&self, space: &HostSpace) -> Result<(), HostingError> {
+        let path = self.space_path(space.id);
+        if !path.exists() {
+            // Only a Space still being created has no Record yet. An active or
+            // frozen Space that lost its home must not fall back to a stale
+            // host Owner.
+            return if space.status == "creating" {
+                Ok(())
+            } else {
+                Err(HostingError::DirectoryUnavailable)
+            };
+        }
+        if !path.is_dir() {
+            return Err(HostingError::DirectoryUnavailable);
+        }
+        let home = Home::resolve(path)?;
+        let store = crate::store::Store::open(&home).await?;
+        let mut state = crate::state::State::default();
+        store.replay(&mut state).await?;
+        let roles = state
+            .users
+            .values()
+            .map(|user| (user.id, user.role))
+            .collect::<Vec<_>>();
+        let identity = crate::identity::Identity::open(&home).await?;
+        let accounts = self.store.all_accounts().await?;
+        let mut directory = Vec::new();
+        let mut owner = None;
+        for account in accounts {
+            let subject = self.subject(space.id, account.id);
+            let Some(local) = identity
+                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .await?
+            else {
+                continue;
+            };
+            let Some((_, role)) = roles.iter().find(|(id, _)| *id == local.id) else {
+                continue;
+            };
+            if role.owns() {
+                owner = Some(account.id);
+            }
+            directory.push((account.id, role.as_str()));
+        }
+        let Some(owner) = owner.or_else(|| {
+            // A Space created and owned by the deployment root may not have a
+            // delegated local Account yet. Only when no Member mapped at all
+            // may its host row stand in; a partially mapped Record must not
+            // fall back to a stale Owner.
+            (directory.is_empty() && roles.iter().any(|(_, role)| role.owns()))
+                .then_some(space.owner_account_id)
+        }) else {
+            return Err(HostingError::Message(
+                "the Space Record has no Owner".to_owned(),
+            ));
+        };
+        if !directory.iter().any(|(account, _)| *account == owner) {
+            directory.push((owner, "owner"));
+        }
+        self.store
+            .apply_space_directory(space.id, owner, &directory)
+            .await?;
+        Ok(())
+    }
+
+    /// Reconciles one Space from its runtime when open, or from its Record
+    /// when cold. Owner-sensitive host requests call this before authorizing.
+    pub(crate) async fn sync_space(&self, space: &HostSpace) -> Result<(), HostingError> {
+        let runtime = self.spaces.lock().await.get(&space.id).cloned();
+        match runtime {
+            Some(runtime) => self.sync_directory(space.id, &runtime.server).await,
+            None => self.sync_directory_offline(space).await,
+        }
+    }
+
+    /// Reconciles one Space by id.
+    pub(crate) async fn sync_space_id(&self, space_id: Id) -> Result<(), HostingError> {
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        self.sync_space(&space).await
     }
 
     /// Returns the deployment's data root.
@@ -532,7 +700,15 @@ impl Hosting {
             .space(space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.owner_account_id != account.id || space.status != "active" {
+        if space.status != "active"
+            || !matches!(
+                self.store
+                    .space_role(space_id, account.id)
+                    .await?
+                    .as_deref(),
+                Some("owner" | "admin")
+            )
+        {
             return Err(HostingError::NotFound("no such Space"));
         }
         let (token, invitation) = self
@@ -545,14 +721,22 @@ impl Hosting {
         ))
     }
 
-    /// Returns one Space's invitation metadata to its Owner.
+    /// Returns one Space's invitation metadata to its Owner or Admin.
     pub async fn list_space_invitations(
         &self,
         account: &HostAccount,
         space_id: Id,
     ) -> Result<Vec<HostSpaceInvitationSummary>, HostingError> {
-        let space = self.owned_space(account, space_id).await?;
-        Ok(self.store.list_space_invitations(space.id).await?)
+        if !matches!(
+            self.store
+                .space_role(space_id, account.id)
+                .await?
+                .as_deref(),
+            Some("owner" | "admin")
+        ) {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        Ok(self.store.list_space_invitations(space_id).await?)
     }
 
     /// Revokes one unused Space invitation for its Owner.
@@ -562,33 +746,24 @@ impl Hosting {
         space_id: Id,
         invitation_id: Id,
     ) -> Result<(), HostingError> {
-        let space = self.owned_space(account, space_id).await?;
+        if !matches!(
+            self.store
+                .space_role(space_id, account.id)
+                .await?
+                .as_deref(),
+            Some("owner" | "admin")
+        ) {
+            return Err(HostingError::NotFound("no such Space"));
+        }
         if self
             .store
-            .revoke_space_invitation(space.id, invitation_id)
+            .revoke_space_invitation(space_id, invitation_id)
             .await?
         {
             Ok(())
         } else {
             Err(HostingError::NotFound("no such invitation"))
         }
-    }
-
-    /// Returns a Space only when the Account owns it and it is not deleted.
-    async fn owned_space(
-        &self,
-        account: &HostAccount,
-        space_id: Id,
-    ) -> Result<HostSpace, HostingError> {
-        self.store
-            .space(space_id)
-            .await?
-            .filter(|space| {
-                space.owner_account_id == account.id
-                    && space.deleted_at.is_none()
-                    && space.status != "deleted"
-            })
-            .ok_or(HostingError::NotFound("no such Space"))
     }
 
     /// Returns the public facts a live Space invitation reveals.
@@ -1904,6 +2079,9 @@ pub enum HostingError {
     /// A Space could not be opened.
     #[error("{0}")]
     Unavailable(String),
+    /// A cold Space directory could not be verified before a privileged act.
+    #[error("the Space directory is unavailable")]
+    DirectoryUnavailable,
     /// The Account is disabled, but one or more open Spaces could not cancel
     /// its Runs; the disable request can be retried.
     #[error("{0}")]

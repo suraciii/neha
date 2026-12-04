@@ -46,20 +46,20 @@ describe("MembersSection read states", () => {
     expect(view.getByRole("button", { name: "Reset Authenticator" })).toBeTruthy();
   });
 
-  it("keeps a Hosted roster read-only even for its Owner", () => {
+  it("lets a Hosted Owner manage roles while hiding local Authenticators", () => {
     const view = renderSection({
       account,
       users: [{ ...user, authenticator: true }],
       hosted: true,
-      canManage: false,
+      canManage: true,
     });
 
     expect(view.getByText("Grace")).toBeTruthy();
     expect(view.getByText("Member")).toBeTruthy();
     expect(view.queryByText("Authenticator on")).toBeNull();
-    for (const name of ["Make Admin", "Transfer Space", "Reset Authenticator"]) {
-      expect(view.queryByRole("button", { name })).toBeNull();
-    }
+    expect(view.getByRole("button", { name: "Make Admin" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Transfer Space" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Reset Authenticator" })).toBeNull();
   });
 
   it("distinguishes loading from ready-empty", () => {

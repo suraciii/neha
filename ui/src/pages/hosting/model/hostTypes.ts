@@ -15,6 +15,7 @@ export interface Space {
   address: string;
   name: string;
   status: string;
+  role?: "owner" | "admin" | "member" | null;
 }
 
 export interface AdminAccount extends Account {

@@ -1512,20 +1512,21 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
 }
 
 #[tokio::test]
-async fn delegated_spaces_reject_ownership_and_role_commands_over_the_socket() {
+async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Authority").await;
     let space_id = space["id"].as_str().expect("a Space id");
     let address = space["address"].as_str().expect("a Space address");
-    let (space_host, owner_cookie) = fixture.enter_space(&root_cookie, space_id, address).await;
+    let space_key: Id = space_id.parse().expect("the Space key");
+    let (member, member_cookie) = fixture.account_cookie("socket-member@example.com", 1).await;
+    let (third, third_cookie) = fixture
+        .account_cookie_named("socket-third@example.com", "Socket Third", 1)
+        .await;
     let created = fixture
         .create_space_invitation(&root_cookie, space_id)
         .await;
     let token = space_invitation_token(&created);
-    let (_member, member_cookie) = fixture
-        .account_cookie_named("socket-member@example.com", "Socket Member", 1)
-        .await;
     let accepted = fixture
         .accept_space_invitation(&member_cookie, &token)
         .await;
@@ -1533,113 +1534,214 @@ async fn delegated_spaces_reject_ownership_and_role_commands_over_the_socket() {
     let accepted = accepted.json::<Value>().await.expect("the Member handoff");
     let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
         .expect("a handoff URL");
-    let (member_host, member_space_cookie) = fixture.exchange_handoff(&handoff, address).await;
-    let member_me = fixture
-        .get("/api/me", &member_host, Some(&member_space_cookie))
+    fixture.exchange_handoff(&handoff, address).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
         .await
-        .json::<Value>()
+        .get(&space_key)
+        .cloned()
+        .expect("the open Space");
+    let server = Arc::clone(&runtime.server);
+    let owner_local = server
+        .identity
+        .owner_account()
         .await
-        .expect("the Space Member");
-    let member_id: Id = member_me["id"]
-        .as_str()
-        .expect("a Membership id")
-        .parse()
-        .expect("a Membership identifier");
+        .expect("the Owner identity")
+        .expect("the local Owner");
+    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let member_local = server
+        .identity
+        .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+        .await
+        .expect("the Member identity")
+        .expect("the local Member");
 
-    let socket_url = format!(
-        "{}/api/socket",
-        fixture.base.replacen("http://", "ws://", 1)
-    );
-    let mut request = socket_url
-        .into_client_request()
-        .expect("a Space socket request");
-    request
-        .headers_mut()
-        .insert("host", space_host.parse().expect("the Space host"));
-    request
-        .headers_mut()
-        .insert("cookie", owner_cookie.parse().expect("the Owner session"));
-    let (mut socket, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .expect("the Owner socket");
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Hello {
-                version: PROTOCOL_VERSION,
-                capabilities: Vec::new(),
-                time_zone: None,
-                release: None,
-            })
-            .expect("a hello frame")
-            .into(),
-        ))
-        .await
-        .expect("the hello");
-    assert!(matches!(
-        next_space_frame(&mut socket).await,
-        ServerFrame::Hello {
-            release: Some(release),
-            ..
-        } if release == CLIENT_RELEASE
-    ));
-
-    for command in [
-        CommandCall::UserTransfer { user: member_id },
+    execute_test_command(
+        &server,
+        &owner_local,
         CommandCall::UserSetRole {
-            user: member_id,
+            user: member_local.id,
             role: neha::role::Role::Admin,
         },
-    ] {
-        let id = Id::new();
-        socket
-            .send(Message::Text(
-                serde_json::to_string(&ClientFrame::Command { id, command })
-                    .expect("a command frame")
-                    .into(),
-            ))
-            .await
-            .expect("the command");
-        loop {
-            match next_space_frame(&mut socket).await {
-                ServerFrame::Accepted { .. } | ServerFrame::Committed { .. } => {}
-                ServerFrame::Error {
-                    id: answered,
-                    code,
-                    message,
-                } => {
-                    assert_eq!(answered, Some(id));
-                    assert_eq!(code, ErrorCode::Forbidden);
-                    assert_eq!(
-                        message,
-                        "this Space signs in through its Account; manage credentials there"
-                    );
-                    break;
-                }
-                ServerFrame::Confirmed { .. } => panic!("a delegated authority command succeeded"),
-                ServerFrame::Hello { .. }
-                | ServerFrame::Event { .. }
-                | ServerFrame::Snapshot { .. }
-                | ServerFrame::Heartbeat { .. }
-                | ServerFrame::ComputerChanged { .. }
-                | ServerFrame::ProtocolError { .. } => {}
-            }
-        }
-    }
+    )
+    .await
+    .expect("the delegated role change");
+    let members = fixture
+        .get(
+            &format!("/api/host/spaces/{space_id}/members"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(members.status(), StatusCode::OK);
+    let members = members.json::<Value>().await.expect("the Member directory");
+    let member_row = members["members"]
+        .as_array()
+        .expect("Member rows")
+        .iter()
+        .find(|row| row["account_id"] == json!(member.id.to_string()))
+        .expect("the promoted Member");
+    assert_eq!(member_row["role"], json!("admin"));
+    let invited = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    let invited_status = invited.status();
+    let invited_body = invited.text().await.expect("the invitation answer");
+    assert_eq!(
+        invited_status,
+        StatusCode::OK,
+        "an Admin may invite a Member: {invited_body}"
+    );
+    let third_invitation = fixture
+        .create_space_invitation(&member_cookie, space_id)
+        .await;
+    let third_token = space_invitation_token(&third_invitation);
+    let third_accepted = fixture
+        .accept_space_invitation(&third_cookie, &third_token)
+        .await;
+    let third_status = third_accepted.status();
+    let third_body = third_accepted.text().await.expect("the third answer");
+    assert_eq!(third_status, StatusCode::OK, "{third_body}");
+    let third_accepted: Value = serde_json::from_str(&third_body).expect("the third handoff");
+    let third_handoff = reqwest::Url::parse(third_accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (_third_host, _third_space_cookie) =
+        fixture.exchange_handoff(&third_handoff, address).await;
+    let third_subject = fixture._running.hosting.subject(space_key, third.id);
+    let third_local = server
+        .identity
+        .delegated_account(crate::server::DELEGATED_ISSUER, &third_subject)
+        .await
+        .expect("the third identity")
+        .expect("the local third Member");
 
-    let member_after = fixture
-        .get("/api/me", &member_host, Some(&member_space_cookie))
+    execute_test_command(
+        &server,
+        &owner_local,
+        CommandCall::UserTransfer {
+            user: member_local.id,
+        },
+    )
+    .await
+    .expect("the delegated ownership transfer");
+    // The Your Spaces list is the first host read: it must reconcile before
+    // authorizing anything else.
+    let listed = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&member_cookie))
+        .await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    assert!(
+        listed
+            .json::<Value>()
+            .await
+            .expect("the new Owner's Spaces")["spaces"]
+            .as_array()
+            .expect("Spaces")
+            .iter()
+            .any(|entry| entry["id"] == json!(space_id))
+    );
+    let members = fixture
+        .get(
+            &format!("/api/host/spaces/{space_id}/members"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(members.status(), StatusCode::OK);
+    let stored = fixture
+        ._running
+        .hosting
+        .store()
+        .space(space_key)
         .await
-        .json::<Value>()
-        .await
-        .expect("the Member after the refused commands");
-    assert_eq!(member_after["role"], json!("member"));
-    let owner_after = fixture
-        .get("/api/me", &space_host, Some(&owner_cookie))
-        .await
-        .json::<Value>()
-        .await
-        .expect("the Owner after the refused commands");
-    assert_eq!(owner_after["role"], json!("owner"));
+        .expect("the host Space")
+        .expect("the Space row");
+    assert_eq!(stored.owner_account_id, member.id);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_role(space_key, member.id)
+            .await
+            .expect("the new Owner role"),
+        Some("owner".to_owned())
+    );
+    execute_test_command(
+        &server,
+        &member_local,
+        CommandCall::UserSetRole {
+            user: third_local.id,
+            role: neha::role::Role::Admin,
+        },
+    )
+    .await
+    .expect("the new Owner promotes the third Admin");
+    let forbidden = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/members/{}/remove", third.id),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        forbidden.status(),
+        StatusCode::FORBIDDEN,
+        "an Admin cannot remove another Admin"
+    );
+    let removed = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/members/{}/remove", third.id),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+
+    let reinvited = fixture
+        .create_space_invitation(&member_cookie, space_id)
+        .await;
+    let rejoin_token = space_invitation_token(&reinvited);
+    let rejoined = fixture
+        .accept_space_invitation(&third_cookie, &rejoin_token)
+        .await;
+    assert_eq!(rejoined.status(), StatusCode::OK);
+    let rejoined = rejoined.json::<Value>().await.expect("the rejoin handoff");
+    let rejoin_handoff = reqwest::Url::parse(rejoined["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (rejoin_host, rejoin_cookie) = fixture.exchange_handoff(&rejoin_handoff, address).await;
+    assert_eq!(
+        fixture
+            .get("/api/me", &rejoin_host, Some(&rejoin_cookie))
+            .await
+            .json::<Value>()
+            .await
+            .expect("the rejoined Member")["role"],
+        json!("member")
+    );
+
+    let old_owner_delete = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/delete"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Authority"}),
+        )
+        .await;
+    assert!(
+        old_owner_delete.status().is_client_error(),
+        "the previous Owner cannot delete after transfer"
+    );
 }
 
 #[tokio::test]
@@ -8148,7 +8250,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
 }
 
 #[tokio::test]
-async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
+async fn an_unreadable_space_directory_refuses_leave_without_revoking_membership() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Retry Leave").await;
@@ -8199,15 +8301,18 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
             json!({}),
         )
         .await;
-    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let failed_status = failed.status();
+    let failed_body = failed.text().await.expect("the response body");
     assert_eq!(
-        failed
-            .json::<Value>()
-            .await
-            .expect("the pending cleanup answer"),
+        failed_status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{failed_body}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed_body).expect("JSON body"),
         json!({
-            "code": "cleanup_pending",
-            "message": "你已离开，清理将在后台完成",
+            "code": "space_directory_unavailable",
+            "message": "the Space directory is unavailable; try again",
         })
     );
     assert_eq!(
@@ -8217,33 +8322,10 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
             .store()
             .space_membership(space_key, member.id)
             .await
-            .expect("the left Membership"),
-        None
-    );
-    assert_eq!(
-        fixture
-            .get("/api/host/me", DOMAIN, Some(&member_cookie))
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    let pending = fixture
-        .create_space_invitation(&root_cookie, space_id)
-        .await;
-    let pending_token = space_invitation_token(&pending);
-    let too_early = fixture
-        .accept_space_invitation(&member_cookie, &pending_token)
-        .await;
-    assert_eq!(too_early.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        too_early
-            .json::<Value>()
-            .await
-            .expect("the pending re-invitation"),
-        json!({
-            "code": "membership_cleanup_pending",
-            "message": "the previous Membership is still being cleaned up; try again",
-        })
+            .expect("the retained Membership")
+            .as_deref(),
+        Some("member"),
+        "an unverifiable directory must not revoke the Host Membership"
     );
 
     std::fs::remove_file(&path).expect("remove the blocking file");
@@ -8257,10 +8339,6 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
         )
         .await;
     assert_eq!(retried.status(), StatusCode::NO_CONTENT);
-    let accepted = fixture
-        .accept_space_invitation(&member_cookie, &pending_token)
-        .await;
-    assert_eq!(accepted.status(), StatusCode::OK);
     assert_eq!(
         fixture
             ._running
@@ -8268,10 +8346,21 @@ async fn a_failed_leave_keeps_its_cleanup_pending_and_a_retry_finishes_it() {
             .store()
             .space_membership(space_key, member.id)
             .await
-            .expect("the restored Membership")
-            .as_deref(),
-        Some("member")
+            .expect("the left Membership"),
+        None
     );
+
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &space_invitation_token(&invitation))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = accepted.json::<Value>().await.expect("the handoff");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    fixture.exchange_handoff(&handoff, address).await;
 
     let database = format!(
         "sqlite:{}",

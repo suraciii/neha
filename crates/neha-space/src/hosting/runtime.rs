@@ -19,6 +19,9 @@ impl Hosting {
         name: &str,
         address: Option<&str>,
     ) -> Result<HostSpace, HostingError> {
+        // The Record may have transferred this Space before the host cache
+        // heard about it. Refresh the Owner before authorizing the change.
+        self.sync_open_directories().await?;
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 64 {
             return Err(HostingError::Message(
@@ -74,9 +77,19 @@ impl Hosting {
         }
     }
 
+    /// Makes the host directory current for one management action from the
+    /// durable Record. It never waits for a Space runtime or its opening
+    /// entry, so an Owner cannot use the open window to act on a stale row.
+    pub(super) async fn refresh_directory_for(
+        &self,
+        space: &HostSpace,
+    ) -> Result<(), HostingError> {
+        self.sync_directory_offline(space).await
+    }
+
     /// Renames one Space the account owns.
     pub async fn rename_space(
-        &self,
+        self: &Arc<Self>,
         account: &HostAccount,
         id: Id,
         name: &str,
@@ -93,10 +106,16 @@ impl Hosting {
             .await?
             .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
             .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
         if space.owner_account_id != account.id {
             return Err(HostingError::Message("no such Space".to_owned()));
         }
-        self.store.rename_space(id, name).await?;
+        self.store.rename_space(id, account.id, name).await?;
         Ok(())
     }
 
@@ -115,6 +134,12 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
+        self.refresh_directory_for(&space).await?;
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
         if space.owner_account_id != account.id {
             return Err(HostingError::NotFound("no such Space"));
         }
@@ -126,7 +151,12 @@ impl Hosting {
 
         let deleted = self
             .store
-            .delete_space(id, confirm_name, Timestamp::now().as_microseconds())
+            .delete_space(
+                id,
+                account.id,
+                confirm_name,
+                Timestamp::now().as_microseconds(),
+            )
             .await?;
         self.stop_space_runtime(id).await;
         if let Err(error) = self.stop_space_workers(id).await {
@@ -142,7 +172,7 @@ impl Hosting {
     }
 
     /// Serializes restores of one Space without retaining arbitrary identifiers.
-    async fn restore_lifecycle_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) async fn restore_lifecycle_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.restores.lock().await;
         if let Some(lock) = locks.get(&space_id).and_then(std::sync::Weak::upgrade) {
             return lock;
@@ -478,6 +508,9 @@ impl Hosting {
         server
             .provision_delegated_owner(&self.subject(space.id, owner.id), &owner.display_name)
             .await?;
+        // The Record may be ahead of the host cache after an ownership
+        // transfer committed while this Space was closed.
+        self.sync_directory(space.id, &server).await?;
         server.catalog.clone().spawn_background();
         // Take the cursor before recovery: a Run this recovery fails must be
         // seen by the push follower too.
@@ -646,6 +679,8 @@ impl Hosting {
         disabled: bool,
     ) -> Result<HostSpace, HostingError> {
         Self::require_operator(operator, "only an Operator can administer Spaces")?;
+        let lifecycle = self.restore_lifecycle_lock(id).await;
+        let _lifecycle = lifecycle.lock().await;
         let mut space = self
             .store
             .space(id)

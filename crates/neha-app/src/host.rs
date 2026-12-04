@@ -87,6 +87,9 @@ pub struct HostSpace {
     pub owner_account_id: String,
     /// `active`, `creating`, or another deployment state.
     pub status: String,
+    /// The signed-in Account's role, when this deployment reports it.
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 /// One active Member of a Space, as its Owner may read them.

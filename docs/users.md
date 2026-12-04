@@ -45,7 +45,7 @@ A Local Space's link works only from a device that can reach the machine that ru
 
 ## Make someone an Admin
 
-Only the Space Owner changes a role. In Settings → Members, the Space Owner sets another User's role, or runs:
+Only the Space Owner changes a role, on Local, Standalone, and Hosted Spaces. In Settings → Members, the Space Owner sets another User's role, or runs:
 
 ```bash
 target/debug/neha user list
@@ -56,7 +56,7 @@ The same command with `member` makes that User a Member again. The command takes
 
 ## Transfer the Space
 
-Only the Space Owner transfers the Space. The Space has one Space Owner at a time. In Settings → Members, the Space Owner names the new Space Owner, or runs:
+Only the Space Owner transfers the Space, including on a Hosted Space. The Space has one Space Owner at a time; the previous Owner becomes an Admin. In Settings → Members, the Space Owner names the new Space Owner, or runs:
 
 ```bash
 target/debug/neha user transfer <name>
