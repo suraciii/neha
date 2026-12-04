@@ -60,7 +60,9 @@ Skills has no separate page. Open Plugins → Added to list the skills kept for
 the Space and for each Bot you own. The old Skills route opens this same view.
 
 Use Manual add to create a custom Skill. An Admin creates a Space Skill; a Bot's
-owner creates a Bot Skill. Added lets the owner turn skills on or off.
+owner creates a Bot Skill. Added lets the owner turn skills on or off. A custom
+Skill offers Edit Skill to the Admin or Bot owner who may change it, and editing
+keeps its Bot enablement.
 
 A Skill brought by a Package appears in that Package's details and stays
 read-only. Its row shows the skill's name, its description, the scripts it
@@ -79,6 +81,12 @@ An enabled skill's name and description enter the Bot's context before each run.
 
 Loading a skill touches no Computer and asks no approval.
 
+Loading a Skill also lists its reference file names. The Bot can pass one exact
+listed file name to the `skill` tool to read that reference's text.
+
+Reading a reference is read-only, executes nothing, does not read `assets/`, and
+asks for no approval.
+
 ## Package reference files
 
 A Skill brought by a Package may carry read-only `references/` and `assets/`
@@ -90,6 +98,12 @@ and replaces them when the Package updates.
 A Bot runs a script a skill carries with the `run_skill_script` action on its Computer. The Space passes the script's exact bytes to the Computer, which runs them under the same fence as a shell command and returns their output. A fenced Computer mounts the bytes read-only inside its sandbox: no file in the Workspace holds the script, so the file a run executes is the one the Space recorded.
 
 The first run of one skill's script asks for approval, once for each Bot, acting User, skill, and script. Always allow makes a lasting Allow rule for that skill and script alone, so another script of the same skill asks on its first run. The reason on the card is `first_script_run`.
+
+A pending Approval card records the script's digest. If the script changes before
+the card is answered, the old card cannot run the new script.
+
+Existing name-based Allow rules and script-run markers survive a Skill update. A
+same-name replacement script may therefore reuse that consent.
 
 An Ask rule for that skill and script makes every run ask. Always allow on that card answers it and removes the Ask rule it covers. [Approvals](approvals.md#lasting-rules) covers the rule commands.
 
