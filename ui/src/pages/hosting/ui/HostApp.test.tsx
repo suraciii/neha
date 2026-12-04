@@ -2643,7 +2643,7 @@ describe("HostApp administration", () => {
       "the restoration consequence is not described",
     );
     expect(document.getElementById(hintId)?.textContent).toContain(
-      "Restoring invalidates old sessions, invitations, and Worker credentials. Everyone must sign in again.",
+      "Restoring invalidates old sessions, invitations, and Worker credentials. Everyone must sign in again, and every Local Computer must pair again.",
     );
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/restore"))).toBe(false);
 
